@@ -335,9 +335,9 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
           <h1>{t.title || translate(msg('Untitled'))}</h1>
         </div>
         {(t.pendingReviews ?? 0) > 0 ? (
-          <button className="btn plain reviews-btn" onClick={() => setReviewShown('')} title="Read the pending design reviews and answer">
+          <button className="btn plain reviews-btn" onClick={() => setReviewShown('')} title={translate(msg("Read the pending design reviews and answer"))}>
             <Icon.Boards />
-            Reviews
+            <T>Reviews</T>
           </button>
         ) : null}
         <ShareControl token={token} threadId={threadId} share={t.share} preview={previewOf(t.title, messages, pictures.filter((p) => !p.src?.startsWith('picture:')))} />
@@ -558,16 +558,16 @@ function Dock({ token, thread: t, lastSeq, onArchive, archiving, linkTo }: { tok
   ) : asks.length ? (
     <section className="card" ref={asksRef}>
       <h2>
-        ✋ {asks.length === 1 ? 'Decision needed' : 'Decisions needed'}
+        ✋ {translate(asks.length === 1 ? msg('Decision needed') : msg('Decisions needed'))}
         {paged ? (
           <span className="pager">
-            <button type="button" className="btn plain" disabled={page === 0} onClick={() => goPage(page - 1)} aria-label="Previous ask" title="Previous ask">
+            <button type="button" className="btn plain" disabled={page === 0} onClick={() => goPage(page - 1)} aria-label={translate(msg("Previous ask"))} title={translate(msg("Previous ask"))}>
               ‹
             </button>
             <span className="of" aria-live="polite">
-              {page + 1} of {asks.length}
+              {translate(msg('{current} of {total}'), { current: page + 1, total: asks.length })}
             </span>
-            <button type="button" className="btn plain" disabled={page === asks.length - 1} onClick={() => goPage(page + 1)} aria-label="Next ask" title="Next ask">
+            <button type="button" className="btn plain" disabled={page === asks.length - 1} onClick={() => goPage(page + 1)} aria-label={translate(msg("Next ask"))} title={translate(msg("Next ask"))}>
               ›
             </button>
           </span>

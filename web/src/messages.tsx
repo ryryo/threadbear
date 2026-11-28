@@ -309,7 +309,7 @@ export function MessageText({
               return (
                 <a
                   href="#"
-                  title="Open the design review"
+                  title={translate(msg("Open the design review"))}
                   onClick={(e) => {
                     e.preventDefault();
                     openReview(link.id);

@@ -1,3 +1,5 @@
+import { T } from 'gt-react';
+import { I18nProvider } from './i18n/I18nProvider';
 // The review board with sample data and a pretend backend (web/review-fixture.html),
 // for checking it with no runner: the stills are drawn here, sends are kept in
 // window.__reviewSent and cut-outs in window.__reviewUploads. ?fail=1 makes
@@ -145,12 +147,12 @@ const backend: ReviewBackend = {
 
 function Page() {
   const [open, setOpen] = useState(true);
-  if (!open) return <p style={{ padding: 20 }} id="closed">Closed. <button onClick={() => setOpen(true)}>Open again</button></p>;
+  if (!open) return <p style={{ padding: 20 }} id="closed"><T>Closed.</T> <button onClick={() => setOpen(true)}><T>Open again</T></button></p>;
   return <DesignReviews backend={backend} threadId="t1" reviewId={params.get('id') ?? 'demo'} onClose={() => setOpen(false)} />;
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Page />
+    <I18nProvider><Page /></I18nProvider>
   </StrictMode>,
 );

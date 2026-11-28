@@ -301,7 +301,7 @@ export const MAX_COMMAND_FILES = 6;
 // (phone.ts respondReview, API 106) go past a message's 6.
 export const MAX_FILES_PER_COMMAND = 20;
 export async function endCommandFiles(ctx: MutationCtx, commandId: Id<'commands'>): Promise<void> {
-  for (const f of await ctx.db.query('commandFiles').withIndex('by_commandId', (q) => q.eq('commandId', commandId)).take(MAX_FILES_PER_COMMAND)) await ctx.db.delete(f._id);
+  for (const f of await ctx.db.query('commandFiles').withIndex('by_commandId', (q) => q.eq('commandId', commandId)).take(MAX_FILES_PER_COMMAND)) await ctx.db.delete('commandFiles', f._id);
 }
 
 export async function uploadedBy(ctx: QueryCtx | MutationCtx, storageId: Id<'_storage'>): Promise<string | undefined> {
@@ -4242,7 +4242,7 @@ export const pruneOld = machines.internalMutation({
     // anything in a day (iconUploadUrl): one still named somewhere (a row
     // the owner wrote) is marked attached instead.
     for (const t of await ctx.db.query('uploadTickets').withIndex('by_issued', (q) => q.lt('issuedAt', cutoff)).take(Math.max(0, left))) {
-      await ctx.db.delete(t._id);
+      await ctx.db.delete('uploadTickets', t._id);
       left--;
     }
     for (const t of await ctx.db.query('artifactViews').withIndex('by_expiresAt', (q) => q.lt('expiresAt', Date.now())).take(Math.max(0, left))) {

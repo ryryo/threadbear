@@ -1,3 +1,4 @@
+import { msg, T, useMessages } from 'gt-react';
 // A design review as the Mac's comparison board, over the whole window: the
 // agent's lead as a yellow sticky, then the options in one row left to
 // right, staggered, each a column with a soft glow, its big letter, its
@@ -78,6 +79,7 @@ const drafts = new Map<string, ReviewDraft>();
 // ------------------------------------------------------------ loading and sending
 
 export function DesignReviews({ backend, threadId, reviewId, onClose }: { backend: ReviewBackend; threadId: string; reviewId: string; onClose: () => void }) {
+  const translate = useMessages();
   const [entries, setEntries] = useState<{ id: string; title: string }[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [review, setReview] = useState<DesignReview>();
@@ -239,39 +241,39 @@ export function DesignReviews({ backend, threadId, reviewId, onClose }: { backen
     );
   }
   return (
-    <div className="rb rb-list-page" role="dialog" aria-modal="true" aria-label="Design reviews" tabIndex={-1} ref={focusOnOpen}>
+    <div className="rb rb-list-page" role="dialog" aria-modal="true" aria-label={translate(msg("Design reviews"))} tabIndex={-1} ref={focusOnOpen}>
       <header className="rb-list-head">
-        <button className="rb-round" onClick={onClose} aria-label="Close" title="Close">
+        <button className="rb-round" onClick={onClose} aria-label={translate(msg("Close"))} title={translate(msg("Close"))}>
           <Icon.Close />
         </button>
-        <h2>Reviews</h2>
+        <h2><T>Reviews</T></h2>
         <span className="rb-round-space" />
       </header>
       <div className="rb-list">
         {loading ? (
           <div className="rb-wait">
-            <span className="spinner" /> Waiting for the thread’s runner…
-            <p className="rb-faint">The runner must be online to read or answer a review.</p>
+            <span className="spinner" /> <T>Waiting for the thread’s runner…</T>
+            <p className="rb-faint"><T>The runner must be online to read or answer a review.</T></p>
           </div>
         ) : null}
         {problem ? (
           <div className="rb-problem" role="alert">
             <span>{problem}</span>
             <button className="btn" disabled={loading || sending} onClick={() => void load(reviewId || undefined, true)}>
-              Reload review
+              <T>Reload review</T>
             </button>
           </div>
         ) : null}
-        {!loading && !entries.length && !problem ? <p className="rb-faint">No pending reviews.</p> : null}
+        {!loading && !entries.length && !problem ? <p className="rb-faint"><T>No pending reviews.</T></p> : null}
         {!loading
           ? entries.map((e) => (
-              <button key={e.id} className="rb-entry" disabled={loading} onClick={() => void load(e.id)} title="Opens the design options">
+              <button key={e.id} className="rb-entry" disabled={loading} onClick={() => void load(e.id)} title={translate(msg("Opens the design options"))}>
                 <span>{e.title}</span>
                 <Icon.Chevron />
               </button>
             ))
           : null}
-        {truncated ? <p className="rb-faint">Showing the first 100 reviews. Answer these to see the rest.</p> : null}
+        {truncated ? <p className="rb-faint"><T>Showing the first 100 reviews. Answer these to see the rest.</T></p> : null}
       </div>
     </div>
   );
@@ -349,6 +351,7 @@ function ReviewBoard({
   onReload: () => void;
   onSend: () => void;
 }) {
+  const translate = useMessages();
   const pending = isPending(review);
   const busy = sending || loading;
   const canMark = review.canMark === true;
@@ -764,15 +767,15 @@ function ReviewBoard({
                       {picked ? <Icon.Check /> : null}
                     </button>
                   ) : null}
-                  <button className="rb-name" style={html ? {minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '0 1 auto'} : undefined} onPointerDown={(e) => e.stopPropagation()} onClick={() => go(stopIndex(stops, laid.index, 0))} title="Show it on the board">
+                  <button className="rb-name" style={html ? {minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '0 1 auto'} : undefined} onPointerDown={(e) => e.stopPropagation()} onClick={() => go(stopIndex(stops, laid.index, 0))} title={translate(msg("Show it on the board"))}>
                     {optionLabel(option)}
                   </button>
                   {review.recommended === option.id && labelWidth * camera.s >= 190 ? (
                     <span className="rb-tag">
-                      <span className="rb-star">★</span> Recommended
+                      <span className="rb-star">★</span> <T>Recommended</T>
                     </span>
                   ) : null}
-                  {option.reference ? <span className="rb-tag">Reference</span> : null}
+                  {option.reference ? <span className="rb-tag"><T>Reference</T></span> : null}
                 </div>
               </div>
               {laid.shots.map((s) => {
@@ -985,11 +988,11 @@ function ReviewBoard({
 
       <div className="rb-chrome" ref={chromeRef}>
         <div className="rb-top">
-          <button className="rb-round" onClick={onClose} aria-label="Close" title="Close (Esc)">
+          <button className="rb-round" onClick={onClose} aria-label={translate(msg("Close"))} title={translate(msg("Close (Esc)"))}>
             <Icon.Close />
           </button>
           <div className="rb-title-menu">
-            <button className="rb-heading" onClick={() => setMenu((m) => !m)} title="All reviews, reload" aria-expanded={menu}>
+            <button className="rb-heading" onClick={() => setMenu((m) => !m)} title={translate(msg("All reviews, reload"))} aria-expanded={menu}>
               <span>{review.title}</span>
               <Icon.ChevronDown />
             </button>
@@ -1002,9 +1005,9 @@ function ReviewBoard({
                     setMenu(false);
                     onAllReviews();
                   }}
-                  title="The thread's pending reviews"
+                  title={translate(msg("The thread's pending reviews"))}
                 >
-                  All reviews
+                  <T>All reviews</T>
                 </button>
                 <button
                   role="menuitem"
@@ -1013,9 +1016,9 @@ function ReviewBoard({
                     setMenu(false);
                     onReload();
                   }}
-                  title="Load this review again from the Mac, keeping your answer"
+                  title={translate(msg("Load this review again from the Mac, keeping your answer"))}
                 >
-                  Reload review
+                  <T>Reload review</T>
                 </button>
               </div>
             ) : null}
@@ -1034,10 +1037,10 @@ function ReviewBoard({
           ) : null}
           <button className={`rb-switch ${showNotes ? 'on' : ''}`} onClick={() => setShowNotes((n) => !n)} aria-pressed={showNotes} title={showNotes ? "Hide the agent's notes" : "Show the agent's notes"}>
             <span className="rb-knob" />
-            Notes
+            <T>Notes</T>
           </button>
-          <button className="rb-tool-text" onClick={seeAll} title="Fit everything on the screen">
-            See all
+          <button className="rb-tool-text" onClick={seeAll} title={translate(msg("Fit everything on the screen"))}>
+            <T>See all</T>
           </button>
         </div>
         {drawingOn || markLimitHit ? (
@@ -1051,22 +1054,22 @@ function ReviewBoard({
         {problem ? (
           <div className="rb-problem" role="alert">
             <span>{problem}</span>
-            <button className="rb-link" onClick={onReload} disabled={busy} title="Load the review again, keeping your answer">
-              Reload
+            <button className="rb-link" onClick={onReload} disabled={busy} title={translate(msg("Load the review again, keeping your answer"))}>
+              <T>Reload</T>
             </button>
           </div>
         ) : null}
         <div className="rb-tour">
-          <button className="rb-step" onClick={() => go(stop - 1)} disabled={stop <= 0} aria-label="Back" title="Back (←)">
+          <button className="rb-step" onClick={() => go(stop - 1)} disabled={stop <= 0} aria-label={translate(msg("Back"))} title={translate(msg("Back (←)"))}>
             <Icon.Back />
           </button>
           <span className="rb-count">
-            {stop + 1} of {Math.max(1, stops.length)}
+            {translate(msg('{current} of {total}'), { current: stop + 1, total: Math.max(1, stops.length) })}
           </span>
-          <button className="rb-step next" onClick={() => go(stop + 1)} disabled={stop >= stops.length - 1} aria-label="Next" title="Next (→)">
+          <button className="rb-step next" onClick={() => go(stop + 1)} disabled={stop >= stops.length - 1} aria-label={translate(msg("Next"))} title={translate(msg("Next (→)"))}>
             <Icon.Back />
           </button>
-          {loading ? <span className="spinner" title="Loading the review" /> : null}
+          {loading ? <span className="spinner" title={translate(msg("Loading the review"))} /> : null}
         </div>
         {pending ? (
           <>
@@ -1082,9 +1085,9 @@ function ReviewBoard({
                           const o = review.options.findIndex((x) => x.id === m.optionId);
                           if (o >= 0) lookCloser(o, m.shot);
                         }}
-                        title="Show the marked picture"
+                        title={translate(msg("Show the marked picture"))}
                       >
-                        <span className="rb-chip-n">{m.n}</span> on {m.optionId}
+                        <span className="rb-chip-n">{m.n}</span>{' '}{translate(msg('on {option}'), { option: m.optionId })}
                       </button>
                       <button
                         className="rb-chip-x"
@@ -1102,7 +1105,7 @@ function ReviewBoard({
             <textarea
               ref={replyRef}
               className="rb-reply"
-              placeholder="Add a reply"
+              placeholder={translate(msg("Add a reply"))}
               rows={1}
               value={draft.reply ?? ''}
               disabled={busy}
@@ -1118,20 +1121,20 @@ function ReviewBoard({
                   if (!busy && canSend(draft, review)) onSend();
                 }
               }}
-              title="Your reply. Marks go in as [Mark n]; ⌘Return sends"
+              title={translate(msg("Your reply. Marks go in as [Mark n]; ⌘Return sends"))}
             />
             <div className="rb-actions">
               <button className={`rb-none ${draft.none ? 'on' : ''}`} disabled={busy} onClick={() => setDraft(pickNone(draft, !draft.none))} aria-pressed={!!draft.none} title={draft.none ? 'Take back none of them' : 'None of them will do'}>
-                None of them
+                <T>None of them</T>
               </button>
-              <button className={`rb-send ${sending ? 'sending' : ''}`} disabled={busy || !canSend(draft, review)} onClick={onSend} title="Send your answer to the thread">
+              <button className={`rb-send ${sending ? 'sending' : ''}`} disabled={busy || !canSend(draft, review)} onClick={onSend} title={translate(msg("Send your answer to the thread"))}>
                 {sending ? <span className="spinner" /> : null}
                 {sendLabel(draft, review, sending)}
               </button>
             </div>
           </>
         ) : (
-          <p className="rb-faint">This review is {review.status}. Answer it on the Mac if it’s still open there.</p>
+          <p className="rb-faint">{translate(msg('This review is {status}. Answer it on the Mac if it’s still open there.'), { status: review.status })}</p>
         )}
       </div>
     </div>
@@ -1161,9 +1164,9 @@ function ToolButton({ tool, current, set, busy, name, icon, clear }: { tool: Too
 function Still({ url, preview, onSize }: { url?: string; preview: boolean; onSize: (w: number, h: number) => void }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  if (!preview) return <div className="rb-still-note">No preview here. Open it on the Mac.</div>;
-  if (!url) return <div className="rb-still-note">The preview is on its way from the Mac.</div>;
-  if (failed) return <div className="rb-still-note">Couldn’t load this picture.</div>;
+  if (!preview) return <div className="rb-still-note"><T>No preview here. Open it on the Mac.</T></div>;
+  if (!url) return <div className="rb-still-note"><T>The preview is on its way from the Mac.</T></div>;
+  if (failed) return <div className="rb-still-note"><T>Couldn’t load this picture.</T></div>;
   return (
     <>
       {!loaded ? <span className="spinner rb-still-spin" /> : null}
