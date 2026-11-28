@@ -1215,7 +1215,7 @@ impl SettingsWindow {
                 .small()
                 .secondary()
                 .dropdown_caret(true)
-                .tooltip(FONT_TIP),
+                .tooltip(tr!("The font for everything but code")),
             px(180.),
             move |menu: PopupMenu, owner_handle, _, _| {
                 let mut menu = menu;

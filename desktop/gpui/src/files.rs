@@ -2113,6 +2113,7 @@ impl SidePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = palette(cx);
         match &preview.target {
             Target::File(_) => pane_note("Opened in its own panel.", p).into_any_element(),
             Target::Page(url) => {
