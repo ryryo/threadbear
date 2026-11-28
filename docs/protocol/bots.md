@@ -368,7 +368,7 @@ or a conflict: ID, name, role, instructions and revision. Local settings
 such as model bindings and work folders stay on the owning Runner. Editing in a
 connected browser or app keeps the draft until the owner settles it.
 
-Backend API 108 and Bot storage format 8 add device editing. A Bot Thread
+Backend API 116 and Bot storage format 8 add device editing. A Bot Thread
 row sent to that backend carries `botLink` with its existing Bot,
 conversation, and optional task and Group IDs. Older backends receive
 the usual Thread row. Private Bot threads and their links stay local.
@@ -398,7 +398,7 @@ the scope's existing journal. It returns the stored receipt for a retry
 of that operation. If it cannot reach the primary, the old Runner does
 not write a copy.
 
-With backend API 110, a Runner can submit a scoped note erasure to the mirror only while it owns
+With backend API 118, a Runner can submit a scoped note erasure to the mirror only while it owns
 an unfrozen workspace. The mirror remembers the workspace ID, scope kind,
 scope ID and note ID across changes of Runner and epoch. It removes that row
 from its device projection and ignores the same row in later projections,
@@ -415,7 +415,7 @@ from a retained result, the mirror keeps that result until the ordinary
 command-retention sweep expires it and replies with `waitingForLegacy`.
 The same request can resume checking without guessing a scope. The operation
 is internal to the Runner.
-Backend API 112 adds confirmations for registered device draft stores.
+Backend API 120 adds confirmations for registered device draft stores.
 Before writing an edit or removal draft for an existing note, a device
 registers the exact workspace, scope and note under its pairing and
 storage ID. The server records no draft text. After removing the locally
@@ -557,7 +557,7 @@ most recent claim from an older backend is recorded before starting a
 new move. Claims already replaced by the older backend are outside this
 record; absence of earlier sources is not proof that old copies are gone.
 
-On backend API 111, a signed-in retiring Runner reads pending erasures for
+On backend API 119, a signed-in retiring Runner reads pending erasures for
 its own workspace, move ID and retiring epoch. The list contains scoped
 note IDs and their revisions. The Runner acknowledges each exact erasure
 after it applies it locally and the sealed transport parts are gone.

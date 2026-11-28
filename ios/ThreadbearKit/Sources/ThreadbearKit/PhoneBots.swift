@@ -1,8 +1,8 @@
 import Foundation
 
-public let botWorkspaceAPIVersion = 108
-public let botNoteErasureAPIVersion = 110
-public let botDraftErasureAPIVersion = 112
+public let botWorkspaceAPIVersion = 116
+public let botNoteErasureAPIVersion = 118
+public let botDraftErasureAPIVersion = 120
 
 public struct PhoneBotNoteTarget: Sendable, Hashable, Decodable {
     public let workspaceId: String

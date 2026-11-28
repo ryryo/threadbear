@@ -423,9 +423,9 @@ function ManagedNoteSweep({ token }: { token: string }) {
 
 export default function BotsPage({ token }: { token: string }) {
   const me = useLiveQuery(api.phone.me, { token });
-  const capable = (me?.apiVersion ?? 0) >= 108;
-  const checkErasure = (me?.apiVersion ?? 0) >= 110;
-  const registerDrafts = (me?.apiVersion ?? 0) >= 112;
+  const capable = (me?.apiVersion ?? 0) >= 116;
+  const checkErasure = (me?.apiVersion ?? 0) >= 118;
+  const registerDrafts = (me?.apiVersion ?? 0) >= 120;
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <a href="/" onClick={e => { e.preventDefault(); go('/'); }}><T>Threads</T></a>
