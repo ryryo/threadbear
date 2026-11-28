@@ -5,7 +5,15 @@ const PANEL: &str = "bot.original-profile";
 #[derive(Default)]
 pub(super) struct ProfilePanel {
     pub(super) available: bool,
+    pub(super) creation_available: bool,
     current: Option<View>,
+    opening_created_bot: Option<CreationReceipt>,
+}
+
+struct CreationReceipt {
+    bot: String,
+    lease: String,
+    operation: String,
 }
 
 #[derive(Deserialize)]
@@ -16,7 +24,7 @@ struct Lease {
 
 struct View {
     id: String,
-    bot_id: String,
+    bot_id: Option<String>,
     panel: ThreadSummary,
 }
 
@@ -24,14 +32,21 @@ impl ProfilePanel {
     pub(super) fn active(&self) -> bool {
         self.current.is_some()
     }
+
+    pub(super) fn creating(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|view| view.bot_id.is_none())
+    }
 }
 
 impl Lease {
-    fn address(&self, language: &str, theme: &str) -> Option<String> {
+    fn address(&self, language: &str, theme: &str, create: bool) -> Option<String> {
         let (url, fragment) = self.url.split_once('#')?;
+        let path = if create { "/create" } else { "/" };
         let port: u16 = url
             .strip_prefix("http://127.0.0.1:")?
-            .strip_suffix('/')?
+            .strip_suffix(path)?
             .parse()
             .ok()?;
         if port == 0
@@ -44,7 +59,7 @@ impl Lease {
             return None;
         }
         Some(format!(
-            "http://127.0.0.1:{port}/?lang={language}&theme={theme}#{fragment}"
+            "http://127.0.0.1:{port}{path}?lang={language}&theme={theme}#{fragment}"
         ))
     }
 }
@@ -58,13 +73,25 @@ impl Threadbear {
         {
             return;
         }
-        let bot = detail.bot.id.clone();
+        self.open_bot_panel(Some(detail.bot.id.clone()), cx);
+    }
+
+    pub(super) fn open_original_creation(&mut self, cx: &mut Context<Self>) {
+        if !self.bots.busy && self.bots.profile_panel.creation_available {
+            self.open_bot_panel(None, cx);
+        }
+    }
+
+    fn open_bot_panel(&mut self, bot: Option<String>, cx: &mut Context<Self>) {
+        let create = bot.is_none();
+        let selected = self.bots.selected.clone();
         let client = self.client.clone();
         self.bots.busy = true;
         self.bots.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "bots.profilePanel.open", json!({ "botId": bot })).await;
+            let params = if let Some(ref id) = bot { json!({ "botId": id }) } else { json!({ "create": true }) };
+            let result = call(client, "bots.profilePanel.open", params).await;
             this.update(cx, |this, cx| {
                 this.bots.busy = false;
                 let value = match result {
@@ -80,16 +107,17 @@ impl Threadbear {
                     cx.notify();
                     return;
                 };
-                if this.home_page() == Some(SidebarMode::Bots) && this.bots.tab == Tab::Settings
-                    && this.bots.selected.as_ref() == Some(&bot) && this.open_project().is_none()
+                if this.home_page() == Some(SidebarMode::Bots)
+                    && this.bots.selected == selected && this.open_project().is_none()
+                    && (create || this.bots.tab == Tab::Settings)
                 {
                     let language = threadbear_core::i18n::active_locale().name();
                     let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
-                    if let Some(address) = lease.address(language, theme) {
+                    if let Some(address) = lease.address(language, theme, create) {
                         // The existing patch URL panel renderer reads this local
                         // adapter. No thread actually owns this panel or its URL.
                         let panel = ThreadSummary {
-                            panels: Some(vec![json!({ "id": PANEL, "title": tr!("Profile"), "kind": "url", "url": address })]),
+                            panels: Some(vec![json!({ "id": PANEL, "title": if create { tr!("New Bot") } else { tr!("Profile") }, "kind": "url", "url": address })]),
                             ..Default::default()
                         };
                         this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, panel });
@@ -98,7 +126,7 @@ impl Threadbear {
                     }
                     this.bots.error = Some(tr!("Could not open the Bot profile.").into());
                 }
-                this.revoke_profile(lease.id, cx);
+                this.revoke_profile(lease.id, None, cx);
                 cx.notify();
             }).ok();
         }).detach();
@@ -108,20 +136,23 @@ impl Threadbear {
         let Some(view) = self.bots.profile_panel.current.as_ref() else {
             return;
         };
+        let Some(bot_id) = view.bot_id.as_ref() else {
+            return;
+        };
         let Some(detail) = &self.bots.detail else {
             return;
         };
         if self.home_page() != Some(SidebarMode::Bots)
             || self.open_project().is_some()
             || self.bots.tab != Tab::Settings
-            || self.bots.selected.as_ref() != Some(&view.bot_id)
-            || detail.bot.id != view.bot_id
+            || self.bots.selected.as_ref() != Some(bot_id)
+            || &detail.bot.id != bot_id
             || params["id"].as_str() != Some(view.id.as_str())
-            || params["botId"].as_str() != Some(view.bot_id.as_str())
+            || params["botId"].as_str() != Some(bot_id.as_str())
         {
             return;
         }
-        let id = view.bot_id.clone();
+        let id = bot_id.clone();
         self.bots.scope = Some(MemoryScope {
             kind: "bot".into(),
             id: id.clone(),
@@ -133,10 +164,67 @@ impl Threadbear {
         self.load_bot(id, cx);
     }
 
-    fn revoke_profile(&self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn finish_bot_creation(&mut self, params: &Value, cx: &mut Context<Self>) {
+        if self.home_page() != Some(SidebarMode::Bots)
+            || self.open_project().is_some()
+            || !self
+                .bots
+                .profile_panel
+                .current
+                .as_ref()
+                .is_some_and(|view| {
+                    view.bot_id.is_none() && params["id"].as_str() == Some(view.id.as_str())
+                })
+        {
+            return;
+        }
+        if let (Some(bot), Some(operation)) = (
+            params["result"]["botId"].as_str(),
+            params["operationId"].as_str(),
+        ) {
+            if self.bots.busy || self.bots.editor.is_some() {
+                return;
+            }
+            let Some(view) = self.bots.profile_panel.current.take() else {
+                return;
+            };
+            self.bots.profile_panel.opening_created_bot = Some(CreationReceipt {
+                bot: bot.to_owned(),
+                lease: view.id,
+                operation: operation.to_owned(),
+            });
+            self.select_bot(bot.to_owned(), None, cx);
+            self.bots.tab = Tab::Settings;
+        } else {
+            self.dismiss_bot_profile(false, cx);
+        }
+    }
+
+    pub(super) fn acknowledge_opened_bot(&mut self, bot_id: &str, cx: &mut Context<Self>) {
+        if self.home_page() != Some(SidebarMode::Bots)
+            || self.bots.selected.as_deref() != Some(bot_id)
+        {
+            return;
+        }
+        if let Some(receipt) = self
+            .bots
+            .profile_panel
+            .opening_created_bot
+            .take_if(|receipt| receipt.bot == bot_id)
+        {
+            self.revoke_profile(receipt.lease, Some(receipt.operation), cx);
+        }
+    }
+
+    fn revoke_profile(&self, id: String, acknowledged: Option<String>, cx: &mut Context<Self>) {
         let client = self.client.clone();
         cx.spawn(async move |_, _| {
-            let _ = call(client, "bots.profilePanel.close", json!({ "id": id })).await;
+            let params = if let Some(operation) = acknowledged {
+                json!({ "id": id, "acknowledgedCreation": operation })
+            } else {
+                json!({ "id": id })
+            };
+            let _ = call(client, "bots.profilePanel.close", params).await;
         })
         .detach();
     }
@@ -145,7 +233,7 @@ impl Threadbear {
         let Some(view) = self.bots.profile_panel.current.take() else {
             return;
         };
-        self.revoke_profile(view.id, cx);
+        self.revoke_profile(view.id, None, cx);
         if refresh {
             if let Some(bot) = self.bots.selected.clone() {
                 self.load_bot(bot, cx);
@@ -168,12 +256,19 @@ impl Threadbear {
             .gap(px(8.))
             .p(px(16.))
             .child(
-                bot_button("bot-profile-close", tr!("Close profile editor"), false).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        crate::web_panels::keyboard_to_app(window);
-                        this.dismiss_bot_profile(true, cx);
-                    }),
-                ),
+                bot_button(
+                    "bot-profile-close",
+                    if self.bots.profile_panel.creating() {
+                        tr!("Cancel")
+                    } else {
+                        tr!("Close profile editor")
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    crate::web_panels::keyboard_to_app(window);
+                    this.dismiss_bot_profile(true, cx);
+                })),
             )
             .child(div().flex_1().min_h_0().children(body))
             .into_any_element()

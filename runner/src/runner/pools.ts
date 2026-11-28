@@ -455,6 +455,10 @@ export const poolsPart = {
       this.armRoomTimer();
       return;
     }
+    if (rec.botKickoff) {
+      this.releaseBotKickoff(rec.id, true);
+      return;
+    }
     try {
       const wakeReason = text === CARRY_ON_BACK ? 'The login had room again' : text === CARRY_ON_SIGNED_OUT ? 'Moved to another login after a sign-out' : 'Moved to another login';
       this.sendTo(st, text, [], { origin: 'runner', queue: true, wakeReason });

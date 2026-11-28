@@ -9,6 +9,10 @@ export function activeBotInput(log: Pick<EventLog, 'lastSeq' | 'read'>, turnId: 
       if (event.turnId !== turnId) continue;
       if (event.type === 'turn.completed') throw ended();
       if (event.type === 'user.message') return event;
+      if (event.type === 'turn.started' && event.kickoffInputSeq !== undefined && event.kickoffInputSeq < event.seq) {
+        const [input] = log.read(event.kickoffInputSeq, event.kickoffInputSeq);
+        if (input?.type === 'user.message' && input.botInput?.kickoff) return input;
+      }
     }
   }
   throw ended();

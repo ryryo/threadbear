@@ -62,6 +62,8 @@ export type Play = {
   read(): void;
   /** The agent writes text. */
   say(text: string): void;
+  /** The Bot's private kickoff prompt before it says hello. */
+  botKickoff(text: string): void;
   /** The agent calls end_turn with these args, and the turn ends. */
   endTurn(input: Record<string, unknown>, answerAll?: true): void;
   /** Alex sends a message, with pictures (paths of real files) if any. */
@@ -221,6 +223,11 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       },
       read: () => { h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq); },
       say: (text) => s.text(`m${++n}`, text),
+      botKickoff: (text) => {
+        const st = h.runner.mustGet(thread.id);
+        h.runner.emit(st, { type: 'user.message', origin: 'runner', text, images: [],
+          botInput: { id: 'initial-input', conversationId: 'bot-conversation', source: { kind: 'runner' }, kickoff: true } }, st.rt.turn?.turnId);
+      },
       proposePlan: (text) => {
         lastPlan = `p${++n}`;
         s.out({ kind: 'planProposed', itemId: lastPlan, text });

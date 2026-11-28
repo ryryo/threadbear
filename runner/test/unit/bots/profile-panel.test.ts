@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { ProfilePanelServer } from '../../../src/bots/profile-panel.ts';
 import { RunnerClient } from '../../../src/client.ts';
@@ -138,6 +139,45 @@ test('only the local owner desktop connection can open the profile and its disco
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.fail('The profile capability outlived its owner connection');
+});
+
+test('creation results travel only to the opening local owner connection', async t => {
+  const h = makeHarness(tmpDir());
+  const token = 'isolated-creation-owner';
+  const result = { botId: randomUUID(), threadId: randomUUID(), conversationId: randomUUID() };
+  const operationId = randomUUID();
+  const panel = new ProfilePanelServer({ read: () => undefined, countMemory: () => 0, update: () => assert.fail('create only') });
+  const rpc = new RpcServer({ host: '127.0.0.1', port: 0, token, runner: h.runner, log: nullLogger,
+    gate: new CallerGate({ runner: h.runner }),
+    botProfilePanel: {
+      open: (_, connected, _memory, notify) => panel.openCreation(connected, { catalog: () => ({}), create: () => result, notify }),
+      close: () => ({}),
+    },
+  });
+  const { port } = await rpc.listen();
+  const address = `ws://127.0.0.1:${port}/rpc`;
+  const id = h.runner.makeThread({ text: '', permissionMode: 'full' }).st.rec.id;
+  const owner = await RunnerClient.connect(address, token);
+  const observer = await RunnerClient.connect(address, token);
+  const thread = await RunnerClient.connect(address, threadKey(token, id), { threadId: id });
+  t.after(async () => { owner.close(); observer.close(); thread.close(); await rpc.close(); await panel.dispose(); });
+  await assert.rejects(owner.call('bots.profilePanel.open', { create: true }), /local Threadbear/);
+  for (const client of [owner, observer, thread]) await client.call('hello', { client: 'threadbear-desktop' });
+  await assert.rejects(thread.call('bots.profilePanel.open', { create: true }), /owner/);
+  const lease = await owner.call<{ id: string; url: string }>('bots.profilePanel.open', { create: true });
+  const notice = Promise.withResolvers<unknown>();
+  const leaks: unknown[] = [];
+  owner.onNotification((method, params) => { if (method === 'bots.profilePanel.creation') notice.resolve(params); });
+  for (const peer of [thread, observer]) peer.onNotification((method, params) => { if (method === 'bots.profilePanel.creation') leaks.push(params); });
+  const { origin } = new URL(lease.url);
+  const reply = await fetch(origin + '/api/creation/submit', { method: 'POST',
+    headers: { 'X-Threadbear-Profile': lease.id, Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operationId, generation: 'a'.repeat(64), name: '編集者' }) });
+  assert.deepEqual(await reply.json(), result);
+  assert.deepEqual(await notice.promise, { id: lease.id, operationId, result });
+  await observer.call('auth.whoami', {});
+  await thread.call('auth.whoami', {});
+  assert.deepEqual(leaks, []);
 });
 
 test('closing a view rejects a save that has not finished sending its body', async t => {

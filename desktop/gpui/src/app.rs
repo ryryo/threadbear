@@ -176,6 +176,7 @@ pub struct Threadbear {
     /// Threads whose Continue with Codex Sol is on its way: each its own,
     /// as a box in a panel of its own shows the offer too.
     pub(crate) continuing_refusal: HashSet<String>,
+    pub(crate) repairing_bot_kickoff: HashMap<String, crate::header::BotKickoffRepair>,
     /// The runner's website, from `runner.status` (`websiteURL`).
     pub(crate) website_url: Option<String>,
     pub(crate) schedules_supported: bool,
@@ -618,6 +619,7 @@ impl Threadbear {
             chip_busy: Default::default(),
             starting_moves: Default::default(),
             continuing_refusal: HashSet::new(),
+            repairing_bot_kickoff: HashMap::new(),
             website_url: None,
             schedules_supported: false,
             scheduled,
@@ -1105,6 +1107,7 @@ impl Threadbear {
             }
             Seen::Note(method, params) => match method.as_str() {
                 "bots.profilePanel.memory" => self.manage_profile_memory(&params, cx),
+                "bots.profilePanel.creation" => self.finish_bot_creation(&params, cx),
                 "thread.updated" => {
                     if let Some(mut t) =
                         threadbear_core::wire::read::<ThreadSummary>(params["thread"].clone())

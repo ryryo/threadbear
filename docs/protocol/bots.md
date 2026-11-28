@@ -65,6 +65,100 @@ When true, each returned Bot includes a static `rosterMark` with a `light`
 SVG and, when the color changes with the theme, a `dark` SVG. The Bot's
 existing `avatar.image` takes priority when it is a drawable raster image.
 
+### Creation with an initial conversation
+
+The local owner desktop can request a creation view with
+`bots.profilePanel.open { create: true }`. This is a different lease from a
+Bot's edit view. It can read a creation catalog and submit one draft at a time
+on the loopback origin, and use the existing local photo library. It cannot
+read or edit any existing Bot. Closing it or dropping the owner connection
+revokes the lease. Model references are bound to the catalog and do not let the
+page name a login. The original New Bot form submits to its owning Runner.
+The desktop connection that opened it receives `bots.profilePanel.creation`
+with the lease ID, operation ID and the result on success. After opening the
+saved Bot, the desktop can use `bots.profilePanel.close` with the lease ID and
+`acknowledgedCreation` to clear the pending receipt. Closing without that
+acknowledgement leaves the receipt available on the next owner creation view.
+The catalog names its outstanding creation, and the view can resume it
+without resubmitting the old model choices. A close from the form sends the
+same notification with the lease ID only. Other connections receive neither.
+The requested name, appearance, and selected login, model and effort are
+checked before reserving a Bot and its first conversation. An omitted effort
+inherits the Runner default; an explicit null uses the model's own default.
+An unavailable explicit selection fails with the draft intact. A Bot made
+without a usable model starts with its greeting held.
+
+The Runner reserves the name, Bot ID, conversation ID, Thread ID and session
+ID in the Bot workspace. The Thread is staged without running a model or
+changing the default login. Until publication it cannot appear in the
+roster, Thread lists, search, Projects, relay or device projections or
+accept messages. The roster atomically commits the Bot, conversation link
+and receipt. A restart completes the same publication using the stored
+identity. A workspace with a reservation cannot be transferred. The
+supervisor that owns the workspace must support the reservation format
+before the first write.
+
+A retry after a dropped result or restart uses the original operation ID.
+An already accepted operation is checked before validating a new name or
+model selection. The same input returns the same Bot and conversation IDs;
+different input using the same ID is a conflict. If the Runner has accepted
+the reservation but cannot yet return its result, the form receives HTTP 503
+and retains the original submission for retry. The first conversation holds
+the original DS-Bot greeting, including the supplied brief and interface
+language. The Runner admits it after publication using the existing Thread
+queue. When no model is selected, or the selected login cannot start work,
+the greeting waits. A user message admitted while it waits takes priority.
+An explicit send in the initial conversation can use the last served model
+or a verified default when the selected model has been retired. Without a
+selection, it uses a verified default. Both stay on the conversation's usable
+login, keep the saved model and omit any effort the temporary model does not
+support. An explicitly selected local CLI stays selected for repair. When the
+Runner cannot verify a temporary model, it rejects the send before admitting
+the message. The desktop retains the original draft for model selection.
+The owner can read `bots.conversations.initialModel` with `botId`,
+`conversationId` and `threadId` to get the state of the model card for the
+initial conversation. `bots.conversations.chooseInitialModel` additionally
+takes the returned `epoch`, Bot `revision`, catalog `generation`, the chosen
+`modelRef` and an `operationId`. The Runner returns the same receipt
+for the same selection. The Bot's model and receipt are written together;
+the initial Thread stores that selection and its operation ID together.
+Dispatch and workspace transfer wait for the selection to finish. Once
+applied, the receipt does not reapply the initial choice over later Thread
+settings. A reopened conversation can call
+`bots.conversations.resumeInitialModel` with the target, epoch and pending
+operation ID returned by the card. It can only finish that saved selection.
+Model references do not grant access to other Bot controls.
+The current owning Runner checks the committed creation receipt, the
+experiment and its supervisor again before releasing a pending greeting.
+The greeting has one stable input ID. Recovery checks both the saved queue
+and the Thread log before it can start the same input again. An attempt
+stopped before the model did work by an authentication or usage failure
+keeps the same input. A retry has a new turn ID and reuses its original
+transcript message via `turn.started.kickoffInputSeq`. A confirmed sign-in
+can release an authentication hold.
+A sign-in alone does not release a usage hold.
+The local owner can call `bots.conversations.retryKickoff` with `botId`,
+`conversationId`, `threadId` and `failedTurnId` after fixing an authentication
+or usage failure. The Runner verifies the original creation receipt and its
+current authority over that exact conversation. The action resumes the same
+greeting input and returns `{turnId}`. Repeating the same failed turn's action
+returns the accepted retry's turn ID, including after a restart. A later failure
+has a separate action. An unfinished, ambiguous or superseded attempt cannot be
+retried through an older card. A Thread key, relay and paired device cannot use
+this action. If the user writes before the accepted retry starts, their message
+takes priority and the retry's receipt remains readable without dispatch. After
+a workspace move, only the current owner on the destination Runner can resume
+the same saved failure.
+Before passing the greeting to the CLI the Runner records dispatch. A crash
+before that record can retry safely. With dispatch recorded, recovery uses
+the ordinary interrupted-turn handling instead of automatically sending
+the original greeting again.
+
+The greeting prompt is model input. Native clients receive a `bot.kickoff`
+event with the original sequence, timestamp and turn ID, without the prompt.
+It draws no transcript row. The Web, relay and iPhone message projection
+omits that input entirely. The Bot's replies are ordinary transcript rows.
+
 `bots.status` reports whether the owner can open the local Bot workspace and,
 when unavailable, gives a reason. Bot conversations stay on the workspace's
 owning Runner. A local copy of real threads keeps them as a read-only transcript.
@@ -211,6 +305,10 @@ A memory journal with a permanent-erasure record requires Bot data format 11
 and uses workspace envelope version 3. The receiver must protect format 11
 before saving the pack or recording a claim. An interrupted journal rewrite must
 be recovered before it can travel with the workspace.
+Bot creation reserves its first Thread using data format 12. Published creation
+receipts travel in workspace envelope version 4. The receiver must protect
+format 12 before accepting that envelope. Unfinished creations stay at the
+source until they are recovered.
 `bots.requests.retry` takes the same fields and reconciles delivery state.
 `bots.requests.rerun` takes those fields, a new or edited `text` and an
 `operationId`. The owner creates a new attempt linked by `rerunOf` to the

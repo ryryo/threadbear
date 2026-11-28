@@ -13,7 +13,7 @@
       "phase": 1,
       "portMode": "B",
       "portPath": "runner/src/bots/repository.ts",
-      "changes": "Reuse the name validation rules and reserve the roster synchronously with Threadbear atomic writes. The Thread has a separate durable creation reservation. The unchanged freshName, duplicateBot and cleanAvatar bodies are extracted into runner/src/bots/ported/roster-copy.js with the source palette. Chief activation and replacement at L922–949 are extracted into runner/src/bots/chief-rules.ts and applied atomically to the native team row."
+      "changes": "Reuse the name validation rules and reserve the roster synchronously with Threadbear atomic writes. The Thread has a separate durable creation reservation. The unchanged freshName, duplicateBot and cleanAvatar bodies are extracted into runner/src/bots/ported/roster-copy.js with the source palette. Chief activation and replacement at L922–949 are extracted into runner/src/bots/chief-rules.ts and applied atomically to the native team row. The ordinary owner-created kickoff text and brief branches of buildBot are extracted into runner/src/bots/ported/roster-kickoff.js."
     },
     {
       "upstreamPath": "ds-bot/test/roster.test.js",
@@ -580,6 +580,330 @@
       "portMode": "B",
       "portPath": "runner/test/ported-dsbot/avatar-library.test.js",
       "changes": "Run seven original storage tests through the ported install function. The read concurrency case releases the first eight reads in reverse order with explicit barriers."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/text.js",
+      "upstreamBlob": "1807c572826e59808de54f2fc96bf0ee7a01976f",
+      "sha256": "8e329b3b864614f17914a98ee4b6473a15fc98166717d850058ebc4977ca0166",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/text.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form dependency byte-for-byte."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/overlay-hooks.js",
+      "upstreamBlob": "32bbe5b3f207938c74b5439095e7fa7c3ded2f14",
+      "sha256": "3c09c889cb07503bf6f1560b76ab8216eb4db6bebdbeabaab6e36450610face5",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/overlay-hooks.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form dependency byte-for-byte."
+    },
+    {
+      "upstreamPath": "app/ui/src/primitives.js",
+      "upstreamBlob": "c6e0ed92c7636aa0ba2d819d74909e4b2d1aa669",
+      "sha256": "ef2b66f663ed182781392619cc810cc736497a68900c5ced907e859d4aa06e08",
+      "baselinePath": "third_party/dsbot/baseline/app/ui/src/primitives.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/agent-badge.js",
+      "upstreamBlob": "8d18cde004118f88859d70276afce8049f1f7bbe",
+      "sha256": "d8f509b92b96b240ed3a4a6271aa49b2836a9ccbca89d5887759bf033a7279ab",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/agent-badge.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/agent-cards.js",
+      "upstreamBlob": "54cb97dcc6d3b2214f4b0997754eea1e1eb09783",
+      "sha256": "a38a4506c54f2a1cd445d5b362a2797533d18ab18e4cd0bebe22199a2789606a",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/agent-cards.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/agent-logos.js",
+      "upstreamBlob": "8f8c36c646a859a1b1e20d48f193184d0457107d",
+      "sha256": "3a94b84abba471f50c6f50945f72ed9957e6e4bf3d8ccb16342da415897f48d2",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/agent-logos.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/agent-routes.js",
+      "upstreamBlob": "04e9caee0dc78df5b1fbc4a62a52c1a6b92c5c51",
+      "sha256": "bca011a64fd2e5c9f2807abfaeacdba6125eed1e51ec8c0d2f3f34219bdf030a",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/agent-routes.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/api.js",
+      "upstreamBlob": "38e35b2521e2376da8cb307cc7a9e297f0de88c3",
+      "sha256": "af4a4be22904ce3f33b7d16b52d6d03912496e7c18c5499fac5128041a0a9d85",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/api.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/bot-draft.js",
+      "upstreamBlob": "b350c186f0462b942db38fccb3d6ce0d114cefcf",
+      "sha256": "41260a3536da1219cc3ef777f3cf1ae701e0207f87ec0604fd829533f6f9cbbe",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/bot-draft.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/capability-settings.js",
+      "upstreamBlob": "1fff65775a175de0862ebb3d313778bddcb43355",
+      "sha256": "8d39328b0c3af810f238b47a6882d50c3447d1a9dcebc20dac2108f868bd302b",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/capability-settings.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/card-hold.js",
+      "upstreamBlob": "0963aa6ebe1fecdd227028e165eb010f696ae5ee",
+      "sha256": "7b502ac2eb2d9c8e80a0141f21330a5713d7cffd74839be23187de090f8f55de",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/card-hold.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/cell-empty.js",
+      "upstreamBlob": "36db6b4d023223230ef2399f0133793b3f5e3c4e",
+      "sha256": "2dc299effe712e62a77422803c50328f4dcece613829d8dba49e87e3dc571b7e",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/cell-empty.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/computer.js",
+      "upstreamBlob": "d901892d26bfe7924510661996950f946feb62d6",
+      "sha256": "9dcc9d7d161e08bd2224111abda1f5325a53c7e06c672b0bab193d10c14160ce",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/computer.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/create-bot.js",
+      "upstreamBlob": "25b82754e052074695c67e5b1da25db7a0f90a92",
+      "sha256": "1af9e9376ec6d6352ac66b3808426a8e634d2ae825c45de4a2b4c7f8ddd03b85",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/create-bot.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/diagnostics.js",
+      "upstreamBlob": "3971d4b605459866cd1c0f5f12dcd5d4f825cdc5",
+      "sha256": "331b1c0b9fa6121a38364bf818d029e2d0650f59c7c01005feba9f441fb225dd",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/diagnostics.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/folder-menu.js",
+      "upstreamBlob": "c72138629405d170454900ca0a177d40405cdbd4",
+      "sha256": "341b955ac847885a448d33cd0c4d009cbd704cc29f6cc60070e1d7bf8d48e290",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/folder-menu.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/frame-layout.js",
+      "upstreamBlob": "e06087c14688505be3e78fd8c5c328d2f9759e74",
+      "sha256": "bd72380f5b3dbdfc5708dc6da0f9d3b831ef37c42ff7921b3b07de0e80eaf04b",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/frame-layout.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/i18n.js",
+      "upstreamBlob": "0c5908c30247fee44db8bc91edcfbfa842f62c31",
+      "sha256": "6b9e5157267f10cf8cdb554a770c3672ae5dcfef722d4a3730c65ea8a18ab83c",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/i18n.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/locales/de.js",
+      "upstreamBlob": "7f74255d54413e81a81194b5b2c28b16b3c93741",
+      "sha256": "d4bdec7e439b20259ed66fe4b033a44b52ad1d1142262d97d567318acfd764d0",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/locales/de.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/locales/es.js",
+      "upstreamBlob": "77bea502286b1a9cf4919a3c107ad25d19a84e50",
+      "sha256": "eaa3dfc9c728ed35aed058c7a5aacf96e49a573c725d3f5739e4b2f746129d3c",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/locales/es.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/locales/fr.js",
+      "upstreamBlob": "b33d8747396c342a218bab65c088292384e2b511",
+      "sha256": "790debcb7d3a7cd79c78c036f5bdadb14a2de9123feb1ab0d10e1f82fae140c1",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/locales/fr.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/locales/ko.js",
+      "upstreamBlob": "6741c9afe5e4262fd683016098569291411ce2f9",
+      "sha256": "0e4f8c984bc452e806920b34a00ccee0a9cc311d2730527820dec166cf268847",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/locales/ko.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/locales/zh-tw.js",
+      "upstreamBlob": "08e4217f1130fc26083e2739494599e995f734e4",
+      "sha256": "30a84de754bcdfc6741b1d144db3970cb9347ac05f91e7a4540277887b791be1",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/locales/zh-tw.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/model-menu.js",
+      "upstreamBlob": "dbbfd70b8122e6e54b0ec701c05d1eae089f15f8",
+      "sha256": "9dd204ba4776f6fcd2655153f30641d2c66a7ade81f4d5a6141d0ab4d3c73b61",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/model-menu.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/popup-ownership.js",
+      "upstreamBlob": "69460fdb5ce48786f7fef847e06fba7358c9530d",
+      "sha256": "c98c01eae5feee1c5aae618229b3c037aa2d4845ff324563436c633d885a38d9",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/popup-ownership.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/schedules.js",
+      "upstreamBlob": "711e4ee20b60ee35025f4a5462e03890a637921d",
+      "sha256": "c599c1996e8e82512ab88b82cfd58472b99336f4c405a2ab0b4ab41a7df027ff",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/schedules.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/secret-card.js",
+      "upstreamBlob": "8d3c35cb9e43a1c3c109d40d3a89c290c3c7f1d7",
+      "sha256": "72635a184eed5f1d10775d7c4f3001ee94f50a691a7d9da625f04f6b2d5ea16d",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/secret-card.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/sources.js",
+      "upstreamBlob": "814c349499e9d254bf05bd0a8d936f4f0870bcd3",
+      "sha256": "98041c1927f56e75de28658a2e5174ba01ca56f679b0d1d190f5ab95e7710af3",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/sources.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/storage.js",
+      "upstreamBlob": "914445a8e484020552a449b0fd0d894b1589f2c8",
+      "sha256": "4f1cc16f73599f5c46e9d81893afada5a18d78d78e8e0ee88ef561b79ee91545",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/storage.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/themes.js",
+      "upstreamBlob": "a195b72f47487d64aa5b2fd16bc2702681c898d6",
+      "sha256": "95d6b434551c753063968c5e4c0b72bffc1e6bc06c23b963671c57ba7c97fe04",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/themes.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/test/bot-settings.test.js",
+      "upstreamBlob": "cf29e77db3e758da32da15fab43d32d1a2d596ed",
+      "sha256": "02a26fdfee0c993c9cfb4c1aab80767d25c304ce1c33504f2af622f14e243abf",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/test/bot-settings.test.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/test/create-bot-form.test.js",
+      "upstreamBlob": "db3c25dfa56bc6c4009d06821d5f652f584f372e",
+      "sha256": "8d8d3ac8948b91da029a54f25f42754b3fdf0d4c9c8c389f3edeccd7d9059069",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/test/create-bot-form.test.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/test/create-bot.test.js",
+      "upstreamBlob": "1694f62ba35e25c4897abc93bb82b632216191d4",
+      "sha256": "9e30518b0bdfce0109a310f7adf8ca50b49becf63898f2e8551a58c9a18bf874",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/test/create-bot.test.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/test/model-menu-inline.test.js",
+      "upstreamBlob": "afe36d717d9cc9e7142d9ade5a3d75da0307208a",
+      "sha256": "b2a9e04468fe67aff443c168b54398f2f3aa5a980e3d6f2d32d716cb8906d11e",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/test/model-menu-inline.test.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/test/model-menu-search.test.js",
+      "upstreamBlob": "2f260702216e10ff84895c0451647d9792f8474b",
+      "sha256": "485562bcb217ad0547715ffdd9de80de1669e459672cc9791f07a47ce0f5f2c5",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/test/model-menu-search.test.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/test/model-menu.test.js",
+      "upstreamBlob": "f1e16e068958efae41519db1e12c7a2b123742cc",
+      "sha256": "f1162485b5aeb51a91969348ec060c4d993a2cd4f689f9a93d07e1c8d9a78483",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/test/model-menu.test.js",
+      "phase": 1,
+      "portMode": "A",
+      "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
     }
   ]
 }

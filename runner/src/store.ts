@@ -5,6 +5,7 @@ import type { WaitingForRoom, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButto
 import type { BotInputRef, ThreadSummary } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { paths } from './config.ts';
+import { botCreationThreadIds, publishedBotCreation, type BotCreationRef } from './bots/repository.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import type { LateChecks, WakeWhen } from './wake-when.ts';
 
@@ -158,6 +159,11 @@ export type ThreadRecord = {
   id: string;
   botWorker?: import('./bots/worker.ts').BotWorkerLink;
   botLink?: ThreadSummary['botLink'];
+  botCreation?: BotCreationRef;
+  botInitialModelOperationId?: string;
+  botInitialLocalModel?: { accountId: string; model: string };
+  botLastAppliedModel?: { accountId: string; model: string };
+  botKickoff?: { text: string };
   // Set before the first event and retained on children and archived records.
   privateBotId?: string;
   title: string;
@@ -571,9 +577,12 @@ export class EventLog {
       throw new Error(`event seq ${event.seq} out of order (last ${this.count})`);
     }
     const line = Buffer.from(JSON.stringify(event) + '\n', 'utf8');
+    const durableBotInput = (event.type === 'user.message' && event.botInput) ||
+      (event.type === 'bot.kickoff' && event.stage !== undefined) ||
+      (event.type === 'turn.completed' && event.botKickoffBlocked);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     try {
-      fs.appendFileSync(this.file, line, event.type === 'user.message' && event.botInput ? { flush: true } : undefined);
+      fs.appendFileSync(this.file, line, durableBotInput ? { flush: true } : undefined);
     } catch (e) {
       // A write that failed part way (disk full) would leave half a line
       // for the next append to run into; cut it off.
@@ -643,7 +652,8 @@ export class ThreadStore {
   // The ids of every thread folder on disk, this runner's or not.
   ids(): string[] {
     try {
-      return fs.readdirSync(paths.threads(this.home)).filter((n) => !n.startsWith('.'));
+      const reserved = botCreationThreadIds(this.home);
+      return fs.readdirSync(paths.threads(this.home)).filter(n => !n.startsWith('.') && !reserved.has(n));
     } catch {
       return [];
     }
@@ -662,14 +672,15 @@ export class ThreadStore {
     }
     const records: ThreadRecord[] = [];
     const broken: string[] = [];
+    const botThreads = botCreationThreadIds(this.home, true);
     for (const name of names) {
       if (name.startsWith('.')) continue;
-      const rec = this.load(name);
+      const rec = this.readRecord(name);
       if (!rec) {
-        if (fs.existsSync(path.join(dir, name, 'events.ndjson'))) broken.push(name);
+        if (!botThreads.has(name) && fs.existsSync(path.join(dir, name, 'events.ndjson'))) broken.push(name);
         continue;
       }
-      records.push(rec);
+      if (this.isPublished(rec)) records.push(rec);
     }
     return { records, broken };
   }
@@ -677,6 +688,31 @@ export class ThreadStore {
   // One thread's record, or undefined when thread.json is missing or isn't
   // that thread's.
   load(id: string): ThreadRecord | undefined {
+    const rec = this.readRecord(id);
+    return rec && this.isPublished(rec) ? rec : undefined;
+  }
+
+  private isPublished(rec: ThreadRecord): boolean {
+    return !rec.botCreation || Boolean(rec.botLink && publishedBotCreation(this.home, rec.botCreation, rec.id, rec.botLink));
+  }
+
+  stagedBotCreation(id: string, ref: BotCreationRef): ThreadRecord | undefined {
+    const rec = this.readRecord(id);
+    return rec?.botCreation?.operationId === ref.operationId && rec.botCreation.workspaceId === ref.workspaceId ? rec : undefined;
+  }
+
+  isBotCreationThread(id: string): boolean {
+    return botCreationThreadIds(this.home, true).has(id);
+  }
+
+  stageBotCreation(rec: ThreadRecord, ref: BotCreationRef): void {
+    if (!rec.botLink || fs.existsSync(path.join(this.threadDir(rec.id), 'thread.json'))) {
+      throw new Error('The reserved Bot Thread is already in use');
+    }
+    this.create({ ...rec, botCreation: ref });
+  }
+
+  private readRecord(id: string): ThreadRecord | undefined {
     const rec = readJsonSync<ThreadRecord>(path.join(paths.threads(this.home), id, 'thread.json'));
     if (!rec || !rec.id || rec.id !== id) return undefined;
     rec.provider ??= 'claude'; // records from before Codex

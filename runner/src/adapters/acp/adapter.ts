@@ -1288,10 +1288,11 @@ export class AcpSession implements AgentSession {
       // Stop pressed during the setup above: nothing has reached the model.
       if (turn.interrupted) throw new Error('Stopped');
       this.guardSeen = false;
+      const nativeModel = this.modelNow() ?? null;
       dispatched = true;
       const r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
       this.emit(this.normalizer.closeOpen('Stopped'));
-      result = this.resultFor(turn, r?.stopReason);
+      result = { ...this.resultFor(turn, r?.stopReason), nativeModel };
       const effort = this.effortNow();
       if (effort) this.sink.output({ kind: 'effort', level: effort });
     } catch (e) {

@@ -7,6 +7,10 @@ import type { ThreadbearWorld } from '../support/world.ts';
 import { BOT_FIXTURE_REPLY } from '../../runner/test/helpers/managed-runner.ts';
 
 type BotWorld = ThreadbearWorld & { firstBotThread?: string; secondBotThread?: string; requestSource?: string; attachment?: string; attachmentEvents?: unknown[]; profileUrl?: string; libraryPhoto?: string };
+type CreationWorld = BotWorld & {
+  createdBot?: { botId: string; threadId: string; conversationId: string };
+  recordedAvatar?: { name: string; color?: string; avatar?: { shape?: string; image?: string } };
+};
 
 Given('the app is connected to an isolated Bot Runner', async function (this: BotWorld) {
   await this.until('the app connected to the Bot Runner', d => d.connection === 'connected', 30_000);
@@ -119,6 +123,11 @@ Then(/^I can see that the Bot workspace transfer (is waiting for the destination
 When('I create a Bot called {string} from the Bots page', async function (this: BotWorld, name: string) {
   await click(this, 'Bots: assistants with their own settings and notes');
   await click(this, 'New Bot');
+  const dump = await this.app.dump() as { webRuntime?: { state?: string } };
+  if (dump.webRuntime?.state === 'ready' && this.app instanceof GpuiDriver && process.platform === 'darwin') {
+    await fillOriginalCreate(this, name);
+    return;
+  }
   await this.app.do({ cmd: 'type', here: true, text: name });
   await click(this, 'Save');
 });
@@ -146,6 +155,326 @@ When("I open the Bot's Memory tab", async function (this: BotWorld) {
 
 type ProfilePage = { key: string; hidden?: boolean; loading?: boolean; hasKeyboard?: boolean };
 const profilePages = (dump: unknown) => (dump as { webPanels?: { pages?: ProfilePage[] } }).webPanels?.pages ?? [];
+
+When('I open the original New Bot form', async function (this: BotWorld) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await click(this, 'New Bot');
+  await waitForCreate(this);
+});
+
+async function waitForCreate(world: BotWorld) {
+  world.profileUrl = await world.until('the original Bot creation form', dump =>
+    profilePages(dump).find(page => page.key.includes('/create?lang=') && !page.hidden && page.loading === false)?.key, 75_000);
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (await profileValue(world, 'Boolean(document.querySelector(".bt-create .bt-input"))')) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('The original Bot creation form did not mount');
+}
+
+async function fillOriginalCreate(world: BotWorld, name: string, chooseAppearance = false) {
+  await waitForCreate(world);
+  if (chooseAppearance) {
+    for (const selector of ['.bt-shape[aria-label=Star]', '.bt-color[aria-label=Aurora]']) {
+      await world.app.do({ cmd: 'webPanel', do: 'click', key: world.profileUrl, selector });
+      assert.equal(await profileValue(world, `document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-pressed')`), 'true');
+    }
+  }
+  await typeOriginalCreateName(world, name);
+  await world.app.do({ cmd: 'webPanel', do: 'click', key: world.profileUrl, selector: '.bt-create-go' });
+  await world.until('the created Bot leaves the form', dump => !profilePages(dump).some(page => page.key === world.profileUrl && !page.hidden));
+}
+
+const creationName = 'document.querySelector(\'.bt-create input[aria-label="Name"]\')';
+
+async function typeOriginalCreateName(world: BotWorld, name: string) {
+  await profileValue(world, `${creationName}.focus()`);
+  await world.app.do({ cmd: 'webPanel', do: 'focus', key: world.profileUrl });
+  await world.until('the creation form owns the keyboard', dump => profilePages(dump).some(page => page.key === world.profileUrl && page.hasKeyboard));
+  await world.app.do({ cmd: 'native-keys', text: name });
+  assert.equal(await profileValue(world, `${creationName}.value`), name);
+}
+
+When('I create {string} in the original form', async function (this: BotWorld, name: string) {
+  await fillOriginalCreate(this, name, true);
+});
+
+When('I create {string} with the current choices', async function (this: BotWorld, name: string) {
+  await fillOriginalCreate(this, name);
+});
+
+When('I enter {string} as a Bot draft name', async function (this: BotWorld, name: string) {
+  await typeOriginalCreateName(this, name);
+});
+
+When('I cancel the original Bot draft', async function (this: BotWorld) {
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-create-foot .bt-soft' }));
+  await this.until('the cancelled form closes', dump => !profilePages(dump).some(page => page.key === this.profileUrl && !page.hidden));
+});
+
+Then('there is no Bot named {string}', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const { bots } = await this.app.withManagedRunner(client => client.call<{ bots: { name: string }[] }>('bots.list', {}));
+  assert.ok(!bots.some(bot => bot.name === name));
+});
+
+Then('the original Bot name field is blank', async function (this: BotWorld) {
+  assert.equal(await profileValue(this, `${creationName}.value`), '');
+});
+
+const creationPhoto = 'document.querySelector(".bt-create-preview img")?.src';
+
+When('I upload a raster photo using the original creation form', async function (this: BotWorld) {
+  await chooseAvatarFixture(this, '.bt-create-lookbar input[type=file]', '#006bea');
+  this.libraryPhoto = await photoInPanel(this, `(${creationPhoto})?.match(/^data:image\\/(?:png|webp);base64,.+/)?.[0]`);
+});
+
+When('I choose a photo from the Library in the original creation form', async function (this: BotWorld) {
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-create-lookbar button[aria-expanded]' }));
+  await chooseAvatarFixture(this, '.bt-lib input[type=file]', '#b03de0');
+  this.libraryPhoto = await photoInPanel(this, 'document.querySelector(".bt-lib-pick img")?.src');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-lib-pick' }));
+  await photoInPanel(this, creationPhoto, this.libraryPhoto);
+});
+
+When('I choose the local Claude CLI in the original form', async function (this: BotWorld) {
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '[aria-label="Runs on"] button:nth-of-type(2)' }));
+  const pick = `Array.from(document.querySelectorAll('.bt-cli-pick')).find(button => /Claude/i.test(button.textContent))`;
+  const logo = await photoInPanel(this, `${pick}?.querySelector('img')?.src`);
+  assert.match(logo, /^data:image\/svg\+xml/);
+  await profileValue(this, `${pick}.click()`);
+  assert.equal(await profileValue(this, `${pick}.getAttribute('aria-pressed')`), 'true');
+});
+
+async function retainedCreationPhoto(world: BotWorld, name: string) {
+  assert.ok(world.app instanceof GpuiDriver);
+  assert.ok(world.libraryPhoto);
+  const { bots } = await world.app.withManagedRunner(client => client.call<{ bots: {
+    id: string; name: string; avatar?: { image?: string }; modelBinding?: { accountId: string; provider: string };
+  }[] }>('bots.list', {}));
+  const bot = bots.find(candidate => candidate.name === name);
+  assert.ok(bot);
+  assert.equal(bot.avatar?.image, world.libraryPhoto);
+  return bot;
+}
+
+Then('the Bot {string} retains the selected creation photo', async function (this: BotWorld, name: string) {
+  await retainedCreationPhoto(this, name);
+});
+
+Then('the Bot {string} retains its selected CLI and photo', async function (this: BotWorld, name: string) {
+  const bot = await retainedCreationPhoto(this, name);
+  assert.equal(bot.modelBinding?.provider, 'claude');
+  assert.equal(bot.modelBinding?.accountId, 'claude-main');
+});
+
+When('I set the Bot window appearance to {string}', async function (this: BotWorld, mode: string) {
+  await this.app.do({ cmd: 'appearance', mode });
+});
+
+Then('the original creation form fits and uses {string} colors', async function (this: BotWorld, mode: string) {
+  assert.deepEqual(await profileValue(this, `(() => {
+    const form = document.querySelector('.bt-create');
+    const rect = form.querySelector('.bt-create-go').getBoundingClientRect();
+    const viewport = form.getBoundingClientRect();
+    return { dark: document.body.hasAttribute('data-ds-dark-theme'),
+      fits: rect.width > 0 && rect.left >= viewport.left && rect.right <= viewport.right };
+  })()`), { dark: mode === 'dark', fits: true });
+});
+
+When('I press Enter while composing a Bot name', async function (this: BotWorld) {
+  assert.equal(await profileValue(this, `document.querySelector('.bt-create input[aria-label="Name"]').dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))`), true);
+});
+
+Then('the original creation form stays open', async function (this: BotWorld) {
+  await waitForCreate(this);
+});
+
+Given('the isolated Bot Runner offers {string}', async function (this: BotWorld, title: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const driver = this.app;
+  const deadline = Date.now() + 30_000;
+  do {
+    const result = await driver.withManagedRunner(client => client.call<{
+      accounts: { models?: { title: string }[] }[];
+    }>('hello', { client: 'test' })).catch((error: unknown) => {
+      if (typeof error === 'object' && error && 'code' in error && error.code === 'ECONNREFUSED') return undefined;
+      throw error;
+    });
+    if (result?.accounts.some(account => account.models?.some(model => model.title === title))) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('The isolated CLI did not publish ' + title);
+});
+
+When('I open the first conversation of {string}', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  this.firstBotThread = await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { id: string; name: string }[] }>('bots.list', {});
+    const bot = bots.find(candidate => candidate.name === name);
+    assert.ok(bot);
+    const { conversations } = await client.call<{ conversations: { threadId: string }[] }>('bots.get', { botId: bot.id });
+    assert.equal(conversations.length, 1);
+    return conversations[0].threadId;
+  });
+  await this.app.do({ cmd: 'open', id: this.firstBotThread });
+  await this.until('the original first conversation is open', dump => dump.selection?.id === this.firstBotThread && dump.transcript.state === 'loaded');
+});
+
+Then('the first Bot conversation shows how to set up a model', async function (this: BotWorld) {
+  for (let tries = 0; tries < 50; tries++) {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    if (labels.some(item => item.label.includes("I don't have a model yet")) &&
+        labels.some(item => item.label === 'Manage models')) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('The first conversation did not show the missing-model message and settings action');
+});
+
+Then('the first Bot conversation has not sent a greeting', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread);
+  await this.app.withManagedRunner(async client => {
+    const { events } = await client.call<{ events: { type: string }[] }>('threads.events', { threadId: this.firstBotThread });
+    assert.ok(events.every(event => event.type !== 'turn.started' && event.type !== 'bot.kickoff'));
+  });
+});
+
+When('I make the test models available to the isolated Bot Runner', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.enableManagedBotModels();
+  await this.until('the Runner has reconnected', dump => dump.connection === 'connected', 30_000);
+});
+
+async function initialModelChoice(world: BotWorld, model: string): Promise<string> {
+  for (let tries = 0; tries < 50; tries++) {
+    const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as { label: string; disabled?: boolean }[];
+    const choice = labels.find(item => item.label.startsWith(`${model} · `) && !item.disabled);
+    if (choice) return choice.label;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail(`Could not pick ${model} in the first conversation`);
+}
+
+When("I pick {string} from the conversation's model card", async function (this: BotWorld, model: string) {
+  await click(this, await initialModelChoice(this, model));
+});
+
+When('I change {string} from another connection while the model card offers {string}', async function (this: BotWorld, name: string, model: string) {
+  await initialModelChoice(this, model);
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { id: string; name: string; revision: number }[] }>('bots.list', {});
+    const bot = bots.find(item => item.name === name);
+    assert.ok(bot);
+    await client.call('bots.update', { botId: bot.id, expectedRevision: bot.revision, role: 'Updated separately' });
+  });
+});
+
+Then('the model card reports that the Bot changed', async function (this: BotWorld) {
+  for (let tries = 0; tries < 50; tries++) {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    if (labels.some(item => item.label.includes('This Bot changed'))) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('The model card did not show the stale Bot revision');
+});
+
+Then('{string} and its first conversation remember that model and receive one greeting', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread);
+  await this.until('the Bot answers with its greeting', d => d.transcript.rows?.some(row => row.text?.includes(BOT_FIXTURE_REPLY.slice(0, 25))), 35_000);
+  await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { name: string; modelBinding?: { model: string } }[] }>('bots.list', {});
+    assert.equal(bots.find(bot => bot.name === name)?.modelBinding?.model, 'claude-sonnet-4-6');
+    const { threads } = await client.call<{ threads: { model?: string }[] }>('threads.list', { ids: [this.firstBotThread] });
+    assert.equal(threads[0]?.model, 'claude-sonnet-4-6');
+    const { events } = await client.call<{ events: { type: string; stage?: string }[] }>('threads.events', { threadId: this.firstBotThread });
+    assert.equal(events.filter(event => event.type === 'bot.kickoff' && event.stage === 'dispatch').length, 1);
+  });
+});
+
+When('I retry the Bot greeting after fixing the limit', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const deadline = Date.now() + 25_000;
+    for (;;) {
+      const { events } = await client.call<{ events: { botKickoffBlocked?: string }[] }>('threads.events', { threadId: this.firstBotThread });
+      const { accounts } = await client.call<{ accounts: { id: string; usage?: { blocked?: boolean } }[] }>('hello', { client: 'test' });
+      if (events.some(event => event.botKickoffBlocked === 'usageLimit') &&
+          accounts.some(account => account.id === 'claude-main' && !account.usage?.blocked)) return;
+      assert.ok(Date.now() < deadline, 'The fixture usage window did not reset');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  });
+  await click(this, 'Retry the Bot greeting after fixing the login or usage limit');
+});
+
+Then('the Bot greeting replies and has only one saved input', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.until('the retried greeting receives a reply', dump => dump.transcript.rows.some(row => row.text?.includes('日本語の見出し案。')));
+  const { events } = await this.app.withManagedRunner(client => client.call<{ events: { type: string; stage?: string }[] }>(
+    'threads.events', { threadId: this.firstBotThread }));
+  assert.equal(events.filter(event => event.type === 'bot.kickoff' && !event.stage).length, 1);
+  assert.equal(events.filter(event => event.type === 'bot.kickoff' && event.stage === 'dispatch').length, 2);
+  assert.equal(events.some(event => event.type === 'user.message'), false);
+});
+
+When('I choose {string} and High effort in the original form', async function (this: BotWorld, title: string) {
+  const modelButton = '.bt-model-trigger';
+  const slider = '.bt-effort-track';
+  await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: modelButton });
+  assert.equal(await profileValue(this, `(() => {
+    const wanted = [...document.querySelectorAll('.bt-model-menu button')].find(b => b.querySelector('.bt-menu-label')?.textContent === ${JSON.stringify(title)});
+    wanted?.click();
+    return Boolean(wanted);
+  })()`), true);
+  await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: modelButton });
+  await profileValue(this, `document.querySelector('${slider}').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))`);
+  assert.equal(await profileValue(this, `document.querySelector('${slider}').getAttribute('aria-valuetext')`), 'High');
+  await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: modelButton });
+});
+
+Then('the Bot {string} and its first conversation use Sonnet and High effort', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { id: string; name: string; modelBinding?: { model?: string; effort?: string } }[] }>('bots.list', {});
+    const bot = bots.find(item => item.name === name);
+    assert.ok(bot);
+    assert.equal(bot.modelBinding?.model, 'claude-sonnet-4-6');
+    assert.equal(bot.modelBinding?.effort, 'high');
+    const { conversations } = await client.call<{ conversations: { threadId: string }[] }>('bots.get', { botId: bot.id });
+    assert.equal(conversations.length, 1);
+    const { threads } = await client.call<{ threads: { model?: string; effort?: string }[] }>('threads.list', { ids: [conversations[0].threadId] });
+    assert.equal(threads.length, 1);
+    assert.equal(threads[0].model, 'claude-sonnet-4-6');
+    assert.equal(threads[0].effort, 'high');
+  });
+});
+
+Then('the Bot roster shows {string}', async function (this: BotWorld, name: string) {
+  await click(this, name);
+});
+
+Then('the new Bot {string} has its chosen appearance and first conversation', async function (this: CreationWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { id: string; name: string; avatar?: { shape?: string }; color?: string }[] }>('bots.list', {});
+    const matching = bots.filter(bot => bot.name === name);
+    assert.equal(matching.length, 1);
+    const [bot] = matching;
+    assert.equal(bot.avatar?.shape, 'star');
+    assert.equal(bot.color, 'aurora');
+    const { conversations } = await client.call<{ conversations: { id: string; threadId: string }[] }>('bots.get', { botId: bot.id });
+    assert.equal(conversations.length, 1);
+    const { id, threadId } = conversations[0];
+    const { threads } = await client.call<{ threads: { id: string; botLink?: { botId: string; conversationId: string } }[] }>('threads.list', { ids: [threadId] });
+    assert.deepEqual(threads.map(thread => ({ id: thread.id, link: thread.botLink })),
+      [{ id: threadId, link: { botId: bot.id, conversationId: id } }]);
+    const created = { botId: bot.id, threadId, conversationId: id };
+    if (this.createdBot) assert.deepEqual(created, this.createdBot);
+    this.createdBot = created;
+  });
+});
 
 When('I narrow the window beside Highlights', async function (this: BotWorld) {
   await this.app.do({ cmd: 'resize', w: 1180, h: 800 });
@@ -231,6 +560,23 @@ Then('the Bot {string} has the saved Star and Aurora avatar', async function (th
 
 Then('the Bot {string} has its default avatar', async function (this: BotWorld, name: string) {
   await avatarPersisted(this, name);
+});
+
+async function currentAvatar(world: CreationWorld, name: string): Promise<NonNullable<CreationWorld['recordedAvatar']>> {
+  assert.ok(world.app instanceof GpuiDriver);
+  const { bots } = await world.app.withManagedRunner(client => client.call<{ bots: NonNullable<CreationWorld['recordedAvatar']>[] }>('bots.list', {}));
+  const bot = bots.find(row => row.name === name);
+  assert.ok(bot);
+  return { name: bot.name, color: bot.color, avatar: bot.avatar };
+}
+
+When('I record the avatar of {string}', async function (this: CreationWorld, name: string) {
+  this.recordedAvatar = await currentAvatar(this, name);
+});
+
+Then('the Bot {string} retains its recorded avatar', async function (this: CreationWorld, name: string) {
+  assert.equal(this.recordedAvatar?.name, name);
+  assert.deepEqual(await currentAvatar(this, name), this.recordedAvatar);
 });
 
 When('I reset the original avatar to its default', async function (this: BotWorld) {

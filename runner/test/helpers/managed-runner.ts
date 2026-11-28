@@ -41,10 +41,14 @@ export function configureBotFixture(home: string, port?: number): void {
 }
 
 export const BOT_FIXTURE_REPLY = '日本語の見出し案。'.repeat(300);
+export const BOT_CREATE_FIXTURE_MODELS = [
+  { value: 'claude-haiku-5-5', displayName: 'Fixture Haiku' },
+  { value: 'claude-sonnet-4-6', displayName: 'Fixture Sonnet', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
+] as const;
 
 export function installBotFixtureCli(home: string, replyGate?: string, toolFixture?: {
   trigger: string; calls: { name: string; arguments: Record<string, unknown> }[];
-}): string {
+}, models?: typeof BOT_CREATE_FIXTURE_MODELS, rejectFirstTurn = false): string {
   const cli = path.join(home, 'claude-fixture');
   fs.writeFileSync(cli, `#!${process.execPath}
 const readline = require('node:readline');
@@ -52,10 +56,13 @@ const { existsSync, writeFileSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const session = randomUUID();
 const next = (frame) => console.log(JSON.stringify({ session_id: session, uuid: randomUUID(), ...frame }));
-const model = 'claude-haiku-5-5';
 const reply = ${JSON.stringify(BOT_FIXTURE_REPLY)};
 const gate = ${JSON.stringify(replyGate ?? null)};
 const fixture = ${JSON.stringify(toolFixture ?? null)};
+const models = ${JSON.stringify(models ?? null)};
+const limited = ${JSON.stringify(rejectFirstTurn ? path.join(home, 'fixture-first-turn-rejected') : null)};
+const modelArg = process.argv.indexOf('--model');
+const model = models && modelArg >= 0 ? process.argv[modelArg + 1] : 'claude-haiku-5-5';
 const pending = new Map();
 const mcp = (method, params) => {
   const id = randomUUID();
@@ -74,12 +81,20 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     pending.delete(id);
   }
   if (frame.type === 'control_request') {
-    next({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: {} } });
+    const response = models && frame.request?.subtype === 'initialize' ? { models } : {};
+    next({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } });
   }
   if (frame.type !== 'user') return;
   if (!started) {
     next({ type: 'system', subtype: 'init', model });
     started = true;
+  }
+  if (limited && !existsSync(limited)) {
+    writeFileSync(limited, '');
+    next({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour',
+      utilization: 1, resetsAt: Math.ceil(Date.now() / 1000) + 5 } });
+    next({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Usage limit reached'] });
+    return;
   }
   const isTrigger = fixture && JSON.stringify(frame.message.content).includes(fixture.trigger);
   if (gate && (!fixture || isTrigger)) {

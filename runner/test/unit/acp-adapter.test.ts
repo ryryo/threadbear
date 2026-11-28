@@ -769,6 +769,22 @@ test('Stop during the setup before a prompt: the prompt is never sent', async ()
   assert.deepEqual(results(r.outputs).at(-1)!.unreceived, ['stopme']);
 });
 
+test('the ACP result reports the actual model when a live model change is refused', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_REFUSE_MODEL: 'fake/two' } });
+  const s = r.start();
+  await ready(r, s);
+  const before = r.outputs.find((o): o is Extract<AdapterOutput, { kind: 'session' }> => o.kind === 'session');
+  assert.ok(before?.model);
+  assert.notEqual(before.model, 'fake/two');
+  await s.setModel('fake/two');
+  const done = r.nextResult();
+  s.send({ id: 'check-model', text: 'hello', images: [] });
+  await done;
+  const result = results(r.outputs).at(-1);
+  assert.equal(result?.outcome, 'completed');
+  assert.equal(result?.nativeModel, before.model);
+});
+
 test('Stop with a message waiting gives one result, when the turn is over', async () => {
   const r = rig({ mode: 'ask', answer: (req) => new Promise((res) => req.signal.addEventListener('abort', () => res({ decision: 'expired' }))) });
   const s = r.start();

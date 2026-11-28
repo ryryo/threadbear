@@ -90,12 +90,16 @@ test('a refusal holds until a new sign-in (another end date) or a turn that work
   await state.checkAll();
   state.noteRefused('claude-1');
   assert.equal(state.view(accounts[0]).signedOut, true);
+  assert.equal(state.confirmedAfter(accounts[0], NOW), false);
   // Asked again at once: the same sign-in, so it stays signed out.
   await new Promise((r) => setImmediate(r));
   assert.equal(state.view(accounts[0]).signedOut, true);
   answer = { loggedIn: true, loginExpiresAt: iso(NOW + 28 * DAY) };
+  clock.advance(1);
   await state.checkAll();
   assert.equal(state.view(accounts[0]).signedOut, undefined, 'a new sign-in');
+  assert.equal(state.confirmedAfter(accounts[0], NOW), true);
+  assert.equal(state.confirmedAfter(accounts[0], NOW + 1), false);
   state.noteRefused('claude-1');
   state.noteWorked('claude-1');
   assert.equal(state.view(accounts[0]).signedOut, undefined);

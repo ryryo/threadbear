@@ -31,8 +31,10 @@ export function nativeModelProvider(id: string): Provider | undefined {
 }
 
 // The account's row for a model id, matched by picker id or full id.
-export function modelRow(account: Account, model: string | undefined): ModelChoice | undefined {
+export function modelRow(account: Account, model: string | undefined, kind?: ReturnType<typeof explicitModelKind>): ModelChoice | undefined {
   if (!model) return undefined;
+  if (kind === 'pickerId') return pickerModelRow(account, model);
+  if (kind === 'modelId') return account.models?.find(row => row.model === model);
   return pickerModelRow(account, model) ?? account.models?.find((m) => m.model === model);
 }
 

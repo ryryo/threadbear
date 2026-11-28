@@ -794,6 +794,11 @@ if [ "$APP_ONLY" = 0 ] && [ "$RUNNER_ONLY" = 0 ]; then
   else
     skip "bot profile assets" "no bundled profile sources changed"
   fi
+  if needed '^runner/src/bots/profile-panel/|^third_party/dsbot/baseline/|^scripts/build-bot-create-panel\.mjs$|^package-lock\.json$'; then
+    step "bot creation assets" "$ROOT" node scripts/build-bot-create-panel.mjs --check
+  else
+    skip "bot creation assets" "no bundled creation sources changed"
+  fi
   if needed '^desktop/|^shared/i18n/|^scripts/i18n'; then
     step "localization" "$ROOT" node scripts/i18n-check.ts
     step "localization tests" "$ROOT" node --test scripts/i18n.test.ts

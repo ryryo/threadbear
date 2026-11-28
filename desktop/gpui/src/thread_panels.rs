@@ -387,6 +387,8 @@ impl Threadbear {
         );
         if self.sign_in_needed(&thread, cx) {
             column = column.child(self.render_signin_banner(&thread, account, remote, cx));
+        } else if let Some(retry) = self.bot_kickoff_retry_button(&thread, cx) {
+            column = column.child(div().px(px(14.)).py(px(7.)).child(retry));
         }
         if let Some(bar) = self.pending_reviews_bar(&thread, cx) {
             column = column.child(bar);

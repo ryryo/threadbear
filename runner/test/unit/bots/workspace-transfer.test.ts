@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { BOT_ABANDON_FORMAT } from '../../../src/bots/format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT } from '../../../src/bots/format.ts';
 import { RequestStateStore } from '../../../src/bots/request-state.ts';
 import { archive, sha256, unarchive } from '../../../src/move-pack.ts';
 import { PersonalMemory } from '../../../src/bots/ported/personal-memory.js';
@@ -417,4 +417,30 @@ test('a workspace with a saved Bot copy requires format 11 on receiving even wit
   assert.equal(old.progress(), undefined);
   const receiver = new BotWorkspaceTransfer(destination, target, () => {});
   assert.equal(receiver.stage({ moveId, ...offer }).format, 3);
+});
+
+test('workspace transfer refuses a pending creation and protects committed creation receipts', async () => {
+  const { home, runner } = makeHarness(tmpDir());
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const service = new BotConversations(runner, repo, root);
+  const digest = 'a'.repeat(64);
+  repo.reserveCreation('new', digest, { name: 'Writer' }, () => {});
+  const identity = repo.workspaceIdentity();
+  const sender = new BotWorkspaceTransfer(home, source, () => {});
+  const move = { moveId, identity, target, idle: () => true };
+  assert.throws(() => sender.freeze({ ...move, threadFiles: [] }), /Finish the reserved Bot/);
+  const result = service.createWithConversation('new', digest, () => assert.fail('retry must use the reservation'));
+  const thread = await packWorkspaceThread(runner, sender, identity, result.thread.id, {
+    moveId, target, projects: 'detach',
+  }, candidate => candidate.conversationId === result.conversation.id);
+  const offer = sender.freeze({ ...move, threadFiles: workspaceThreadFiles(thread) });
+  const destination = tmpDir();
+  const formats: number[] = [];
+  const receiver = new BotWorkspaceTransfer(destination, target, format => { if (format !== undefined) formats.push(format); });
+  assert.equal(receiver.stage({ moveId, ...offer }).format, 4);
+  assert.deepEqual(formats, [BOT_CREATION_FORMAT]);
+  receiver.accept({ state: 'claimed', workspaceId: identity.workspaceId, moveId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
+  const saved = new BotRepository(join(destination, 'bots'), target);
+  assert.deepEqual(saved.creation('new', digest), repo.creation('new', digest));
 });

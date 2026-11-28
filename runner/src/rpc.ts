@@ -18,7 +18,8 @@ import { ForeignPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, type PrAction, type PrRef } from './github-pr.ts';
-import type { ProfileMemoryRequest } from './bots/profile-panel.ts';
+import type { ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
+import { threadEventForClient } from './runner/messages.ts';
 
 type Conn = {
   id: number;
@@ -168,7 +169,8 @@ export type RpcServerOptions = {
   // just said hello beside the runner's.
   methods?: Record<string, (params: Record<string, unknown>) => unknown>;
   botProfilePanel?: {
-    open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void) => Promise<{ id: string; url: string }>;
+    open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
+      creation: (notice: ProfileCreationNotice) => void) => Promise<{ id: string; url: string }>;
     close: (params: Record<string, unknown>) => unknown;
   };
   helloNotices?: () => { level: 'info' | 'warning' | 'error'; message: string }[];
@@ -565,7 +567,9 @@ export class RpcServer {
   }
 
   private broadcast(n: Notification): void {
-    const msg = JSON.stringify({ jsonrpc: '2.0', method: n.method, params: n.params });
+    const params = n.method === 'thread.event' && n.params.event.type === 'user.message'
+      ? { ...n.params, event: threadEventForClient(n.params.event) } : n.params;
+    const msg = JSON.stringify({ jsonrpc: '2.0', method: n.method, params });
     const transient = n.method === 'thread.event' && n.params.event.type.endsWith('.delta');
     for (const c of [...this.conns]) {
       // Not while the process lookup runs, nor after it refused (Gemini's
@@ -817,6 +821,8 @@ export class RpcServer {
         if (!connected()) throw new RpcError(ErrorCode.notAllowed, 'Open this profile from the local Threadbear app.');
         return method === 'bots.profilePanel.open' ? panel.open(p, connected, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memory', params });
+        }, params => {
+          if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.creation', params });
         }) : panel.close(p);
       }
       case 'auth':
