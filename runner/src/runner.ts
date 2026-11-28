@@ -50,7 +50,6 @@ import type {
 import { agentsStillWorking, ErrorCode, LIMITS, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
-import { raises } from './access.ts';
 import type { ArchivedBy, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule, BotInputRef, BotInputSource } from './protocol.ts';
 import { Projects } from './projects.ts';
 import type { Settings } from './settings.ts';

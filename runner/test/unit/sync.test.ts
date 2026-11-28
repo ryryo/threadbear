@@ -5071,8 +5071,6 @@ test('successful heartbeats retry the saved note erasure queue only on compatibl
     }
   }
 });
-});
-
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {
   for (const apiVersion of [110, 111]) {
