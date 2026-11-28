@@ -321,7 +321,10 @@ test("an older updater's binaries from a check host are never made into a bundle
   const make = (env: Record<string, string | undefined>) => {
     const e: Record<string, string | undefined> = { ...process.env, ...env };
     for (const [k, v] of Object.entries(env)) if (v === undefined) delete e[k];
-    return spawnSync('bash', [MAKE_BUNDLE, bins, path.join(cache, 'next.app')], { encoding: 'utf8', env: e as NodeJS.ProcessEnv });
+    return spawnSync('bash', [MAKE_BUNDLE, bins, path.join(cache, 'next.app')], {
+      encoding: 'utf8',
+      env: { ...e, TB_WEB_RUNTIME_ARCHIVE: path.join(cache, 'unused-archive') },
+    });
   };
   // Nothing built here beside them: refused, and no bundle.
   let r = make({ THREADBEAR_BUILT_ON: undefined });
@@ -347,18 +350,48 @@ test('make-bundle.sh public release clears checkout/origin and writes the tag ve
   const dir = tmpDir();
   const bins = path.join(dir, 'bins');
   const bundle = path.join(dir, 'Threadbear GPUI.app');
-  for (const bin of ['threadbear-gpui', 'threadbear-web-helper']) write(path.join(bins, bin), '#!/bin/sh\nexit 0\n', 0o755);
+  const archive = path.join(dir, 'fixture-archive');
+  write(archive, 'fixture');
+  // The helper stages a tiny signable runtime without downloading Chromium.
+  // make-bundle.sh still signs and verifies the resulting app with codesign.
+  write(path.join(bins, 'threadbear-gpui'), '#!/bin/sh\nexit 0\n', 0o755);
+  write(path.join(bins, 'threadbear-web-helper'), `#!/bin/sh
+set -eu
+[ "$1" = --stage-runtime ] && [ -f "$2" ] || exit 2
+framework="$3/Contents/Frameworks/Chromium Embedded Framework.framework"
+helper="$3/Contents/Frameworks/Threadbear Helper.app"
+mkdir -p "$framework/Libraries" "$framework/Resources" "$helper/Contents/MacOS"
+cp /usr/bin/true "$framework/Chromium Embedded Framework"
+cp /usr/bin/true "$framework/Libraries/fixture.dylib"
+cp /usr/bin/true "$helper/Contents/MacOS/Threadbear Helper"
+cat > "$framework/Resources/Info.plist" <<'PLIST'
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.threadbear.framework</string>
+<key>CFBundleExecutable</key><string>Chromium Embedded Framework</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+</dict></plist>
+PLIST
+cat > "$helper/Contents/Info.plist" <<'PLIST'
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.threadbear.helper</string>
+<key>CFBundleExecutable</key><string>Threadbear Helper</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+`, 0o755);
   const r = spawnSync('bash', [MAKE_BUNDLE, bins, bundle], {
     encoding: 'utf8',
     env: {
       ...process.env,
+      TB_WEB_RUNTIME_ARCHIVE: archive,
       THREADBEAR_BUILT_ON: 'github-macos',
       THREADBEAR_PUBLIC_RELEASE: '1',
+      THREADBEAR_SIGN_IDENTITY: '',
       THREADBEAR_BUNDLE_VERSION: '2026.11.27',
       THREADBEAR_BUNDLE_BUILD: '20261127',
     },
   });
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 0, `${r.error ?? ''}\n${r.stdout}${r.stderr}`.trim());
   const plist = fs.readFileSync(path.join(bundle, 'Contents', 'Info.plist'), 'utf8');
   assert.match(plist, /<key>CFBundleShortVersionString<\/key>\s*<string>2026\.11\.27<\/string>/);
   assert.match(plist, /<key>CFBundleVersion<\/key>\s*<string>20261127<\/string>/);

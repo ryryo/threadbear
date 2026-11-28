@@ -15,7 +15,7 @@ import { nullLogger } from '../../src/log.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { checkStateFile } from '../../src/schedule-check.ts';
 import { Scheduler } from '../../src/schedules.ts';
-import { patiently } from '../helpers/patience.ts';
+import { PATIENCE_MS, patiently } from '../helpers/patience.ts';
 import { appRestartsPath } from '../../src/app-restarts.ts';
 
 const RUNNER_DIR = path.join(import.meta.dirname, '..', '..');
@@ -151,7 +151,7 @@ for (const createdAway of [false, true]) test(`the production scheduler runs a d
   let client: RunnerClient | undefined;
   try {
     const port = await primary.listening;
-    client = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token);
+    client = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { authTimeoutMs: PATIENCE_MS });
     const { threads } = await client.call('threads.list', { include: ['inbox'] });
     assert.equal(threads.find((t: { id: string }) => t.id === thread.id)?.onOldRunner, true, fs.readFileSync(path.join(home, 'runner.log'), 'utf8'));
     schedule ??= (await client.call('schedules.create', params)).schedule;
