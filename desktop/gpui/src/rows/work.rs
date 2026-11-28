@@ -7,7 +7,7 @@ use super::row_wrap;
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::tr;
@@ -18,7 +18,7 @@ use threadbear_core::reducer::{
     ApprovalDecision, ApprovalItem, ApprovalText, DiffBuilder, SecretItem, TextItem,
 };
 use threadbear_core::reducer::{
-    BackgroundStatus, BackgroundWork, Detail, Field, NumberedLine, Row, ToolItem, ToolKind,
+    BackgroundStatus, BackgroundWork, Detail, NumberedLine, Row, ToolItem, ToolKind,
     ToolPresentation, TurnGap, WorkGroup, WorkSummary,
 };
 

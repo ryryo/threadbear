@@ -7,13 +7,16 @@
 // window shows the question and the block's source instead.
 use crate::rich_boxes::{self, Drawing};
 use crate::style::{self, px, size};
-use crate::web_runtime::{self, Engine};
+use crate::web_runtime;
+#[cfg(target_os = "macos")]
+use crate::web_runtime::Engine;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 #[cfg(target_os = "macos")]
 use std::rc::Rc;
 use threadbear_core::rich_block::{RichBlock, RichKind};
+#[cfg(target_os = "macos")]
 use threadbear_core::web_runtime::State;
 
 /// Whether a script drives this app: its windows stay where they are, as the

@@ -2,12 +2,12 @@
 // phaseless pixel packets at 120 Hz, easing out) run into the transcript's top
 // and bottom: it stops there, with no rubber band to sit out.
 use gpui_kit::prelude::*;
-use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    base, canvas, div, list, point, px, size, AnyView, AppContext as _, Bounds, Context, Entity,
-    FollowMode, InputEvent as _, IntoElement, ListAlignment, ListOffset, ListState, Modifiers,
-    Point, Render, ScrollDelta, ScrollEvent, ScrollSource, StyleRefinement, TestAppContext,
-    TouchPhase, Window, WindowBounds, WindowOptions,
+    base, canvas, div, list, point, px, size, AnyView, Bounds, Context, Entity, FollowMode,
+    InputEvent as _, IntoElement, ListAlignment, ListOffset, ListState, Modifiers, Point, Render,
+    ScrollDelta, ScrollEvent, ScrollSource, StyleRefinement, TestAppContext, TouchPhase, Window,
+    WindowBounds, WindowOptions,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

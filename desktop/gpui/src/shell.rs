@@ -7,7 +7,7 @@ use crate::app::Threadbear;
 use crate::icons;
 use crate::settings::WindowFrame;
 use crate::style::{self, px};
-use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _, Theme, WindowExt as _};
+use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

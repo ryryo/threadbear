@@ -25,8 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use threadbear_client::runner::Client;
 use threadbear_core::highlights::{
-    self as core, fold, Highlight, HighlightKind, HighlightSections, Panel, ProjectInfo,
-    ProjectRow, Schedule, ThreadHighlights,
+    self as core, fold, Highlight, HighlightKind, HighlightSections, Panel, ProjectInfo, Schedule,
+    ThreadHighlights,
 };
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::sidebar as side;

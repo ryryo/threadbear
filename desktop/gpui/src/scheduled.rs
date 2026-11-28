@@ -16,7 +16,7 @@ use crate::sidebar::{
     TRAILING,
 };
 use crate::spinner::Spinner;
-use crate::{call, icons, now_ms, style};
+use crate::{icons, now_ms, style};
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::dialog::DialogButtonProps;

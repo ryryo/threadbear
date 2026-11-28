@@ -14,7 +14,7 @@ use crate::highlights::{icon, palette, tipped, SidePane};
 use crate::style::{self, px};
 use gpui_kit::base::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;

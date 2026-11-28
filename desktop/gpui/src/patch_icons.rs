@@ -10,6 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 // The zoom-aware px (style.rs), in place of GPUI's.
 use crate::style::px;
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use threadbear_core::highlights::PanelOrigin;
 

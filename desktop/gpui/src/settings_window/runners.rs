@@ -19,7 +19,6 @@ use gpui_kit::*;
 use threadbear_core::tr;
 // The zoom-aware px (style.rs), in place of GPUI's.
 use crate::style::px;
-use crate::tips::Tip as _;
 use serde_json::{json, Value};
 use threadbear_core::runners::{self as rules, SettingsRow};
 

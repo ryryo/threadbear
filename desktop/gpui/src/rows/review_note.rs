@@ -12,7 +12,6 @@ use super::row_wrap;
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
-use gpui_kit::base::SelectableText as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;

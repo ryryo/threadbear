@@ -21,7 +21,6 @@ use gpui_kit::*;
 use crate::style::px;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use threadbear_core::chips::{self as found, Mention, MentionKind, Piece, ThreadIndex};

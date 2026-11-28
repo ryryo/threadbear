@@ -17,7 +17,6 @@ use crate::file_find::{find_bar, FindNext, FindPrevious};
 use crate::style::px;
 use gpui_kit::base::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::HashMap;
