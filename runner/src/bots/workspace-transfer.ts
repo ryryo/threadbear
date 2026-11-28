@@ -5,7 +5,7 @@ import { paths } from '../config.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
 import { archive, MAX_ENTRIES, MAX_SEALED_BYTES, MAX_UNPACKED_BYTES, safeEntryPath, sha256, unarchive, unpackedSize, type PackEntry } from '../move-pack.ts';
 import { isThreadIdShape } from '../thread-id.ts';
-import { BOT_ABANDON_FORMAT, BOT_ERASE_FORMAT } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT } from './format.ts';
 import { readRequestJournal } from './request-state.ts';
 import { assertWorkspaceMemoryErased, type RequiredNoteErasure } from './memory-erasure.js';
 import { readGroupBook } from './group-store.ts';
@@ -23,7 +23,7 @@ export const workspaceScheduleRevisions = z.array(z.object({
 })).max(512);
 export type WorkspaceScheduleRevision = z.infer<typeof workspaceScheduleRevisions>[number];
 const manifest = z.object({
-  format: z.union([z.literal(1), z.literal(2), z.literal(3)]), moveId: transferId, target: z.string().min(1), identity,
+  format: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]), moveId: transferId, target: z.string().min(1), identity,
   files: z.array(z.object({ path: z.string(), bytes: z.number().int().nonnegative(), checksum })),
   schedules: workspaceScheduleRevisions.default([]),
   projects: workspaceProjectChoice.default('detach'),
@@ -62,8 +62,10 @@ function transferFormat(entries: PackEntry[]): Manifest['format'] {
   }
   const book = entries.find(entry => entry.path === 'bots/state.json');
   const roster = book && JSON.parse(book.data.toString('utf8')) as {
-    bots?: { copyOperation?: unknown }[]; conversations?: { attached?: true }[];
+    bots?: { copyOperation?: unknown }[]; conversations?: { attached?: true }[]; creations?: { status?: string }[];
   };
+  if (roster?.creations?.some(row => row.status === 'reserved')) throw new Error('Finish the reserved Bot creations before moving this workspace.');
+  if (roster?.creations?.length) return 4;
   if (erasedMemory || roster?.bots?.some(row => row.copyOperation) || roster?.conversations?.some(row => row.attached)) return 3;
   const requests = entries.find(entry => entry.path === 'bots/requests.json');
   if (!requests) return 1;
@@ -273,7 +275,7 @@ export class BotWorkspaceTransfer {
     if (this.blocked() || current?.moveId === moveId) throw new Error('This Runner already has a workspace transfer.');
     input.check?.(opened.manifest);
     this.preflight(this.destinationFiles(opened.entries, owner));
-    const format = { 1: undefined, 2: BOT_ABANDON_FORMAT, 3: BOT_ERASE_FORMAT }[opened.manifest.format];
+    const format = { 1: undefined, 2: BOT_ABANDON_FORMAT, 3: BOT_ERASE_FORMAT, 4: BOT_CREATION_FORMAT }[opened.manifest.format];
     this.protect(format);
     atomicWriteFileSync(this.bundle(moveId), input.packed, 0o600);
     this.save({ moveId, target, identity: owner, checksum: input.checksum, state: 'receiving' });

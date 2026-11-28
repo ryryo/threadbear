@@ -191,6 +191,8 @@ test('the owner can create and read Bot conversations over RPC and a Full thread
   await assert.rejects(full.call('bots.duplicate', copy), /owner/);
   assert.equal((await owner.call<{ bot: { name: string } }>('bots.duplicate', copy)).bot.name, 'Editor copy');
   await assert.rejects(full.call('bots.conversations.attach', { ...copy, threadId: caller, operationId: 'rpc-attach' }), /owner/);
+  await assert.rejects(full.call('bots.conversations.retryKickoff', { botId: bot.id, threadId: caller,
+    conversationId: crypto.randomUUID(), failedTurnId: crypto.randomUUID() }), /owner/);
   const existing = h.runner.makeThread({ text: '' }).st.rec;
   const attached = await owner.call<{ conversation: { threadId: string } }>('bots.conversations.attach',
     { ...copy, threadId: existing.id, operationId: 'rpc-attach' });

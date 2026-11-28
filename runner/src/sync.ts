@@ -1367,6 +1367,7 @@ export function toMessageDoc(threadId: string, e: PersistedEvent, scrub: (text: 
     return text.trim() ? { threadId, seq: e.seq, role: 'assistant', text, plan: true, ...turn, at: e.ts } : undefined;
   }
   if (e.type !== 'user.message' && e.type !== 'assistant.text') return undefined;
+  if (e.type === 'user.message' && e.botInput?.kickoff) return undefined;
   const clean = scrub(e.text);
   const cut = clean.length > MESSAGE_CHARS ? clean.slice(0, MESSAGE_CHARS) + '\n\n[cut: the rest is on the Mac]' : clean;
   // Mike's own pictures stay on the Mac, so the phone and website get a line saying

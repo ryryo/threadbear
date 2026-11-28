@@ -2,10 +2,11 @@ import { realpathSync, statSync } from 'node:fs';
 import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import type { PersonalMemory, MemoryNote } from './ported/personal-memory.js';
-import type { Bot, BotRepository, Conversation } from './repository.ts';
+import type { Bot, BotCreationSettings, BotRepository, Conversation, InitialModelReceipt, InitialModelRequest, InitialModelTarget, ReservedBotCreation } from './repository.ts';
 import { ScopedMemory } from './scoped-memory.ts';
 import { lowerMode, raises } from '../access.ts';
 import { copyAppearance, rosterCopy } from './ported/roster-copy.js';
+import { ownerKickoff } from './ported/roster-kickoff.js';
 
 export class BotConversations {
   private readonly runner: Runner;
@@ -13,18 +14,20 @@ export class BotConversations {
   private readonly mayAttach?: (threadId: string) => boolean;
   private readonly canModify?: () => boolean;
   private readonly protectRoster?: () => void;
+  private readonly protectCreation?: () => void;
   readonly scopedMemory: ScopedMemory;
 
   constructor(runner: Runner, repo: BotRepository, root: string, redact?: (text: string) => string,
     options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectErasure'> & {
-      mayAttach?: (threadId: string) => boolean; canModify?: () => boolean; protectRoster?: () => void;
+      mayAttach?: (threadId: string) => boolean; canModify?: () => boolean; protectRoster?: () => void; protectCreation?: () => void;
     }) {
     this.runner = runner;
     this.repo = repo;
-    const { mayAttach, canModify, protectRoster, ...groupScope } = options ?? {};
+    const { mayAttach, canModify, protectRoster, protectCreation, ...groupScope } = options ?? {};
     this.mayAttach = mayAttach;
     this.canModify = canModify;
     this.protectRoster = protectRoster;
+    this.protectCreation = protectCreation;
     this.scopedMemory = new ScopedMemory({ repo, root, projects: runner.projects, redact, ...groupScope });
   }
 
@@ -50,6 +53,131 @@ export class BotConversations {
     const state = this.runner.threads.get(link.threadId);
     if (state) this.runner.markDirty(state);
     return link;
+  }
+
+  createWithConversation(operationId: string, fingerprint: string, settings: () => BotCreationSettings) {
+    let prior = this.repo.creation(operationId, fingerprint);
+    if (!prior || 'bot' in prior) {
+      if (this.canModify?.() === false) throw new Error('Only the current Runner can create this Bot.');
+      const reserved = prior ?? this.repo.reserveCreation(operationId, fingerprint, settings(), draft => {
+        const planned = this.initialThread(draft);
+        this.protectCreation?.();
+        return planned;
+      });
+      prior = this.publishCreation(reserved);
+    }
+    const { botId, conversationId, threadId } = prior;
+    const record = this.runner.store.load(threadId);
+    if (!record || record.botLink?.botId !== botId || record.botLink.conversationId !== conversationId) {
+      throw new Error('The saved Thread does not match its Bot creation');
+    }
+    if (!this.runner.threads.has(threadId)) this.runner.markDirty(this.runner.registerNewThread(record));
+    this.runner.releaseBotKickoff(threadId);
+    return {
+      bot: this.repo.get(botId),
+      conversation: { id: conversationId, botId, threadId },
+      thread: this.summary(threadId),
+    };
+  }
+
+  recoverCreations(onError: (error: unknown) => void): void {
+    for (const reservation of this.repo.reservedCreations()) {
+      try { this.publishCreation(reservation); }
+      catch (error) { onError(error); }
+    }
+  }
+
+  initialModelThread(target: InitialModelTarget) {
+    const st = this.runner.threads.get(target.threadId);
+    const record = st?.rec;
+    const creation = record?.botCreation;
+    const receipt = creation && this.repo.creation(creation.operationId);
+    if (!st || !record || !creation || record.copied || st.rt.deleted || st.rt.moving ||
+        creation.workspaceId !== this.repo.workspaceId() || !receipt || 'bot' in receipt ||
+        receipt.botId !== target.botId || receipt.threadId !== target.threadId || receipt.conversationId !== target.conversationId ||
+        record.botLink?.botId !== target.botId || record.botLink.conversationId !== target.conversationId ||
+        !this.repo.matchesConversation(target.botId, target.conversationId, target.threadId)) {
+      throw new Error('This is not the Bot’s initial conversation on this Runner.');
+    }
+    return st;
+  }
+
+  chooseInitialModel(input: InitialModelRequest, binding: () => NonNullable<Bot['modelBinding']>) {
+    const st = this.initialModelThread(input);
+    const receipt = this.repo.reserveInitialModel(input, () => {
+      if (this.canModify?.() === false || this.runner.bucket(st.rec) !== 'inbox' || st.rt.turn || st.rt.editing ||
+          st.rec.queue.some(entry => !entry.botInput?.kickoff)) {
+        throw new Error('Choose a model when this Bot’s conversation is idle.');
+      }
+      this.protectCreation?.();
+      return binding();
+    });
+    if (!receipt.applied) this.applyInitialModel(receipt);
+    return { operationId: receipt.operationId, threadId: receipt.threadId };
+  }
+
+  recoverInitialModels(onError: (error: unknown) => void): void {
+    for (const receipt of this.repo.pendingInitialModels()) {
+      try { this.applyInitialModel(receipt); }
+      catch (error) { onError(error); }
+    }
+  }
+
+  resumeInitialModel(target: InitialModelTarget & { epoch: number; operationId: string }) {
+    this.initialModelThread(target);
+    const receipt = this.repo.initialModelReceipt(target, target.operationId);
+    if (!receipt || target.epoch !== this.repo.workspaceIdentity().epoch || receipt.epoch !== target.epoch) {
+      throw new Error('This Bot model selection is no longer available on this Runner.');
+    }
+    if (!receipt.applied) this.applyInitialModel(receipt);
+    return { operationId: receipt.operationId, threadId: receipt.threadId };
+  }
+
+  private applyInitialModel(receipt: InitialModelReceipt): void {
+    const { runner, repo } = this;
+    const st = this.initialModelThread(receipt);
+    if (this.canModify?.() === false || receipt.epoch !== repo.workspaceIdentity().epoch) throw new Error('The Bot workspace ownership changed.');
+    this.protectCreation?.();
+    if (st.rec.botInitialModelOperationId !== receipt.operationId) {
+      runner.applyInitialBotModel(st, receipt.binding, receipt.operationId);
+    }
+    repo.confirmInitialModel(receipt.operationId);
+    runner.kickQueue(st);
+    runner.releaseBotKickoff(st.rec.id);
+  }
+
+  private initialThread({ bot, conversation, brief, kickoffLanguage }: ReservedBotCreation): ThreadRecord {
+    const runner = this.runner;
+    runner.checkAccepting();
+    const { rec } = runner.draftRecord({ ...botThreadOptions(runner, bot), text: '', title: bot.name }, {
+      id: conversation.threadId, sessionId: conversation.sessionId, botLink: { botId: bot.id, conversationId: conversation.id },
+    });
+    if (!bot.modelBinding) {
+      delete rec.model;
+      delete rec.effort;
+    } else if (bot.modelBinding.local) {
+      rec.botInitialLocalModel = { accountId: bot.modelBinding.accountId, model: bot.modelBinding.model };
+    }
+    if (kickoffLanguage) rec.botKickoff = { text: ownerKickoff(brief, kickoffLanguage === 'ja' ? 'Japanese' : 'English') };
+    return rec;
+  }
+
+  private publishCreation(reservation: ReservedBotCreation) {
+    const { repo, runner } = this;
+    if (this.canModify?.() === false) throw new Error('Only the current Runner can create this Bot.');
+    runner.checkAccepting();
+    this.protectCreation?.();
+    const { bot, conversation: { operationId, id, threadId, sessionId } } = reservation;
+    const ref = { workspaceId: repo.workspaceId(), operationId };
+    const record = runner.store.stagedBotCreation(threadId, ref);
+    if (record) {
+      if (record.botLink?.botId !== bot.id || record.botLink.conversationId !== id || record.nativeSessionId !== sessionId) {
+        throw new Error('The saved Thread does not match its Bot creation');
+      }
+    } else {
+      runner.store.stageBotCreation(reservation.threadDraft ?? this.initialThread(reservation), ref);
+    }
+    return repo.commitCreation(operationId, threadId);
   }
 
   async duplicate(botId: string, sourceRevision: number, operationId: string): Promise<Bot> {

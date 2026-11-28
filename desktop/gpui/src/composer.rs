@@ -103,6 +103,7 @@ pub struct Composer {
     /// Set while a pick from `limit_picker` goes out: `change_thread` adds
     /// `carryOn` to a login or pool move.
     pub(crate) carry_on_pick: bool,
+    pub(crate) initial_bot_model: crate::composer_bot_model::InitialModelView,
     /// What's picked on the open card, and how the card's showing.
     pub(crate) card: CardState,
     /// Which card was last seen arriving, for it to settle in (composer_card.rs).
@@ -364,6 +365,7 @@ impl Composer {
             model_picker: None,
             limit_picker: None,
             carry_on_pick: false,
+            initial_bot_model: Default::default(),
             card: CardState::default(),
             card_arrival: Default::default(),
             strip_opening: None,
@@ -2693,6 +2695,7 @@ impl Render for Composer {
         // The box: the limit box and the open card, each over a line, then
         // the message.
         let limit = self.render_limit_box(window, cx);
+        let initial_bot_model = self.render_initial_bot_model(cx);
         // A thread on a virtual runner whose login needs a cloud token
         // (token_card.rs), in the same place.
         let token_card = self.render_token_card(window, cx);
@@ -2856,6 +2859,7 @@ impl Render for Composer {
                             )
                             .children(token_card)
                             .children(limit)
+                            .children(initial_bot_model)
                             .children(card)
                             .child(body)
                             // Measures the box for the palette, which sits on its top

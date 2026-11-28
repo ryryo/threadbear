@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { z } from 'zod';
 import { tmpDir } from '../helpers/fakes.ts';
 import { markGood, pointCurrentAt, readState, releaseHome, runnerVersion, staleRelease, statePath, takeRollbackNotice, type RunnerState } from '../../src/release.ts';
 import { restartPath, threadBinDir } from '../../src/restart.ts';
@@ -14,7 +15,7 @@ import { NO_LINKS_ON_WINDOWS } from '../helpers/platform.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { nullLogger } from '../../src/log.ts';
 import { PATIENCE_MS, patiently } from '../helpers/patience.ts';
-import { BOT_FIXTURE_REPLY, cleanRunnerEnv, configureBotFixture, installBotFixtureCli, installLaunch, isolatedRunnerEnv, makeRelease, RUNNER_DIR } from '../helpers/managed-runner.ts';
+import { BOT_CREATE_FIXTURE_MODELS, BOT_FIXTURE_REPLY, cleanRunnerEnv, configureBotFixture, installBotFixtureCli, installLaunch, isolatedRunnerEnv, makeRelease, RUNNER_DIR } from '../helpers/managed-runner.ts';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(RUNNER_DIR, 'package.json'), 'utf8')).version as string;
 
@@ -242,6 +243,116 @@ test('a managed Bot release protects both storage formats and reopens its privat
     assert.equal(await r.exited, 0);
   } finally {
     if (r.proc.exitCode === null && r.proc.signalCode === null) r.proc.kill('SIGTERM');
+  }
+});
+
+test('a managed Bot creation reopens its unacknowledged form result after restart', NO_LINKS_ON_WINDOWS, async () => {
+  const home = tmpDir();
+  const id = '20261128T000000Z-abc1234';
+  makeRelease(home, id);
+  const launch = installLaunch(home, id);
+  configureBotFixture(home);
+  const cli = installBotFixtureCli(home, undefined, undefined, BOT_CREATE_FIXTURE_MODELS, true);
+  const run = startRunner(launch, home, { THREADBEAR_RESTART_MS: '50', THREADBEAR_CLAUDE_PATH: cli });
+  try {
+    const { c } = await connect(home, await nthListening(run.out, 1));
+    try {
+      await c.call('hello', { client: 'threadbear-desktop' });
+      assert.equal((await c.call('bots.status')).createPanel, true);
+      const catalogReply = z.object({
+        generation: z.string(),
+        previousCreation: z.object({ operationId: z.string(), name: z.string() }).optional(),
+      });
+      const creationReply = z.object({ botId: z.string(), conversationId: z.string(), threadId: z.string() });
+      const request = async <T>(lease: { url: string; id: string }, route: string, reply: z.ZodType<T>, body?: object) => {
+        const { origin } = new URL(lease.url);
+        const response = await fetch(origin + '/api/creation/' + route, { method: body ? 'POST' : 'GET',
+          headers: { Origin: origin, 'X-Threadbear-Profile': lease.id, 'Content-Type': 'application/json' },
+          body: body && JSON.stringify(body) });
+        assert.equal(response.status, 200);
+        return reply.parse(await response.json());
+      };
+      const opened = await c.call('bots.profilePanel.open', { create: true });
+      const catalog = await request(opened, 'catalog', catalogReply);
+      const operationId = randomUUID();
+      const name = '新しい編集者';
+      const first = await request(opened, 'submit', creationReply, { operationId, generation: catalog.generation, name,
+        color: 'aurora', avatar: { shape: 'star' }, brief: '見出しを短くしてください。', kickoffLanguage: 'ja' });
+      assert.equal(fs.readFileSync(path.join(home, 'bots-format.json'), 'utf8').trim(), '12');
+      await c.call('runner.restart', { reason: 'Bot creation receipt verification' });
+      const { c: after } = await connect(home, await nthListening(run.out, 2));
+      try {
+        await after.call('hello', { client: 'threadbear-desktop' });
+        const reopened = await after.call('bots.profilePanel.open', { create: true });
+        assert.deepEqual((await request(reopened, 'catalog', catalogReply)).previousCreation, { operationId, name });
+        assert.deepEqual(await request(reopened, 'resume', creationReply, { operationId }), first);
+        const { bot, conversations } = await after.call('bots.get', { botId: first.botId });
+        assert.equal(bot.name, name);
+        assert.equal(bot.color, 'aurora');
+        assert.equal(bot.avatar.shape, 'star');
+        assert.deepEqual(conversations.map(({ id, threadId }: { id: string; threadId: string }) => ({ id, threadId })),
+          [{ id: first.conversationId, threadId: first.threadId }]);
+        assert.deepEqual((await after.call('threads.list', { ids: [first.threadId] })).threads.map(({ id }: { id: string }) => id), [first.threadId]);
+        await after.call('bots.profilePanel.close', { id: reopened.id, acknowledgedCreation: operationId });
+        const next = await after.call('bots.profilePanel.open', { create: true });
+        assert.equal((await request(next, 'catalog', catalogReply)).previousCreation, undefined);
+        await after.call('bots.profilePanel.close', { id: next.id });
+        type CreationEvent = { type: string; stage?: string; text?: string; botKickoffBlocked?: string; turnId?: string };
+        const history = () => after.call<{ events: CreationEvent[] }>('threads.events', { threadId: first.threadId });
+        assert.deepEqual((await history()).events, []);
+        const live: CreationEvent[] = [];
+        after.onNotification((method, params) => {
+          if (method === 'thread.event' && params.threadId === first.threadId) live.push(params.event);
+        });
+        await after.call('threads.subscribe', { threadId: first.threadId });
+        type InitialModelView = { card: { state: string; epoch: number; generation: string; bot: { revision: number }; models: { id: string; ref: string }[] } | null };
+        const modelView = () => after.call<InitialModelView>('bots.conversations.initialModel', first);
+        let card = (await modelView()).card;
+        const modelDeadline = Date.now() + PATIENCE_MS;
+        while (!card?.models.some(model => model.id === 'claude-haiku-5-5') && Date.now() < modelDeadline) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          card = (await modelView()).card;
+        }
+        assert.equal(card?.state, 'unselected');
+        const modelRef = card.models.find(item => item.id === 'claude-haiku-5-5')?.ref;
+        assert.ok(modelRef);
+        const choice = { ...first, operationId: randomUUID(), epoch: card.epoch, revision: card.bot.revision, generation: card.generation, modelRef };
+        await assert.rejects(after.call('bots.conversations.chooseInitialModel', { ...choice, generation: 'a'.repeat(64) }), /Refresh the available/);
+        const picked = await after.call('bots.conversations.chooseInitialModel', choice);
+        assert.deepEqual(await after.call('bots.conversations.chooseInitialModel', choice), picked);
+        assert.equal((await modelView()).card, null);
+        await patiently(() => live.some(e => e.type === 'turn.completed'));
+        const failed = live.find(e => e.type === 'turn.completed');
+        assert.equal(failed?.botKickoffBlocked, 'usageLimit', JSON.stringify((await history()).events));
+        assert.ok(failed.turnId);
+        const retry = { ...first, failedTurnId: failed.turnId };
+        const resetDeadline = Date.now() + 15_000;
+        const stillBlocked = async () => {
+          const { accounts } = await after.call<{ accounts: { id: string; usage?: { blocked?: boolean } }[] }>('hello', { client: 'threadbear-desktop' });
+          return accounts.some(account => account.id === 'claude-main' && account.usage?.blocked);
+        };
+        while (await stillBlocked() && Date.now() < resetDeadline) await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(await stillBlocked(), false);
+        const accepted = await after.call<{ turnId: string }>('bots.conversations.retryKickoff', retry);
+        await patiently(() => live.some(e => e.type === 'turn.completed' && e.turnId === accepted.turnId));
+        assert.deepEqual(await after.call('bots.conversations.retryKickoff', retry), accepted);
+        const { events } = await history();
+        assert.equal(events.filter(e => e.type === 'bot.kickoff' && !e.stage).length, 1);
+        assert.equal(events.filter(e => e.type === 'bot.kickoff' && e.stage === 'dispatch').length, 2);
+        assert.equal(events.some(e => e.type === 'user.message'), false);
+        assert.equal(live.some(e => e.type === 'user.message'), false);
+        assert.ok(events.some(e => e.type === 'assistant.text' && e.text === BOT_FIXTURE_REPLY));
+        await assert.rejects(after.call('bots.conversations.retryKickoff', { ...first, failedTurnId: randomUUID() }), /no longer available to retry/);
+      } finally {
+        after.close();
+      }
+    } finally {
+      c.close();
+    }
+    run.proc.kill('SIGTERM');
+    assert.equal(await run.exited, 0);
+  } finally {
+    if (run.proc.exitCode === null && run.proc.signalCode === null) run.proc.kill('SIGTERM');
   }
 });
 

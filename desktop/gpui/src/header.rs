@@ -28,6 +28,11 @@ use threadbear_core::sign_in::{self, SignInAccount};
 /// `PaneHeader.height`: the panels' bars, and the title bar's strip.
 pub(crate) const HEADER_HEIGHT: f32 = 38.;
 
+pub(crate) struct BotKickoffRepair {
+    failed_turn_id: String,
+    error: Option<String>,
+}
+
 /// A control's tooltip and the label scripts find it by (Swift's `.tip`), as
 /// `tipped!` in the sidebar: the element's result is whatever `test_support`
 /// makes of it, so this is a macro rather than a function.
@@ -1110,6 +1115,8 @@ impl Threadbear {
             );
             if self.sign_in_needed(thread, cx) {
                 column = column.child(self.render_signin_banner(thread, account, remote, cx));
+            } else if let Some(retry) = self.bot_kickoff_retry_button(thread, cx) {
+                column = column.child(h_flex().px(px(14.)).py(px(7.)).child(retry));
             }
             // The refusal offer sits just above the box (RefusalOffer in
             // ComposerView), drawn by the composer (`refusal_offer`).
@@ -2001,20 +2008,122 @@ impl Threadbear {
                     .child(threadbear_core::tr!("Sign in…")),
                 )
             })
-            .child(
-                tipped!(
-                    div()
-                        .id("signin-again")
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(5.))
-                        .bg(style::primary_opacity(cx, 0.08)),
-                    "Send your last message again, once you've signed in"
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.send_again(&id, cx)))
-                .child(threadbear_core::tr!("Send again")),
+            .when_some(
+                self.bot_kickoff_retry_button(thread, cx),
+                |banner, retry| banner.child(retry),
             )
+            .when(self.bot_kickoff_repair(thread, cx).is_none(), |banner| {
+                banner.child(
+                    tipped!(
+                        div()
+                            .id("signin-again")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .bg(style::primary_opacity(cx, 0.08)),
+                        "Send your last message again, once you've signed in"
+                    )
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.send_again(&id, cx)),
+                    )
+                    .child(threadbear_core::tr!("Send again")),
+                )
+            })
             .into_any_element()
+    }
+
+    fn bot_kickoff_repair(&self, thread: &ThreadSummary, cx: &App) -> Option<TurnCompletion> {
+        if thread.runner_id.is_some() || thread.bot_link.is_none() || thread.status != "error" {
+            return None;
+        }
+        self.completion_for(&thread.id, cx).filter(|completion| {
+            completion.repairable_bot_kickoff && !completion.turn_id.is_empty()
+        })
+    }
+
+    pub(crate) fn bot_kickoff_retry_button(
+        &self,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let completion = self.bot_kickoff_repair(thread, cx)?;
+        let link = thread.bot_link.as_ref()?;
+        let id = thread.id.clone();
+        let failed_turn_id = completion.turn_id;
+        let params = json!({ "threadId": id, "botId": link.bot_id,
+            "conversationId": link.conversation_id, "failedTurnId": failed_turn_id });
+        let repair = self
+            .repairing_bot_kickoff
+            .get(&id)
+            .filter(|repair| repair.failed_turn_id == failed_turn_id);
+        let busy = repair.is_some_and(|repair| repair.error.is_none());
+        let error = repair.and_then(|repair| repair.error.clone());
+        let signed_out = self
+            .logins
+            .account(&thread.account_id)
+            .is_some_and(|login| login.signed_out);
+        Some(
+            v_flex()
+                .gap(px(3.))
+                .child(
+                    tipped!(
+                        div()
+                            .id("retry-bot-kickoff")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .bg(style::primary_opacity(cx, 0.08)),
+                        "Retry the Bot greeting after fixing the login or usage limit"
+                    )
+                    .when(!busy && !signed_out, |button| {
+                        button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if this.repairing_bot_kickoff.get(&id).is_some_and(|repair| {
+                                repair.failed_turn_id == failed_turn_id && repair.error.is_none()
+                            }) {
+                                return;
+                            }
+                            this.repairing_bot_kickoff.insert(
+                                id.clone(),
+                                BotKickoffRepair {
+                                    failed_turn_id: failed_turn_id.clone(),
+                                    error: None,
+                                },
+                            );
+                            let client = this.client.clone();
+                            let id = id.clone();
+                            let failed_turn_id = failed_turn_id.clone();
+                            let params = params.clone();
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                let result =
+                                    call(client, "bots.conversations.retryKickoff", params).await;
+                                this.update(cx, |this, cx| {
+                                    if let Some(repair) = this
+                                        .repairing_bot_kickoff
+                                        .get_mut(&id)
+                                        .filter(|repair| repair.failed_turn_id == failed_turn_id)
+                                    {
+                                        repair.error = result.err().map(|error| error.message);
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        }))
+                    })
+                    .opacity(if signed_out { 0.5 } else { 1. })
+                    .child(if busy {
+                        threadbear_core::tr!("Retrying…")
+                    } else {
+                        threadbear_core::tr!("Retry")
+                    }),
+                )
+                .when_some(error, |card, error| {
+                    card.child(div().text_color(cx.theme().danger).child(error))
+                })
+                .into_any_element(),
+        )
     }
 
     /// Sign in… on a login's row in the Usage panel: this Mac's login by id.

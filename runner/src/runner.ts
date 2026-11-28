@@ -117,7 +117,7 @@ import { DRAIN_AGENT_MS, DRAIN_BACKGROUND_MS, DRAIN_CHECK_MS, DRAIN_MAX_OLD_MS, 
 export { DRAIN_AGENT_MS, DRAIN_BACKGROUND_MS, DRAIN_CHECK_MS, DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, HOOK_TELL_CHARS, HOOK_TELL_LIMIT, LIVE_POLL_MS, LIVE_SHARE_MS, NO_WAKE_TIME, PATCHES_TTL_MS, SAVE_RETRY_MS, UNTIL_RESTART };
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, NET_CARRY_ON_MAX, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS, NET_WAIT_MAX_MS, STOPPED_CARRY_ON_MAX_AGE_MS, STOPPED_WORK_WAKES, STOPPED_WORK_WAKE_MAX_AGE_MS, UNREAD_SHELLS_WAKE, WROTE_INSTEAD, isCarryOn, isUnreadShellsNudge, stoppedWorkMessage, unreadShellsMessage } from './runner/carry-on.ts';
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, NET_CARRY_ON_MAX, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS, NET_WAIT_MAX_MS, STOPPED_CARRY_ON_MAX_AGE_MS, STOPPED_WORK_WAKES, STOPPED_WORK_WAKE_MAX_AGE_MS, WROTE_INSTEAD, isCarryOn, stoppedWorkMessage };
-import { TITLE_PROMPT, askedLine, checkImages, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
+import { TITLE_PROMPT, askedLine, checkImages, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, threadEventForClient, titleFrom, userMessage } from './runner/messages.ts';
 export { TITLE_PROMPT, askedLine, checkImages, cleanTitle, fromMike, isAutomaticInput, matchAnswers, oneLine, scheduledMessageId, titleFrom, userMessage };
 import { effortTitle, explicitModelKind, isClaudeModel, modelAccounts, modelRow, modelTitle, ModelListsPending } from './runner/models.ts';
 export { effortTitle, isClaudeModel, modelRow, modelTitle };
@@ -271,7 +271,8 @@ export type AccountPicker = (accounts: Account[], lastUsedId: string | undefined
 // AccountRegistry, plus the onChange D adds (fired when a rescan finds a
 // different list).
 export type AccountSource = Pick<AccountRegistry, 'list' | 'get' | 'learn'> & { onChange?(fn: () => void): () => void };
-export type SignInSink = Pick<SignInState, 'noteRefused' | 'noteWorked' | 'onChange'> & Partial<Pick<SignInState, 'checkNow'>>;
+export type SignInSink = Pick<SignInState, 'noteRefused' | 'noteWorked' | 'onChange'> & Partial<Pick<SignInState, 'checkNow' | 'confirmedAfter'>>;
+type BotKickoffHold = { reason: 'auth' | 'usageLimit' | 'notDispatched'; at: number };
 
 // The Codex adapter reports the binaries its live processes run, so E only
 // deletes version folders nothing uses. Not on AgentAdapter, since only
@@ -351,6 +352,8 @@ export type Turn = {
   // the CLI has answered them all.
   messages: string[];
   modelOutput?: boolean;
+  botKickoff?: true;
+  botAppliedModel?: NonNullable<ThreadRecord['botLastAppliedModel']>;
   dispatched?: boolean;
   recoveredMessages?: number[];
   recoveryInput?: string;
@@ -489,6 +492,7 @@ export type Runtime = {
   // move) sets the record's at once while this CLI finishes its turn, so
   // a reading it gives is that login's, not the record's new one.
   sessionAccountId?: string;
+  sessionBotModel?: { model: string; effort?: EffortLevel; reported?: string };
   deleted?: boolean; // anything the old CLI still reports is dropped
   // Deleted by Mike or an agent (delete()), not let go to another runner
   // (letGo sets deleted too): only then is a worktree still being set up
@@ -742,6 +746,8 @@ export type RunnerDeps = {
   botContext?: (rec: ThreadRecord) => string;
   botPermissionCeiling?: (rec: ThreadRecord) => PermissionMode | undefined;
   botWorkspaceBlocked?: (rec: ThreadRecord) => boolean;
+  botInitialModelPending?: (rec: ThreadRecord) => boolean;
+  botKickoffAllowed?: (rec: ThreadRecord) => boolean;
   botTaskQueue?: (threadId: string, task: NonNullable<BotInputRef['task']>) => 'allow' | 'wait' | 'drop';
   botWorkerQueue?: (threadId: string, requestId: string) => 'allow' | 'wait' | 'drop';
   botGroupQueue?: (threadId: string, group: NonNullable<BotInputRef['group']>) => 'allow' | 'wait' | 'drop';
@@ -867,6 +873,8 @@ export class Runner {
   private botContext?: (rec: ThreadRecord) => string;
   private readonly botPermissionCeiling?: RunnerDeps['botPermissionCeiling'];
   private readonly botWorkspaceBlocked?: RunnerDeps['botWorkspaceBlocked'];
+  private readonly botInitialModelPending?: RunnerDeps['botInitialModelPending'];
+  private readonly botKickoffAllowed?: RunnerDeps['botKickoffAllowed'];
   private botRequestQueue?: RunnerDeps['botRequestQueue'];
   private botTaskQueue?: RunnerDeps['botTaskQueue'];
   private readonly botGroupQueue?: RunnerDeps['botGroupQueue'];
@@ -1006,6 +1014,8 @@ export class Runner {
     this.botContext = deps.botContext;
     this.botPermissionCeiling = deps.botPermissionCeiling;
     this.botWorkspaceBlocked = deps.botWorkspaceBlocked;
+    this.botInitialModelPending = deps.botInitialModelPending;
+    this.botKickoffAllowed = deps.botKickoffAllowed;
     this.botRequestQueue = deps.botRequestQueue;
     this.botTaskQueue = deps.botTaskQueue;
     this.botGroupQueue = deps.botGroupQueue;
@@ -1108,6 +1118,7 @@ export class Runner {
       try {
         if (rec.asked === undefined && !rec.archivedAt) this.backfillAsked(rec);
         this.recoverReviews(st);
+        this.recoverBotKickoff(st);
         if (this.recover(st)) stopped++;
       } catch (e) {
         this.recoveryFailed(st, e);
@@ -1141,6 +1152,7 @@ export class Runner {
       try {
         // Coordinators start their queues when the runner is listening.
         if (!this.coordinators?.forThread(st.rec.id) && st.rec.queue.some(q => q.reviewId) && this.bucket(st.rec) === 'inbox') this.kickQueue(st);
+        if (st.rec.botKickoff) this.releaseBotKickoff(st.rec.id);
       } catch (e) {
         this.recoveryFailed(st, e);
       }
@@ -1172,6 +1184,7 @@ export class Runner {
       this.accountsChanged();
       // A login signed back in can carry on threads waiting for room.
       this.armRoomTimer();
+      this.releaseHeldBotKickoffs();
     }));
     this.armRescan();
   }
@@ -1450,6 +1463,7 @@ export class Runner {
     this.accountsSentAt = this.clock.now();
     this.notify({ method: 'accounts.updated', params: { accounts } });
     this.onAccountsChanged?.();
+    this.releaseHeldBotKickoffs();
   }
 
   // A thread folder whose thread.json can't be read: rebuild what can be
@@ -1457,12 +1471,14 @@ export class Runner {
   // only in thread.json (folder, account, session) fall back to defaults,
   // and the next message starts a new session with a handoff note.
   rebuild(id: string): ThreadRecord | undefined {
+    if (this.store.isBotCreationThread(id)) return undefined;
     const log = this.store.log(id);
     if (log.lastSeq === 0) return undefined;
     // Only events that are events: the log may be another runner's (a
     // move), and a line of `null` or a number threw here at every start.
     const events = log.read(1, log.lastSeq).filter((e) => typeof e === 'object' && e !== null && typeof (e as { type?: unknown }).type === 'string');
     if (!events.length) return undefined;
+    if (events.some(e => e.type === 'user.message' && e.botInput?.kickoff)) return undefined;
     const first = events[0];
     const last = events[events.length - 1];
     const firstMsg = events.find((e) => e.type === 'user.message');
@@ -1620,10 +1636,15 @@ export class Runner {
     }
     const coordinator = this.coordinators?.forThread(rec.id);
     const coordinatorInput = (q: QueuedSend) => Boolean(coordinator && (q.origin === 'runner' || fromMike(q.text, q)));
-    const keptQueue = rec.queue.filter(q => q.reviewId || (coordinatorInput(q) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
+    if (rec.botKickoff && rec.queue.some(q => fromMike(q.text, q)) && !this.discardBotKickoff(st)) {
+      this.markDirty(st);
+      return midTurn && !ended;
+    }
+    const keptQueue = rec.queue.filter(q => q.reviewId || (q.botInput?.kickoff && rec.botKickoff) ||
+      (coordinatorInput(q) && !this.scheduledDelivery(st, q.turnId, 0, q.origin ?? null)?.started));
     // A stale thread.json may still hold an input whose receipt is already
     // in the log. It was delivered; neither replay it nor call it unsent.
-    rec.queue = rec.queue.filter(q => !q.reviewId && !coordinatorInput(q));
+    rec.queue = rec.queue.filter(q => !q.reviewId && !q.botInput?.kickoff && !coordinatorInput(q));
     if (rec.queue.length) {
       const texts = rec.queue.map((q) => q.text).filter(Boolean);
       this.emit(st, {
@@ -1775,6 +1796,7 @@ export class Runner {
         outcome: 'interrupted',
         durationMs: Math.max(0, this.clock.now() - turn.startedAt),
         error: turn.interruptRequested ? 'Interrupted.' : 'The runner stopped during this turn.',
+        ...(turn.botKickoff && !turn.dispatched && { botKickoffBlocked: 'notDispatched' as const }),
       },
       turn.turnId,
     );
@@ -1784,7 +1806,7 @@ export class Runner {
     rec.lastTurnCompletedSeq = ev.seq;
     rec.status = 'stopped';
     if (turn.interruptRequested) delete rec.stoppedMidTurn;
-    else rec.stoppedMidTurn = { turnId: turn.turnId, at: this.isoNow() };
+    else if (!turn.botKickoff) rec.stoppedMidTurn = { turnId: turn.turnId, at: this.isoNow() };
     rec.lastActivityAt = this.isoNow();
     this.markDirty(st);
   }
@@ -2254,7 +2276,7 @@ export class Runner {
       to = last;
       from = Math.max(1, last - limit + 1);
     }
-    const events = log.read(from, to);
+    const events = log.read(from, to).map(threadEventForClient);
     // Flush first so inProgress holds exactly what subscribers have seen.
     this.flushDeltas(st);
     return {
@@ -2273,7 +2295,7 @@ export class Runner {
     const log = this.store.log(threadId);
     if (st.rec.lastSeq !== log.lastSeq) st.rec.lastSeq = log.lastSeq;
     return {
-      events: log.read(afterSeq + 1, log.lastSeq),
+      events: log.read(afterSeq + 1, log.lastSeq).map(threadEventForClient),
       inProgress: [...st.rt.inProgress.values()].filter((i) => i.text),
     };
   }
@@ -2290,7 +2312,7 @@ export class Runner {
     for (let from = 1; from <= Math.min(log.lastSeq, 500); from += 50) {
       for (const e of log.read(from, from + 49)) {
         if (rec && cutOut(rec, e.seq)) continue;
-        if (text === undefined && e.type === 'user.message') {
+        if (text === undefined && e.type === 'user.message' && !e.botInput?.kickoff) {
           text = e.text;
           images = e.images?.length ?? 0;
         } else if (text !== undefined && e.type === 'assistant.text' && e.text.trim()) return { text, images, reply: e.text };
@@ -2391,6 +2413,154 @@ export class Runner {
     return { ...asked, ...(revision !== undefined && { scheduledRevision: revision }) };
   }
 
+  private botKickoffState(st: ThreadState) {
+    const { rec } = st;
+    if (!rec.botLink || !rec.botCreation || !rec.botKickoff || rec.copied) return undefined;
+    if (rec.queue.some(entry => fromMike(entry.text, entry))) return undefined;
+    const inputId = scheduledMessageId(rec.id, 'bot-first-input', rec.botCreation.operationId);
+    let turnId = inputId;
+    let failedTurnId: string | undefined;
+    let started = false;
+    let dispatched = false;
+    let inputSeq: number | undefined;
+    let block: BotKickoffHold | undefined;
+    const log = this.store.log(rec.id);
+    for (const event of log.read(1, log.lastSeq)) {
+      if (event.type === 'user.message') {
+        if (fromMike(event.text, event)) return undefined;
+        if (event.botInput?.kickoff && event.botInput.id === inputId) inputSeq ??= event.seq;
+      }
+      if (event.turnId !== turnId) continue;
+      if (event.type === 'turn.started') started = true;
+      if (event.type === 'bot.kickoff') {
+        if (event.stage === 'cancelled') return undefined;
+        if (event.stage === 'dispatch') dispatched = true;
+      }
+      if (event.type === 'turn.completed') {
+        if (!event.botKickoffBlocked) return undefined;
+        block = { reason: event.botKickoffBlocked, at: Date.parse(event.ts) };
+        failedTurnId = turnId;
+        turnId = scheduledMessageId(rec.id, inputId, failedTurnId);
+        started = false;
+        dispatched = false;
+      }
+    }
+    return { inputId, inputSeq, turnId, started, dispatched, block, failedTurnId };
+  }
+
+  retryBotKickoff(action: { threadId: string; botId: string; conversationId: string; failedTurnId: string }): { turnId: string } {
+    const st = this.mustGet(action.threadId);
+    const { rec } = st;
+    if (rec.botLink?.botId !== action.botId || rec.botLink.conversationId !== action.conversationId ||
+        !rec.botCreation || rec.copied || !this.botContext || this.botKickoffAllowed?.(rec) === false) {
+      throw new RpcError(ErrorCode.notAllowed, 'This Bot conversation cannot be repaired here.');
+    }
+    this.requireWritableBotWorkspace(rec);
+    const inputId = scheduledMessageId(rec.id, 'bot-first-input', rec.botCreation.operationId);
+    const turnId = scheduledMessageId(rec.id, inputId, action.failedTurnId);
+    const log = this.store.log(rec.id);
+    const events = log.read(1, log.lastSeq);
+    const failed = events.some(event => event.type === 'turn.completed' && event.turnId === action.failedTurnId &&
+      (event.botKickoffBlocked === 'auth' || event.botKickoffBlocked === 'usageLimit'));
+    if (failed && (rec.queue.some(entry => entry.botInput?.kickoff && entry.turnId === turnId) ||
+        events.some(event => event.turnId === turnId && (event.type === 'turn.started' ||
+          (event.type === 'bot.kickoff' && event.stage === 'cancelled'))))) return { turnId };
+    const pending = this.botKickoffState(st);
+    if (!failed || !rec.botKickoff || pending?.failedTurnId !== action.failedTurnId || pending.started || st.rt.turn) {
+      throw new RpcError(ErrorCode.notAllowed, 'This Bot greeting is no longer available to retry.');
+    }
+    if (this.stopping || this.draining || this.refusing || !this.botKickoffReady(st, pending.block, true)) {
+      throw new RpcError(ErrorCode.busy, 'The selected login and model must be ready before retrying.');
+    }
+    return this.send(rec.id, rec.botKickoff.text, [], { origin: 'runner', queue: true, messageId: turnId, botKickoff: inputId });
+  }
+
+  private recoverBotKickoff(st: ThreadState): void {
+    const pending = this.botKickoffState(st);
+    if (pending?.started) {
+      const { turnId } = pending;
+      this.emit(st, { type: 'turn.completed', turnId, outcome: 'interrupted', durationMs: 0,
+        ...(pending.dispatched ? { error: 'The runner stopped during the Bot greeting.' } : { botKickoffBlocked: 'notDispatched' as const }) }, turnId);
+    }
+  }
+
+  private botKickoffReady(st: ThreadState, block: BotKickoffHold | undefined, resumeBlocked = false): boolean {
+    const { rec } = st;
+    if (st.rt.deleted || st.rt.moving || this.bucket(rec) !== 'inbox' || !rec.model ||
+        this.botWorkspaceBlocked?.(rec) || this.botInitialModelPending?.(rec) || this.botKickoffAllowed?.(rec) === false) return false;
+    const account = this.usableAccounts().find(a => a.id === rec.accountId && a.provider === rec.provider);
+    if (!account || !loginOk(account) || !this.modelFits(account, rec.model) ||
+        (account.models !== undefined && !modelRow(account, rec.model, rec.explicitModel))) return false;
+    return !block || block.reason === 'notDispatched' || resumeBlocked ||
+      (block.reason === 'auth' && this.signIn?.confirmedAfter?.(account, block.at) === true);
+  }
+
+  private initialBotSettings(rec: ThreadRecord): { model: string; effort?: EffortLevel } | undefined {
+    const account = this.usableAccounts().find(a => a.id === rec.accountId && a.provider === rec.provider);
+    const local = rec.botInitialLocalModel?.accountId === rec.accountId && rec.botInitialLocalModel.model === rec.model;
+    if (local && (!account || !loginOk(account))) return undefined;
+    if (rec.model && account && (account.models === undefined || modelRow(account, rec.model, rec.explicitModel))) {
+      return { model: rec.model, effort: rec.effort };
+    }
+    if (local || !account || !loginOk(account)) return undefined;
+    const last = rec.botLastAppliedModel;
+    const fallback = (rec.model && last?.accountId === account.id ? modelRow(account, last.model) : undefined) ??
+      modelRow(account, this.defaultModelFor(rec.provider)) ?? modelRow(account, account.defaultModel) ?? account.models?.[0];
+    if (!fallback) return undefined;
+    return { model: fallback.id, effort: rec.effort && fallback.effortLevels?.includes(rec.effort) ? rec.effort : undefined };
+  }
+
+  private cancelQueuedBotKickoff(st: ThreadState, turnId: string): boolean {
+    const log = this.store.log(st.rec.id);
+    if (log.read(1, log.lastSeq).some(event => event.type === 'bot.kickoff' &&
+        event.stage === 'cancelled' && event.turnId === turnId)) return true;
+    try {
+      this.emit(st, { type: 'bot.kickoff', stage: 'cancelled' }, turnId);
+      return true;
+    } catch (error) {
+      this.log.warn('could not save a cancelled Bot greeting', { threadId: st.rec.id, error: String(error) });
+      return false;
+    }
+  }
+
+  private discardBotKickoff(st: ThreadState): boolean {
+    const { rec } = st;
+    for (const entry of rec.queue) {
+      if (entry.botInput?.kickoff && !this.cancelQueuedBotKickoff(st, entry.turnId)) return false;
+    }
+    delete rec.botKickoff;
+    rec.queue = rec.queue.filter(entry => !entry.botInput?.kickoff);
+    this.markDirty(st);
+    return true;
+  }
+
+  releaseBotKickoff(threadId: string, resumeBlocked = false): void {
+    const st = this.threads.get(threadId);
+    const kickoff = st?.rec.botKickoff;
+    if (!st || !kickoff || this.stopping || this.draining || this.refusing || !this.botContext) return;
+    const { rec } = st;
+    const pending = this.botKickoffState(st);
+    if (!pending) {
+      this.discardBotKickoff(st);
+      return;
+    }
+    if (pending.started || st.rt.turn) return;
+    if (rec.queue.some(entry => entry.botInput?.kickoff && entry.turnId === pending.turnId)) {
+      this.kickQueue(st);
+      return;
+    }
+    if (!this.botKickoffReady(st, pending.block, resumeBlocked)) return;
+    try {
+      this.send(threadId, kickoff.text, [], { origin: 'runner', queue: true, messageId: pending.turnId, botKickoff: pending.inputId });
+    } catch (error) {
+      this.log.warn('could not start Bot creation greeting', { threadId, error: String(error) });
+    }
+  }
+
+  releaseHeldBotKickoffs(): void {
+    for (const st of this.threads.values()) if (st.rec.botKickoff) this.releaseBotKickoff(st.rec.id);
+  }
+
   send(threadId: string, text: string, images: ImageRef[] = [], opts: SendOptions = {}): { turnId: string; held?: true } {
     const st = this.mustGet(threadId);
     this.requireWritableBotWorkspace(st.rec);
@@ -2430,6 +2600,10 @@ export class Runner {
 
   sendTo(st: ThreadState, text: string, images: ImageRef[], opts: SendOptions = {}): string {
     const { rec, rt } = st;
+    if (this.botInitialModelPending?.(rec)) throw new RpcError(ErrorCode.busy, 'Wait for the Bot model selection to finish.');
+    if (rec.botCreation && !this.initialBotSettings(rec)) {
+      throw new RpcError(ErrorCode.notAllowed, 'Choose a model for this Bot before sending.');
+    }
     this.checkBotPermission(rec, rec.permissionMode);
     const privateBotId = this.privateBotOf(rec.id);
     if (privateBotId) this.checkBotFolder(rec.cwd, privateBotId);
@@ -2443,6 +2617,13 @@ export class Runner {
       throw new RpcError(ErrorCode.notAllowed, 'Post new work through the approved Bot worker request.');
     }
     const botDelivery = opts.botRequest || opts.botTask || opts.botGroup || opts.botWorker;
+    const kickoff = opts.botKickoff;
+    if (kickoff) {
+      const pending = this.botKickoffState(st);
+      if (pending?.inputId !== kickoff || pending.turnId !== opts.messageId || opts.origin !== 'runner' || botDelivery || pending.started) {
+        throw new RpcError(ErrorCode.notAllowed, 'The Bot greeting is not ready.');
+      }
+    }
     if (rec.botLink?.groupId && opts.botGroup?.groupId !== rec.botLink.groupId) {
       throw new RpcError(ErrorCode.notAllowed, 'Post new work from the Bot Group.');
     }
@@ -2535,13 +2716,14 @@ export class Runner {
     const turnId = opts.messageId ?? crypto.randomUUID();
     const msg: QueuedSend = { turnId, text, images: refs };
     if (rec.botLink) msg.botInput = {
-      id: botDelivery ? turnId : crypto.randomUUID(),
+      id: kickoff ?? (botDelivery ? turnId : crypto.randomUUID()),
       conversationId: rec.botLink.conversationId,
       source: opts.botSource ?? { kind: opts.origin ?? 'unknown' },
       ...(opts.botRequest ? { request: opts.botRequest } : {}),
       ...(taskInput ? { task: taskInput } : {}),
       ...(opts.botGroup ? { group: opts.botGroup } : {}),
       ...(opts.botWorker ? { worker: opts.botWorker } : {}),
+      ...(kickoff && { kickoff: true }),
       ...(opts.scheduledRevision !== undefined && { scheduledRevision: opts.scheduledRevision }),
     };
     if (opts.origin) msg.origin = opts.origin;
@@ -2613,7 +2795,7 @@ export class Runner {
       this.steer(st, msg);
       return rt.turn.turnId;
     }
-    if (botDelivery) {
+    if (botDelivery || kickoff) {
       // Admission is durable before suggesting that this reached the
       // recipient. It cannot start the CLI before this save.
       rec.queue.push(msg);
@@ -2863,9 +3045,10 @@ export class Runner {
     // stable message ID keeps the original user row rather than duplicating it.
     const reviewMessage = msg.reviewId ? this.store.log(rec.id).read(1, rec.lastSeq).find(e => e.type === 'user.message' && e.reviewId === msg.reviewId && e.turnId === msg.turnId) : undefined;
     const scheduledMessage = msg.scheduledSince !== undefined ? this.scheduledMessage(st, msg.turnId, msg.scheduledSince) : undefined;
-    const messageSeq = reviewMessage?.seq ?? scheduledMessage?.seq ?? this.emit(st, userMessage(msg), msg.turnId).seq;
+    const kickoffSeq = msg.botInput?.kickoff ? this.botKickoffState(st)?.inputSeq : undefined;
+    const messageSeq = reviewMessage?.seq ?? scheduledMessage?.seq ?? kickoffSeq ?? this.emit(st, userMessage(msg), msg.turnId).seq;
     try {
-      this.emit(st, { type: 'turn.started', turnId: msg.turnId }, msg.turnId);
+      this.emit(st, { type: 'turn.started', turnId: msg.turnId, ...(kickoffSeq !== undefined && { kickoffInputSeq: kickoffSeq }) }, msg.turnId);
       this.noteHelperStart(st, msg.turnId);
     } catch (e) {
       this.markDirty(st);
@@ -2877,6 +3060,7 @@ export class Runner {
     rt.idleTimer = undefined;
     rt.turn = { turnId: msg.turnId, startedAt: this.clock.now(), interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: rec.permissionMode };
     rt.turn.skipIdleCompaction = /^\/(compact|clear)(?:\s|$)/i.test(msg.text.trimStart());
+    if (msg.botInput?.kickoff) rt.turn.botKickoff = true;
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
     if (!isCarryOn(msg)) rt.turn.newWork = true;
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
@@ -3082,6 +3266,9 @@ export class Runner {
     const mail = this.takeHeldMail(st);
     if (mail) text = `${mail}\n\n${text}`;
     if (!rt.session) {
+      if (msg.botInput?.kickoff && !this.botKickoffReady(st, undefined, true)) {
+        throw new Error('The Bot greeting is waiting for an available model and login.');
+      }
       const account = this.accounts.get(rec.accountId);
       if (!account) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
       // Said in the thread as the turn's failure, so it says how to carry on.
@@ -3128,6 +3315,32 @@ export class Runner {
       delete rec.moved;
     }
     // Kept for the next message when this one is a command, as the news is.
+    if (rec.botCreation) {
+      const settings = this.initialBotSettings(rec);
+      if (!settings) throw new Error('Choose a model for this Bot before sending.');
+      const session = rt.session!;
+      if (rt.sessionBotModel?.model !== settings.model || rt.sessionBotModel?.effort !== settings.effort) {
+        const modelChanged = rt.sessionBotModel?.model !== settings.model;
+        if (modelChanged) await session.setModel(settings.model);
+        if (gone()) return;
+        if (rt.sessionBotModel?.effort !== settings.effort) await session.setEffort(settings.effort);
+        if (gone()) return;
+        const current = this.initialBotSettings(rec);
+        if (rt.session !== session || current?.model !== settings.model || current.effort !== settings.effort) {
+          throw new Error('The Bot model changed before the message could be sent.');
+        }
+        rt.sessionBotModel = { ...settings, reported: modelChanged ? undefined : rt.sessionBotModel?.reported };
+      }
+      if (rt.turn && !command) rt.turn.botAppliedModel = {
+        accountId: rt.sessionAccountId ?? rec.accountId, model: rt.sessionBotModel?.reported ?? settings.model,
+      };
+    }
+    if (msg.botInput?.kickoff) {
+      if (!this.botKickoffReady(st, undefined, true)) {
+        throw new Error('The Bot greeting is waiting for an available model and login.');
+      }
+      this.emit(st, { type: 'bot.kickoff', stage: 'dispatch' }, msg.turnId);
+    }
     if (rt.turn) rt.turn.dispatched = true;
     if (command) {
       if (rec.botLink) {
@@ -3203,6 +3416,8 @@ export class Runner {
   // these come out the same.
   sessionOptions(st: ThreadState, account: Account, looks: ClaudeLook[] | undefined, resume: boolean): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; heldGrants: boolean } {
     const { rec } = st;
+    const botModel = rec.botCreation ? this.initialBotSettings(rec) : undefined;
+    if (rec.botCreation && !botModel) throw new Error('Choose a model for this Bot before sending.');
     // Read now, not from the patch list's cache: a pull just before this
     // message may have brought hooks.
     // One the old sandbox experiment shut in, or in a folder it named.
@@ -3216,8 +3431,8 @@ export class Runner {
       threadId: rec.id,
       cwd: rec.cwd,
       account,
-      model: rec.model,
-      effort: rec.effort,
+      model: botModel ? botModel.model : rec.model,
+      effort: botModel ? botModel.effort : rec.effort,
       permissionMode: rec.permissionMode,
       sessionId: rec.nativeSessionId!,
       resume,
@@ -3279,6 +3494,7 @@ export class Runner {
     rt.sessionAccountId = account.id;
     rt.startVersion = this.cliList()?.find((c) => c.provider === rec.provider)?.installedVersion;
     const { opts, claude, claudeSkipped, heldGrants } = this.sessionOptions(st, account, looks, resume);
+    rt.sessionBotModel = rec.botCreation && opts.model ? { model: opts.model, effort: opts.effort } : undefined;
     rt.claudeSkipped = claudeSkipped;
     rt.claudeHeldGrants = heldGrants;
     // A CLI started ahead of this thread with these same options takes the
@@ -3441,9 +3657,11 @@ export class Runner {
         if (rec.status === 'starting') rec.status = rt.approvals.size ? 'waiting' : 'running';
         if (o.model) {
           rec.modelInUse = o.model;
+          if (rt.sessionBotModel) rt.sessionBotModel.reported = o.model;
+          if (rt.turn?.botAppliedModel) rt.turn.botAppliedModel.model = o.model;
           // A thread with no model of its own shows what the account's
           // default really is, which the settings alone can only guess.
-          if (!rec.model) this.learnAccount(rec.accountId, { defaultModel: o.model });
+          if (!rec.model && !rt.sessionBotModel) this.learnAccount(rec.accountId, { defaultModel: o.model });
         }
         this.markDirty(st);
         break;
@@ -3808,6 +4026,10 @@ export class Runner {
     const { rec, rt } = st;
     const turn = rt.turn;
     if (!turn) return;
+    if (turn.botAppliedModel && r.nativeModel !== undefined) {
+      if (r.nativeModel) turn.botAppliedModel.model = r.nativeModel;
+      else delete turn.botAppliedModel;
+    }
     this.settleInstructionsNews(st, r.outcome === 'completed' && !turn.interruptRequested);
     this.flushDeltas(st);
     rt.inProgress.clear();
@@ -3849,6 +4071,12 @@ export class Runner {
     // Why it failed (a limit, a full context, the login), so the app can
     // offer the fix without reading the message.
     if (outcome === 'failed' && r.errorKind) body.errorKind = r.errorKind;
+    const kickoffReceived = turn.startedMessages?.has(turn.turnId) && !r.unreceived?.includes(turn.turnId);
+    const kickoffUsedTokens = r.usage && Object.values(r.usage).some(n => typeof n === 'number' && n > 0);
+    if (outcome === 'failed' && turn.botKickoff && !turn.modelOutput && !kickoffReceived && !kickoffUsedTokens &&
+        (r.errorKind === 'auth' || r.errorKind === 'usageLimit')) {
+      body.botKickoffBlocked = r.errorKind;
+    }
     // What it needs from Mike: its end_turn call, else its closing "What I
     // need from you". Only a turn it finished; a stopped one says nothing.
     const prevNext =
@@ -4015,6 +4243,10 @@ export class Runner {
     const holdQueue = Boolean(rec.queue.length && (archive || snooze || waitFor || forRuns || forApp));
     const loginBefore = rec.accountId;
     this.endTurn(st, ev.seq, outcome === 'failed' ? 'error' : 'idle', outcome, limitHit, netLost, holdQueue, signedOut);
+    if (rec.botKickoff && !this.botKickoffState(st)) {
+      delete rec.botKickoff;
+      this.markDirty(st);
+    }
     if (rec.coordinatorHelperFor) {
       if (rt.turn) this.coordinators?.noteHelperTurn(rec.id, rt.turn.turnId);
       else {
@@ -4283,6 +4515,7 @@ export class Runner {
   endTurn(st: ThreadState, completedSeq: number, status: ThreadStatus, outcome?: TurnOutcome, limitHit?: string, netLost?: string, holdQueue = false, signedOut?: string): void {
     const { rec, rt } = st;
     const finished = rt.turn;
+    if (outcome === 'completed' && finished?.botAppliedModel) rec.botLastAppliedModel = finished.botAppliedModel;
     rt.turn?.interruptTimer?.cancel();
     rt.turn = undefined;
     // The turn may have added a patch file or a convex/ folder.
@@ -4381,6 +4614,7 @@ export class Runner {
       body.error = message;
       if (limit) body.errorKind = 'usageLimit';
     }
+    if (!interrupted && turn.botKickoff && !turn.dispatched) body.botKickoffBlocked = 'notDispatched';
     const ev = this.emit(st, body, turn.turnId);
     this.endTurn(st, ev.seq, interrupted ? 'idle' : 'error', interrupted ? 'interrupted' : 'failed', limit ? turn.turnId : undefined);
     // A coordinator's helper whose CLI died, wouldn't start or was stopped:
@@ -4523,7 +4757,7 @@ export class Runner {
       // brief. Its turn fails instead and its coordinator hears, to start a
       // new helper from the checkpoint (Codex's review, 26 Nov 2026).
       const freshOk = !(notFound && rec.coordinatorHelperFor);
-      if (((notFound && rt.resumed) || inUse) && freshOk && !rt.retriedFresh) {
+      if (((notFound && rt.resumed) || inUse) && freshOk && !rt.retriedFresh && !rt.turn.botKickoff) {
         this.cli(st, { kind: 'retryFresh' });
         if (inUse) {
           rec.sessionUsed = true;
@@ -4603,7 +4837,10 @@ export class Runner {
           }
         }
       }
-      this.failTurn(st, err?.message || 'The CLI stopped unexpectedly.', err instanceof SessionUsageLimitError ? 'usageLimit' : undefined);
+      const error = err?.message || 'The CLI stopped unexpectedly.';
+      if (rt.turn.botKickoff && err && 'errorKind' in err && err.errorKind === 'auth') {
+        this.completeTurn(st, { outcome: 'failed', error, errorKind: 'auth', durationMs: this.clock.now() - rt.turn.startedAt });
+      } else this.failTurn(st, error, err instanceof SessionUsageLimitError ? 'usageLimit' : undefined);
     } else {
       if (unread.length && !this.nudgeUnreadShells(st, unread.length, ended.filter((t) => unread.includes(t.id)))) {
         this.settlePendingFinish(st);
@@ -4712,6 +4949,7 @@ export class Runner {
     this.checkControlCeiling(params.threadId, params.controlCeiling);
     const { rec, rt } = st;
     this.requireWritableBotWorkspace(rec);
+    if (this.botInitialModelPending?.(rec)) throw new RpcError(ErrorCode.busy, 'Wait for the Bot model selection to finish.');
     if (params.permissionMode !== undefined) this.checkBotPermission(rec, params.permissionMode);
     if (params.permissionMode !== undefined) this.checkHelperPermissionChange(st, params.permissionMode);
     if (this.activeCoordinator(rec.id) && (params.archived || params.snoozedUntil)) {
@@ -4855,6 +5093,7 @@ export class Runner {
       if (account && model && model === params.model) rec.explicitModel = explicitModelKind(account, model);
       else delete rec.explicitModel;
     }
+    if (rec.botInitialLocalModel && (accountChanged || model !== rec.model)) delete rec.botInitialLocalModel;
     if (model !== rec.model) {
       if (model) rec.model = model;
       else delete rec.model;
@@ -4863,6 +5102,7 @@ export class Runner {
         rt.session.setModel(model).catch(() => {
           this.cli(st, { kind: 'leave', gen });
         });
+        if (rt.sessionBotModel) rt.sessionBotModel = model ? { ...rt.sessionBotModel, model, reported: undefined } : undefined;
         if (sayNextTurn()) nextTurn.push(model ? (account ? modelTitle(account, model) : model) : 'The default model');
       }
     }
@@ -4874,6 +5114,7 @@ export class Runner {
         rt.session.setEffort(effort).catch(() => {
           this.cli(st, { kind: 'leave', gen });
         });
+        if (rt.sessionBotModel) rt.sessionBotModel.effort = effort;
         if (sayNextTurn()) nextTurn.push(effort ? `${effortTitle(effort)} effort` : "The model's own effort level");
       }
     }
@@ -5067,7 +5308,38 @@ export class Runner {
     }
     rec.updatedAt = this.isoNow();
     this.markDirty(st);
+    if (!stop && (params.model !== undefined || accountChanged) && rec.botKickoff) this.releaseBotKickoff(rec.id, true);
     return { thread: this.summary(st) };
+  }
+
+  applyInitialBotModel(st: ThreadState, binding: { accountId: string; provider: Provider; model: string; effort?: EffortLevel }, operationId: string): void {
+    const { rec, rt } = st;
+    this.requireWritableBotWorkspace(rec);
+    this.checkAccepting();
+    if (rt.turn || rt.editing || rt.moving || rt.deleted) throw new RpcError(ErrorCode.busy, 'Wait for the Bot conversation to become idle.');
+    const { accountId, provider, model, effort } = binding;
+    const next: ThreadRecord = { ...rec, accountId, provider, model, effort, explicitModel: 'pickerId', botInitialModelOperationId: operationId };
+    delete next.botInitialLocalModel;
+    delete next.poolId;
+    if (accountId !== rec.accountId || provider !== rec.provider) {
+      if (rec.sessionUsed || rt.session) next.handoff ??= { fromCwd: rec.moved?.fromCwd ?? rec.cwd, fromAccountId: rec.accountId };
+      delete next.moved;
+      delete next.waitingForRoom;
+    }
+    if (provider !== rec.provider) {
+      delete next.allowRules;
+      delete next.cliVersion;
+    }
+    // The previously authorised choice is saved even if its login vanished
+    // while the Runner was down. The chooser can then offer another model;
+    // dispatch still requires a usable login and model.
+    this.store.save(next);
+    st.rec = next;
+    if (rt.session) {
+      this.cli(st, { kind: 'leave' });
+      this.scheduleIdle(st);
+    }
+    this.markDirty(st);
   }
 
   // Stops the thread's CLI, moves its folder to trash/ in the data dir (so
@@ -5075,6 +5347,7 @@ export class Runner {
   delete(threadId: string): Record<string, never> {
     const st = this.mustGet(threadId);
     this.requireWritableBotWorkspace(st.rec);
+    if (this.botInitialModelPending?.(st.rec)) throw new RpcError(ErrorCode.busy, 'Wait for the Bot model selection to finish.');
     if (st.rec.coordinatorHelperFor && this.coordinators?.forThread(st.rec.coordinatorHelperFor)) {
       throw new RpcError(ErrorCode.badParams, 'A coordinator helper session is managed by its project coordinator.');
     }
@@ -5455,7 +5728,8 @@ export class Runner {
   // Starts the next queued message if nothing is running. Returns true if
   // one started. One that can't be written (disk full) stays at the front.
   kickQueue(st: ThreadState): boolean {
-    if (this.stopping || st.rt.editing || st.rt.moving || st.rt.holds?.size || this.botWorkspaceBlocked?.(st.rec)) return false;
+    if (this.stopping || st.rt.editing || st.rt.moving || st.rt.holds?.size || this.botWorkspaceBlocked?.(st.rec) ||
+        this.botInitialModelPending?.(st.rec)) return false;
     // A paused, stopping or turned-off coordinator (or its helper) keeps
     // its queue: popping a message only to fail it at dispatch lost helper
     // reports on a pause or handover (Gemini's review, 26 Nov 2026). Resume
@@ -5482,6 +5756,7 @@ export class Runner {
       this.settleHelperPending(st);
       return false;
     }
+    if (st.rec.botCreation && !this.initialBotSettings(st.rec)) return false;
     // A draining runner hands a thread over with its queue rather than
     // start another turn on the old release; the primary starts it. Not if
     // background work is holding the thread here: that can be half an hour
@@ -5496,6 +5771,18 @@ export class Runner {
     }
     // A saved user cancellation must be read before automatic work resumes.
     if (isAutomaticInput(st.rec.queue[0]) && st.rec.interruptedMessages?.length) return false;
+    const first = st.rec.queue[0];
+    if (first.botInput?.kickoff) {
+      const pending = this.botKickoffState(st);
+      if (pending?.turnId !== first.turnId || pending.started) {
+        if (!pending && !this.cancelQueuedBotKickoff(st, first.turnId)) return false;
+        st.rec.queue.shift();
+        if (!pending) delete st.rec.botKickoff;
+        this.markDirty(st);
+        return this.kickQueue(st);
+      }
+      if (!this.botKickoffReady(st, pending.block, true)) return false;
+    }
     // Onto the live CLI: first a look at the folder's Claude Code settings,
     // on the trust worker, with no turn open meanwhile. It comes back here.
     let live: LiveLook | undefined;
@@ -5820,6 +6107,7 @@ export class Runner {
     const s: ThreadSummary = {
       id: rec.id,
       ...(rec.botLink && !rec.botWorker ? { botLink: rec.botLink } : {}),
+      ...(rec.botCreation && !rec.copied && { botInitialConversation: true as const }),
       ...(privateBotId ? { privateBotId } : {}),
       title: rec.title,
       cwd: rec.cwd,
@@ -6413,7 +6701,7 @@ for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, c
 // starts ("14 h later · The app restarted", Mike 19 Nov).
 // `ceiling`: the most access the thread may have when these words reach its
 // agent, for words a thread with less access wrote earlier (runner/ceiling.ts).
-export type SendOptions = { ceiling?: PermissionMode; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; editOf?: number; pageComments?: import("./page-comments.ts").PageCommentRef[]; messageId?: string; scheduledSince?: number; botSource?: BotInputSource; botRequest?: NonNullable<BotInputRef['request']>; botTask?: NonNullable<BotInputRef['task']>; botGroup?: NonNullable<BotInputRef['group']>; botWorker?: string; scheduledRevision?: number; agentSignal?: AbortSignal };
+export type SendOptions = { ceiling?: PermissionMode; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; editOf?: number; pageComments?: import("./page-comments.ts").PageCommentRef[]; messageId?: string; scheduledSince?: number; botSource?: BotInputSource; botRequest?: NonNullable<BotInputRef['request']>; botTask?: NonNullable<BotInputRef['task']>; botGroup?: NonNullable<BotInputRef['group']>; botWorker?: string; botKickoff?: string; scheduledRevision?: number; agentSignal?: AbortSignal };
 
 type ScheduledDelivery = { seq: number; started: boolean; text: string; images: ImageRef[]; scheduledRevision?: number; superseded?: false } | { superseded: true; started: true };
 

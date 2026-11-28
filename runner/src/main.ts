@@ -671,6 +671,8 @@ async function main(): Promise<void> {
     botContext: (rec) => rec.botWorker ? botWorkers().context(rec) : bots.context(rec),
     botPermissionCeiling: rec => rec.botWorker?.ceiling ?? bots.permissionCeiling(rec),
     botWorkspaceBlocked: rec => bots.blocksWorkspaceThread(rec),
+    botInitialModelPending: rec => bots.initialModelPending(rec),
+    botKickoffAllowed: rec => bots.allowsKickoff(rec),
     botWorkerQueue: (threadId, requestId) => botWorkers().queue(threadId, requestId),
     botRequestQueue: (threadId, ref) => bots.requestQueue(threadId, ref),
     botTaskQueue: (threadId, ref) => bots.taskQueue(threadId, ref),
@@ -711,7 +713,10 @@ async function main(): Promise<void> {
     publish: (n) => {
       runner.publish(n);
       // An experiment switched (virtualRunners' Runs on entries): the sidebar's watch catches up.
-      if (n.method === 'settings.updated') sync.refreshIndex();
+      if (n.method === 'settings.updated') {
+        sync.refreshIndex();
+        runner.releaseHeldBotKickoffs();
+      }
     },
     poolIds: () => runner.listPools().pools.map((p) => p.id),
   });
@@ -737,6 +742,7 @@ async function main(): Promise<void> {
         bots.reconcileRequests(threadId);
         bots.reconcileTasks(threadId);
         bots.reconcileGroups();
+        runner.releaseBotKickoff(threadId);
         // It may have finished on the old runner while a thread waiting on
         // it had already come across. After its own carry-ons, which are
         // new work, so a finish they replace doesn't count.
@@ -754,6 +760,8 @@ async function main(): Promise<void> {
     onChange: () => {
       publishUpdates();
       bots.reconcileGroups();
+      bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
+      runner.releaseHeldBotKickoffs();
     },
     sweep: async (pid) => {
       const theirs = new ProcessRegistry(paths.run(cfg.home), log, drainChildrenName(pid));
@@ -773,7 +781,13 @@ async function main(): Promise<void> {
   projects.start(runner);
   const coordinators = new Coordinators({ home: cfg.home, host: runner, projects, clock: realClock, log, enabled: () => !box && experimentOn(cfg.home, 'coordinators'), elsewhere: (id) => peers.find(id) });
   runner.coordinators = coordinators;
+  if (!box) bots.recoverCreations(error => log.warn('could not publish a reserved Bot creation', { error: String(error) }));
   runner.start({ skip: kept, deferBackground: true });
+  if (!box) {
+    const recoverBotModels = () => bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
+    recoverBotModels();
+    runner.onNotification(note => { if (note.method === 'accounts.updated') recoverBotModels(); });
+  }
   if (!box) bots.startRequests();
   // App-restart watches with words from before ceilings: bound now.
   appRestarts.bindOldCeilings((id) => (runner.has(id) ? runner.authoritySaved(id).mode : undefined));

@@ -16,6 +16,15 @@ export type Scenario = { name: string; play: (p: Play) => void; shows: string[] 
 
 export const SCENARIOS: Scenario[] = [
   {
+    name: 'a Bot greets without showing its kickoff prompt',
+    shows: ['How can I help you edit today?'],
+    play: (p) => {
+      p.botKickoff('The user just created you. Greet the user in one short message.');
+      p.say('How can I help you edit today?');
+      p.endTurn({ needs: 'nothing' });
+    },
+  },
+  {
     name: 'a phone message goes before an old pile of reminders',
     shows: ['Park the work now.', 'The work is parked.', 'Latest check-in'],
     play: (p) => {

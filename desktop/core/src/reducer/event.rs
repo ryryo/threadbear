@@ -1772,6 +1772,7 @@ pub struct TurnCompletion {
     pub error: Option<String>,
     /// None when unknown, including a kind this app doesn't know yet.
     pub error_kind: Option<TurnErrorKind>,
+    pub repairable_bot_kickoff: bool,
     /// What the turn said it needs from Mike: "you" (with `asks`), "nothing",
     /// or None when it said neither.
     pub needs: Option<String>,
@@ -1823,6 +1824,10 @@ impl TurnCompletion {
             usage: any(c, "usage"),
             error,
             error_kind: string(c, "errorKind").and_then(|k| TurnErrorKind::from_raw(&k)),
+            repairable_bot_kickoff: matches!(
+                c.get("botKickoffBlocked").and_then(Value::as_str),
+                Some("auth" | "usageLimit")
+            ),
             needs: string(c, "needs"),
             asks: lossy(c, "asks", Ask::decode),
             carried_asks: c

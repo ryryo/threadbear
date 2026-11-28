@@ -20,6 +20,16 @@ import path from 'node:path';
 
 test('phone reads review previews and submits a revision-checked answer through Convex', phoneReviewScenario);
 
+test('the Bot kickoff prompt is private on every transcript route', async () => {
+  const scenario = SCENARIOS.find(s => s.name === 'a Bot greets without showing its kickoff prompt')!;
+  const { views, refused } = await threeWays(scenario.play);
+  assert.deepEqual(refused, []);
+  for (const view of Object.values(views)) {
+    assert.equal(view.messages.some(message => message.text.startsWith('The user just created you.')), false);
+    assert.ok(view.messages.some(message => message.text === scenario.shows[0]));
+  }
+});
+
 type Route = 'relay' | 'phone';
 type Field = 'needs' | 'asks' | 'next' | 'nextPick' | 'nextSuggested' | 'looseEnds' | 'review' | 'plans' | 'messages' | 'notes' | 'pictures' | 'failed' | 'origins' | 'waitState' | 'coordinatorProjectId';
 

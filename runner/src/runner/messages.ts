@@ -3,7 +3,7 @@
 // without importing runner.ts back (mikecann-lint's no-import-cycle).
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import type { DesignReview, EventBody, ImageRef, MessageOrigin, Question, ReviewDraft } from '../protocol.ts';
+import type { DesignReview, EventBody, ImageRef, MessageOrigin, PersistedEvent, Question, ReviewDraft } from '../protocol.ts';
 import { ErrorCode, LIMITS, RpcError, sentByAgent } from '../protocol.ts';
 import type { QueuedSend } from '../store.ts';
 import type { SendOptions } from '../runner.ts';
@@ -43,6 +43,12 @@ export function userMessage(msg: QueuedSend): EventBody {
     ...(msg.editOf ? { editOf: msg.editOf } : {}),
     ...(msg.botInput ? { botInput: msg.botInput } : {}),
   };
+}
+
+export function threadEventForClient(event: PersistedEvent): PersistedEvent {
+  if (event.type !== 'user.message' || !event.botInput?.kickoff) return event;
+  const { seq, ts, threadId, turnId } = event;
+  return { seq, ts, threadId, turnId, type: 'bot.kickoff' };
 }
 
 export function checkImages(images: ImageRef[]): void {

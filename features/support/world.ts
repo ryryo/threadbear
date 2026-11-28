@@ -206,7 +206,10 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   } else delete process.env.BROWSERBEAR_HOME;
   // The web runtime's folder for this scenario (support/web-runtime.ts).
   if ((await webRuntimeSetup(pickle.tags.map((t) => t.name))) === 'skipped') return 'skipped';
-  if (this.app instanceof GpuiDriver && pickle.tags.some((t) => t.name === '@bots')) await this.app.start(true);
+  if (this.app instanceof GpuiDriver && pickle.tags.some((t) => t.name === '@bots')) {
+    await this.app.start(true, pickle.tags.some((t) => t.name === '@bots.creation_models'),
+      pickle.tags.some((t) => t.name === '@bots.kickoff_retry'));
+  }
   else await this.app.start();
   // The stress run's window size and look (tools/stress.mjs), before any step.
   const size = /^(\d+)x(\d+)$/.exec(process.env.TB_STRESS_SIZE ?? '');

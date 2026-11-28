@@ -18,7 +18,7 @@ use threadbear_core::tr;
 
 mod groups;
 mod managed_restore;
-mod marks;
+pub(crate) mod marks;
 mod note_erasure;
 mod profile_panel;
 mod roster;
@@ -383,6 +383,8 @@ impl Threadbear {
                     value["managedMemoryRestore"].as_bool().unwrap_or(false);
                 this.bots.profile_panel.available =
                     value["profilePanel"].as_bool().unwrap_or(false);
+                this.bots.profile_panel.creation_available =
+                    value["createPanel"].as_bool().unwrap_or(false);
                 this.bots.reason = value["reason"].as_str().map(str::to_owned);
                 if this.bots.available && this.home_page() == Some(SidebarMode::Bots) {
                     this.load_bot_list(cx);
@@ -480,6 +482,7 @@ impl Threadbear {
                     Ok(value) => {
                         match serde_json::from_value::<Details>(value) {
                             Ok(detail) => {
+                                this.acknowledge_opened_bot(&detail.bot.id, cx);
                                 if let Some(row) = this
                                     .bots
                                     .list
@@ -487,6 +490,8 @@ impl Threadbear {
                                     .find(|row| row.id == detail.bot.id)
                                 {
                                     *row = detail.bot.clone();
+                                } else if detail.bot.archived_at.is_none() {
+                                    this.bots.list.push(detail.bot.clone());
                                 }
                                 if !detail
                                     .conversations
@@ -791,7 +796,14 @@ impl Threadbear {
                         this.bots.show_schedules = false;
                         this.bots.groups.visible = false;
                         this.bots.workspace_move.visible = false;
-                        this.edit_bot(Edit::New, String::new(), window, cx);
+                        if cfg!(target_os = "macos")
+                            && this.bots.profile_panel.creation_available
+                            && crate::web_runtime::dump(cx)["state"] == "ready"
+                        {
+                            this.open_original_creation(cx);
+                        } else {
+                            this.edit_bot(Edit::New, String::new(), window, cx);
+                        }
                     })),
             );
         }
@@ -865,8 +877,11 @@ impl Threadbear {
                 || self.bots.workspace_move.visible
                 || self.bots.editor.is_some()
                 || !self.bots.available
-                || !self.bots.profile_panel.available
-                || self.bots.tab != Tab::Settings
+                || if self.bots.profile_panel.creating() {
+                    !self.bots.profile_panel.creation_available
+                } else {
+                    !self.bots.profile_panel.available || self.bots.tab != Tab::Settings
+                }
             {
                 self.dismiss_bot_profile(false, cx);
             } else {

@@ -86,6 +86,8 @@ export type StartSessionOptions = {
 
 export type TurnResult = {
   outcome: TurnOutcome;
+  // The adapter checked the live model for this turn. Null means the CLI did not report it.
+  nativeModel?: string | null;
   // The CLI ran this turn by itself (a background task or subagent
   // finished) rather than to answer a message the runner sent.
   own?: boolean;

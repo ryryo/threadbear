@@ -260,11 +260,13 @@ export type BotInputRef = {
   group?: { groupId: string; roundId: string; callId: string };
   scheduledRevision?: number;
   worker?: string;
+  kickoff?: true;
 };
 
 export type ThreadSummary = {
   id: string;
   botLink?: { botId: string; conversationId: string; taskId?: string; groupId?: string };
+  botInitialConversation?: true;
   privateBotId?: string;
   title: string;
   cwd: string;
@@ -913,6 +915,7 @@ export type ReplyButton = {
 
 // Persisted event bodies, without the envelope.
 export type EventBody =
+  | { type: 'bot.kickoff'; stage?: 'dispatch' | 'cancelled' }
   | { type: 'review.updated'; review: DesignReview }
   | { type: 'button.updated'; button: ReplyButton }
   // origin is set only on messages the runner sent by itself (the resume
@@ -965,7 +968,7 @@ export type EventBody =
   | { type: 'plan.proposed'; itemId: string; text: string }
   | { type: 'plan.resolved'; itemId: string; decision: 'go' | 'revise' }
   // wokeBy: the background work that finished and started this turn (docs/protocol.md)
-  | { type: 'turn.started'; turnId: string; wokeBy?: { kind: BackgroundKind; description: string }[] }
+  | { type: 'turn.started'; turnId: string; wokeBy?: { kind: BackgroundKind; description: string }[]; kickoffInputSeq?: number }
   | {
       type: 'turn.completed';
       turnId: string;
@@ -975,6 +978,7 @@ export type EventBody =
       usage?: ClaudeTurnUsage | CodexTurnUsage | Record<string, unknown>;
       error?: string;
       errorKind?: TurnErrorKind;
+      botKickoffBlocked?: 'auth' | 'usageLimit' | 'notDispatched';
       needs?: NeedsWho;
       asks?: OpenAsk[];
       // The earlier card this coordinator wake carried forward, with its ticks.

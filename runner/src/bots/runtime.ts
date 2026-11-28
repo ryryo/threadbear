@@ -1,5 +1,7 @@
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
+import { z } from 'zod';
 import type { Clock } from '../clock.ts';
 import { ErrorCode, RpcError, type PermissionMode } from '../protocol.ts';
 import { lowerMode, raises } from '../access.ts';
@@ -7,14 +9,17 @@ import { PermissionChanges } from './permission-changes.ts';
 import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
-import { BOT_ABANDON_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BotCreationCatalog } from './create-catalog.ts';
+import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
-import { BotRepository, type BotWorkspaceIdentity } from './repository.ts';
+import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
+import { rosterMark } from './roster-mark.mjs';
+import { modelRow } from '../runner/models.ts';
 import { BotReviews, type BotReviewOptions } from './reviews.ts';
 import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
-import { closeProfilePanelInput, openProfilePanelInput, ProfilePanelServer, type ProfileMemoryRequest } from './profile-panel.ts';
+import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ProfileCreationNotice, type ProfileMemoryRequest } from './profile-panel.ts';
 import { install as installAvatarLibrary } from './ported/avatar-library.js';
 import { BotRequests } from './request-service.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
@@ -88,6 +93,7 @@ export class BotRuntime {
   private reviewQueue?: ReviewQueue;
   private reviewDeps?: ReviewDeps;
   private stopListening?: () => void;
+  private initialModelCatalog?: BotCreationCatalog;
 
   readonly methods = Object.assign(botMethods(() => this.getWorkspace(), () => this.reviews(), p => this.makePrivate(p), () => this.protectNewFormat(), () => this.requestsAvailable()), botRequestMethods(() => this.requests()), botTaskMethods(() => this.tasks()),
     teamMethods(() => ({
@@ -95,6 +101,29 @@ export class BotRuntime {
       protect: () => this.protectTeamData(), setCeiling: (bot, rev, cap) => this.setBotCeiling(bot, rev, cap),
     })), groupMethods(() => this.groups(), (groupId, seq, operationId, text) => this.approveGroupNote(groupId, seq, operationId, text)), {
     'bots.status': (_params: Record<string, unknown>) => this.status(),
+    'bots.conversations.retryKickoff': method(z.object({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid(), failedTurnId: z.uuid() }), input => {
+      if (!this.creationAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot repair an initial Bot conversation.');
+      return this.options.runner().retryBotKickoff(input);
+    }),
+    'bots.conversations.initialModel': method(initialModelTarget, target => this.initialModelView(target)),
+    'bots.conversations.resumeInitialModel': method(initialModelTarget.extend({ epoch: z.int().positive(), operationId: botOperationId }), target => {
+      if (!this.creationAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot finish a Bot model selection now.');
+      return this.getWorkspace().conversations.resumeInitialModel(target);
+    }),
+    'bots.conversations.chooseInitialModel': method(initialModelTarget.extend({ epoch: z.int().positive(), revision: z.int().positive(),
+      generation: z.string().regex(/^[a-f0-9]{64}$/), modelRef: z.string().min(1).max(160), operationId: botOperationId }), input => {
+      if (!this.creationAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot choose an initial Bot model now.');
+      const { generation, modelRef, ...target } = input;
+      const fingerprint = createHash('sha256').update(JSON.stringify([generation, modelRef])).digest('hex');
+      return this.getWorkspace().conversations.chooseInitialModel({ ...target, fingerprint }, () => {
+        const view = this.initialModelView(target);
+        if (!view.card || (view.card.state !== 'unselected' && view.card.state !== 'lost') ||
+            !view.card.models.some(row => row.ref === modelRef)) throw new Error('Refresh the available Bot models before choosing one.');
+        const binding = this.modelCatalog().binding(generation, modelRef, undefined);
+        if (!binding) throw new Error('Choose an available Bot model.');
+        return binding;
+      });
+    }),
     'bots.memory.erasureStatus': method(noteErasureStatusInput, ({ scope }) => this.noteErasureStatus(scope)),
     'bots.memory.erase': method(noteErasureInput, input => this.eraseConfirmedNote(input)),
   });
@@ -103,18 +132,51 @@ export class BotRuntime {
     this.options = options;
   }
 
+  private modelCatalog(): BotCreationCatalog {
+    return this.initialModelCatalog ??= new BotCreationCatalog(this.options.runner(), true);
+  }
+
+  private initialModelView(target: InitialModelTarget) {
+    if (!this.creationAvailable()) return { card: null };
+    const { repo, conversations } = this.getWorkspace();
+    const { rec } = conversations.initialModelThread(target);
+    const bot = repo.get(target.botId);
+    if (bot.archivedAt) return { card: null };
+    const account = this.options.runner().usableAccounts().find(item => item.id === rec.accountId && item.provider === rec.provider);
+    const local = rec.botInitialLocalModel?.accountId === rec.accountId && rec.botInitialLocalModel.model === rec.model;
+    const { generation, models, defaultModel } = this.modelCatalog().view();
+    const available = models.filter(row => !row.ref.startsWith('local-acp-'));
+    const lost = account?.models !== undefined ? !modelRow(account, rec.model, rec.explicitModel)
+      : !account && available.length > 0;
+    const pending = repo.initialModelReceipt(target);
+    const state = pending ? 'pending' : !rec.model ? 'unselected'
+      : local && (!account || account.signedOut || account.planEnded || lost) ? 'localUnavailable'
+        : !local && lost ? 'lost' : undefined;
+    if (!state) return { card: null };
+    return { card: { state, model: rec.model, epoch: repo.workspaceIdentity().epoch, generation, defaultModel, pendingOperationId: pending?.operationId,
+      loginToRepair: account?.signedOut ? account.id : undefined,
+      bot: { name: bot.name, revision: bot.revision, avatar: bot.avatar, rosterMark: rosterMark(bot) },
+      models: available } };
+  }
+
   status() {
     const reason = this.unavailable();
     return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
-      groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, reason };
+      groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined,
+      createPanel: this.creationAvailable(), reason };
   }
 
   profilePanelControl() {
     return {
-      open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void) => {
+      open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
+        notify?: (notice: ProfileCreationNotice) => void) => {
         const input = openProfilePanelInput.safeParse(params);
         if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose the Bot whose profile to open.');
+        const isCreation = 'create' in input.data;
+        if (isCreation && !this.creationAvailable()) {
+          throw new RpcError(ErrorCode.notAllowed, 'Bot creation needs the current owning Runner and its updated supervisor.');
+        }
         const identity = this.getWorkspace().repo.workspaceIdentity();
         this.profilePanel ??= new ProfilePanelServer({
           read: id => {
@@ -127,7 +189,7 @@ export class BotRuntime {
           updateAppearance: (id, revision, changes) => this.getWorkspace().repo.updateAppearance(id, revision, changes),
           avatarLibrary: installAvatarLibrary({ home: this.options.home }),
         });
-        return this.profilePanel.open(input.data.botId, () => {
+        const authorized = () => {
           if (!connected()) return false;
           try {
             const current = this.getWorkspace().repo.workspaceIdentity();
@@ -135,9 +197,45 @@ export class BotRuntime {
           } catch {
             return false;
           }
-        }, openMemory);
+        };
+        if ('create' in input.data) {
+          const catalog = new BotCreationCatalog(this.options.runner());
+          const publish = (operationId: string, fingerprint: string, draft: Parameters<BotConversations['createWithConversation']>[2]) => {
+            const { repo, conversations } = this.getWorkspace();
+            try {
+              const result = conversations.createWithConversation(operationId, fingerprint, draft);
+              return { botId: result.bot.id, threadId: result.thread.id, conversationId: result.conversation.id };
+            } catch (error) {
+              if (repo.creation(operationId)?.fingerprint === fingerprint) {
+                throw new ProfileCreationUnconfirmed('The Runner saved this Bot creation. Retry to open the same Bot.', { cause: error });
+              }
+              throw error;
+            }
+          };
+          return this.profilePanel.openCreation(() => authorized() && this.creationAvailable(), {
+            catalog: () => {
+              const { repo } = this.getWorkspace();
+              const previous = repo.unacknowledgedCreation();
+              return { ...catalog.view(), bots: repo.list().map(({ name }) => ({ name })),
+                ...(previous && { previousCreation: { operationId: previous.operationId, name: previous.name } }) };
+            },
+            notify,
+            resume: operationId => {
+              const previous = this.getWorkspace().repo.unacknowledgedCreation();
+              if (previous?.operationId !== operationId) throw new Error('This Bot creation is no longer waiting to be opened.');
+              return publish(operationId, previous.fingerprint, () => { throw new Error('The Bot creation reservation is gone.'); });
+            },
+            acknowledge: operationId => this.getWorkspace().repo.acknowledgeCreation(operationId),
+            create: ({ operationId, generation, model, effort, ...draft }) => {
+              const fingerprint = createHash('sha256').update(JSON.stringify({ generation, model, effort, draft })).digest('hex');
+              return publish(operationId, fingerprint, () => ({ ...draft, kickoffLanguage: draft.kickoffLanguage ?? 'en', awaitPanelAcknowledgement: true,
+                modelBinding: catalog.binding(generation, model, effort) }));
+            },
+          });
+        }
+        return this.profilePanel.open(input.data.botId, authorized, openMemory);
       },
-      close: method(closeProfilePanelInput, ({ id }) => { this.profilePanel?.close(id); return {}; }),
+      close: method(closeProfilePanelInput, ({ id, acknowledgedCreation }) => { this.profilePanel?.close(id, acknowledgedCreation); return {}; }),
     };
   }
 
@@ -229,6 +327,18 @@ export class BotRuntime {
     return Boolean(rec.botLink && !rec.copied && !rec.botWorker && this.workspaceIsMoving());
   }
 
+  initialModelPending(rec: ThreadRecord): boolean {
+    return Boolean(rec.botCreation && !rec.copied && this.repo().initialModelPending(rec.id));
+  }
+
+  recoverInitialModels(onError: (error: unknown) => void): void {
+    try {
+      if (this.creationAvailable()) this.getWorkspace().conversations.recoverInitialModels(onError);
+    } catch (error) {
+      onError(error);
+    }
+  }
+
   workspaceIsMoving(): boolean {
     return this.transfer().blocked();
   }
@@ -255,6 +365,7 @@ export class BotRuntime {
   }
 
   workspaceIdleForMove(): boolean {
+    if (this.repo().hasReservedCreations()) return false;
     if (this.noteErasures().pending() || this.privacyChange.size || (this.tasksAvailable() && this.tasks().activeCount())) return false;
     if (this.groupsAvailable()) {
       const { store } = this.groups();
@@ -865,6 +976,10 @@ export class BotRuntime {
             if (this.unavailable() !== undefined) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot change the Bot roster now.');
             protectBotData(home, BOT_ERASE_FORMAT);
           },
+          protectCreation: () => {
+            if (!this.creationAvailable()) throw new RpcError(ErrorCode.busy, 'Wait for the updated Bot supervisor and the previous Runner to finish handing over.');
+            protectBotData(home, BOT_CREATION_FORMAT);
+          },
           mayAttach: id => this.options.canChangePrivacy?.() === true && !this.options.peerOwns?.(id) && !this.options.threadUnavailableForAttachment?.(id),
           protectErasure: () => {
             if (!this.canEraseNotes()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot erase Bot notes now.');
@@ -882,6 +997,30 @@ export class BotRuntime {
       };
     }
     return this.workspace;
+  }
+
+  creationAvailable(): boolean {
+    return this.unavailable() === undefined && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_CREATION_FORMAT);
+  }
+
+  allowsKickoff(rec: ThreadRecord): boolean {
+    const { botLink, botCreation } = rec;
+    if (!botLink || !botCreation || !this.creationAvailable()) return false;
+    const { repo } = this.getWorkspace();
+    if (repo.workspaceId() !== botCreation.workspaceId) return false;
+    const receipt = repo.creation(botCreation.operationId);
+    return Boolean(receipt && !('bot' in receipt) && receipt.threadId === rec.id && receipt.botId === botLink.botId &&
+      receipt.conversationId === botLink.conversationId && repo.list().some(bot => bot.id === botLink.botId && !bot.archivedAt) &&
+      repo.matchesConversation(botLink.botId, botLink.conversationId, rec.id));
+  }
+
+  recoverCreations(onError: (error: unknown) => void): void {
+    try {
+      if (this.creationAvailable()) this.getWorkspace().conversations.recoverCreations(onError);
+    } catch (error) {
+      onError(error);
+    }
   }
 
   private repo(): BotRepository {

@@ -215,8 +215,7 @@ export const newThreadsPart = {
       spare?.session.kill();
       throw e;
     }
-    const st: ThreadState = { rec, rt: newRuntime(this.clock.now()) };
-    this.threads.set(rec.id, st);
+    const st = this.registerNewThread(rec);
     // What Mike picked last is what the next thread starts on, so a
     // schedule's own login or pool (a 9:00 standup's) doesn't move it.
     if (params.origin === 'schedule' || params.coordinatorHelperFor) {
@@ -224,6 +223,14 @@ export const newThreadsPart = {
     } else if (!poolId) this.rememberAccount(account.id);
     else if (params.poolId !== undefined) this.rememberPool(poolId);
     return { st, notes, loginNote, spare };
+  },
+
+  // A Bot's first Thread is registered only after the roster has committed
+  // its reservation. Ordinary creation registers immediately after saving.
+  registerNewThread(this: Runner, rec: ThreadRecord): ThreadState {
+    const st: ThreadState = { rec, rt: newRuntime(this.clock.now()) };
+    this.threads.set(rec.id, st);
+    return st;
   },
 
   // A new thread's record as create works it out, without making the

@@ -1,0 +1,2 @@
+# Keep the pinned test byte-for-byte, including its existing trailing space.
+ds-bot/test/model-menu.test.js -whitespace

@@ -190,6 +190,13 @@ export class SignInState {
     return viewOf(this.reading(account), !!refusal && holding(refusal, now) && (!account.yearToken || refusal.endsAt === this.reading(account)?.endsAt), now);
   }
 
+  confirmedAfter(account: Account, since: number): boolean {
+    if (account.provider !== 'claude' || this.view(account).signedOut) return false;
+    if (account.yearToken) return Date.parse(account.yearToken.madeAt ?? '') > since;
+    const reading = this.reading(account);
+    return Boolean(reading?.loggedIn && reading.checkedAt > since);
+  }
+
   // A year-long token's reading is the runner's own count: `auth status`
   // calls any token signed in, with no end (year-token.ts). A new token
   // has another end, so it takes a refusal back as a new sign-in does.

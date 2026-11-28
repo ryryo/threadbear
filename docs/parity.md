@@ -143,6 +143,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | A failed turn's error | `turn.error` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 | Tokens used | `turn.usage` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 | Keep an unchanged coordinator card open across a background wake | `turn.carriedAsks` | No: These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake. | No: These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake. | No: These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake. |
+| Retry a rejected initial Bot greeting | `turn.botKickoffBlocked` | No: Initial Bot greeting repair uses the local owner connection. | No: Initial Bot greeting repair uses the local owner connection. | No: Initial Bot greeting repair uses the local owner connection. |
 
 ## Inbox sections (inbox.rs)
 

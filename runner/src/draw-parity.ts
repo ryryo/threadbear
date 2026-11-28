@@ -40,6 +40,7 @@ export const FAMILIES: Record<string, string> = {
 
 const NOT_YET = { no: 'Not drawn yet.' };
 const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake.' };
+const LOCAL_BOT_REPAIR = { no: 'Initial Bot greeting repair uses the local owner connection.' };
 
 export const DRAWN: Record<string, DrawRow> = {
   'row.user': { what: "The user's message", ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'UserBubble' } },
@@ -95,6 +96,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'turn.costUsd': { what: 'What it cost', ios: 'yes', android: NOT_YET, web: 'yes' },
   'turn.usage': { what: 'Tokens used', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'turn.errorKind': { what: 'Fix for a known failure (usage limit, context, sign-in, network)', ios: NOT_YET, android: 'yes', web: NOT_YET, sign: { android: 'waitingForNetwork' } },
+  'turn.botKickoffBlocked': { what: 'Retry a rejected initial Bot greeting', ios: LOCAL_BOT_REPAIR, android: LOCAL_BOT_REPAIR, web: LOCAL_BOT_REPAIR },
   'turn.needs': { what: 'Needs you or done', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'waitingOnMike' } },
   'turn.asks': { what: 'Needs-you card', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'asksSeq' } },
   'turn.carriedAsks': { what: 'Keep an unchanged coordinator card open across a background wake', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },

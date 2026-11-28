@@ -26,11 +26,122 @@ Feature: Bot workspace
     Then "編集者 copy" has no conversations or notes
     And "編集者" still has the note "元のBotだけの覚書"
 
-  @bots.profile_panel @bots @web-runtime @web-runtime-fresh @swift-pending
+  @bots.profile_panel @bots @web-runtime @swift-pending
+  Scenario: New Bot uses the original form and saves its first conversation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open the original New Bot form
+    And I create "新しい編集者" in the original form
+    Then the Bot roster shows "新しい編集者"
+    And the new Bot "新しい編集者" has its chosen appearance and first conversation
+    When the isolated Bot Runner restarts
+    Then the app is connected again
+    And the new Bot "新しい編集者" has its chosen appearance and first conversation
+
+  @bots.creation_models @bots @web-runtime @swift-pending
+  Scenario: New Bot stores the original form's selected model and effort
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Bot Runner offers "Fixture Sonnet"
+    When I open the original New Bot form
+    And I choose "Fixture Sonnet" and High effort in the original form
+    And I create "Model editor" in the original form
+    Then the Bot "Model editor" and its first conversation use Sonnet and High effort
+
+  @bots.kickoff_retry @bots.creation_models @bots @web-runtime @swift-pending
+  Scenario: Retry on the first Bot conversation continues after its usage failure
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Bot Runner offers "Fixture Sonnet"
+    When I open the original New Bot form
+    And I choose "Fixture Sonnet" and High effort in the original form
+    And I create "Retry editor" in the original form
+    And I open the first conversation of "Retry editor"
+    And I retry the Bot greeting after fixing the limit
+    Then the Bot greeting replies and has only one saved input
+
+  @bots.initial_model @bots @web-runtime @swift-pending
+  Scenario Outline: Pick the first Bot model inside its conversation in <appearance> mode
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I set the Bot window appearance to "<appearance>"
+    And I open the original New Bot form
+    And I create "編集者" in the original form
+    And I open the first conversation of "編集者"
+    Then the first Bot conversation shows how to set up a model
+    And the first Bot conversation has not sent a greeting
+    When I make the test models available to the isolated Bot Runner
+    Then the isolated Bot Runner offers "Fixture Sonnet"
+    When I narrow the window beside Highlights
+    And I change "編集者" from another connection while the model card offers "Fixture Sonnet"
+    And I pick "Fixture Sonnet" from the conversation's model card
+    Then the model card reports that the Bot changed
+    When I pick "Fixture Sonnet" from the conversation's model card
+    Then "編集者" and its first conversation remember that model and receive one greeting
+
+    Examples:
+      | appearance |
+      | dark       |
+      | light      |
+
+  @bots.creation_models @bots @web-runtime @swift-pending
+  Scenario: New Bot saves the original local CLI and photo choices
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Bot Runner offers "Fixture Sonnet"
+    When I open the original New Bot form
+    And I choose the local Claude CLI in the original form
+    And I upload a raster photo using the original creation form
+    And I create "Local editor" with the current choices
+    Then the Bot "Local editor" retains its selected CLI and photo
+    When the isolated Bot Runner restarts
+    Then the app is connected again
+    And the Bot "Local editor" retains its selected CLI and photo
+
+  @bots.profile_panel @bots @web-runtime @swift-pending
+  Scenario: New Bot can choose a photo from the original Library
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open the original New Bot form
+    And I choose a photo from the Library in the original creation form
+    And I create "Library editor" with the current choices
+    Then the Bot "Library editor" retains the selected creation photo
+
+  @bots.profile_panel @bots @web-runtime @swift-pending
+  Scenario: Cancel leaves the original New Bot draft unsaved
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open the original New Bot form
+    And I enter "保存しない編集者" as a Bot draft name
+    And I cancel the original Bot draft
+    Then there is no Bot named "保存しない編集者"
+    When I open the original New Bot form
+    Then the original Bot name field is blank
+
+  @bots.profile_panel @bots @web-runtime @swift-pending
+  Scenario Outline: Original New Bot accepts a composed name in a narrow <appearance> view
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I set the Bot window appearance to "<appearance>"
+    And I narrow the window beside Highlights
+    And I open the original New Bot form
+    Then the original creation form fits and uses "<appearance>" colors
+    When I press Enter while composing a Bot name
+    Then the original creation form stays open
+    When I create "編集長" with the current choices
+    Then the Bot roster shows "編集長"
+
+    Examples:
+      | appearance |
+      | light      |
+      | dark       |
+
+  @bots.profile_panel @bots @web-runtime @swift-pending
   Scenario: The original profile editor saves one Bot and its lease closes with the view
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
     When I create a Bot called "別のBot" from the Bots page
+    And I record the avatar of "別のBot"
     And I create a Bot called "編集者" from the Bots page
     And I narrow the window beside Highlights
     And I open the original Bot profile editor
@@ -52,7 +163,7 @@ Feature: Bot workspace
     When I open the original Bot profile editor
     And I choose the original avatar's Star and Aurora
     Then the Bot "編集者" has the saved Star and Aurora avatar
-    And the Bot "別のBot" has its default avatar
+    And the Bot "別のBot" retains its recorded avatar
     When I close the original Bot profile editor
     And the isolated Bot Runner restarts
     Then the app is connected again
@@ -66,7 +177,7 @@ Feature: Bot workspace
     And I use the imported photo for the Bot
     And I remove the imported photo from the library
     Then the Bot "編集者" still uses the imported photo
-    And the Bot "別のBot" has its default avatar
+    And the Bot "別のBot" retains its recorded avatar
 
   @bots.roster_operations @bots @swift-pending
   Scenario: The owner can attach an existing conversation without replacing its transcript

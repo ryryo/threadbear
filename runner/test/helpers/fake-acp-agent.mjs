@@ -751,6 +751,7 @@ const handlers = {
     : {}),
   'session/set_config_option': (p) => {
     if (env.FAKE_ACP_NO_SET_MODE && p.configId === 'mode') throw new Error('no such mode');
+    if (env.FAKE_ACP_REFUSE_MODEL === p.value && p.configId === 'model') throw new Error('model refused');
     if (p.configId === 'mode' && !env.FAKE_ACP_IGNORE_MODE) mode = p.value;
     if (p.configId === 'model') {
       model = p.value;

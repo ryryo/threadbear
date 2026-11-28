@@ -249,7 +249,7 @@ export class GpuiDriver implements Driver {
     await this.launchApp();
   }
 
-  async start(managedBots = false): Promise<void> {
+  async start(managedBots = false, botCreationModels = false, botKickoffFailure = false): Promise<void> {
     if (!fs.existsSync(binary)) throw new Error(`No GPUI app at ${binary}: cargo build -p threadbear-gpui --features automation`);
     // TB_RUNNER_HOME points at a real runner's data folder (a dev runner's), for
     // a one-off check that the app works with the real thing and not just the mock.
@@ -262,7 +262,7 @@ export class GpuiDriver implements Driver {
     // TB_MOCK_REMOTE: a scenario about other machines (@remote-threads).
     const fixtures = process.env.TB_MOCK_FIXTURES ? ['--fixtures', process.env.TB_MOCK_FIXTURES] : [];
     if (managedBots) {
-      await this.startManagedBots();
+      await this.startManagedBots(botCreationModels, botKickoffFailure);
     } else if (!process.env.TB_RUNNER_HOME) {
       this.child(process.execPath, [path.join(root, 'mock-runner/server.mjs'), '--data-dir', this.home, '--port', '0', '--quiet', '--ready-file', ready, ...fixtures], { TB_MOCK_NO_REMOTE: process.env.TB_MOCK_REMOTE ? '' : '1' });
       await waitForFile(ready, 'The mock runner', 15_000);
@@ -270,8 +270,8 @@ export class GpuiDriver implements Driver {
     await this.launchApp();
   }
 
-  private async startManagedBots(): Promise<void> {
-    const { configureBotFixture, installBotFixtureCli, makeRelease, installLaunch, isolatedRunnerEnv } = await import('../../runner/test/helpers/managed-runner.ts');
+  private async startManagedBots(withModelCatalog: boolean, rejectFirstTurn: boolean): Promise<void> {
+    const { BOT_CREATE_FIXTURE_MODELS, configureBotFixture, installBotFixtureCli, makeRelease, installLaunch, isolatedRunnerEnv } = await import('../../runner/test/helpers/managed-runner.ts');
     const id = '20261127T000000Z-abc1234';
     makeRelease(this.home, id);
     const launch = installLaunch(this.home, id);
@@ -286,7 +286,8 @@ export class GpuiDriver implements Driver {
     });
     this.managedPort = port;
     configureBotFixture(this.home, port);
-    const fixture = process.platform === 'win32' ? undefined : installBotFixtureCli(this.home);
+    const fixture = process.platform === 'win32' ? undefined : installBotFixtureCli(this.home, undefined, undefined,
+      withModelCatalog ? BOT_CREATE_FIXTURE_MODELS : undefined, rejectFirstTurn);
     const child = this.child(process.execPath, [launch], {
       ...isolatedRunnerEnv(this.home), THREADBEAR_PORT: String(port), ...(fixture ? { THREADBEAR_CLAUDE_PATH: fixture } : {}),
     }, false);
@@ -313,6 +314,13 @@ export class GpuiDriver implements Driver {
 
   async restartManagedRunner(): Promise<void> {
     await this.withManagedRunner(client => client.call('runner.restart', { reason: 'Bot workspace spec' }));
+  }
+
+  async enableManagedBotModels(): Promise<void> {
+    if (!this.managedPort || !this.ownsHome) throw new Error('This scenario has no isolated Bot Runner');
+    const { BOT_CREATE_FIXTURE_MODELS, installBotFixtureCli } = await import('../../runner/test/helpers/managed-runner.ts');
+    installBotFixtureCli(this.home, undefined, undefined, BOT_CREATE_FIXTURE_MODELS);
+    await this.restartManagedRunner();
   }
 
   /** The app's process, for tools that need to find its window. */
