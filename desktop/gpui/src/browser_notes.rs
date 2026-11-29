@@ -10,7 +10,8 @@ use crate::highlights::{palette, SidePane};
 use crate::push_button::PushButton;
 use crate::style::px;
 use extensions::{
-    color_name, display_target, AnnotationExport, TargetKind, Tool, COLORS, FONT_SIZES, WIDTHS,
+    color_name, deserialize_markup, display_target, AnnotationExport, AnnotationMarkup, TargetKind,
+    Tool, COLORS, FONT_SIZES, WIDTHS,
 };
 use geometry::clean_url;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, Textarea, TextareaState};
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use threadbear_core::reducer::ImageRef;
 use threadbear_core::tr;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct PageNote {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) id: String,
@@ -38,6 +39,65 @@ pub(crate) struct PageNote {
     pub(crate) target: String,
     pub(crate) comment: String,
     pub(crate) image: Option<Value>,
+    /// The confirmed drawing, kept beside the PNG for this draft only. It is
+    /// never sent as page-comment display information and never replayed into
+    /// a live page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_markup"
+    )]
+    pub(crate) markup: Option<AnnotationMarkup>,
+}
+
+/// Read one note without letting a drawing from another document survive.
+/// This is the only way a `PageNote` is deserialized, so a draft file, a held
+/// message or an automation fixture all fail closed the same way.
+#[derive(Deserialize)]
+struct PageNoteWire {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    offset: Option<usize>,
+    url: String,
+    title: String,
+    target: String,
+    comment: String,
+    image: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_markup")]
+    markup: Option<AnnotationMarkup>,
+}
+
+impl From<PageNoteWire> for PageNote {
+    fn from(wire: PageNoteWire) -> Self {
+        let mut note = Self {
+            id: wire.id,
+            offset: wire.offset,
+            url: wire.url,
+            title: wire.title,
+            target: wire.target,
+            comment: wire.comment,
+            image: wire.image,
+            markup: wire.markup,
+        };
+        if note
+            .markup
+            .as_ref()
+            .is_some_and(|markup| !markup.valid_for(&note.url))
+        {
+            note.markup = None;
+        }
+        note
+    }
+}
+
+impl<'de> Deserialize<'de> for PageNote {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        PageNoteWire::deserialize(deserializer).map(PageNote::from)
+    }
 }
 
 impl PageNote {
@@ -67,6 +127,19 @@ impl PageNote {
             self.title, self.url, self.target, self.comment
         )
     }
+
+    /// The saved drawing, only while it still belongs to this note's cleaned
+    /// URL. A draft restored beside another document keeps its words and PNG.
+    pub(crate) fn valid_markup(&self) -> Option<&AnnotationMarkup> {
+        self.markup
+            .as_ref()
+            .filter(|markup| markup.valid_for(&self.url))
+    }
+
+    pub(crate) fn drawing_count(&self) -> usize {
+        self.valid_markup()
+            .map_or(0, AnnotationMarkup::drawing_count)
+    }
 }
 
 pub(crate) struct Pick {
@@ -87,6 +160,8 @@ pub(crate) struct Pick {
     font_size: f32,
     drawings: u32,
     shape_revision: u32,
+    can_undo: bool,
+    can_redo: bool,
     text_request: Option<TextRequest>,
     ignored_text: Option<u64>,
     text_submitting: bool,
@@ -196,6 +271,7 @@ impl SidePane {
         let live = Rc::new(LivePicker::new(page.clone()));
         tab.control.annotating.set(true);
         tab.control.invalidate();
+        let control = tab.control.clone();
         self.browser_pick = Some(Pick {
             thread: thread.id,
             tab: tab.id,
@@ -214,6 +290,8 @@ impl SidePane {
             font_size: FONT_SIZES[1],
             drawings: 0,
             shape_revision: 0,
+            can_undo: false,
+            can_redo: false,
             text_request: None,
             ignored_text: None,
             text_submitting: false,
@@ -228,6 +306,10 @@ impl SidePane {
             phase: Phase::Selecting,
         });
         cx.spawn_in(window, async move |this, cx| {
+            crate::browser_direct::clear_direct_highlights(&page, &control, cx).await;
+            if !control.annotating.get() {
+                return;
+            }
             let ready = live.start(element, cx).await.is_some();
             let _ = this.update_in(cx, |this, _, cx| {
                 let Some(pick) = this.pick_for(&live) else {
@@ -278,6 +360,8 @@ impl SidePane {
                     pick.tool = selection.tool.clone();
                     pick.drawings = selection.shape_count;
                     pick.shape_revision = selection.shape_revision;
+                    pick.can_undo = selection.can_undo;
+                    pick.can_redo = selection.can_redo;
                     pick.text_request = text_request;
                     if selection.moved && selection.version == pick.version {
                         cx.notify();
@@ -397,6 +481,8 @@ impl SidePane {
             "textSize": pick.font_size,
             "drawings": pick.drawings,
             "shapeRevision": pick.shape_revision,
+            "canUndo": pick.can_undo,
+            "canRedo": pick.can_redo,
             "textPending": pick.text_request.is_some(),
             "textSubmitting": pick.text_submitting,
             "comment": pick.comment.read(cx).value().to_string(),
@@ -442,6 +528,7 @@ impl SidePane {
             target,
             comment: pick.comment.read(cx).value().trim().to_owned(),
             image: None,
+            markup: None,
         };
         note.identify();
         composer.update(cx, |composer, cx| {
@@ -470,6 +557,8 @@ impl SidePane {
                 .await;
             live.stop();
             if let Some(capture) = capture {
+                let document = note.url.clone();
+                note.markup = capture.markup(document);
                 let path = cx
                     .background_executor()
                     .spawn(async move {
@@ -736,6 +825,13 @@ impl SidePane {
             this.browser_note_error = None;
             cx.notify();
         });
+        let redo = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some(pick) = &this.browser_pick {
+                pick.live.redo();
+            }
+            this.browser_note_error = None;
+            cx.notify();
+        });
         let cancel = cx.listener(|this, _: &ClickEvent, window, cx| {
             if let Some(focus) = this
                 .browser_pick
@@ -796,8 +892,18 @@ impl SidePane {
                         tr!("Undo the last page drawing"),
                     )
                     .small()
-                    .disabled(!pick.ready)
+                    .disabled(!pick.ready || !pick.can_undo)
                     .render(cx, undo),
+                )
+                .child(
+                    PushButton::new(
+                        "browser-note-redo",
+                        tr!("Redo"),
+                        tr!("Redo the last undone page drawing"),
+                    )
+                    .small()
+                    .disabled(!pick.ready || !pick.can_redo)
+                    .render(cx, redo),
                 )
                 .child(
                     PushButton::new(
@@ -1027,5 +1133,90 @@ impl SidePane {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageNote;
+    use serde_json::{json, Value};
+
+    fn parse_note(value: Value) -> PageNote {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn an_older_page_comment_reads_without_a_drawing() {
+        let note = parse_note(json!({
+            "title": "旧", "url": "https://example.test/a", "target": "Selected region",
+            "comment": "移行", "image": null
+        }));
+        assert_eq!(note.drawing_count(), 0);
+        assert!(note.markup.is_none());
+        let saved = serde_json::to_value(&note).unwrap();
+        assert!(saved.get("markup").is_none());
+    }
+
+    #[test]
+    fn a_saved_drawing_survives_the_draft_and_stays_on_its_document() {
+        let note = parse_note(json!({
+            "title": "Example", "url": "https://example.test/a",
+            "target": "Drawing", "comment": "ここ", "image": null,
+            "markup": { "version": 1, "document": "https://example.test/a", "revision": 3,
+                        "shapes": [{ "kind": "arrow", "color": "#ef4444", "width": 4.0,
+                                     "from": { "x": 1.0, "y": 2.0 }, "to": { "x": 30.0, "y": 40.0 } }] }
+        }));
+        assert_eq!(note.drawing_count(), 1);
+        let round_trip = parse_note(serde_json::to_value(&note).unwrap());
+        assert_eq!(round_trip.drawing_count(), 1);
+        let mut other = round_trip.clone();
+        other.url = "https://example.test/other".to_owned();
+        assert_eq!(other.drawing_count(), 0);
+    }
+
+    #[test]
+    fn a_drawing_from_another_document_is_dropped_while_the_note_stays() {
+        let note = parse_note(json!({
+            "title": "Example", "url": "https://example.test/a",
+            "target": "Drawing", "comment": "ここ", "image": null,
+            "markup": { "version": 1, "document": "https://example.test/b", "revision": 3,
+                        "shapes": [{ "kind": "pen", "color": "#ef4444", "width": 4.0,
+                                     "points": [{ "x": 1.0, "y": 2.0 }] }] }
+        }));
+        assert!(note.markup.is_none());
+        assert_eq!(note.comment, "ここ");
+        assert_eq!(note.drawing_count(), 0);
+    }
+
+    #[test]
+    fn removing_the_picture_keeps_the_saved_drawing() {
+        let mut note = parse_note(json!({
+            "title": "Example", "url": "https://example.test/a",
+            "target": "Drawing", "comment": "ここ",
+            "image": { "path": "/tmp/page.png", "mediaType": "image/png" },
+            "markup": { "version": 1, "document": "https://example.test/a", "revision": 3,
+                        "shapes": [{ "kind": "text", "color": "#111827", "at": { "x": 1.0, "y": 2.0 },
+                                     "text": "こんにちは", "fontSize": 18.0 }] }
+        }));
+        assert_eq!(note.drawing_count(), 1);
+        note.image = None;
+        assert_eq!(note.drawing_count(), 1);
+        let round_trip = parse_note(serde_json::to_value(&note).unwrap());
+        assert_eq!(round_trip.drawing_count(), 1);
+        assert!(round_trip.image().is_none());
+    }
+
+    #[test]
+    fn an_invalid_saved_drawing_leaves_the_note_and_its_image() {
+        let note = parse_note(json!({
+            "title": "Example", "url": "https://example.test/a",
+            "target": "Drawing", "comment": "ここ",
+            "image": { "path": "/tmp/page.png", "mediaType": "image/png" },
+            "markup": { "version": 1, "document": "https://example.test/a", "revision": 3,
+                        "shapes": [{ "kind": "future", "color": "#ef4444" }] }
+        }));
+        assert!(note.markup.is_none());
+        assert!(note.image().is_some());
+        assert_eq!(note.drawing_count(), 0);
     }
 }

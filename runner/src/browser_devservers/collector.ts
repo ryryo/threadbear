@@ -9,11 +9,11 @@
 //
 // T3 Code's PortScanner.ts at 46c0db9b2753a4b3501c039be16ff0bac8d86000
 // scans first and resolves owners after (parseLsofOutput, withAgentOwners),
-// and rechecks the process before a stop. This collector takes the owner PIDs
-// first, reads each start generation, asks only those PIDs, then reads the
-// same generation again; a PID that changed hands contributes no row. The
-// command/parser split follows its parseLsofOutput and test fixtures, while
-// the bounds follow its lsof timeout and output budget.
+// and rechecks the process before a stop. This package has no stop; the
+// collector takes the owner PIDs first, reads each start generation, asks only
+// those PIDs, then reads the same generation again; a PID that changed hands
+// contributes no row. The command/parser split follows its parseLsofOutput and
+// test fixtures, while the bounds follow its lsof timeout and output budget.
 
 import { execFile } from 'node:child_process';
 import { lsofPath } from '../handover.ts';

@@ -20,12 +20,13 @@
 // - Only web addresses load as the panel's page: a file dropped on the page,
 //   or a file or data: page in a new window, doesn't. Its iframes are
 //   Chromium's to rule on (it keeps files out of them).
-// - Nothing downloads; Chromium's View Source isn't offered; what a page
-//   logs to its console stays out of Chromium's log.
+// - Nothing downloads unless the parent binds its existing Browser media
+//   host; Chromium's View Source isn't offered; what a page logs to its
+//   console stays out of Chromium's log.
 // - The app hears when it can go back, and when it's loading.
 #![expect(
     clippy::too_many_arguments,
-    reason = "cef's wrap_client! makes PreviewClient::new take every handler, ten of them"
+    reason = "cef's wrap_client! makes PreviewClient::new take every handler, ten of them; PanelClient adds the permission handler"
 )]
 use super::host::{
     tb_view_block_browser_input, tb_view_comment_rect, tb_view_has_keyboard, tb_view_input_count,
@@ -39,25 +40,54 @@ use serde_json::{json, Value as Json};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+#[cfg(feature = "automation")]
+use std::io::Read as _;
 use std::os::raw::c_int;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use threadbear_core::browser_data::ProfileLease;
+use threadbear_core::private_file;
 
+#[cfg(feature = "automation")]
+use live_files::StopReason;
+
+pub mod browser_auth;
+pub mod browser_auth_cef;
 mod browser_contexts;
+pub mod browser_permission;
+pub mod browser_permission_cef;
+mod cef_file_handlers;
 pub mod cef_input;
 mod cef_profile_factory;
 mod diagnostics;
 pub mod direct_input;
 pub mod environment;
+pub mod file_attachment;
+mod file_chooser_probe;
+mod files;
 mod live_diagnostics;
+mod live_files;
 mod live_prompts;
+mod owned_download;
+mod pdf_print;
 pub(crate) mod profile_host;
 mod prompts;
 
 use profile_host::ProfileContext;
 
 type DevToolsReply = oneshot::Sender<Result<Json, String>>;
+
+/// Unique for the life of the app, never reused across a restarted page.
+static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
+/// Fixture-only staging names; never shared with a production download.
+static NEXT_FIXTURE_DOWNLOAD: AtomicU64 = AtomicU64::new(1);
+/// Unique for one app-owned Browser transfer. It is opaque and never encodes
+/// a URL, path, page, document or CEF handle.
+static NEXT_OWNED_DOWNLOAD: AtomicU64 = AtomicU64::new(1);
+/// The largest file one owned transfer may authorize or write.
+const MAX_OWNED_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The one search whose CEF reports this page is listening for. Replacing it
 /// (or dropping it) closes the old receiver, so a late report for a previous
@@ -81,6 +111,12 @@ pub(crate) struct Shared {
     view: AtomicUsize,
     convex: bool,
     browsing: bool,
+    /// Whether the page is out of sight. A held authentication callback for
+    /// a hidden or background page is cancelled before it can show a bar.
+    hidden: AtomicBool,
+    /// The page's profile binding instance, or 0 for the default/shared
+    /// context. A permission lease is scoped to this exact binding.
+    profile_instance: u64,
     direct_input: AtomicU64,
     can_go_back: AtomicBool,
     can_go_forward: AtomicBool,
@@ -98,6 +134,12 @@ pub(crate) struct Shared {
     find: Mutex<Option<FindWatch>>,
     diagnostics: Mutex<Option<live_diagnostics::LiveDiagnostics>>,
     prompts: Mutex<Option<live_prompts::LivePrompts>>,
+    /// Browser pages only: SEC-04's one pending permission and its leases.
+    permission: Mutex<Option<browser_permission_cef::LivePermission>>,
+    /// Browser pages only: SEC-02's one held authentication callback.
+    auth: Mutex<Option<browser_auth_cef::Live>>,
+    /// Browser pages only: native file callbacks and the host bound at open.
+    files: OnceLock<Arc<cef_file_handlers::CefFiles>>,
     /// A page to load once DevTools has answered this message: the Convex
     /// dashboard, once its credentials script is sure to run in it.
     load_after: Mutex<Option<(i32, String)>>,
@@ -162,9 +204,22 @@ impl Shared {
 
     pub(crate) fn fail_calls(&self, why: &str) {
         self.gone.store(true, Ordering::Release);
+        if let Some(files) = self.files.get() {
+            let _ = files.page_closed();
+        }
         if let Ok(mut state) = self.prompts.lock() {
             if let Some(state) = state.as_mut() {
                 let _ = state.close();
+            }
+        }
+        if let Ok(mut state) = self.permission.lock() {
+            if let Some(state) = state.as_mut() {
+                state.clear();
+            }
+        }
+        if let Ok(mut state) = self.auth.lock() {
+            if let Some(state) = state.as_mut() {
+                state.clear();
             }
         }
         if let Ok(mut diagnostics) = self.diagnostics.lock() {
@@ -247,6 +302,166 @@ pub(crate) fn release_contexts() {
     CONVEX_CONTEXT.take();
 }
 
+/// One opaque receipt for an app-owned Browser transfer. It is minted by the
+/// page and recognised only by that page; it carries no URL, path, page,
+/// document, frame, display name or CEF handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OwnedDownloadId(u64);
+
+impl OwnedDownloadId {
+    fn next() -> Self {
+        Self(NEXT_OWNED_DOWNLOAD.fetch_add(1, Ordering::Relaxed).max(1))
+    }
+
+    /// The only wire form of a receipt. It is a bounded lowercase hexadecimal
+    /// number, never a URL, path, page, document, frame or CEF handle.
+    pub fn token(self) -> String {
+        format!("{:x}", self.0)
+    }
+
+    pub fn parse_token(raw: &str) -> Option<Self> {
+        if raw.is_empty()
+            || raw.len() > 16
+            || !raw
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+        u64::from_str_radix(raw, 16)
+            .ok()
+            .filter(|id| *id != 0)
+            .map(Self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnedDownloadStatus {
+    Active,
+    Completed { bytes: u64, name: String },
+    Failed(file_attachment::TransferFailure),
+    Cancelled(file_attachment::StopReason),
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnedDownloadRefusal {
+    StalePage,
+    StaleDocument,
+    NoFrame,
+    Duplicate,
+    BadLink(&'static str),
+    BadSize,
+    Staging(&'static str),
+    Start(&'static str),
+    Expired,
+}
+
+impl OwnedDownloadRefusal {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StalePage => "the Browser page changed before the download started",
+            Self::StaleDocument => "the Browser document changed before the download started",
+            Self::NoFrame => "the Browser page has no live main frame",
+            Self::Duplicate => "this Browser page already has an owned download",
+            Self::BadLink(reason) => reason,
+            Self::BadSize => "the download size is outside its bounds",
+            Self::Staging(reason) => reason,
+            Self::Start(reason) => reason,
+            Self::Expired => "the download expired before it could start",
+        }
+    }
+}
+
+impl std::fmt::Display for OwnedDownloadRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A completed owned file, held only by the app until the explicit save
+/// registers it. The path is app-internal and never comes from a caller.
+pub struct OwnedDownloadArtifact {
+    artifact: Option<owned_download::StagedArtifact>,
+    dir: Option<PathBuf>,
+    page: file_attachment::PageId,
+    document: file_attachment::DocumentId,
+}
+
+impl OwnedDownloadArtifact {
+    pub fn name(&self) -> &str {
+        self.artifact
+            .as_ref()
+            .map_or("download", owned_download::StagedArtifact::name)
+    }
+
+    pub fn bytes(&self) -> u64 {
+        match &self.artifact {
+            Some(artifact) => artifact.bytes(),
+            None => 0,
+        }
+    }
+
+    pub const fn page(&self) -> file_attachment::PageId {
+        self.page
+    }
+
+    pub const fn document(&self) -> file_attachment::DocumentId {
+        self.document
+    }
+
+    pub fn mime(&self) -> &str {
+        // The checked staging metadata is the only MIME source. A missing
+        // artifact still gets the generic binary type so a caller cannot
+        // mistake an absent file for an active document.
+        self.artifact.as_ref().map_or(
+            "application/octet-stream",
+            owned_download::StagedArtifact::mime,
+        )
+    }
+
+    pub fn has_active_content(&self) -> bool {
+        self.artifact
+            .as_ref()
+            .is_none_or(|artifact| owned_download::active_mime(artifact.mime()))
+    }
+
+    /// The exact native file and its stamp, for the app's private store.
+    /// Never serialized and never returned to a Browser caller.
+    pub fn file(&self) -> Option<(&Path, threadbear_core::private_file::FileStamp)> {
+        self.artifact
+            .as_ref()
+            .map(|artifact| (artifact.path(), artifact.stamp()))
+    }
+}
+
+impl Drop for OwnedDownloadArtifact {
+    fn drop(&mut self) {
+        drop(self.artifact.take());
+        if let Some(dir) = self.dir.take() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+struct OwnedJob {
+    id: OwnedDownloadId,
+    page: file_attachment::PageId,
+    document: file_attachment::DocumentId,
+    deadline: Instant,
+    dir: Option<PathBuf>,
+    download: Option<owned_download::OwnedDownload>,
+}
+
+impl Drop for OwnedJob {
+    fn drop(&mut self) {
+        drop(self.download.take());
+        if let Some(dir) = self.dir.take() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
 pub struct PanelPage {
     environment: environment::Environment,
     browser: Browser,
@@ -268,6 +483,14 @@ pub struct PanelPage {
     /// script could have put what it read in the selection or the copy
     /// (the Swift app's SealedPreviewWebView refuses copy: the same way).
     no_copy: bool,
+    /// Fixture-only request handle. Production paths never set it.
+    #[cfg(feature = "automation")]
+    fixture_download: RefCell<Option<owned_download::OwnedDownload>>,
+    /// The one private run directory for the fixture request, if any.
+    #[cfg(feature = "automation")]
+    fixture_staging: RefCell<Option<PathBuf>>,
+    /// App-owned Browser transfers started from this exact page/document.
+    owned_downloads: RefCell<Vec<OwnedJob>>,
     /// The named or isolated Browser profile this page opened with. It is the
     /// last field so its lease and context are released after `browser` has
     /// ended. `None` is the existing in-memory Browser context.
@@ -283,7 +506,7 @@ impl PanelPage {
         url: &str,
         kind: Kind,
     ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
-        Self::open_with_profile(parent, url, kind, None)
+        Self::open_inner(parent, url, kind, None, None)
     }
 
     /// Opens a page with a selected named or isolated Browser profile. Only
@@ -294,6 +517,39 @@ impl PanelPage {
         url: &str,
         kind: Kind,
         profile: Option<ProfileContext>,
+    ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
+        Self::open_with_profile_and_file_host(parent, url, kind, profile, None)
+    }
+
+    /// A Browser page with the parent's existing private media host. The
+    /// existing `open` and profile paths keep their behavior; this is opt-in.
+    pub fn open_with_file_host(
+        parent: *mut c_void,
+        url: &str,
+        kind: Kind,
+        file_host: Option<Arc<dyn file_attachment::FileAttachmentHost>>,
+    ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
+        Self::open_inner(parent, url, kind, None, file_host)
+    }
+
+    /// W07 profile selection plus the W06 private file host, for a Browser
+    /// page that needs both. Other page kinds keep their default paths.
+    pub(crate) fn open_with_profile_and_file_host(
+        parent: *mut c_void,
+        url: &str,
+        kind: Kind,
+        profile: Option<ProfileContext>,
+        file_host: Option<Arc<dyn file_attachment::FileAttachmentHost>>,
+    ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
+        Self::open_inner(parent, url, kind, profile, file_host)
+    }
+
+    fn open_inner(
+        parent: *mut c_void,
+        url: &str,
+        kind: Kind,
+        profile: Option<ProfileContext>,
+        mut file_host: Option<Arc<dyn file_attachment::FileAttachmentHost>>,
     ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
         if profile.is_some() && !matches!(&kind, Kind::Browser) {
             return Err("only a Browser page can use a browser profile".into());
@@ -312,6 +568,11 @@ impl PanelPage {
             view: AtomicUsize::new(0),
             convex: matches!(kind, Kind::Convex { .. }),
             browsing: matches!(kind, Kind::Browser),
+            hidden: AtomicBool::new(true),
+            profile_instance: profile
+                .as_ref()
+                .map(|profile| profile.lease().instance().get())
+                .unwrap_or(0),
             direct_input: AtomicU64::new(u64::MAX),
             can_go_back: AtomicBool::new(false),
             can_go_forward: AtomicBool::new(false),
@@ -327,10 +588,33 @@ impl PanelPage {
                 matches!(kind, Kind::Browser).then(live_diagnostics::LiveDiagnostics::new),
             ),
             prompts: Mutex::new(matches!(kind, Kind::Browser).then(live_prompts::LivePrompts::new)),
+            permission: Mutex::new(None),
+            auth: Mutex::new(None),
+            files: OnceLock::new(),
             load_after: Mutex::new(None),
             required: Mutex::new(Vec::new()),
             gone: AtomicBool::new(false),
         });
+        if matches!(&kind, Kind::Browser) {
+            let page = prompts::PageId::new(NEXT_PAGE.fetch_add(1, Ordering::Relaxed));
+            if let Ok(mut state) = shared.permission.lock() {
+                *state = Some(browser_permission_cef::LivePermission::new(
+                    page,
+                    shared.profile_instance,
+                ));
+            }
+            if let Ok(mut state) = shared.auth.lock() {
+                *state = Some(browser_auth_cef::new(page, shared.profile_instance));
+            }
+            let files = file_attachment::attach(page, Arc::downgrade(&shared), file_host.take());
+            let _ = shared.files.set(files);
+        } else if file_host.is_some() {
+            return Err("file attachment is only for Browser pages".into());
+        }
+        if shared.files.get().is_some() {
+            let mut timer = ExpireBrowserFiles::new(Arc::downgrade(&shared));
+            post_delayed_task(ThreadId::UI, Some(&mut timer), 1000);
+        }
         // Alloy (no Chrome toolbar or menus), a native child view.
         let window_info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
@@ -386,17 +670,25 @@ impl PanelPage {
                     javascript_access_clipboard: State::DISABLED,
                     ..Default::default()
                 };
+                let (downloads, file_picker) = match shared.files.get() {
+                    Some(files) => (files.download_handler(), files.dialog_handler()),
+                    None => (
+                        super::sealed::NoDownloads::new(),
+                        PanelFilePicker::new(shared.clone()),
+                    ),
+                };
                 let client = PanelClient::new(
                     PanelRequests::new(shared.clone()),
                     PanelLife::new(shared.clone()),
                     PanelLoads::new(shared.clone()),
                     PanelDisplay::new(shared.clone()),
                     PanelMenu::new(),
-                    super::sealed::NoDownloads::new(),
+                    downloads,
                     PanelDialogs::new(shared.clone()),
-                    PanelFilePicker::new(shared.clone()),
+                    file_picker,
                     PanelFocus::new(shared.clone()),
                     PanelFind::new(shared.clone()),
+                    browser_permission_cef::handler(shared.clone()),
                 );
                 (settings, client)
             }
@@ -470,6 +762,10 @@ impl PanelPage {
             next: AtomicI32::new(1),
             observer: registration,
             no_copy: matches!(&kind, Kind::Preview(p) if p.scripts),
+            #[cfg(feature = "automation")]
+            fixture_download: RefCell::new(None),
+            #[cfg(feature = "automation")]
+            fixture_staging: RefCell::new(None),
             profile,
         };
         if matches!(kind, Kind::Browser) {
@@ -638,6 +934,589 @@ impl PanelPage {
         self.profile.as_ref().map(ProfileContext::lease)
     }
 
+    /// The CEF page identity for this Browser page. It is fixed for the
+    /// page's life and is the same identity `file_offer`/`FileGrantKey` use.
+    pub fn file_page_id(&self) -> Option<file_attachment::PageId> {
+        self.shared.files.get()?.page_id().ok()
+    }
+
+    /// The live main-frame document identity at this instant. It advances
+    /// only on a real cross-document commit, so a file-offer capability can
+    /// be bound before dispatch and checked again by CEF.
+    pub fn file_document_id(&self) -> Option<file_attachment::DocumentId> {
+        self.shared.files.get()?.document_id().ok()
+    }
+
+    /// The main frame's CEF identifier. It stays the same across a
+    /// cross-document commit, so a caller checks it with the document id,
+    /// never instead of it.
+    pub fn main_frame_id(&self) -> Option<String> {
+        self.browser
+            .main_frame()
+            .map(|frame| CefString::from(&frame.identifier()).to_string())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Fixture-only: start the app-owned adapter against a fixed loopback
+    /// route of the current Browser fixture page. No caller URL or path is
+    /// accepted; `case` names one reviewed route and `expected_bytes` is the
+    /// exact payload the fixture server serves.
+    #[cfg(feature = "automation")]
+    pub fn fixture_download_start(
+        &self,
+        case: &str,
+        expected_bytes: u64,
+        root: &Path,
+    ) -> Result<(), String> {
+        let address = self.address();
+        let origin = site(&address).ok_or("the fixture page is not a web address")?;
+        if !origin.starts_with("http://127.0.0.1:") {
+            return Err("the fixture download needs the loopback fixture page".to_owned());
+        }
+        let path =
+            fixture_download_path(case).ok_or("that fixture download case is not allowed")?;
+        let plan =
+            owned_download::RequestPlan::for_exposed_link(&format!("{origin}{path}"), &address)
+                .map_err(|refusal| refusal.as_str().to_owned())?;
+        let page = self
+            .file_page_id()
+            .ok_or("the fixture page has no CEF page identity")?;
+        let document = self
+            .file_document_id()
+            .ok_or("the fixture page has no current document")?;
+        let mut frame = self
+            .browser
+            .main_frame()
+            .ok_or("the fixture page has no live main frame")?;
+        let frame_identifier = CefString::from(&frame.identifier()).to_string();
+        let frame_url = CefString::from(&frame.url()).to_string();
+        let witness =
+            owned_download::DocumentWitness::new(page, document, &frame_identifier, &frame_url)
+                .map_err(|refusal| refusal.as_str().to_owned())?;
+        private_file::dir(root)
+            .map_err(|_| "the fixture staging root is unavailable".to_owned())?;
+        let run_dir = private_file::staging_dir(root, "fixture")
+            .map_err(|_| "the fixture staging folder is unavailable".to_owned())?;
+        let staging = owned_download::Staging::create(&run_dir, "download.partial")
+            .map_err(|refusal| refusal.as_str().to_owned())?;
+        let limits = owned_download::Limits::new(
+            expected_bytes,
+            expected_bytes,
+            64,
+            Duration::from_secs(15),
+        )
+        .map_err(|refusal| refusal.as_str().to_owned())?;
+        let _ = self.fixture_download.borrow_mut().take();
+        if let Some(previous) = self.fixture_staging.borrow_mut().take() {
+            let _ = std::fs::remove_dir(previous);
+        }
+        match owned_download::start(
+            &mut frame,
+            plan,
+            witness,
+            staging,
+            limits,
+            Instant::now(),
+            true,
+        ) {
+            Ok(download) => {
+                *self.fixture_download.borrow_mut() = Some(download);
+                *self.fixture_staging.borrow_mut() = Some(run_dir);
+                Ok(())
+            }
+            Err(refusal) => {
+                let _ = std::fs::remove_dir(&run_dir);
+                Err(refusal.as_str().to_owned())
+            }
+        }
+    }
+
+    /// Fixture-only: one poll of the request. A terminal answer never carries
+    /// a path; a completed answer carries the bounded staged text and mode.
+    #[cfg(feature = "automation")]
+    pub fn fixture_download_poll(&self) -> Result<Json, String> {
+        let terminal = {
+            let mut slot = self.fixture_download.borrow_mut();
+            let Some(download) = slot.as_mut() else {
+                return Err("there is no fixture download".to_owned());
+            };
+            match download.status() {
+                owned_download::OwnedStatus::Awaiting | owned_download::OwnedStatus::Active => {
+                    return Ok(json!({ "status": "active", "staged": false }));
+                }
+                owned_download::OwnedStatus::Completed => {
+                    let artifact = download
+                        .take_completed()
+                        .ok_or("the fixture download completed without an artifact")?;
+                    *slot = None;
+                    Ok(artifact)
+                }
+                owned_download::OwnedStatus::Failed(failure) => {
+                    let gate = download.failure_gate();
+                    *slot = None;
+                    Err(("failed", failure.as_str(), gate))
+                }
+                owned_download::OwnedStatus::Cancelled(reason) => {
+                    *slot = None;
+                    Err(("cancelled", reason.as_str(), None))
+                }
+            }
+        };
+        match terminal {
+            Ok(artifact) => self.fixture_artifact_reply(artifact),
+            Err((status, reason, gate)) => Ok(self.fixture_terminal(status, reason, gate)),
+        }
+    }
+
+    /// Fixture-only: navigate the current main frame to a fixed same-origin
+    /// fixture page, then cancel exactly as the parent's document-change
+    /// path will. No caller URL is accepted.
+    #[cfg(feature = "automation")]
+    pub fn fixture_download_navigate(&self) -> Result<Json, String> {
+        let origin = site(&self.address()).ok_or("the fixture page is not a web address")?;
+        if !origin.starts_with("http://127.0.0.1:") {
+            return Err("the fixture download needs the loopback fixture page".to_owned());
+        }
+        if let Some(frame) = self.browser.main_frame() {
+            let next = format!("{origin}/second");
+            frame.load_url(Some(&CefString::from(next.as_str())));
+        }
+        self.fixture_download_cancel("navigation")
+    }
+
+    /// Fixture-only: the close path drops the request, whose `Drop` cancels
+    /// with `PageClosed`.
+    #[cfg(feature = "automation")]
+    pub fn fixture_download_close(&self) -> Result<Json, String> {
+        let download = self.fixture_download.borrow_mut().take();
+        drop(download);
+        let empty = self.fixture_staging_empty();
+        self.fixture_clear();
+        Ok(json!({
+            "status": "cancelled",
+            "reason": StopReason::PageClosed.as_str(),
+            "staged": false,
+            "staging_empty": empty,
+        }))
+    }
+
+    #[cfg(feature = "automation")]
+    pub fn fixture_download_cancel(&self, reason: &str) -> Result<Json, String> {
+        let reason = match reason {
+            "navigation" => StopReason::Navigation,
+            "close" => StopReason::PageClosed,
+            "expired" => StopReason::Expired,
+            _ => return Err("that fixture cancellation is not allowed".to_owned()),
+        };
+        let download = self.fixture_download.borrow_mut().take();
+        if let Some(mut download) = download {
+            download.cancel(reason);
+        }
+        let empty = self.fixture_staging_empty();
+        self.fixture_clear();
+        Ok(json!({
+            "status": "cancelled",
+            "reason": reason.as_str(),
+            "staged": false,
+            "staging_empty": empty,
+        }))
+    }
+
+    #[cfg(feature = "automation")]
+    fn fixture_artifact_reply(
+        &self,
+        artifact: owned_download::StagedArtifact,
+    ) -> Result<Json, String> {
+        let path = artifact.path();
+        let file = private_file::open_private(path)
+            .map_err(|_| "the fixture artifact is unavailable".to_owned())?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "the fixture artifact cannot be measured".to_owned())?;
+        let bytes = artifact.bytes();
+        let mut text = String::new();
+        file.take(4096)
+            .read_to_string(&mut text)
+            .map_err(|_| "the fixture artifact is not the expected text".to_owned())?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt as _;
+            metadata.permissions().mode() & 0o777
+        };
+        #[cfg(not(unix))]
+        let mode = 0_u32;
+        drop(artifact);
+        let empty = self.fixture_staging_empty();
+        self.fixture_clear();
+        Ok(json!({
+            "status": "completed",
+            "reason": null,
+            "staged": true,
+            "staging_empty": empty,
+            "bytes": bytes,
+            "mode": mode,
+            "text": text,
+        }))
+    }
+
+    #[cfg(feature = "automation")]
+    fn fixture_terminal(&self, status: &str, reason: &str, gate: Option<&str>) -> Json {
+        let empty = self.fixture_staging_empty();
+        self.fixture_clear();
+        json!({
+            "status": status,
+            "reason": reason,
+            "gate": gate,
+            "staged": false,
+            "staging_empty": empty,
+        })
+    }
+
+    #[cfg(feature = "automation")]
+    fn fixture_staging_empty(&self) -> bool {
+        self.fixture_staging
+            .borrow()
+            .as_ref()
+            .and_then(|dir| std::fs::read_dir(dir).ok())
+            .is_some_and(|mut entries| entries.next().is_none())
+    }
+
+    #[cfg(feature = "automation")]
+    fn fixture_clear(&self) {
+        if let Some(dir) = self.fixture_staging.borrow_mut().take() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+
+    /// Starts exactly one app-owned Browser transfer for the current
+    /// document. Production takes the exact size from the first response's own
+    /// `Content-Length`, never from a DOM value, agent value or second HEAD.
+    pub fn owned_download_start(
+        &self,
+        link_url: &str,
+        page: file_attachment::PageId,
+        document: file_attachment::DocumentId,
+        root: &Path,
+        deadline: Instant,
+    ) -> Result<OwnedDownloadId, OwnedDownloadRefusal> {
+        self.owned_download_begin(link_url, page, document, None, root, deadline)
+    }
+
+    /// The exact-length fixture path, automation-only and independent of
+    /// production. The response must declare and deliver exactly
+    /// `expected_bytes`; a shorter, longer, unknown or ambiguous response
+    /// fails and removes staging.
+    #[cfg(feature = "automation")]
+    pub fn owned_download_start_exact(
+        &self,
+        link_url: &str,
+        page: file_attachment::PageId,
+        document: file_attachment::DocumentId,
+        expected_bytes: u64,
+        root: &Path,
+        deadline: Instant,
+    ) -> Result<OwnedDownloadId, OwnedDownloadRefusal> {
+        if expected_bytes == 0 || expected_bytes > MAX_OWNED_DOWNLOAD_BYTES {
+            return Err(OwnedDownloadRefusal::BadSize);
+        }
+        self.owned_download_begin(
+            link_url,
+            page,
+            document,
+            Some(expected_bytes),
+            root,
+            deadline,
+        )
+    }
+
+    fn owned_download_begin(
+        &self,
+        link_url: &str,
+        page: file_attachment::PageId,
+        document: file_attachment::DocumentId,
+        expected_bytes: Option<u64>,
+        root: &Path,
+        deadline: Instant,
+    ) -> Result<OwnedDownloadId, OwnedDownloadRefusal> {
+        if !self.shared.browsing || self.file_page_id() != Some(page) {
+            return Err(OwnedDownloadRefusal::StalePage);
+        }
+        if self.file_document_id() != Some(document) {
+            return Err(OwnedDownloadRefusal::StaleDocument);
+        }
+        let address = self.address();
+        let plan = owned_download::RequestPlan::for_exposed_link(link_url, &address)
+            .map_err(|refusal| OwnedDownloadRefusal::BadLink(refusal.as_str()))?;
+        if self
+            .owned_downloads
+            .borrow()
+            .iter()
+            .any(|job| job.page == page)
+        {
+            return Err(OwnedDownloadRefusal::Duplicate);
+        }
+        let now = Instant::now();
+        let ttl = deadline.saturating_duration_since(now);
+        if ttl.is_zero() {
+            return Err(OwnedDownloadRefusal::Expired);
+        }
+        let limits = match expected_bytes {
+            Some(expected) => owned_download::Limits::new(expected, expected, 120, ttl),
+            None => owned_download::Limits::bounded(MAX_OWNED_DOWNLOAD_BYTES, 120, ttl),
+        }
+        .map_err(|_| OwnedDownloadRefusal::BadSize)?;
+        private_file::dir(root).map_err(|_| {
+            OwnedDownloadRefusal::Staging("the private download folder is unavailable")
+        })?;
+        let run_dir = private_file::staging_dir(root, "owned-download-").map_err(|_| {
+            OwnedDownloadRefusal::Staging("the private download folder is unavailable")
+        })?;
+        let staging = match owned_download::Staging::create(&run_dir, "download.partial") {
+            Ok(staging) => staging,
+            Err(refusal) => {
+                let _ = std::fs::remove_dir(&run_dir);
+                return Err(OwnedDownloadRefusal::Staging(refusal.as_str()));
+            }
+        };
+        let Some(mut frame) = self.browser.main_frame() else {
+            let _ = std::fs::remove_dir(&run_dir);
+            return Err(OwnedDownloadRefusal::NoFrame);
+        };
+        let frame_identifier = CefString::from(&frame.identifier()).to_string();
+        let frame_url = CefString::from(&frame.url()).to_string();
+        let witness = match owned_download::DocumentWitness::new(
+            page,
+            document,
+            &frame_identifier,
+            &frame_url,
+        ) {
+            Ok(witness) => witness,
+            Err(refusal) => {
+                let _ = std::fs::remove_dir(&run_dir);
+                return Err(OwnedDownloadRefusal::Start(refusal.as_str()));
+            }
+        };
+        let download =
+            match owned_download::start(&mut frame, plan, witness, staging, limits, now, false) {
+                Ok(download) => download,
+                Err(refusal) => {
+                    let _ = std::fs::remove_dir(&run_dir);
+                    return Err(OwnedDownloadRefusal::Start(refusal.as_str()));
+                }
+            };
+        let id = OwnedDownloadId::next();
+        self.owned_downloads.borrow_mut().push(OwnedJob {
+            id,
+            page,
+            document,
+            deadline: now + ttl,
+            dir: Some(run_dir),
+            download: Some(download),
+        });
+        Ok(id)
+    }
+
+    /// Pure status: no take, move, registration, consumption or permission
+    /// change. Expiry and ownership loss are reported without being applied.
+    pub fn owned_download_status(&self, id: OwnedDownloadId) -> OwnedDownloadStatus {
+        let jobs = self.owned_downloads.borrow();
+        let Some(job) = jobs.iter().find(|job| job.id == id) else {
+            return OwnedDownloadStatus::Unknown;
+        };
+        if self.file_page_id() != Some(job.page) || self.file_document_id() != Some(job.document) {
+            return OwnedDownloadStatus::Cancelled(file_attachment::StopReason::Navigation);
+        }
+        if Instant::now() >= job.deadline {
+            return OwnedDownloadStatus::Cancelled(file_attachment::StopReason::Expired);
+        }
+        match job
+            .download
+            .as_ref()
+            .map(owned_download::OwnedDownload::status)
+        {
+            Some(owned_download::OwnedStatus::Awaiting | owned_download::OwnedStatus::Active) => {
+                OwnedDownloadStatus::Active
+            }
+            Some(owned_download::OwnedStatus::Completed) => match job
+                .download
+                .as_ref()
+                .and_then(owned_download::OwnedDownload::completed_view)
+            {
+                Some((bytes, name)) => OwnedDownloadStatus::Completed { bytes, name },
+                None => OwnedDownloadStatus::Failed(file_attachment::TransferFailure::Interrupted),
+            },
+            Some(owned_download::OwnedStatus::Failed(failure)) => {
+                OwnedDownloadStatus::Failed(failure)
+            }
+            Some(owned_download::OwnedStatus::Cancelled(reason)) => {
+                OwnedDownloadStatus::Cancelled(reason)
+            }
+            None => OwnedDownloadStatus::Unknown,
+        }
+    }
+
+    /// Explicit write: consumes the one verified completed file. It refuses
+    /// before taking anything when the page/document/deadline no longer match.
+    pub fn owned_download_save(&self, id: OwnedDownloadId) -> Option<OwnedDownloadArtifact> {
+        let mut jobs = self.owned_downloads.borrow_mut();
+        let at = jobs.iter().position(|job| job.id == id)?;
+        if self.file_page_id() != Some(jobs[at].page)
+            || self.file_document_id() != Some(jobs[at].document)
+            || Instant::now() >= jobs[at].deadline
+            || !matches!(
+                jobs[at].download.as_ref()?.status(),
+                owned_download::OwnedStatus::Completed
+            )
+        {
+            return None;
+        }
+        let artifact = jobs[at].download.as_ref()?.take_completed()?;
+        let mut job = jobs.remove(at);
+        Some(OwnedDownloadArtifact {
+            artifact: Some(artifact),
+            dir: job.dir.take(),
+            page: job.page,
+            document: job.document,
+        })
+    }
+
+    pub fn owned_download_cancel(
+        &self,
+        id: OwnedDownloadId,
+        reason: file_attachment::StopReason,
+    ) -> bool {
+        let mut jobs = self.owned_downloads.borrow_mut();
+        let Some(at) = jobs.iter().position(|job| job.id == id) else {
+            return false;
+        };
+        let mut job = jobs.remove(at);
+        if let Some(download) = job.download.as_mut() {
+            let _ = download.cancel(reason);
+        }
+        true
+    }
+
+    pub fn owned_download_cancel_all(&self, reason: file_attachment::StopReason) {
+        let mut jobs = std::mem::take(&mut *self.owned_downloads.borrow_mut());
+        for job in &mut jobs {
+            if let Some(download) = job.download.as_mut() {
+                let _ = download.cancel(reason);
+            }
+        }
+    }
+
+    /// Arms the one exact passive witness for a typed `file_offer`. The frame
+    /// and node were resolved by Chromium's own hit test at the exact target
+    /// point immediately before the click. This grants nothing by itself.
+    pub fn arm_file_chooser_probe(
+        &self,
+        frame: &str,
+        backend: i64,
+        mode: file_attachment::NativeChooserMode,
+        document: file_attachment::DocumentId,
+        deadline: std::time::Instant,
+    ) -> Result<(), String> {
+        self.shared
+            .files
+            .get()
+            .ok_or_else(|| "the page's file state is unavailable".to_owned())?
+            .arm_file_chooser_probe(frame, backend, mode, document, deadline)
+            .map_err(|error| error.as_str().to_owned())
+    }
+
+    /// Drops the page's probe. A later agent chooser fails closed until
+    /// another command arms one.
+    pub fn disarm_file_chooser_probe(&self) {
+        if let Some(files) = self.shared.files.get() {
+            files.disarm_agent_file_offer();
+        }
+    }
+
+    /// Starts a blank observation for a new typed file_offer request.
+    pub fn reset_file_chooser_observation(&self) {
+        if let Some(files) = self.shared.files.get() {
+            files.reset_file_chooser_observation();
+        }
+    }
+
+    /// Static observation names for the one file-offer request on this page:
+    /// event, callback, decision, slot. It carries no URL, path, mode, frame,
+    /// node or page identity.
+    pub fn file_chooser_state(&self) -> Option<[&'static str; 4]> {
+        self.shared.files.get()?.chooser_state()
+    }
+
+    /// The current app-owned Browser file offer, if one is waiting. Every
+    /// offer here is `ChooserOwner::Agent`; a person's ordinary native picker
+    /// never appears here and stays with CEF.
+    pub fn file_offer(&self) -> Option<file_attachment::ChooserView> {
+        let files = self.shared.files.get()?;
+        files
+            .pending()
+            .ok()?
+            .into_iter()
+            .find_map(|pending| match pending {
+                files::FilePending::Chooser(view) => Some(view),
+                files::FilePending::Download(_) => None,
+            })
+    }
+
+    /// Current callback-owned Browser downloads, for a status view or an
+    /// exact cancellation. The conversation check stays with the caller.
+    pub fn file_downloads(&self) -> Vec<file_attachment::DownloadView> {
+        self.shared
+            .files
+            .get()
+            .and_then(|files| files.pending().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|pending| match pending {
+                files::FilePending::Download(view) => Some(view),
+                files::FilePending::Chooser(_) => None,
+            })
+            .collect()
+    }
+
+    /// Answer the exact Browser file offer after staging each opaque handle
+    /// and storing its `FileGrantKey`. The state rejects a stale page,
+    /// document, deadline, owner-mismatched grant or over-cap selection.
+    pub fn answer_file_offer(
+        &self,
+        id: file_attachment::ChooserId,
+        files: Vec<file_attachment::FileHandle>,
+    ) -> Result<file_attachment::LiveChooserAnswer, file_attachment::CefFileError> {
+        self.shared
+            .files
+            .get()
+            .ok_or(file_attachment::CefFileError::Unavailable)?
+            .answer_chooser(id, files)
+    }
+
+    pub fn cancel_file_offer(
+        &self,
+        id: file_attachment::ChooserId,
+    ) -> Result<bool, file_attachment::CefFileError> {
+        self.shared
+            .files
+            .get()
+            .ok_or(file_attachment::CefFileError::Unavailable)?
+            .cancel_chooser(id)
+    }
+
+    /// Cancel one callback-owned Browser download by its exact page,
+    /// document and serial. The caller must also have checked that the
+    /// conversation owns this page.
+    pub fn cancel_file_download(
+        &self,
+        id: file_attachment::DownloadId,
+    ) -> Result<Option<file_attachment::DownloadTerminal>, file_attachment::CefFileError> {
+        self.shared
+            .files
+            .get()
+            .ok_or(file_attachment::CefFileError::Unavailable)?
+            .cancel_download(id)
+    }
+
     /// Bounded metadata of this live page. Page console text and raw network
     /// material never leave the native observer.
     pub fn diagnostics(&self) -> Option<Json> {
@@ -686,6 +1565,256 @@ impl PanelPage {
             .and_then(|mut state| state.as_mut()?.dismiss());
         if let Some(callback) = callback {
             callback.deliver();
+        }
+    }
+
+    /// SEC-04: the one pending Browser permission, if the person can answer it.
+    pub fn permission_request(&self) -> Option<browser_permission_cef::PermissionView> {
+        self.shared
+            .permission
+            .lock()
+            .ok()?
+            .as_ref()?
+            .view(std::time::Instant::now())
+    }
+
+    /// The last settlement this page observed, for the automation fixture's
+    /// causal assertion. It is a diagnostic, never a grant.
+    pub fn last_permission(&self) -> Option<browser_permission_cef::PermissionDecision> {
+        self.shared
+            .permission
+            .lock()
+            .ok()?
+            .as_ref()?
+            .last()
+            .cloned()
+    }
+
+    /// The CEF page identity the pending request was bound to.
+    pub fn permission_page_id(&self) -> Option<u64> {
+        self.shared
+            .permission
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|state| state.page().get())
+    }
+
+    /// The live main-frame document identity for the pending request.
+    pub fn permission_document_id(&self) -> Option<u64> {
+        self.shared
+            .permission
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|state| state.document().get())
+    }
+
+    /// The ownership generation the pending lease was bound to.
+    pub fn permission_generation(&self) -> Option<u64> {
+        self.shared
+            .permission
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|state| state.generation())
+    }
+
+    /// Consume an existing lease for this exact request, without a new person
+    /// action. Returns true only when the request was settled.
+    pub fn auto_permission(
+        &self,
+        id: u64,
+        selected: &browser_permission_cef::SelectedPermissionContext,
+        os_media: browser_permission_cef::OsMedia,
+    ) -> bool {
+        let settled = self.shared.permission.lock().ok().and_then(|mut state| {
+            state
+                .as_mut()?
+                .auto(id, selected, os_media, std::time::Instant::now())
+        });
+        if let Some(settled) = settled {
+            settled.settle();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Answer the one pending request after the person's one operation. The
+    /// app-owned context is checked again inside the page state; a stale,
+    /// cross-origin or unowned answer settles nothing and returns false.
+    pub fn answer_permission(
+        &self,
+        id: u64,
+        choice: browser_permission_cef::PermissionChoice,
+        selected: &browser_permission_cef::SelectedPermissionContext,
+        os_media: browser_permission_cef::OsMedia,
+    ) -> bool {
+        let settled = self.shared.permission.lock().ok().and_then(|mut state| {
+            state
+                .as_mut()?
+                .answer(id, choice, selected, os_media, std::time::Instant::now())
+        });
+        if let Some(settled) = settled {
+            settled.settle();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A still-selected page can have one outstanding system prompt. The
+    /// returned token names exactly that prompt; only it may settle the
+    /// callback after the asynchronous OS answer.
+    pub fn start_permission_os_request(
+        &self,
+        id: u64,
+        selected: &browser_permission_cef::SelectedPermissionContext,
+    ) -> Option<u64> {
+        self.shared.permission.lock().ok().and_then(|mut state| {
+            state
+                .as_mut()?
+                .start_os_request(id, selected, std::time::Instant::now())
+        })
+    }
+
+    /// Settle the one in-flight OS answer only when its token still names the
+    /// pending callback. The page checks the selected identity again inside.
+    pub fn answer_permission_os(
+        &self,
+        id: u64,
+        token: u64,
+        choice: browser_permission_cef::PermissionChoice,
+        selected: &browser_permission_cef::SelectedPermissionContext,
+        os_media: browser_permission_cef::OsMedia,
+    ) -> bool {
+        let settled = self.shared.permission.lock().ok().and_then(|mut state| {
+            state.as_mut()?.answer_os(
+                id,
+                token,
+                choice,
+                selected,
+                os_media,
+                std::time::Instant::now(),
+            )
+        });
+        if let Some(settled) = settled {
+            settled.settle();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The tab lost selection or is closing: its pending request is denied
+    /// and every cached lease for this page is revoked.
+    pub fn dismiss_permission(&self) {
+        let settled = self
+            .shared
+            .permission
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut()?.dismiss());
+        if let Some(settled) = settled {
+            settled.settle();
+        }
+    }
+
+    /// SEC-02: the one held Browser authentication challenge, if the person
+    /// can answer it. It carries only redacted native facts.
+    pub fn auth_request(&self) -> Option<browser_auth_cef::AuthView> {
+        self.shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref()?.view(std::time::Instant::now()))
+    }
+
+    pub fn last_auth(&self) -> Option<browser_auth_cef::AuthDecision> {
+        self.shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref()?.last().cloned())
+    }
+
+    pub fn auth_page_id(&self) -> Option<u64> {
+        self.shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref().map(|state| state.page().get()))
+    }
+
+    /// The live main-frame document identity for the held challenge.
+    pub fn auth_document_id(&self) -> Option<u64> {
+        self.shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref().map(|state| state.document().get()))
+    }
+
+    /// The ownership generation the held challenge was bound to.
+    pub fn auth_generation(&self) -> Option<u64> {
+        self.shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref().map(|state| state.generation()))
+    }
+
+    /// Answer exactly one held challenge. The selected context is checked
+    /// again inside the page state; a stale or cross-context answer cancels
+    /// rather than leaving the CEF callback open.
+    pub fn answer_auth(
+        &self,
+        id: u64,
+        answer: browser_auth::AuthAnswer,
+        selected: &browser_auth::SelectedAuthContext,
+    ) -> bool {
+        let settled = self.shared.auth.lock().ok().and_then(|mut state| {
+            let state = state.as_mut()?;
+            match state.answer(id, answer, selected, std::time::Instant::now()) {
+                browser_auth::AnswerOutcome::Settled(settled) => Some(settled),
+                browser_auth::AnswerOutcome::Refused(_) => None,
+            }
+        });
+        if let Some(settled) = settled {
+            settled.settle();
+            self.shared.send(Event::Changed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The tab lost selection, was replaced or is closing: settle its held
+    /// callback as a cancel.
+    pub fn dismiss_auth(&self) {
+        let settled = self
+            .shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut()?.dismiss());
+        if let Some(settled) = settled {
+            settled.settle();
+            self.shared.send(Event::Changed);
+        }
+    }
+
+    /// The CEF browser is closing while its callback is still valid.
+    pub fn close_auth(&self) {
+        let settled = self
+            .shared
+            .auth
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut()?.page_closed());
+        if let Some(settled) = settled {
+            settled.settle();
         }
     }
 
@@ -801,11 +1930,14 @@ impl PanelPage {
             return;
         }
         self.hidden.set(hidden);
+        self.shared.hidden.store(hidden, Ordering::Release);
         // SAFETY: self.view is the browser's own NSView (or null, which the shim
         // ignores), kept alive by its parent until drop removes it; PanelPage
         // isn't Send, so this is on the main thread.
         unsafe { tb_view_set_hidden(self.display_view, hidden) };
         if hidden {
+            self.dismiss_permission();
+            self.dismiss_auth();
             self.pause_media();
         }
         if let Some(host) = self.browser.host() {
@@ -835,6 +1967,21 @@ impl PanelPage {
 
     pub fn muted(&self) -> bool {
         self.browser.host().is_some_and(|h| h.is_audio_muted() == 1)
+    }
+
+    /// CEF's `CefBrowserHost::PrintToPDF`, the agent-only PDF path. It writes
+    /// to `path` and reports completion once through `done`. It never opens a
+    /// print dialog or evaluates page script. CEF cannot cancel an ongoing
+    /// job: the caller keeps the destination owned until `done`.
+    pub fn print_to_pdf(
+        &self,
+        path: &std::path::Path,
+        done: impl FnOnce(Option<String>, bool) + 'static,
+    ) -> Result<(), String> {
+        let Some(host) = self.browser.host() else {
+            return Err("The page has no browser host".to_owned());
+        };
+        pdf_print::print(&host, path, done)
     }
 
     /// CEF's own find-in-page: `cef_browser_host_t::find`, with results
@@ -970,13 +2117,91 @@ impl PanelPage {
             host.set_focus(1);
         }
     }
+
+    /// Whether this page can have the human inspector at all. Only a Browser
+    /// page may: a sealed preview, the Convex dashboard and a patch panel keep
+    /// their own kinds and are refused here as well as by the menu.
+    pub fn is_browser_page(&self) -> bool {
+        self.shared.browsing && !self.shared.gone.load(Ordering::Acquire)
+    }
+
+    /// Opens CEF's own inspector for this exact browser, associated with it
+    /// alone. `None` makes CEF put it in a separate window, as Chrome's own
+    /// DevTools window is; there is no remote-debugging port or page bridge.
+    /// CEF focuses an inspector that is already open and ignores the other
+    /// arguments. Shapes the same pinned call the CEF header documents:
+    /// `ShowDevTools(windowInfo, client, settings, inspect_element_at)`.
+    /// Returns whether the browser host accepted the request; CEF's call has
+    /// no failure result of its own. Runs on the app's UI thread, which CEF
+    /// requires: `HasDevTools` documents it, and `ShowDevTools` posts to the
+    /// UI thread internally when called elsewhere.
+    pub fn show_dev_tools(&self) -> bool {
+        if !self.is_browser_page() {
+            return false;
+        }
+        // The requested tab URL is not the document yet: a loading page or the
+        // initial `about:blank` must not be promoted into an inspected page.
+        let address = self.address();
+        if self.loading() || address.is_empty() || address == "about:blank" {
+            return false;
+        }
+        if site(&address).is_none() {
+            return false;
+        }
+        let Some(host) = self.browser.host() else {
+            return false;
+        };
+        host.show_dev_tools(None, None, None, None);
+        // CEF installs its DevTools browser host synchronously when the open
+        // is allowed. `ShowDevTools` has no return value, so read the actual
+        // association now rather than claiming a window that was refused.
+        host.has_dev_tools() != 0
+    }
+
+    /// Closes this browser's associated inspector, if any. No other page or
+    /// another tab's inspector is touched. CEF calls `TryCloseBrowser` and
+    /// then clears its WeakPtr, so this returns before the frontend window has
+    /// necessarily finished tearing down; CEF owns that remaining teardown.
+    pub fn close_dev_tools(&self) {
+        if let Some(host) = self.browser.host() {
+            host.close_dev_tools();
+        }
+    }
+
+    /// Whether CEF has this exact page's inspector open. CEF requires the UI
+    /// thread for this query; PanelPage is used only there. This witnesses the
+    /// associated browser host, not the final destruction of the frontend
+    /// window: closing clears that host before Chromium has finished tearing
+    /// the window down.
+    pub fn has_dev_tools(&self) -> bool {
+        self.browser
+            .host()
+            .is_some_and(|host| host.has_dev_tools() != 0)
+    }
 }
 
 impl Drop for PanelPage {
     fn drop(&mut self) {
+        // The inspector is associated with this browser; close it before the
+        // browser goes so its window doesn't outlive the page it was showing.
+        self.close_dev_tools();
         // SAFETY: the native view and Shared are still alive here; remove
         // their borrowed callback before either can be destroyed.
         unsafe { super::host::tb_view_unwatch_focus(self.view) };
+        // Settle a held authentication callback while the CEF browser is
+        // still alive; a later `clear` is only for a callback CEF released.
+        self.close_auth();
+        // Cancel app-owned transfers while the CEF browser/frame are alive.
+        self.owned_download_cancel_all(file_attachment::StopReason::PageClosed);
+        if let Some(files) = self.shared.files.get() {
+            let _ = files.page_closed();
+        }
+        // Cancel while the CEF browser/frame are still alive.
+        #[cfg(feature = "automation")]
+        {
+            drop(self.fixture_download.borrow_mut().take());
+            self.fixture_clear();
+        }
         if let Ok(mut events) = self.shared.events.lock() {
             events.take();
         }
@@ -1001,6 +2226,19 @@ impl Drop for PanelPage {
     }
 }
 
+#[cfg(feature = "automation")]
+fn fixture_download_path(case: &str) -> Option<&'static str> {
+    match case {
+        "attachment" => Some("/download/attachment"),
+        "redirect" => Some("/download/redirect"),
+        "auth" => Some("/download/auth"),
+        "wrong-size" => Some("/download/wrong-size"),
+        "no-length" => Some("/download/no-length"),
+        "navigation" | "close" => Some("/download/slow"),
+        _ => None,
+    }
+}
+
 wrap_client! {
     struct PanelClient {
         requests: RequestHandler,
@@ -1013,6 +2251,7 @@ wrap_client! {
         files: DialogHandler,
         focus: FocusHandler,
         find: FindHandler,
+        permissions: PermissionHandler,
     }
 
     impl Client {
@@ -1045,6 +2284,9 @@ wrap_client! {
         }
         fn find_handler(&self) -> Option<FindHandler> {
             Some(self.find.clone())
+        }
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.permissions.clone())
         }
     }
 }
@@ -1156,6 +2398,47 @@ wrap_request_handler! {
                 Browse::Drop => 1,
             }
         }
+
+        // SEC-02: CEF's HTTP authentication callback, on the IO thread. The
+        // adapter decides before it stores anything; a refusal is cancelled
+        // here so Chromium cannot show its own login prompt.
+        fn auth_credentials(
+            &self,
+            browser: Option<&mut Browser>,
+            origin_url: Option<&CefString>,
+            is_proxy: c_int,
+            host: Option<&CefString>,
+            port: c_int,
+            realm: Option<&CefString>,
+            scheme: Option<&CefString>,
+            callback: Option<&mut AuthCallback>,
+        ) -> c_int {
+            browser_auth_cef::handle(
+                &self.shared,
+                browser,
+                origin_url,
+                is_proxy,
+                host,
+                port,
+                realm,
+                scheme,
+                callback,
+            )
+        }
+
+        // The renderer holding this page is gone. CEF will not deliver the
+        // file callbacks it still holds, so settle this page's state now.
+        fn on_render_process_terminated(
+            &self,
+            _browser: Option<&mut Browser>,
+            _status: TerminationStatus,
+            _error_code: c_int,
+            _error_string: Option<&CefString>,
+        ) {
+            if let Some(files) = self.shared.files.get() {
+                let _ = files.renderer_gone();
+            }
+        }
     }
 }
 
@@ -1212,6 +2495,20 @@ wrap_life_span_handler! {
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            let settled = self
+                .shared
+                .permission
+                .lock()
+                .ok()
+                .and_then(|mut state| state.as_mut()?.page_closed());
+            if let Some(settled) = settled { settled.settle(); }
+            let settled = self
+                .shared
+                .auth
+                .lock()
+                .ok()
+                .and_then(|mut state| state.as_mut()?.page_closed());
+            if let Some(settled) = settled { settled.settle(); }
             self.shared.fail_calls("its page closed");
         }
     }
@@ -1305,6 +2602,27 @@ wrap_task! {
     }
 }
 
+// Browser file choosers and downloads have caller-set deadlines. The task
+// holds only a weak page handle, so it cannot keep a closed page alive.
+wrap_task! {
+    struct ExpireBrowserFiles { shared: std::sync::Weak<Shared> }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(shared) = self.shared.upgrade() else { return };
+            let mut keep_going = !shared.gone.load(Ordering::Acquire);
+            if let Some(files) = shared.files.get() {
+                let _ = files.expire(std::time::Instant::now());
+                keep_going = keep_going && !files.is_closed().unwrap_or(true);
+            }
+            if keep_going {
+                let mut timer = ExpireBrowserFiles::new(self.shared.clone());
+                post_delayed_task(ThreadId::UI, Some(&mut timer), 1000);
+            }
+        }
+    }
+}
+
 wrap_dialog_handler! {
     struct PanelFilePicker { shared: Arc<Shared> }
     impl DialogHandler {
@@ -1344,8 +2662,30 @@ wrap_load_handler! {
             if frame.is_some_and(|f| f.is_main() == 1) {
                 self.shared.apply_zoom(browser.as_deref());
                 let count = self.shared.loads.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                // A cross-document commit makes every held native chooser
+                // stale. Downloads stay page-scoped in live_files.
+                if let Some(files) = self.shared.files.get() {
+                    let _ = files.document_changed();
+                }
                 if let Ok(mut state) = self.shared.prompts.lock() {
                     if let Some(state) = state.as_mut() { let _ = state.changed(); }
+                }
+                let settled = self
+                    .shared
+                    .permission
+                    .lock()
+                    .ok()
+                    .and_then(|mut state| state.as_mut()?.document_changed());
+                if let Some(settled) = settled { settled.settle(); }
+                let settled = self
+                    .shared
+                    .auth
+                    .lock()
+                    .ok()
+                    .and_then(|mut state| state.as_mut()?.document_changed());
+                if let Some(settled) = settled {
+                    settled.settle();
+                    self.shared.send(Event::Changed);
                 }
                 if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
                     if let Some(diagnostics) = diagnostics.as_mut() { diagnostics.loaded(count); }
@@ -1419,6 +2759,11 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {
         fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
             let (Some(method), Some(params)) = (method, params) else { return };
+            if method.to_string() == "Page.fileChooserOpened" {
+                if let Some(files) = self.shared.files.get() {
+                    files.observe_file_chooser_opened(params);
+                }
+            }
             if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
                 if let Some(diagnostics) = diagnostics.as_mut() {
                     diagnostics.event(&method.to_string(), params);

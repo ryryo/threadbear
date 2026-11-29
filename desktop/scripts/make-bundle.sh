@@ -74,6 +74,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$bundle_build</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCameraUsageDescription</key><string>Threadbear uses the camera only for a page you allow in the Browser.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Threadbear uses the microphone only for a page you allow in the Browser.</string>
     <!-- threadbear://thread/<id> opens a thread (desktop/gpui/src/deep_links.rs),
          as the Swift app's app/Resources/Info.plist claims it too. -->
     <key>CFBundleURLTypes</key>

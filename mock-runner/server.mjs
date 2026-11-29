@@ -1026,6 +1026,8 @@ async function handle(client, { id, method, params = {} }) {
 }
 
 let mockArtifacts;
+let mockDownloadArtifacts;
+let mockDownloadSequence = 0;
 
 async function dispatch(client, method, p) {
   const abandonFixture = Boolean(process.env.TB_MOCK_BOT_ABANDON);
@@ -1204,15 +1206,43 @@ async function dispatch(client, method, p) {
       }
       const read = browserRead.safeParse(p.command);
       const cmd = read.success ? read.data : browserAct.parse(p.command);
+      if (cmd.action === 'artifact' && cmd.id.startsWith('browser-download-')) {
+        const saved = mockDownloadArtifacts?.get(cmd.id);
+        if (!saved || saved.thread !== p.threadId) {
+          return { status: 'not_executed', reason: 'No Browser download artifact with that ID is in this conversation.' };
+        }
+        return { status: 'done', artifact: saved.artifact };
+      }
       const operations = readBrowserDirectOperations(target.directOps);
       if (!browserDirectSupports(cmd, operations)) {
         return { status: 'not_executed', reason: 'The connected fixture desktop does not support this Browser action.' };
       }
       let sent;
+      let downloadRetention;
+      if (cmd.action === 'download_save') {
+        downloadRetention = (download, context) => {
+          if (context.thread !== p.threadId) {
+            return { status: 'not_saved', reason: 'The Browser download is no longer authorized.' };
+          }
+          const bytes = Buffer.from(download.data, 'base64');
+          if (bytes.length !== download.bytes) {
+            return { status: 'not_saved', reason: 'The Browser download did not have its exact byte count.' };
+          }
+          mockDownloadSequence += 1;
+          const id = `browser-download-${mockDownloadSequence.toString(16).padStart(10, '0')}`;
+          const artifact = {
+            id, mediaType: download.mediaType, bytes: bytes.length,
+            name: download.mediaType === 'application/pdf' ? 'browser-download.pdf' : 'browser-download.bin',
+          };
+          mockDownloadArtifacts ??= new Map();
+          mockDownloadArtifacts.set(id, { thread: p.threadId, artifact });
+          return { status: 'saved', artifact };
+        };
+      }
       const pending = directBrowser.run(target, p.threadId, cmd, undefined, (request) => {
         sent = wsJson({ jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
         target.ws.send(sent);
-      }, undefined, operations);
+      }, undefined, operations, undefined, undefined, downloadRetention);
       if (p.defer === true) {
         const operations = directResults.get(client) ?? new Map();
         operations.set(p.key ?? 'pending', pending);

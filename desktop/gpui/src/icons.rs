@@ -183,6 +183,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         // The symbols Settings › Pools and the librarian offer for a project
         // (`Pools.iconChoices`).
         "photo" => IconName::Image,
+        "picture.in.picture" => IconName::PictureInPicture,
         "sparkle" => IconName::Sparkle,
         "chevron.left.forwardslash.chevron.right" => IconName::CodeXml,
         "house" => IconName::House,

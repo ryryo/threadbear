@@ -654,7 +654,7 @@
     return rects;
   }
 
-  function stamp() {
+  function stamp(withShapes = false) {
     const view = viewport();
     const rect = unionRects(targetRects());
     return rect && isUsableRect(rect) ? {
@@ -665,6 +665,8 @@
       tool,
       shapeCount: shapes.length + (activeShape ? 1 : 0),
       shapeRevision,
+      // Only a capture asks for the vector model; the per-frame stamp stays small.
+      ...(withShapes ? { shapes: exportShapes() } : {}),
       textRequest: pendingText ? { id: pendingText.id, x: pendingText.x, y: pendingText.y } : null,
     } : null;
   }
@@ -713,6 +715,8 @@
       tool,
       shapeCount: shapes.length,
       shapeRevision,
+      canUndo: past.length > 0 || activeShape !== null,
+      canRedo: future.length > 0,
       textRequest: pendingText ? { id: pendingText.id, x: pendingText.x, y: pendingText.y } : null,
       elements: exportElements(),
       regions: exportRegions(),
@@ -735,6 +739,12 @@
     shapeRevision += 1;
   }
 
+  function appendShape(shape) {
+    const before = shapes;
+    shapes = [...before, shape];
+    record(before);
+  }
+
   function undo() {
     if (activeShape) {
       activeShape = null;
@@ -753,6 +763,8 @@
 
   function redo() {
     if (future.length === 0) return;
+    activeShape = null;
+    dragStart = null;
     past.push(shapes);
     shapes = future.shift();
     shapeRevision += 1;
@@ -765,6 +777,7 @@
   function setTool(nextTool) {
     if (!TOOL_IDS.has(nextTool) || tool === nextTool) return;
     if (pendingText) clearPendingText();
+    if (eraseHistory && eraseHistory !== shapes) record(eraseHistory);
     tool = nextTool;
     dragStart = null;
     activeShape = null;
@@ -811,8 +824,7 @@
     const at = { x, y };
     if (Math.abs(at.x - pendingText.x) > 1 || Math.abs(at.y - pendingText.y) > 1) return false;
     clearPendingText();
-    record(shapes);
-    shapes = [...shapes, { kind: "text", id: nextId("text"), color, at, text, fontSize }];
+    appendShape({ kind: "text", id: nextId("text"), color, at, text, fontSize });
     renderShapes();
     publishTarget(stamp());
     return true;
@@ -827,20 +839,8 @@
   }
 
   function eraseAt(point) {
-    for (const target of [...selected.values()].reverse()) {
-      const rect = target.element.getBoundingClientRect();
-      if (point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom) {
-        removeSelected(target);
-        return true;
-      }
-    }
-    const regionIndex = regions.findIndex(region => point.x >= region.rect.x && point.x <= region.rect.x + region.rect.width && point.y >= region.rect.y && point.y <= region.rect.y + region.rect.height);
-    if (regionIndex >= 0) {
-      const [removed] = regions.splice(regionIndex, 1);
-      regionNodes.get(removed.id)?.remove();
-      regionNodes.delete(removed.id);
-      return true;
-    }
+    // Marks are disposable ink (Orca's model): the eraser never removes an
+    // interactive target or a grouped region, only whole drawn shapes.
     const shape = topmostShapeAt(shapes, point);
     if (shape) {
       if (!eraseHistory) eraseHistory = shapes;
@@ -971,14 +971,12 @@
     } else if (activeShape) {
       if (activeShape.kind === "pen" || activeShape.kind === "highlight") {
         if (activeShape.points.length > 1) {
-          record(shapes);
-          shapes = [...shapes, activeShape];
+          appendShape(activeShape);
         }
       } else {
         const rect = normalizePoints(activeShape.from, activeShape.to);
         if (isUsableRect(rect)) {
-          record(shapes);
-          shapes = [...shapes, activeShape];
+          appendShape(activeShape);
         }
       }
     }
@@ -991,6 +989,7 @@
   function onPointerCancel() {
     dragStart = null;
     activeShape = null;
+    if (eraseHistory) shapes = eraseHistory;
     eraseDrag = null;
     eraseHistory = null;
     marqueeBox.style.display = "none";
@@ -1125,7 +1124,7 @@
   }
 
   async function prepare() {
-    const before = stamp();
+    const before = stamp(true);
     if (!before) return null;
     suspended = true;
     hoverBox.style.display = "none";
@@ -1142,10 +1141,13 @@
 
   function switchMode(useElement) {
     if (pendingText) clearPendingText();
+    if (eraseHistory && eraseHistory !== shapes) record(eraseHistory);
     tool = useElement ? "select" : "region";
     clearSelection();
     dragStart = null;
     activeShape = null;
+    eraseDrag = null;
+    eraseHistory = null;
     renderShapes();
     publishTarget(stamp());
   }

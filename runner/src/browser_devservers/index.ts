@@ -45,12 +45,8 @@ export type {
   OwnedDevServerObservation,
   OwnedListener,
   OwnedProcessIdentity,
-  OwnedStopTarget,
   ProcessStart,
   RunnerIdentity,
-  StopDiscoveredServerLauncher,
-  StopDiscoveredServerResult,
-  StopLauncherResult,
   WorktreeIdentity,
 } from './types.ts';
 export {

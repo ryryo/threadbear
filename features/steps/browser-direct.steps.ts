@@ -1,15 +1,44 @@
 import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
-import type { BrowserCommand, BrowserResult } from '../../runner/src/browser-direct.ts';
+import { browserAct, type BrowserCommand, type BrowserResult } from '../../runner/src/browser-direct.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
 import { pane } from '../support/pane.ts';
 import { coloursIn, decodePng } from '../support/png.ts';
 
-type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
+type FileChooserState = { event?: string; callback?: string; decision?: string; slot?: string };
+type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; fileChooser?: FileChooserState; frame: [number, number, number, number] };
 type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
-type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean; scrollable?: boolean }[] } & BrowserResult;
+type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean; scrollable?: boolean; type?: string; multiple?: boolean }[] } & BrowserResult;
+type LegacyKeyboardCommand = {
+  action: 'native_keyboard';
+  tab: string;
+  ref: string;
+  text?: string;
+  key?: string;
+  modifiers?: string[];
+};
+
+type NamedProfile = { id: string; label: string };
+type PdfCaptureResult = {
+  status: BrowserResult['status'];
+  reason?: string;
+  pdf?: { mimeType?: string; bytes?: number; pages?: number; data?: string };
+  saved?: {
+    status?: string;
+    artifact?: { id?: string; mediaType?: string; bytes?: number; pages?: number };
+  };
+} & Record<string, unknown>;
+type PageView = { width: number; height: number; ratio: number };
+type FrameInventory = BrowserResult & {
+  capability?: string;
+  frames?: { frameRef: string; depth: number; text: string; roles: { role: string; name: string }[]; truncated: boolean }[];
+  refused?: {
+    crossOrigin: number; opaqueOrigin: number; invisible: number;
+    closedShadow: number; unavailable: number; tooDeep: number; tooMany: number;
+  };
+};
 type Fixture = ThreadbearWorld & {
   directThread: string;
   directA: string;
@@ -19,12 +48,71 @@ type Fixture = ThreadbearWorld & {
   directNext?: string;
   directFullImage?: NonNullable<BrowserResult['image']>;
   directCaptureScroll?: number;
+  directPdf?: PdfCaptureResult;
   directMotionBefore?: boolean;
   directIsolated?: [string, string];
+  directFileRef?: string;
+  directFileResult?: BrowserResult;
+  directZoom?: {
+    first: string;
+    second: string;
+    shared: string;
+    firstBefore: PageView;
+    secondBefore: PageView;
+    sharedBefore: PageView;
+  };
+  directNative?: {
+    input: string;
+    fill: string;
+    editor: string;
+    privateField: string;
+    stale: string;
+  };
+
+  directHighlight?: { status: string; ref?: string; label?: string; expiresAt?: number };
+  directFrameBefore?: PageView;
+  directFrameAfter?: PageView;
+  directFrames?: FrameInventory;
+  directFrameRef?: string;
+  directFrameStale?: BrowserResult;
+  directProfiles?: NamedProfile[];
+  directProfile?: NamedProfile;
+  directNamed?: string;
+  directNamedOld?: string;
+  directNamedTitle?: string;
+  directPaneBefore?: BrowserDump;
+  directOtherThread?: string;
+  directOtherTemp?: string;
+  directUnknownStatus?: BrowserResult['status'];
+  directUnknownBefore?: number;
+  directOwned?: {
+    status: string;
+    staged: boolean;
+    staging_empty?: boolean;
+    reason?: string | null;
+    gate?: string | null;
+    bytes?: number;
+    mode?: number;
+    text?: string;
+  };
+  directTypedDownload?: {
+    id?: string;
+    state?: string;
+    artifact?: string;
+    bytes?: number;
+    mediaType?: string;
+  };
+  directTypedArtifact?: string;
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
 const page = (world: Fixture, d: Dump, id: string) => pages(d).find(p => p.key === key(world, id));
+
+async function callIn(world: Fixture, thread: string, command: BrowserCommand): Promise<BrowserResult> {
+  return JSON.parse(okValue(await world.app.do({
+    cmd: 'mock', method: 'browserDirect', params: { threadId: thread, command },
+  }))) as BrowserResult;
+}
 
 async function call(world: Fixture, command: BrowserCommand, repeat = false): Promise<BrowserResult> {
   return JSON.parse(okValue(await world.app.do({
@@ -39,9 +127,81 @@ async function done(world: Fixture, command: BrowserCommand) {
 }
 
 async function contents(world: Fixture, id: string, js: string) {
+  return contentsIn(world, world.directThread, id, js);
+}
+
+async function contentsIn(world: Fixture, thread: string, id: string, js: string) {
   return (JSON.parse(okValue(await world.app.do({
-    cmd: 'webPanel', do: 'eval', key: key(world, id), js,
+    cmd: 'webPanel', do: 'eval', key: `browser:${thread}:${id}`, js,
   }))) as { value: unknown }).value;
+}
+
+async function pageView(world: Fixture, tab: string): Promise<PageView> {
+  const view = await contents(world, tab,
+    '({ width: innerWidth, height: innerHeight, ratio: devicePixelRatio })') as PageView;
+  assert.ok(Number.isFinite(view?.width) && view.width > 0
+    && Number.isFinite(view.height) && view.height > 0
+    && Number.isFinite(view.ratio) && view.ratio > 0,
+    `tab ${tab} has no measurable viewport: ${JSON.stringify(view)}`);
+  return view;
+}
+
+async function addFixtureFileInput(world: Fixture, tab: string) {
+  await contents(world, tab, `(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.setAttribute('aria-label', 'Fixture file');
+    input.dataset.fixturePhase = 'armed';
+    input.addEventListener('click', event => {
+      input.dataset.fixtureActivation = [event.isTrusted, navigator.userActivation.isActive].join(':');
+      input.dataset.fixturePhase = 'clicked';
+    });
+    input.addEventListener('cancel', () => {
+      input.dataset.fixtureCancel = 'yes';
+      input.dataset.fixturePhase = 'cancelled';
+    });
+    input.addEventListener('change', () => {
+      input.dataset.fixturePhase = 'chosen';
+    });
+    Object.assign(input.style, {position: 'absolute', top: '60px', left: '50px', zIndex: '4'});
+    document.body.prepend(input);
+    return true;
+  })()`);
+}
+
+async function fixtureFileTarget(world: Fixture, tab: string): Promise<{ ref: string }> {
+  const observed = await done(world, { action: 'observe', tab }) as Snapshot;
+  const target = observed.elements.find(element => element.label === 'Fixture file');
+  assert.ok(target, 'the file input is metadata-only in the snapshot');
+  assert.deepEqual(target, { ref: target.ref, label: 'Fixture file', click: false, fill: false, type: 'file', multiple: true });
+  assert.doesNotMatch(JSON.stringify(observed), /fixture\.txt|threadbear-file-staging/);
+  return target;
+}
+
+async function fixtureFileState(world: Fixture, tab: string) {
+  return await contents(world, tab, `(() => {
+    const input = document.querySelector('input[type=file]');
+    return input ? {
+      activation: input.dataset.fixtureActivation ?? null,
+      cancel: input.dataset.fixtureCancel ?? null,
+      phase: input.dataset.fixturePhase ?? null,
+    } : null;
+  })()`);
+}
+
+async function fileChooserState(world: Fixture, tab: string) {
+  const dump = await world.app.dump() as BrowserDump;
+  return page(world, dump, tab)?.fileChooser ?? null;
+}
+
+async function showFixtureTab(world: Fixture, tab: string, title: string) {
+  await contents(world, tab, `document.title = ${JSON.stringify(title)}; true`);
+  await world.until(`the fixture Browser tab titled ${title}`, d =>
+    ((d as Dump & { panels?: { browser?: { tabs?: { title?: string }[] } } }).panels?.browser?.tabs ?? [])
+      .some(entry => entry.title === title));
+  await world.app.do({ cmd: 'click', tipPrefix: `Show Browser tab ${title}` });
+  await world.until(`the fixture Browser tab ${title} visible`, d => page(world, d, tab)?.hidden === false);
 }
 
 async function deferred(world: Fixture, command: BrowserCommand, label: string) {
@@ -476,6 +636,149 @@ Then('the original reference still works', async function (this: Fixture) {
   assert.equal(await contents(this, this.directA, 'document.body.dataset.clicks'), '1');
 });
 
+When('the agent highlights a public control by its latest reference in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  assert.equal(snapshot.elements.some(element => element.label === 'Private test field'), false);
+  const target = snapshot.elements.find(element => element.label === 'Count one click');
+  assert.ok(target);
+  this.directRef = target.ref;
+  const highlighted = await done(this, { action: 'highlight', tab: this.directA, ref: target.ref });
+  assert.equal(highlighted.ref, target.ref);
+  assert.equal(highlighted.label, 'Count one click');
+  assert.equal((highlighted as Record<string, unknown>).id, undefined);
+  assert.equal((highlighted as Record<string, unknown>).rect, undefined);
+  this.directHighlight = highlighted as Fixture['directHighlight'];
+  const host = await contents(this, this.directA, `(() => {
+    const host = document.querySelector('[data-threadbear-highlight]');
+    return host ? { pointerEvents: getComputedStyle(host).pointerEvents } : null;
+  })()`) as { pointerEvents?: string } | null;
+  assert.equal(host?.pointerEvents, 'none');
+});
+
+Then('the outline is bounded and clears on replacement or expiry', async function (this: Fixture) {
+  assert.ok(this.directHighlight);
+  const now = Date.now();
+  assert.ok((this.directHighlight.expiresAt ?? 0) > now);
+  assert.ok((this.directHighlight.expiresAt ?? 0) - now <= 5_000);
+  await this.app.do({ cmd: 'resize', w: 1_100, h: 720 });
+  assert.equal(await contents(this, this.directA,
+    `document.querySelectorAll('[data-threadbear-highlight]').length`), 1);
+  let present = true;
+  for (let attempt = 0; attempt < 20 && present; attempt++) {
+    await sleep(300);
+    present = await contents(this, this.directA,
+      `document.querySelector('[data-threadbear-highlight]') !== null`) as boolean;
+  }
+  assert.equal(present, false);
+
+  await done(this, { action: 'highlight', tab: this.directA, ref: this.directRef });
+  await done(this, { action: 'highlight', tab: this.directA, ref: this.directRef });
+  assert.equal(await contents(this, this.directA, `document.querySelectorAll('[data-threadbear-highlight]').length`), 1);
+  const cleared = await done(this, { action: 'clear_highlights', tab: this.directA });
+  assert.equal(cleared.cleared, 1);
+  assert.equal(await contents(this, this.directA, `document.querySelector('[data-threadbear-highlight]') !== null`), false);
+});
+
+Then('a stale or private reference cannot be outlined', async function (this: Fixture) {
+  const stale = await call(this, { action: 'highlight', tab: this.directA, ref: 'dead-beef:0' });
+  assert.equal(stale.status, 'not_executed');
+  const wrongTab = await call(this, { action: 'highlight', tab: this.directB, ref: this.directRef });
+  assert.equal(wrongTab.status, 'not_executed');
+  const privateHint = await call(this, { action: 'highlight', tab: this.directA, ref: 'feed-face:1' });
+  assert.equal(privateHint.status, 'not_executed');
+});
+
+Then('a page-created closed root cannot be mistaken for the agent outline', async function (this: Fixture) {
+  await contents(this, this.directA, `(() => {
+    const host = document.createElement('div');
+    host.id = 'spoofed-closed-root';
+    host.setAttribute('data-threadbear-highlight', '');
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = '<input type="password" value="spoofed">';
+    document.body.append(host);
+    return true;
+  })()`);
+  const blocked = await call(this, { action: 'highlight', tab: this.directA, ref: this.directRef });
+  assert.equal(blocked.status, 'not_executed');
+  await contents(this, this.directA, `(() => {
+    document.getElementById('spoofed-closed-root')?.remove();
+    return true;
+  })()`);
+  const restored = await done(this, { action: 'highlight', tab: this.directA, ref: this.directRef });
+  assert.equal(restored.ref, this.directRef);
+  await done(this, { action: 'clear_highlights', tab: this.directA });
+});
+
+When('the agent observes same-origin, cross-origin and hidden child frames in hidden tab A', async function (this: Fixture) {
+  const tab = this.directA;
+  this.directFrameBefore = await pageView(this, this.directB);
+  const same = new URL('second', sites().home).href;
+  const cross = new URL('video', sites().other).href;
+  const hidden = new URL('second?hidden=1', sites().home).href;
+  await contents(this, tab, `(() => {
+    document.body.replaceChildren();
+    const make = (id, src, display) => {
+      const frame = document.createElement('iframe');
+      frame.id = id;
+      frame.src = src;
+      frame.style.width = '320px';
+      frame.style.height = '180px';
+      frame.style.border = '0';
+      if (display) frame.style.display = display;
+      document.body.append(frame);
+      return frame;
+    };
+    make('admitted', ${JSON.stringify(same)});
+    make('foreign', ${JSON.stringify(cross)});
+    make('hidden', ${JSON.stringify(hidden)}, 'none');
+    return true;
+  })()`);
+  await sleep(1200);
+  await contents(this, tab, `(() => {
+    const childDocument = document.getElementById('admitted').contentWindow.document;
+    const input = childDocument.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.setAttribute('aria-label', 'Child file must stay metadata-free');
+    childDocument.body.append(input);
+    return true;
+  })()`);
+  await sleep(100);
+  this.directFrames = await done(this, {
+    action: 'inspect_elements', tab, options: { operation: 'frames' },
+  }) as FrameInventory;
+  const admitted = this.directFrames.frames?.[0];
+  assert.ok(admitted?.frameRef, `no admitted child frame was returned: ${JSON.stringify(this.directFrames).slice(0, 400)}`);
+  this.directFrameRef = admitted.frameRef;
+  await contents(this, tab, `(() => {
+    const frame = document.getElementById('admitted');
+    frame.contentWindow.location.reload();
+    return true;
+  })()`);
+  await sleep(1200);
+  this.directFrameStale = await call(this, {
+    action: 'inspect_elements', tab,
+    options: { operation: 'tree', frameRef: admitted.frameRef, depth: 1 },
+  });
+  this.directFrameAfter = await pageView(this, this.directB);
+});
+
+Then('only the admitted child frame is reported and tab B is unchanged', async function (this: Fixture) {
+  const inventory = this.directFrames;
+  assert.ok(inventory, 'the child frame observation did not run');
+  assert.equal(inventory.frames?.length, 1, JSON.stringify(inventory).slice(0, 500));
+  assert.match(String(inventory.frames?.[0]?.text), /second page/i);
+  assert.equal(inventory.capability, 'same-origin-local');
+  assert.ok((inventory.refused?.invisible ?? 0) >= 1, 'the display:none child frame was not refused');
+  assert.doesNotMatch(JSON.stringify(inventory), /A video on another site|127\.0\.0\.1|localhost|Child file|"type":"file"|"ref"/);
+  assert.equal(this.directFrameStale?.status, 'not_executed',
+    `a same-URL child replacement kept its old reference: ${JSON.stringify(this.directFrameStale)}`);
+  assert.deepEqual(this.directFrameAfter, this.directFrameBefore,
+    'child frame observation changed the visible tab');
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});
+
 When('the agent changes controls and scrolls a container in hidden tab A', async function (this: Fixture) {
   this.directBefore = await this.app.dump() as BrowserDump;
   await contents(this, this.directA, `(() => {
@@ -653,6 +956,126 @@ Then('the emulation persists when the pane resizes and can be cleared', async fu
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });
 
+When('the agent opens two temporary same-origin tabs and zooms the first', async function (this: Fixture) {
+  const originalAddress = page(this, await this.app.dump(), this.directB)?.address;
+  assert.ok(originalAddress, 'tab B has no HTTP address for the same-origin fixture');
+  const openTemporary = async () => {
+    const made = await done(this, { action: 'open', url: originalAddress, isolated: true });
+    const tab = String(made.tab);
+    await this.until(`temporary same-origin page ${tab} ready`, d => {
+      const current = page(this, d, tab);
+      return current?.hidden === true && current.address === originalAddress && !current.loading;
+    });
+    return tab;
+  };
+  const first = await openTemporary();
+  const second = await openTemporary();
+  await showFixtureTab(this, first, 'Temporary zoom one');
+  await showFixtureTab(this, second, 'Temporary zoom two');
+  await showFixtureTab(this, this.directB, 'Shared zoom tab');
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB,
+    'showing the temporary tabs left a different tab displayed');
+
+  const firstBefore = await pageView(this, first);
+  const secondBefore = await pageView(this, second);
+  const sharedBefore = await pageView(this, this.directB);
+
+  const sharedRefused = await call(this, {
+    action: 'environment', tab: this.directB, setting: { setting: 'zoom', factor: 2 },
+  });
+  assert.equal(sharedRefused.status, 'not_executed',
+    `a shared-context zoom was not refused: ${JSON.stringify(sharedRefused)}`);
+  assert.match(String(sharedRefused.reason), /isolated Browser profile/);
+  assert.deepEqual(await pageView(this, this.directB), sharedBefore,
+    'a refused shared-context zoom changed tab B');
+
+  await done(this, { action: 'environment', tab: first, setting: { setting: 'zoom', factor: 2 } });
+  await sleep(120);
+  const firstAfter = await pageView(this, first);
+  const secondAfter = await pageView(this, second);
+  assert.ok(firstAfter.width < firstBefore.width,
+    `zoom 2 did not narrow the temporary page: ${firstBefore.width} -> ${firstAfter.width}`);
+  assert.ok(Math.abs(firstAfter.width - firstBefore.width / 2) <= 2,
+    `zoom 2 expected about half of ${firstBefore.width}px, got ${firstAfter.width}px`);
+  assert.ok(firstAfter.ratio > secondAfter.ratio,
+    `zoomed device pixel ratio ${firstAfter.ratio} did not exceed its sibling ${secondAfter.ratio}`);
+  assert.deepEqual(secondAfter, secondBefore,
+    'zooming the first temporary tab changed the second same-origin temporary tab');
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB,
+    'the zoom command moved the displayed tab');
+
+  this.directZoom = {
+    first, second, shared: this.directB, firstBefore, secondBefore, sharedBefore,
+  };
+});
+
+Then('only the zoomed temporary tab changes and the shared tab refuses', async function (this: Fixture) {
+  const zoom = this.directZoom;
+  assert.ok(zoom, 'the temporary zoom fixture did not start');
+  const widths: number[] = [];
+  for (const [w, h] of [[1210, 710], [1510, 910]] as const) {
+    await this.app.do({ cmd: 'resize', w, h });
+    await sleep(180);
+    const first = await pageView(this, zoom.first);
+    const second = await pageView(this, zoom.second);
+    const shared = await pageView(this, zoom.shared);
+    assert.ok(first.width > 0 && second.width > 0,
+      `temporary tabs had no viewport at ${w}x${h}: ${first.width}/${second.width}`);
+    assert.ok(Math.abs(first.width - second.width / 2) <= 2,
+      `same-origin temporary tabs at ${w}x${h}: first ${first.width}, second ${second.width}; expected the first at half`);
+    assert.ok(first.ratio > second.ratio,
+      `same-origin temporary tabs at ${w}x${h}: ratios ${first.ratio}/${second.ratio}`);
+    assert.equal(shared.ratio, zoom.sharedBefore.ratio,
+      `shared tab B changed zoom at ${w}x${h}: ${zoom.sharedBefore.ratio} -> ${shared.ratio}`);
+    widths.push(shared.width);
+    assert.equal((await done(this, { action: 'list' })).visibleTab, zoom.shared,
+      `pane resize at ${w}x${h} moved the displayed tab`);
+  }
+  assert.notEqual(widths[0], widths[1],
+    `the two pane widths produced the same visible viewport: ${widths.join(' and ')}`);
+
+  await done(this, { action: 'environment', tab: zoom.first, setting: { setting: 'reset_zoom' } });
+  await sleep(120);
+  const resetFirst = await pageView(this, zoom.first);
+  const secondNow = await pageView(this, zoom.second);
+  assert.ok(Math.abs(resetFirst.width - secondNow.width) <= 2,
+    `reset zoom did not restore the temporary page: ${resetFirst.width} vs ${secondNow.width}`);
+  assert.ok(Math.abs(resetFirst.ratio - secondNow.ratio) <= 0.2,
+    `reset zoom ratios differ: ${resetFirst.ratio} vs ${secondNow.ratio}`);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, zoom.shared,
+    'reset zoom moved the displayed tab');
+});
+
+Then('a same-origin page in a named profile refuses page zoom', async function (this: Fixture) {
+  const originalAddress = page(this, await this.app.dump(), this.directB)?.address;
+  assert.ok(originalAddress, 'tab B has no HTTP address for the named profile fixture');
+  await showFixtureTab(this, this.directB, 'Shared zoom tab');
+  const madeProfile = await done(this, { action: 'create_profile', label: 'Zoom notes' }) as CreatedProfileResult;
+  const profileId = madeProfile.profile?.id;
+  assert.ok(profileId, `the named profile was not created: ${JSON.stringify(madeProfile)}`);
+  const namedOpen = await done(this, {
+    action: 'open', url: originalAddress, profileId,
+  });
+  const named = String(namedOpen.tab);
+  await this.until('named same-origin page ready for the zoom refusal', d => {
+    const current = page(this, d, named);
+    return current?.hidden === true && current.address === originalAddress && !current.loading;
+  });
+  await showFixtureTab(this, named, 'Named zoom three');
+  await showFixtureTab(this, this.directB, 'Shared zoom tab');
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB,
+    'showing the named tab left a different tab displayed');
+  const namedBefore = await pageView(this, named);
+  const namedRefused = await call(this, {
+    action: 'environment', tab: named, setting: { setting: 'zoom', factor: 2 },
+  });
+  assert.equal(namedRefused.status, 'not_executed',
+    `a named-context zoom was not refused: ${JSON.stringify(namedRefused)}`);
+  assert.match(String(namedRefused.reason), /isolated Browser profile/);
+  assert.deepEqual(await pageView(this, named), namedBefore,
+    'a refused named-context zoom changed the named tab');
+});
+
 When('the agent reads semantic elements and a fresh reference in hidden tab A', async function (this: Fixture) {
   this.directBefore = await this.app.dump() as BrowserDump;
   const tab = this.directA;
@@ -721,6 +1144,76 @@ Then('the tab with protected values cannot be captured in full', async function 
   const refused = await call(this, { action: 'capture_full_page', tab: this.directA });
   assert.equal(refused.status, 'not_executed');
   assert.equal(refused.image, undefined);
+});
+
+When('the agent captures the hidden safe tab as a PDF', async function (this: Fixture) {
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
+  await this.until('safe tab B is hidden while A is visible', d =>
+    page(this, d, this.directA)?.hidden === false && page(this, d, this.directB)?.hidden === true);
+  await contents(this, this.directB, `(() => {
+    document.body.replaceChildren();
+    document.body.style.margin = '0';
+    for (const color of ['#e8e8e8', '#d0d0d0', '#b8b8b8']) {
+      const block = document.createElement('div');
+      Object.assign(block.style, { height: '800px', background: color });
+      document.body.append(block);
+    }
+    return document.body.children.length;
+  })()`);
+  const capture = { action: 'capture_pdf', tab: this.directB, save: true } as unknown as BrowserCommand;
+  this.directPdf = await done(this, capture) as unknown as PdfCaptureResult;
+});
+
+Then('the hidden page produces a bounded PDF for the conversation', function (this: Fixture) {
+  const result = this.directPdf;
+  assert.ok(result);
+  assert.equal(result.status, 'done');
+  // The isolated app fixture ends at the desktop's private RPC interface.
+  // The live Runner fixture exercises the two tools and their artifact store.
+  if (!process.env.TB_RUNNER_HOME && result.pdf) {
+    const pdf = result.pdf;
+    assert.ok(pdf?.data);
+    assert.equal(pdf.mimeType, 'application/pdf');
+    const bytes = Buffer.from(pdf.data, 'base64');
+    assert.equal(bytes.length, pdf.bytes);
+    assert.ok(bytes.length <= 16 * 1024 * 1024);
+    assert.equal(bytes.subarray(0, 5).toString('ascii'), '%PDF-');
+    assert.ok(bytes.subarray(-1024).toString('ascii').trimEnd().endsWith('%%EOF'));
+    assert.ok((pdf.pages ?? 0) >= 1);
+    assert.deepEqual(Object.keys(pdf).sort(), ['bytes', 'data', 'mimeType', 'pages']);
+    return;
+  }
+  assert.equal(result.pdf, undefined, 'PDF bytes must not be returned to the caller');
+  if (!process.env.TB_RUNNER_HOME) {
+    // The mock Runner has no private artifact store. Reaching retention still
+    // requires a well-formed PDF; the real Runner verifies the written bytes.
+    assert.deepEqual(result.saved, {
+      status: 'not_saved', reason: 'Saving Browser PDFs is unavailable.',
+    });
+    return;
+  }
+  assert.equal(result.saved?.status, 'saved', JSON.stringify(result).slice(0, 400));
+  const artifact = result.saved?.artifact;
+  assert.ok(artifact);
+  assert.equal(artifact.mediaType, 'application/pdf');
+  assert.ok((artifact.bytes ?? 0) > 0, `saved PDF was ${artifact.bytes} bytes`);
+  assert.ok((artifact.pages ?? 0) >= 1, `saved PDF had ${artifact.pages} pages`);
+  const text = JSON.stringify(result);
+  assert.doesNotMatch(text, /\/Users\/|file:\/\/|"path"|"staging"|"data"/);
+});
+
+Then('the tab with protected values cannot be captured as a PDF', async function (this: Fixture) {
+  const capture = { action: 'capture_pdf', tab: this.directA, save: true } as unknown as BrowserCommand;
+  const refused = await call(this, capture) as unknown as PdfCaptureResult;
+  assert.equal(refused.status, 'not_executed');
+  assert.equal(refused.pdf, undefined);
+  assert.equal(refused.saved, undefined);
+});
+
+Then('the hidden capture leaves the visible tab and page unchanged', async function (this: Fixture) {
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directA);
+  assert.equal(await contents(this, this.directB, 'document.body.children.length'), 3);
+  assert.equal(page(this, await this.app.dump() as BrowserDump, this.directB)?.hidden, true);
 });
 
 const reducedMotion = (world: Fixture, tab: string) =>
@@ -861,4 +1354,717 @@ Then('the actual Chromium events keep their target without changing tab B', asyn
   assert.equal(page(this, after, this.directB)?.focusEvents, page(this, this.directBefore, this.directB)?.focusEvents);
   assert.equal(page(this, after, this.directA)?.hidden, true);
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});
+
+When('the agent inserts committed text into a ref in hidden tab A while focus moves', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const tab = this.directA;
+  await contents(this, tab, `(() => {
+    const make = (id, label, top) => {
+      const element = document.createElement('input');
+      element.id = id;
+      element.type = 'text';
+      element.placeholder = label;
+      element.setAttribute('aria-label', label);
+      element.style.cssText = 'position:absolute;left:20px;top:' + top + ';z-index:5';
+      return element;
+    };
+    const input = make('insert-text-input', 'Insert text input', '220px');
+    const fill = make('insert-text-fill', 'Insert text fill', '250px');
+    const other = make('insert-text-other', 'Insert text other', '280px');
+    const privateField = make('insert-text-private', 'Insert text private', '340px');
+    const stale = make('insert-text-stale', 'Insert text stale', '370px');
+    const editor = document.createElement('div');
+    editor.id = 'insert-text-editor';
+    editor.setAttribute('contenteditable', 'true');
+    editor.setAttribute('aria-label', 'Insert text editor');
+    editor.textContent = 'editable-fixture-content';
+    editor.style.cssText = 'position:absolute;left:20px;top:310px;min-width:140px;min-height:40px;z-index:5';
+    for (const [element, prefix] of [[input, 'input'], [other, 'other'], [editor, 'editor']]) {
+      element.addEventListener('keydown', e => {
+        document.body.dataset[prefix + 'KeyTrusted'] = String(e.isTrusted);
+        document.body.dataset[prefix + 'Key'] = e.key;
+      });
+      element.addEventListener('beforeinput', e => {
+        document.body.dataset[prefix + 'BeforeTrusted'] = String(e.isTrusted);
+        document.body.dataset[prefix + 'BeforeType'] = e.inputType;
+        document.body.dataset[prefix + 'BeforeData'] = String(e.data ?? '');
+        if (prefix === 'input' && document.body.dataset.focusRace === '1') {
+          document.body.dataset.focusRace = '0';
+          other.focus();
+        }
+      });
+      element.addEventListener('input', e => {
+        document.body.dataset[prefix + 'InputTrusted'] = String(e.isTrusted);
+        document.body.dataset[prefix + 'Value'] = element.value ?? element.textContent ?? '';
+      });
+    }
+    input.addEventListener('beforeinput', e => {
+      if (document.body.dataset.cancelInsert === '1') {
+        document.body.dataset.cancelInsert = '0';
+        e.preventDefault();
+      }
+    });
+    document.body.append(input, fill, other, editor, privateField, stale);
+    input.focus();
+    return true;
+  })()`);
+  const observed = await done(this, { action: 'observe', tab }) as Snapshot;
+  assert.doesNotMatch(JSON.stringify(observed), /editable-fixture-content/);
+  const byLabel = (label: string) => {
+    const found = observed.elements.find(element => element.label === label);
+    assert.ok(found, label);
+    return found.ref;
+  };
+  const refs: NonNullable<Fixture['directNative']> = {
+    input: byLabel('Insert text input'),
+    fill: byLabel('Insert text fill'),
+    editor: byLabel('Insert text editor'),
+    privateField: byLabel('Insert text private'),
+    stale: byLabel('Insert text stale'),
+  };
+  this.directNative = refs;
+  const editorText = await call(this, {
+    action: 'inspect_elements', tab, options: { operation: 'get', ref: refs.editor, what: 'text' },
+  });
+  assert.equal(editorText.status, 'not_executed');
+
+  // The existing ordinary form action still sets exactly its ref.
+  await done(this, { action: 'fill', tab, ref: refs.fill, text: 'filled by fill' });
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-fill").value'), 'filled by fill');
+
+  await contents(this, tab, `document.querySelector('#insert-text-input').focus(); true`);
+  await done(this, { action: 'insert_text', tab, ref: refs.input, text: 'aé' });
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-input").value'), 'aé');
+  assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'insert-text-input');
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-input-key")'), false);
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputBeforeTrusted'), 'false');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputBeforeType'), 'insertText');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputInputTrusted'), 'false');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-other").value'), '');
+
+  await contents(this, tab, `(() => {
+    const editor = document.querySelector('#insert-text-editor');
+    editor.textContent = '';
+    editor.focus();
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  })()`);
+  await done(this, { action: 'insert_text', tab, ref: refs.editor, text: 'cd' });
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-editor").textContent'), 'cd');
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-editor-key")'), false);
+  assert.equal(await contents(this, tab, 'document.body.dataset.editorBeforeTrusted'), 'false');
+  assert.equal(await contents(this, tab, 'document.body.dataset.editorInputTrusted'), 'false');
+
+  // A focus change after preparation refuses before writing, not after.
+  await contents(this, tab, `document.querySelector('#insert-text-other').focus(); true`);
+  const moved = await call(this, { action: 'insert_text', tab, ref: refs.input, text: 'moved' });
+  assert.equal(moved.status, 'not_executed');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-input").value'), 'aé');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-other").value'), '');
+  assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'insert-text-other');
+
+  // The page's own beforeinput handler moves focus between the check and the
+  // write. The exact ref is rechecked in the same task, so the second field
+  // never receives the text and the first field is unchanged.
+  await contents(this, tab, `document.body.dataset.focusRace='1'; document.querySelector('#insert-text-input').focus(); true`);
+  const raced = await call(this, { action: 'insert_text', tab, ref: refs.input, text: 'raced' });
+  assert.equal(raced.status, 'not_executed');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-input").value'), 'aé');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-other").value'), '');
+  assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'insert-text-other');
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-other-key")'), false);
+
+  // A cancelable beforeinput stops the write before it starts.
+  await contents(this, tab, `document.body.dataset.cancelInsert='1'; document.querySelector('#insert-text-input').focus(); true`);
+  const canceled = await call(this, { action: 'insert_text', tab, ref: refs.input, text: 'canceled' });
+  assert.equal(canceled.status, 'not_executed');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-input").value'), 'aé');
+  assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'insert-text-input');
+
+  await contents(this, tab, `(() => {
+    const field = document.querySelector('#insert-text-private');
+    field.type = 'password';
+    field.autocomplete = 'current-password';
+    field.value = '';
+    field.focus();
+    return true;
+  })()`);
+  const privateField = await call(this, { action: 'insert_text', tab, ref: refs.privateField, text: 'x' });
+  assert.equal(privateField.status, 'not_executed');
+  assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-private").value'), '');
+
+  await contents(this, tab, `document.querySelector('#insert-text-stale').remove(); true`);
+  const stale = await call(this, { action: 'insert_text', tab, ref: refs.stale, text: 'x' });
+  assert.equal(stale.status, 'not_executed');
+
+  const foreign = await call(this, { action: 'insert_text', tab: this.directB, ref: refs.input, text: 'x' });
+  assert.equal(foreign.status, 'not_executed');
+
+  // The old native_keyboard action is absent from the typed schema, so every
+  // key or text request through it fails before any page dispatch.
+  const legacy: LegacyKeyboardCommand[] = [
+    { action: 'native_keyboard', tab, ref: refs.input, text: 'x' },
+    { action: 'native_keyboard', tab, ref: refs.input, key: 'Enter' },
+    { action: 'native_keyboard', tab, ref: refs.input, key: 'Tab' },
+    { action: 'native_keyboard', tab, ref: refs.input, key: 'Escape' },
+    { action: 'native_keyboard', tab, ref: refs.input, key: 'Enter', modifiers: ['shift'] },
+  ];
+  for (const command of legacy) {
+    assert.equal(browserAct.safeParse(command).success, false, JSON.stringify(command));
+  }
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-input-key")'), false);
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-other-key")'), false);
+});
+
+Then('only the referenced field changes and no other field receives the text', async function (this: Fixture) {
+  assert.ok(this.directBefore);
+  const refs = this.directNative;
+  assert.ok(refs);
+  const after = await this.app.dump() as BrowserDump;
+  assert.equal(after.keyboard, this.directBefore.keyboard);
+  assert.equal(page(this, after, this.directA)?.focusEvents, page(this, this.directBefore, this.directA)?.focusEvents);
+  assert.equal(page(this, after, this.directB)?.focusEvents, page(this, this.directBefore, this.directB)?.focusEvents);
+  assert.equal(page(this, after, this.directA)?.inputBlocked, page(this, this.directBefore, this.directA)?.inputBlocked);
+  assert.equal(page(this, after, this.directB)?.inputBlocked, page(this, this.directBefore, this.directB)?.inputBlocked);
+  assert.equal(page(this, after, this.directA)?.hidden, true);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+  assert.equal(await contents(this, this.directB, 'document.body.dataset.identity'), 'B');
+  assert.equal(await contents(this, this.directB, 'document.querySelector("#insert-text-other")'), null);
+});
+
+
+// ---------------------------------------------------------------- named profiles
+
+type ProfilesResult = BrowserResult & { profiles?: NamedProfile[] };
+type CreatedProfileResult = BrowserResult & { profile?: NamedProfile };
+
+function namedProfile(world: Fixture): NamedProfile {
+  assert.ok(world.directProfile, 'a named Browser profile was not created');
+  return world.directProfile!;
+}
+
+async function waitForPage(world: Fixture, id: string, address: string): Promise<void> {
+  const url = new URL(address).href;
+  await world.until(`embedded tab ${id} at ${url}`, d => {
+    const at = page(world, d, id);
+    return at?.address === url && !at.loading ? d : undefined;
+  }, 25000);
+}
+
+async function namedSiteData(world: Fixture, id: string) {
+  return (await contents(world, id, `({
+    cookie: document.cookie,
+    value: localStorage.getItem('named-key'),
+  })`)) as { cookie: string; value: string | null };
+}
+
+When('the agent reads Browser profiles for this thread', async function (this: Fixture) {
+  this.directPaneBefore = await this.app.dump() as BrowserDump;
+  const result = await done(this, { action: 'profiles' }) as ProfilesResult;
+  this.directProfiles = result.profiles ?? [];
+  assert.equal(result.status, 'done', JSON.stringify(result).slice(0, 320));
+});
+
+Then('no named Browser profiles are listed', async function (this: Fixture) {
+  assert.deepEqual(this.directProfiles, []);
+});
+
+Then('the Browser profiles list {string}', async function (this: Fixture, label: string) {
+  const result = await done(this, { action: 'profiles' }) as ProfilesResult;
+  assert.ok(result.profiles?.some(profile => profile.label === label && profile.id.length > 0), JSON.stringify(result));
+});
+
+When('the agent creates a named Browser profile {string}', async function (this: Fixture, label: string) {
+  this.directPaneBefore = await this.app.dump() as BrowserDump;
+  const result = await done(this, { action: 'create_profile', label }) as CreatedProfileResult;
+  const profile = result.profile;
+  assert.ok(profile && profile.id.length > 0);
+  assert.equal(profile.label, label);
+  this.directProfile = profile;
+  this.directProfiles = [profile];
+});
+
+When('the agent opens a named Browser tab in {string}', async function (this: Fixture, label: string) {
+  const profile = namedProfile(this);
+  assert.equal(profile.label, label);
+  this.directPaneBefore = await this.app.dump() as BrowserDump;
+  const address = new URL(sites().home).href;
+  const result = await done(this, { action: 'open', url: address, profileId: profile.id });
+  const id = String(result.tab);
+  assert.equal(typeof result.tab, 'string');
+  this.directNamed = id;
+  await waitForPage(this, id, address);
+});
+
+Then('the named Browser tab is separate and hidden', async function (this: Fixture) {
+  const id = this.directNamed;
+  assert.ok(id);
+  assert.notEqual(id, this.directA);
+  assert.notEqual(id, this.directB);
+  const listed = await done(this, { action: 'list' });
+  assert.equal(listed.visibleTab, this.directB);
+  assert.ok((listed.tabs as { id: string }[]).some(tab => tab.id === id));
+  assert.equal(page(this, await this.app.dump(), id)?.hidden, true);
+});
+
+Then('the displayed Browser pane is unchanged', async function (this: Fixture) {
+  const before = this.directPaneBefore;
+  assert.ok(before);
+  assert.deepEqual(pane(await this.app.dump()), pane(before));
+});
+
+Then('the displayed Browser pane changed only by adding the background tab', async function (this: Fixture) {
+  type WithTabs = NonNullable<ReturnType<typeof pane>> & { tabs?: { id: string; selected: boolean }[] };
+  const before = this.directPaneBefore;
+  assert.ok(before);
+  const after = pane(await this.app.dump()) as WithTabs | undefined;
+  assert.ok(after?.tabs);
+  assert.ok(after.tabs.some(tab => tab.id === this.directNamed && !tab.selected));
+  const tabs = after.tabs.filter(tab => tab.id !== this.directNamed);
+  assert.deepEqual({ ...after, tabs }, pane(before));
+});
+
+When('the agent tries to open a named Browser tab with an unknown profile', async function (this: Fixture) {
+  this.directPaneBefore = await this.app.dump() as BrowserDump;
+  const before = await done(this, { action: 'list' });
+  this.directUnknownBefore = (before.tabs as unknown[]).length;
+  const result = await call(this, {
+    action: 'open',
+    url: new URL(sites().home).href,
+    profileId: 'profile-missing',
+  });
+  this.directUnknownStatus = result.status;
+});
+
+Then('no named Browser tab is opened', async function (this: Fixture) {
+  assert.equal(this.directUnknownStatus, 'not_executed');
+  const before = this.directUnknownBefore;
+  assert.ok(before !== undefined);
+  const listed = await done(this, { action: 'list' });
+  assert.equal((listed.tabs as unknown[]).length, before);
+});
+
+Then('another conversation cannot see or open the named Browser profile', async function (this: Fixture) {
+  const profile = namedProfile(this);
+  const other = this.directOtherThread ?? (await this.open('Add dark mode to the dashboard')).id;
+  const listed = await callIn(this, other, { action: 'profiles' }) as ProfilesResult;
+  assert.ok(!listed.profiles?.some(candidate => candidate.id === profile.id || candidate.label === profile.label));
+  const before = await callIn(this, other, { action: 'list' });
+  const opened = await callIn(this, other, {
+    action: 'open', url: new URL(sites().home).href, profileId: profile.id,
+  });
+  assert.equal(opened.status, 'not_executed', JSON.stringify(opened));
+  const after = await callIn(this, other, { action: 'list' });
+  assert.equal((after.tabs as unknown[]).length, (before.tabs as unknown[]).length);
+});
+
+When('I name the named Browser tab {string}', async function (this: Fixture, title: string) {
+  const id = this.directNamed;
+  assert.ok(id);
+  await contents(this, id, `document.title = ${JSON.stringify(title)}; true`);
+  this.directNamedTitle = title;
+  await this.until(`the named Browser tab titled ${title}`, d =>
+    ((d as Dump & { panels?: { browser?: { tabs?: { title?: string }[] } } }).panels?.browser?.tabs ?? [])
+      .some(tab => tab.title === title));
+});
+
+When('I show the named Browser tab', async function (this: Fixture) {
+  const title = this.directNamedTitle;
+  const id = this.directNamed;
+  assert.ok(title && id);
+  await this.app.do({ cmd: 'click', tipPrefix: `Show Browser tab ${title}` });
+  await this.until('the named Browser tab visible', d => page(this, d, id)?.hidden === false);
+});
+
+When('the agent writes named site data in the named Browser tab', async function (this: Fixture) {
+  const id = this.directNamed;
+  assert.ok(id);
+  await contents(this, id, `(() => {
+    document.cookie = 'named=one; path=/';
+    localStorage.setItem('named-key', 'one');
+    return true;
+  })()`);
+});
+
+Then('the named Browser tab reads its site data', async function (this: Fixture) {
+  const id = this.directNamed;
+  assert.ok(id);
+  const data = await namedSiteData(this, id);
+  assert.match(data.cookie, /named=one/);
+  assert.equal(data.value, 'one');
+});
+
+Then('the default and temporary Browser tabs cannot read the named site data', async function (this: Fixture) {
+  const address = new URL(sites().home).href;
+  const defaulted = await done(this, { action: 'open', url: address });
+  const defaultId = String(defaulted.tab);
+  await waitForPage(this, defaultId, address);
+  const temporary = await done(this, { action: 'open', url: address, isolated: true });
+  const temporaryId = String(temporary.tab);
+  await waitForPage(this, temporaryId, address);
+  for (const id of [defaultId, temporaryId]) {
+    const data = await namedSiteData(this, id);
+    assert.doesNotMatch(data.cookie, /named=one/);
+    assert.equal(data.value, null);
+  }
+});
+
+When('another conversation opens a temporary Browser tab at the same local fixture', async function (this: Fixture) {
+  const thread = (await this.open('Add dark mode to the dashboard')).id;
+  this.directOtherThread = thread;
+  const address = new URL(sites().home).href;
+  const opened = await callIn(this, thread, { action: 'open', url: address, isolated: true });
+  const id = String(opened.tab);
+  this.directOtherTemp = id;
+  await this.until('the other conversation temporary tab loaded', d => {
+    const at = pages(d).find(candidate => candidate.key === `browser:${thread}:${id}`);
+    return at?.address === address && !at.loading ? d : undefined;
+  }, 25000);
+});
+
+Then('that temporary Browser tab cannot read the named site data', async function (this: Fixture) {
+  assert.ok(this.directOtherThread && this.directOtherTemp);
+  const data = (await contentsIn(
+    this,
+    this.directOtherThread!,
+    this.directOtherTemp!,
+    `({ cookie: document.cookie, value: localStorage.getItem('named-key') })`,
+  )) as { cookie: string; value: string | null };
+  assert.doesNotMatch(data.cookie, /named=one/);
+  assert.equal(data.value, null);
+});
+
+When('I close the named Browser tab', async function (this: Fixture) {
+  const id = this.directNamed;
+  const title = this.directNamedTitle;
+  assert.ok(id && title);
+  this.directNamedOld = id;
+  await this.app.do({ cmd: 'click', tipPrefix: `Close Browser tab ${title}` });
+  await this.until('the named Browser tab closed', d => page(this, d, id) === undefined);
+});
+
+When('the agent reopens a named Browser tab in the same profile', async function (this: Fixture) {
+  const profile = namedProfile(this);
+  const address = new URL(sites().home).href;
+  const result = await done(this, { action: 'open', url: address, profileId: profile.id });
+  const id = String(result.tab);
+  this.directNamed = id;
+  await waitForPage(this, id, address);
+});
+
+Then('the reopened named Browser tab has a new id and reads the same site data', async function (this: Fixture) {
+  const id = this.directNamed;
+  assert.ok(id && this.directNamedOld);
+  assert.notEqual(id, this.directNamedOld);
+  const data = await namedSiteData(this, id);
+  assert.match(data.cookie, /named=one/);
+  assert.equal(data.value, 'one');
+});
+
+When('I remember the named Browser tab', async function (this: Fixture) {
+  const id = this.directNamed;
+  assert.ok(id);
+  this.directNamedOld = id;
+});
+
+Then('the named Browser tab comes back with a new id and reads the same site data', async function (this: Fixture) {
+  assert.ok(this.directNamedOld);
+  const prefix = `browser:${this.directThread}:`;
+  const address = new URL(sites().home).href;
+  const restored = await this.until('the restored named Browser page is showing', d =>
+    pages(d).find(candidate => candidate.key.startsWith(prefix)
+      && candidate.address === address && !candidate.loading && !candidate.hidden), 25000);
+  const id = restored.key.slice(prefix.length);
+  assert.notEqual(id, this.directNamedOld);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, id);
+  this.directNamed = id;
+  const data = await namedSiteData(this, id);
+  assert.match(data.cookie, /named=one/);
+  assert.equal(data.value, 'one');
+});
+
+When('I select tab A for the file chooser', async function (this: Fixture) {
+  await showFixtureTab(this, this.directA, 'File chooser tab');
+  const dump = await this.app.dump() as BrowserDump;
+  assert.equal(page(this, dump, this.directA)?.hidden, false);
+  assert.equal(page(this, dump, this.directB)?.hidden, true);
+});
+
+When('the agent asks for a file from the input in hidden tab A without showing it', async function (this: Fixture) {
+  const tab = this.directA;
+  await addFixtureFileInput(this, tab);
+  const target = await fixtureFileTarget(this, tab);
+  assert.equal((await call(this, { action: 'click', tab, ref: target.ref })).status, 'not_executed');
+  assert.equal((await call(this, { action: 'fill', tab, ref: target.ref, text: 'x' })).status, 'not_executed');
+  const command = { action: 'file_offer', tab, ref: target.ref } as unknown as BrowserCommand;
+  this.directFileRef = target.ref;
+  this.directFileResult = await call(this, command);
+});
+
+Then('the hidden tab\'s file offer is refused before dispatch', async function (this: Fixture) {
+  const result = this.directFileResult;
+  assert.ok(result, 'the hidden file offer result is missing');
+  assert.equal(result.status, 'not_executed');
+  assert.match(result.reason ?? '', /hidden tab/i);
+});
+
+Then('tab B stays visible with no native chooser callback', async function (this: Fixture) {
+  const tab = this.directA;
+  const dump = await this.app.dump() as BrowserDump;
+  assert.equal(page(this, dump, tab)?.hidden, true);
+  assert.equal(page(this, dump, this.directB)?.hidden, false);
+  assert.equal(await fileChooserState(this, tab), null);
+  const fixture = await fixtureFileState(this, tab);
+  assert.deepEqual(fixture, { activation: null, cancel: null, phase: 'armed' });
+});
+
+When('the agent asks for a file from the input in visible tab A', async function (this: Fixture) {
+  const tab = this.directA;
+  await addFixtureFileInput(this, tab);
+  const target = await fixtureFileTarget(this, tab);
+  assert.equal((await call(this, { action: 'click', tab, ref: target.ref })).status, 'not_executed');
+  assert.equal((await call(this, { action: 'fill', tab, ref: target.ref, text: 'x' })).status, 'not_executed');
+  const command = { action: 'file_offer', tab, ref: target.ref } as unknown as BrowserCommand;
+  const result = await call(this, command);
+  if (result.status !== 'done') {
+    const fixture = await fixtureFileState(this, tab);
+    const chooser = await fileChooserState(this, tab);
+    assert.fail(`File offer ${JSON.stringify(result)}; fixture chooser ${JSON.stringify(fixture)}; exact chooser ${JSON.stringify(chooser)}`);
+  }
+  this.directFileRef = target.ref;
+});
+
+Then('the app offers one file choice scoped to tab A', async function (this: Fixture) {
+  let chosen: { chosen?: string } | undefined;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      chosen = JSON.parse(okValue(await this.app.do({
+        cmd: 'webPanel', do: 'file-choose', key: key(this, this.directA),
+      }))) as { chosen?: string };
+      break;
+    } catch {
+      await sleep(35);
+    }
+  }
+  assert.equal(chosen?.chosen, 'fixture.txt');
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const files = await contents(this, this.directA,
+      "document.querySelector('input[type=file]')?.files?.length ?? -1");
+    if (files === 1) break;
+    await sleep(35);
+  }
+});
+
+Then('a stale reference or tab B cannot ask again', async function (this: Fixture) {
+  assert.ok(this.directFileRef);
+  await done(this, { action: 'observe', tab: this.directA });
+  const stale = { action: 'file_offer', tab: this.directA, ref: this.directFileRef } as unknown as BrowserCommand;
+  assert.equal((await call(this, stale)).status, 'not_executed');
+  const foreign = { action: 'file_offer', tab: this.directB, ref: this.directFileRef } as unknown as BrowserCommand;
+  assert.equal((await call(this, foreign)).status, 'not_executed');
+});
+
+Then('the fixture\'s chosen descriptor is transferred once', async function (this: Fixture) {
+  assert.deepEqual(await contents(this, this.directA, `(() => {
+    const input = document.querySelector('input[type=file]');
+    const file = input?.files?.[0];
+    return file ? file.name : null;
+  })()`), 'fixture.txt');
+});
+
+type DownloadCounts = {
+  attachment: number;
+  redirect: number;
+  target: number;
+  auth: number;
+  authorization: number;
+  slow: number;
+  wrongSize: number;
+  noLength: number;
+};
+
+async function downloadCounts(world: Fixture): Promise<DownloadCounts> {
+  return await contents(world, world.directA, "fetch('/download/counts').then(r => r.json())") as DownloadCounts;
+}
+
+function typedDownload(result: BrowserResult): NonNullable<Fixture['directTypedDownload']> {
+  return ((result as Record<string, unknown>).download ?? {}) as NonNullable<Fixture['directTypedDownload']>;
+}
+
+async function fixtureDownloadRef(world: Fixture): Promise<string> {
+  const observed = await done(world, { action: 'observe', tab: world.directA }) as Snapshot;
+  const target = observed.elements.find(element => element.label === 'Download the fixture file');
+  assert.ok(target, 'the fixture link is in the snapshot');
+  return target.ref;
+}
+
+async function typedDownloadCompleted(world: Fixture, started: BrowserResult): Promise<NonNullable<Fixture['directTypedDownload']>> {
+  let download = typedDownload(started);
+  for (let i = 0; i < 40 && download.state === 'active'; i += 1) {
+    await sleep(50);
+    download = typedDownload(await done(world, {
+      action: 'download_status', tab: world.directA, download: download.id!,
+    }) as BrowserResult);
+  }
+  return download;
+}
+
+When('the fixture starts the {string} owned download', async function (this: Fixture, name: string) {
+  const reply = await this.app.do({
+    cmd: 'webPanel',
+    do: 'owned-download',
+    key: key(this, this.directA),
+    case: name,
+    bytes: sites().downloadBytes,
+    wait: 20,
+  }, 30);
+  this.directOwned = JSON.parse(okValue(reply)) as Fixture['directOwned'];
+});
+
+When('the fixture starts a typed owned download', async function (this: Fixture) {
+  const ref = await fixtureDownloadRef(this);
+  const started = await done(this, { action: 'download', tab: this.directA, ref });
+  this.directTypedDownload = await typedDownloadCompleted(this, started);
+});
+
+Then('the typed download completes with known bytes', function (this: Fixture) {
+  const download = this.directTypedDownload;
+  assert.equal(download?.state, 'completed');
+  assert.equal(download?.bytes, sites().downloadBytes);
+  assert.match(download?.artifact ?? '', /^browser-dl-[0-9a-f]{16}$/);
+});
+
+When('saving the typed download publishes one conversation attachment', async function (this: Fixture) {
+  const download = this.directTypedDownload;
+  assert.ok(download?.id && download.artifact);
+  const result = await done(this, {
+    action: 'download_save', tab: this.directA, download: download.id,
+    artifact: download.artifact, save: true,
+  });
+  const saved = typedDownload(result);
+  assert.equal(saved.state, 'saved');
+  assert.match(saved.artifact ?? '', /^browser-download-[0-9a-f]{10}$/);
+  assert.equal(saved.bytes, sites().downloadBytes);
+  this.directTypedArtifact = saved.artifact;
+});
+
+Then('reading that artifact in its conversation returns known bytes', async function (this: Fixture) {
+  assert.ok(this.directTypedArtifact);
+  const result = await done(this, { action: 'artifact', id: this.directTypedArtifact });
+  const artifact = (result as Record<string, unknown>).artifact as { bytes?: number; mediaType?: string } | undefined;
+  assert.equal(artifact?.bytes, sites().downloadBytes);
+  assert.equal(artifact?.mediaType, 'application/octet-stream');
+});
+
+Then('another receipt or thread cannot save or read it', async function (this: Fixture) {
+  const download = this.directTypedDownload;
+  assert.ok(download?.id);
+  const wrongReceipt = await call(this, {
+    action: 'download_save', tab: this.directA, download: download.id,
+    artifact: 'browser-dl-0000000000000000', save: true,
+  });
+  assert.notEqual(wrongReceipt.status, 'done');
+  const other = this.directOtherThread ?? (await this.open('Add dark mode to the dashboard')).id;
+  this.directOtherThread = other;
+  const wrongThread = await callIn(this, other, { action: 'artifact', id: this.directTypedArtifact! });
+  assert.notEqual(wrongThread.status, 'done');
+  await this.open('Morning brief');
+});
+
+Then('a cancelled typed download cannot publish', async function (this: Fixture) {
+  const ref = await fixtureDownloadRef(this);
+  const started = await done(this, { action: 'download', tab: this.directA, ref });
+  const download = typedDownload(started);
+  assert.ok(download.id);
+  await done(this, { action: 'download_cancel', tab: this.directA, download: download.id });
+  const result = await call(this, {
+    action: 'download_save', tab: this.directA, download: download.id,
+    artifact: download.artifact!, save: true,
+  });
+  assert.notEqual(result.status, 'done');
+});
+
+Then('the fixture download is exact and private', async function (this: Fixture) {
+  const fixture = sites();
+  const counts = await downloadCounts(this);
+  assert.equal(counts.attachment, 1);
+  const reason = this.directOwned?.reason ?? 'no static reason';
+  const gate = this.directOwned?.gate ?? 'none';
+  assert.equal(
+    this.directOwned?.status,
+    'completed',
+    `fixture download failed: ${reason}; gate ${gate}; attachment hits ${counts.attachment}`,
+  );
+  assert.equal(this.directOwned?.staged, true);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.equal(this.directOwned?.bytes, fixture.downloadBytes);
+  assert.equal(this.directOwned?.text, fixture.downloadText);
+  assert.equal((this.directOwned?.mode ?? 0) & 0o777, 0o600);
+});
+
+Then('the fixture redirect cancels before the receiver', async function (this: Fixture) {
+  const counts = await downloadCounts(this);
+  assert.notEqual(this.directOwned?.status, 'completed');
+  assert.equal(this.directOwned?.staged, false);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.equal(counts.redirect, 1);
+  assert.equal(counts.target, 0);
+  assert.equal(this.directOwned?.reason, 'the download was interrupted');
+});
+
+Then('the fixture credential prompt is refused', async function (this: Fixture) {
+  const counts = await downloadCounts(this);
+  const snapshot = await this.app.dump();
+  assert.equal(page(this, snapshot, this.directA)?.hidden, true);
+  assert.notEqual(this.directOwned?.status, 'completed');
+  assert.equal(this.directOwned?.staged, false);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.ok(counts.auth >= 1);
+  assert.equal(counts.authorization, 0);
+});
+
+Then('the fixture no-length download leaves no artifact', async function (this: Fixture) {
+  const counts = await downloadCounts(this);
+  assert.notEqual(this.directOwned?.status, 'completed');
+  assert.equal(this.directOwned?.staged, false);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.equal(counts.noLength, 1);
+  assert.ok(this.directOwned?.reason, 'the adapter should report a static reason');
+});
+
+Then('the fixture wrong-size download leaves no artifact', async function (this: Fixture) {
+  const counts = await downloadCounts(this);
+  assert.notEqual(this.directOwned?.status, 'completed');
+  assert.equal(this.directOwned?.staged, false);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.equal(counts.wrongSize, 1);
+  assert.ok(this.directOwned?.reason, 'the adapter should report a static reason');
+});
+
+Then('the fixture navigation cancels and leaves no artifact', async function (this: Fixture) {
+  const counts = await downloadCounts(this);
+  await this.until('the fixture navigation reached its second page', d =>
+    page(this, d, this.directA)?.address.endsWith('/second'), 5000);
+  const snapshot = await this.app.dump();
+  assert.equal(this.directOwned?.status, 'cancelled');
+  assert.equal(this.directOwned?.reason, 'the page navigated');
+  assert.equal(this.directOwned?.staged, false);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.ok(counts.slow >= 1);
+  assert.ok(page(this, snapshot, this.directA)?.address.endsWith('/second'));
+});
+
+Then('the fixture close cancels and leaves no artifact', async function (this: Fixture) {
+  const counts = await downloadCounts(this);
+  assert.equal(this.directOwned?.status, 'cancelled');
+  assert.equal(this.directOwned?.reason, 'the page closed');
+  assert.equal(this.directOwned?.staged, false);
+  assert.equal(this.directOwned?.staging_empty, true);
+  assert.ok(counts.slow >= 1);
 });

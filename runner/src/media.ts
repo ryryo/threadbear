@@ -14,6 +14,7 @@ const EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/gif': 'gif',
   'image/webp': 'webp',
+  'application/pdf': 'pdf',
 };
 
 export function extForMediaType(mediaType: string): string {
@@ -272,7 +273,18 @@ export function imageRefFor(file: string, fallbackType?: string): ImageRef {
 
 // Saves base64 image data (from a tool result) into a media folder.
 export type ToolImageOptions = { maxBytes?: number; reserve?: (bytes: number) => ((actualBytes: number) => void) | void };
-export function saveBase64Image(dir: string, data: string, mediaType: string, hint: string, opts: ToolImageOptions = {}): ImageRef {
+export type ExclusiveImageSave = {
+  image: ImageRef;
+  /** True only when this call atomically created the published name. */
+  created: boolean;
+  /** The created inode, for a caller that must remove only its own file. */
+  identity?: { dev: number; ino: number };
+};
+
+function saveBase64ImageInternal(
+  dir: string, data: string, mediaType: string, hint: string,
+  opts: ToolImageOptions, noReplace: boolean,
+): ExclusiveImageSave {
   if (typeof mediaType !== 'string' || mediaType.length > 128 || !/^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/i.test(mediaType)) throw new Error('Invalid image media type');
   const bytes = base64Bytes(data, Math.min(opts.maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES));
   opts.reserve?.(bytes);
@@ -284,18 +296,54 @@ export function saveBase64Image(dir: string, data: string, mediaType: string, hi
     const info = sniffImage(head);
     const type = info?.mediaType ?? mediaType;
     const file = path.join(dir, `${safeName(hint)}-${sha}.${extForMediaType(type)}`);
+    // The temp file's own inode survives the publication link/rename; a
+    // later path race must not change the identity W03 is allowed to remove.
+    const own = fs.fstatSync(fd);
     fs.closeSync(fd);
+    if (noReplace) {
+      // Hard-link is an atomic create-if-absent: it never replaces a file
+      // that wins the race, and a link or other special file is refused.
+      let created = false;
+      try {
+        fs.linkSync(tmp, file);
+        created = true;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        const old = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!old?.isFile() || old.isSymbolicLink()) throw new Error('the image name is not an ordinary file');
+      }
+      const image: ImageRef = { path: file, mediaType: type, ...(info?.width ? { width: info.width } : {}), ...(info?.height ? { height: info.height } : {}) };
+      return {
+        image,
+        created,
+        ...(created ? { identity: { dev: own.dev, ino: own.ino } } : {}),
+      };
+    }
+    // Ordinary callers keep the existing replay/replace behavior.
     // A replay must not write the same content-addressed image again.
     // A link or a different-sized file is replaced rather than followed.
     const old = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!old?.isFile() || old.size !== bytes) fs.renameSync(tmp, file);
-    return { path: file, mediaType: type, ...(info?.width ? { width: info.width } : {}), ...(info?.height ? { height: info.height } : {}) };
+    const image: ImageRef = { path: file, mediaType: type, ...(info?.width ? { width: info.width } : {}), ...(info?.height ? { height: info.height } : {}) };
+    const created = !old?.isFile() || old.size !== bytes;
+    return { image, created, ...(created ? { identity: { dev: own.dev, ino: own.ino } } : {}) };
   } catch (e) {
-    try { fs.closeSync(fd); } catch { /* already closed for rename */ }
+    try { fs.closeSync(fd); } catch { /* already closed for publication */ }
     throw e;
   } finally {
     fs.rmSync(tmp, { force: true });
   }
+}
+
+export function saveBase64Image(dir: string, data: string, mediaType: string, hint: string, opts: ToolImageOptions = {}): ImageRef {
+  return saveBase64ImageInternal(dir, data, mediaType, hint, opts, false).image;
+}
+
+/** The explicit W03 publication mode: never replace a raced file. */
+export function saveBase64ImageNoReplace(
+  dir: string, data: string, mediaType: string, hint: string, opts: ToolImageOptions = {},
+): ExclusiveImageSave {
+  return saveBase64ImageInternal(dir, data, mediaType, hint, opts, true);
 }
 
 // Copies an image into a folder under a fresh name and returns its ref.

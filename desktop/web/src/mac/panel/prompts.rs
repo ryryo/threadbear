@@ -42,10 +42,9 @@
 // own typed answer and eligibility; do not route credentials through a
 // JavaScript prompt. Their CEF events, which the parent must not confuse
 // with this one:
-// - SEC-02: `RequestHandler::auth_credentials(..., AuthCallback)`. T3's
-//   `requestAuth`/`Fetch.continueWithAuth` maps here in spirit, but the
-//   answer is a credential handle for W07, never a `PromptAnswer` and never
-//   plaintext in status or history.
+// - SEC-02: `RequestHandler::auth_credentials(..., AuthCallback)` is now its
+//   own `browser_auth.rs`/`browser_auth_cef.rs`, never a `PromptAnswer` and
+//   never plaintext in status, history or this state.
 // - SEC-03: `RequestHandler::on_certificate_error(..., Callback)`. T3 only
 //   overrides authority/common-name/date errors, keyed by origin,
 //   fingerprint and error, and clears approvals with the profile. A general

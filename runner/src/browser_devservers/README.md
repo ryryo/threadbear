@@ -1,4 +1,4 @@
-# Browser dev servers: owned observations, checked open, checked stop
+# Browser dev servers: owned observations, checked open, no stop without an exclusive handle
 
 This folder is the bounded Runner-side logic for DEV-08. `collectOwnedListeners`
 reads listeners for an exact, already-proven set of owner PIDs; the catalog
@@ -8,6 +8,9 @@ identity before using the existing Browser route.
 It does **not** scan for discovery. There is no process-global `lsof`,
 `netstat`, `/proc/net` walk, port range, HTTP probe, tunnel, or arbitrary PID
 input here. A caller that has no known owner processes has nothing to show.
+There is also no stop: this Runner has no exclusive launch handle for a dev
+server, so a discovered PID, port, path, process group or name is never
+authority to signal. See "Stop: absent without an exclusive handle".
 
 ## Collector: exact owned PIDs only
 
@@ -130,16 +133,55 @@ with `{ action: 'open', url }`. The Browser schema is imported by the test, not
 duplicated. A stale/reused/gone/unknown row never reaches `browser`; a Browser
 refusal is returned as `browser-refused` with the original `BrowserResult`.
 
-## Stop
+## Stop: absent without an exclusive handle
 
-There is no generic stop tool and no exposed PID parameter. `stop(id,
-launcher)` rechecks first, then hands the existing launcher one
-`OwnedStopTarget`: PID, start identity, port/protocol, scope ids, and a
-`verify()` function. The launcher **must** call `verify()` immediately before
-it signals, so a PID reused between the catalog check and the launch is
-refused. The target has no process-group id, no shell and no signal choice: the
-existing launcher keeps its group-safety rules. All stop refusal text is
-static and contains no PID or path.
+There is deliberately **no** stop method, typed action, catalog route or
+launcher seam in this package. A stop request through the typed Browser entry
+is refused because the action does not exist; the catalog exposes only
+`observe`, `list`, `check` and `open`.
+
+The pinned T3 source does not justify adding one here. T3's
+`stoppableProcessGroup` and `signalUntilStopped` stop a **process group**, not
+one exact process, and only after proving the group holds neither T3's server,
+its launcher, nor one of its ancestors. Its authority is a terminal
+registration or an agent thread attributed from the environment, plus that
+group guard. Threadbear has neither the per-server registration nor the group
+guard:
+
+- `ProcessRegistry.add` records only the agent CLI root it spawned (`pid`,
+  command, thread and start). `browserServerProcesses` derives live descendants
+  with `psTable`; that is observation, not a launch handle, and it returns only
+  `{ pid, start }`.
+- The ordinary lifecycle stops are group/job scoped. `killAll` sends
+  `killGroup(pgid, ...)` to each CLI root and its recorded `toolGroups`; the
+  adapter `session.kill()`/`end({ hard: true })` ends the CLI. Either would stop
+  the agent and unrelated siblings, not one server.
+- `threadOfGroup`/`threadOfJob` map a group or job to a conversation. They do
+  not prove that the group contains one server alone, that the process is the
+  instance that was launched, or that another listener in it may stay.
+
+Stopping from a discovered row would therefore use a PID (or a group, path,
+ancestor or name) as the signal authority. That is exactly what this module
+must not do.
+
+An explicit stop may be added only when all of these hold:
+
+1. A first-class Runner launcher starts the dev server itself and returns one
+   opaque instance handle, for this conversation, worktree and local execution
+   host.
+2. The handle records the exact live process start/registry entry it launched;
+   the handle, not a PID supplied by a model, is the authority.
+3. Stop rechecks the same opaque instance and its start immediately before
+   dispatch, then signals only that instance under the existing normal
+   permission modes. It has no arbitrary kill, group/shell route, ancestor
+   match, process-name match or discovery side effect.
+4. The agent CLI, the user's real servers, unrelated listeners, other
+   worktrees and remote/tunnel targets remain untouched.
+5. A focused regression uses only one disposable synthetic loopback child (or
+   a fake) to show the same instance stops, a reused PID is refused, and an
+   unrelated listener survives.
+
+Until then, `dev_servers` and `open_dev_server` are list/open only.
 
 ## Sources and reusable symbols
 
@@ -153,7 +195,9 @@ T3 Code, commit `46c0db9b2753a4b3501c039be16ff0bac8d86000`:
   - `parseLsofOutput` / `withAgentOwners`: owner binding and process identity,
     not the scanning commands (this module receives observations instead).
   - `stoppableProcessGroup` / `signalUntilStopped`: recheck before dispatch,
-    and the reason a stop must not become a group traversal.
+    and the reason a stop must not become a group traversal. They stop a proven
+    group, not one instance; Threadbear has no equivalent per-server handle, so
+    this package does not reuse the stop path.
   - `LSOF_TIMEOUT_MS`, the 1 MiB `maxOutputBytes`, the per-listening-PID
     owner cache and `sameStart`: the collector's timeout/output bounds and
     before/after generation checks follow this ordering. Its parser and
@@ -227,18 +271,18 @@ Both upstreams are MIT; their verbatim notices are `T3-LICENSE` and
    the collector only after the parent has authorized the owner lookup and
    wired the list/open task tool or RPC. Use the same `BrowserControl` already
    handed to `browser_act`/`browser_read`.
-5. **Stop.** Keep `stop(id, launcher)` behind the existing launcher; the
-   launcher must call `target.verify()` immediately before signaling only
-   `target.pid`. Never expose `OwnedStopTarget`, PID or start fields as tool or
-   RPC arguments.
+5. **Stop.** Keep it absent. The conditions for adding one, and the source
+   evidence that the Runner has no exclusive instance handle today, are in
+   "Stop: absent without an exclusive handle" above. Do not expose a PID,
+   start field, process group or launcher target as a tool or RPC argument.
 6. **Remote/W10.** `executionHost.kind: 'remote'` remains
    `remote-unsupported`; no remote claim is made until W10 prerequisites and a
    real remote check land.
 
 ## Defaults and compatibility
 
-The collector is not invoked by existing Runner code, has no config key, no
-experiment flag, no persisted state and no migration. Until the parent wires
-it, local operation and first-run defaults are unchanged. On a platform other
-than macOS it returns `platform-unsupported` rather than falling back to a
-process-global scan.
+The collector is reached only through `runner-owned.ts` for `dev_servers` and
+`open_dev_server`. It has no config key, no experiment flag, no persisted state
+and no migration. Local operation and first-run defaults are unchanged. On a
+platform other than macOS it returns `platform-unsupported` rather than falling
+back to a process-global scan.

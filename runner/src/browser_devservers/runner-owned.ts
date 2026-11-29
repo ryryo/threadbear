@@ -6,7 +6,8 @@ import { LISTENER_PROBE_MAX_OWNERS, type DevServerScope } from './types.ts';
 
 /** Refresh for list and again before open. The model supplies only a catalog
  * ID, so the existing Browser open route never receives a model-chosen PID,
- * host, path or port from this adapter. */
+ * host, path or port from this adapter. List/open only: there is no stop
+ * without a first-class launch handle (README.md, "Stop"). */
 export async function useOwnedDevelopmentServers(options: {
   scope: DevServerScope & { threadId: string };
   registry: Pick<ProcessRegistry, 'browserServerProcesses'>;

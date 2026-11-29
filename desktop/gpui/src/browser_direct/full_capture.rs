@@ -30,7 +30,8 @@
 // `set_hidden(false)`, unmuting, foregrounding or sending input. This module
 // only reads RGBA already delivered to it.
 //
-// CAP-03 (recording) and CAP-04 (PDF/print) are deliberately absent. A ZIP or
+// CAP-03 (recording) is deliberately absent here. CAP-04 PDF/print has its
+// own path in `pdf_capture`/`pdf_artifact` and never composes a PNG. A ZIP or
 // other container is refused; only a PNG tile of a bounded page is composed.
 //
 // Adapted from Orca's cdp-full-page-screenshot.ts and cdp-capture-scale.ts at

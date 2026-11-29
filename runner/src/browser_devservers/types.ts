@@ -180,8 +180,6 @@ export type DevServerRefusalCode =
   | 'invalid-scope'
   | 'cancelled'
   | 'browser-failed'
-  | 'launcher-refused'
-  | 'failed'
   | 'platform-unsupported'
   | 'probe-failed'
   | 'probe-timeout'
@@ -321,41 +319,12 @@ export type ListenerCollection = {
   refusals: readonly DevServerRefusal[];
 };
 
-/**
- * What an existing launcher receives. It holds the minimum needed to signal
- * one process, never a group or an arbitrary caller-supplied PID. `verify`
- * must be called immediately before the signal: the module rechecks before
- * handoff, and the launcher rechecks once more at the point of dispatch.
- */
-export type OwnedStopTarget = {
-  readonly pid: number;
-  readonly start: ProcessStart;
-  readonly port: number;
-  readonly protocol: 'http' | 'https';
-  readonly runnerId: string;
-  readonly worktreeKey: string;
-  readonly threadId: string;
-  readonly terminalId: string | null;
-  readonly owner: DevServerOwnerKind;
-  readonly verify: () => Promise<boolean>;
-};
-
-export type StopLauncherResult =
-  | { status: 'stopped' }
-  | { status: 'not-found' }
-  | { status: 'refused' }
-  | { status: 'failed' };
-
-/** The Runner's existing launcher, not a generic kill API. */
-export type StopDiscoveredServerLauncher = {
-  stop(target: OwnedStopTarget): Promise<StopLauncherResult>;
-};
-
-export type StopDiscoveredServerResult =
-  | { status: 'stopped'; server: DiscoveredDevServer }
-  | { status: 'refused'; code: DevServerRefusalCode; reason: string }
-  | { status: 'launcher-refused'; server: DiscoveredDevServer; code: 'launcher-refused'; reason: string }
-  | { status: 'failed'; server: DiscoveredDevServer; code: 'failed'; reason: string };
+// There is deliberately no stop target or launcher type here. This Runner has
+// no exclusive launch handle for a dev server: it records the agent CLI roots
+// it started, not the server instances they later start. A stop added on top of
+// a discovered PID would make that PID (or a group, path or name) the signal
+// authority, so the capability stays absent until a first-class instance
+// handle exists. See README.md, "Stop: absent without an exclusive handle".
 
 export type InspectProcess = (pid: number) => ProcessStart | null | Promise<ProcessStart | null>;
 
@@ -390,8 +359,6 @@ const REFUSAL_REASONS: Record<DevServerRefusalCode, string> = {
   'invalid-scope': 'This Runner or worktree is not fully identified.',
   cancelled: 'The request was cancelled before it was sent.',
   'browser-failed': 'The Browser route failed; the open may have been sent.',
-  'launcher-refused': 'The launcher refused to stop that server.',
-  failed: 'That server may not have been stopped.',
   'platform-unsupported': 'Exact owned-listener observation is available on this Mac only.',
   'probe-failed': 'The listener check could not run.',
   'probe-timeout': 'The listener check took too long.',

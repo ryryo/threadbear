@@ -328,6 +328,13 @@ export class GpuiDriver implements Driver {
     return this.appProcess?.pid;
   }
 
+  /** The app's own temp data folder, for a spec that checks what was left
+   * on disk. A run pointed at a real runner's folder gets none, so no spec
+   * reads another user's data. */
+  dataFolder(): string | undefined {
+    return this.ownsHome ? this.home : undefined;
+  }
+
   /** One command's answer. A command that can't be answered (no connection,
    * the connection closing, the time running out) rejects with what the app
    * left behind: see `evidence`. */

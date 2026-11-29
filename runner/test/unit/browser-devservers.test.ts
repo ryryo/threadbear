@@ -1,9 +1,10 @@
-// Bounded discovery of dev servers the Runner already owns. No test starts a
-// server, scans a port or reaches the network: every observation and every
-// process start is a fixture, and the Browser route is a function.
+// Bounded discovery of dev servers the Runner already owns. No test starts or
+// stops a server, signals a process, scans a port or reaches the network:
+// every observation and every process start is a fixture, and the Browser route
+// is a function.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { browserAct } from '../../src/browser-direct.ts';
+import { browserAct, browserRead } from '../../src/browser-direct.ts';
 import {
   buildListenerProbeCommand,
   collectOwnedListeners,
@@ -21,9 +22,7 @@ import {
   type LsofListenerRow,
   type OwnedDevServerObservation,
   type OwnedListenerProcess,
-  type OwnedStopTarget,
   type ProcessStart,
-  type StopLauncherResult,
 } from '../../src/browser_devservers/index.ts';
 
 type BrowserCommand = Parameters<DevServerBrowser>[0];
@@ -223,17 +222,6 @@ test('a remote execution host is explicitly unsupported, not presented as local'
   assert.equal(opened.status, 'refused');
   assert.equal(opened.status === 'refused' ? opened.code : undefined, 'remote-unsupported');
   assert.equal(commands.length, 0);
-
-  let stopped = 0;
-  const stopResult = await catalog.stop('srv_missing', {
-    stop: async () => {
-      stopped += 1;
-      return { status: 'stopped' };
-    },
-  });
-  assert.equal(stopResult.status, 'refused');
-  assert.equal(stopResult.status === 'refused' ? stopResult.code : undefined, 'remote-unsupported');
-  assert.equal(stopped, 0);
   assert.doesNotMatch(JSON.stringify(result) + JSON.stringify(opened), /ssh-tailnet-box|Users\/mike/);
 });
 
@@ -374,122 +362,32 @@ test('open rechecks and uses the existing Browser open route exactly once', asyn
   assert.doesNotMatch(JSON.stringify(failed), /Users\/mike/);
 });
 
-test('stop hands one rechecked process to the launcher, with no group or arbitrary PID', async () => {
+test('a stop request is refused: no typed action, no catalog stop route, no PID authority', async () => {
   const catalog = new DiscoveredDevServers(SCOPE, {
     now: () => 1_000,
     inspectProcess: () => SERVER_START,
   });
   const observed = catalog.observe([observation()]);
   const id = observed.servers[0]!.id;
-  const targets: OwnedStopTarget[] = [];
-  let signaled: number | null = null;
 
-  const stopped = await catalog.stop(id, {
-    stop: async (target) => {
-      targets.push(target);
-      if (!(await target.verify())) return { status: 'refused' };
-      signaled = target.pid;
-      return { status: 'stopped' };
-    },
-  });
+  // The typed Browser entry has list and open only. A stop-shaped call, or an
+  // attempt to smuggle a PID, port or signal through the open action, is not a
+  // valid command at all.
+  assert.equal(browserAct.safeParse({ action: 'stop_dev_server', serverId: id }).success, false);
+  assert.equal(browserAct.safeParse({ action: 'stop', serverId: id }).success, false);
+  assert.equal(browserAct.safeParse({ action: 'open_dev_server', serverId: id, pid: SERVER_PID }).success, false);
+  assert.equal(browserAct.safeParse({ action: 'open_dev_server', serverId: id, port: 5173 }).success, false);
+  assert.equal(browserAct.safeParse({ action: 'open_dev_server', serverId: id, signal: 'SIGTERM' }).success, false);
+  assert.equal(browserAct.safeParse({ action: 'open_dev_server', serverId: id }).success, true);
+  assert.equal(browserRead.safeParse({ action: 'dev_servers' }).success, true);
+  assert.equal(browserRead.safeParse({ action: 'stop_dev_servers' }).success, false);
 
-  assert.equal(stopped.status, 'stopped');
-  assert.equal(targets.length, 1);
-  const target = targets[0]!;
-  assert.equal(target.pid, SERVER_PID);
-  assert.equal(target.port, 5173);
-  assert.equal(target.protocol, 'http');
-  assert.equal(target.worktreeKey, SCOPE.worktree.key);
-  assert.equal('pgid' in target, false);
-  assert.equal('group' in target, false);
-  assert.equal(signaled, SERVER_PID);
-  assert.equal(catalog.list().servers.length, 0);
-  assert.doesNotMatch(JSON.stringify(stopped), /Users\/mike|repo-threads/);
-});
-
-test('stop never reaches the launcher after a reused PID, and its verify sees a late reuse', async () => {
-  let inspected: ProcessStart = SERVER_START;
-  const catalog = new DiscoveredDevServers(SCOPE, {
-    now: () => 1_000,
-    inspectProcess: () => inspected,
-  });
-  const observed = catalog.observe([observation()]);
-  const id = observed.servers[0]!.id;
-  let calls = 0;
-  const launcher = {
-    stop: async (target: OwnedStopTarget): Promise<StopLauncherResult> => {
-      calls += 1;
-      return (await target.verify()) ? { status: 'stopped' } : { status: 'refused' };
-    },
-  };
-
-  inspected = { lstart: 'Tue Nov 30 09:00:00 2026', started: 'boot-a:999' };
-  const reusedBefore = await catalog.stop(id, launcher);
-  assert.equal(reusedBefore.status, 'refused');
-  assert.equal(reusedBefore.status === 'refused' ? reusedBefore.code : undefined, 'reused');
-  assert.equal(calls, 0);
-
-  let reads = 0;
-  const lateCatalog = new DiscoveredDevServers(SCOPE, {
-    now: () => 1_000,
-    inspectProcess: () => {
-      reads += 1;
-      return reads === 1 ? SERVER_START : { lstart: 'Tue Nov 30 09:00:00 2026', started: 'boot-a:999' };
-    },
-  });
-  const lateObserved = lateCatalog.observe([observation()]);
-  const lateId = lateObserved.servers[0]!.id;
-  let lateCalls = 0;
-  const lateStopped = await lateCatalog.stop(lateId, {
-    stop: async (target) => {
-      lateCalls += 1;
-      return (await target.verify()) ? { status: 'stopped' } : { status: 'refused' };
-    },
-  });
-  assert.equal(lateStopped.status, 'launcher-refused');
-  assert.equal(lateCalls, 1);
-});
-
-test('stop rejects a numeric PID in place of a candidate id, and launcher failures stay value-free', async () => {
-  const catalog = new DiscoveredDevServers(SCOPE, {
-    now: () => 1_000,
-    inspectProcess: () => SERVER_START,
-  });
-  const observed = catalog.observe([observation()]);
-  const id = observed.servers[0]!.id;
-  let calls = 0;
-  const launcher = {
-    stop: async (): Promise<StopLauncherResult> => {
-      calls += 1;
-      return { status: 'stopped' };
-    },
-  };
-
-  const numeric = await catalog.stop(String(SERVER_PID) as unknown as string, launcher);
-  assert.equal(numeric.status, 'refused');
-  assert.equal(numeric.status === 'refused' ? numeric.code : undefined, 'unknown');
-  assert.equal(calls, 0);
-
-  const thrown = await catalog.stop(id, {
-    stop: async () => {
-      throw new Error('/Users/mike/private/launcher');
-    },
-  });
-  assert.equal(thrown.status, 'failed');
-  assert.doesNotMatch(JSON.stringify(thrown), /Users\/mike|4242/);
-
-  const refused = await catalog.stop(id, {
-    stop: async () => ({ status: 'refused' }),
-  });
-  assert.equal(refused.status, 'launcher-refused');
-  assert.doesNotMatch(JSON.stringify(refused), /Users\/mike|repo-threads/);
-
-  const notFound = await catalog.stop(id, {
-    stop: async () => ({ status: 'not-found' }),
-  });
-  assert.equal(notFound.status, 'refused');
-  assert.equal(notFound.status === 'refused' ? notFound.code : undefined, 'gone');
-  assert.equal(catalog.list().servers.length, 0);
+  // The catalog has no stop capability to hand a PID, group or launcher to.
+  assert.equal('stop' in catalog, false);
+  assert.equal('stop' in Object.getPrototypeOf(catalog), false);
+  assert.equal(typeof (catalog as unknown as { stop?: unknown }).stop, 'undefined');
+  const devServerModule = await import('../../src/browser_devservers/index.ts');
+  assert.deepEqual(Object.keys(devServerModule).filter((key) => /stop/i.test(key)), []);
 });
 
 test('one process claiming one port collapses, but different owners on a port are refused', () => {

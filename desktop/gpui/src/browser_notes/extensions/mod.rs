@@ -1,9 +1,10 @@
 //! Page-annotation extensions kept beside the existing page-note workflow.
 //!
 //! The picker stays the live owner of selection and ink. This module mirrors
-//! the source-backed model for explicit export and for the parent handoff
-//! when more drawing detail has to travel from CEF to GPUI. It deliberately
-//! does not change `PageNote`, drafts, composer or history.
+//! the source-backed model for explicit export, and keeps the bounded,
+//! validated drawing a saved page comment may carry beside its PNG. That
+//! drawing is draft-file data: it is not sent to a runner or model and is
+//! never replayed into a live page.
 //!
 //! T3 Code: PickPreload.ts, AnnotationKeyboard.ts and PreviewView.tsx at
 //! c2fcbd79523e0731a6d0ed354c3ec1e36713bb88 (MIT,
@@ -15,5 +16,6 @@
 mod model;
 
 pub(crate) use model::{
-    color_name, display_target, AnnotationExport, TargetKind, Tool, COLORS, FONT_SIZES, WIDTHS,
+    color_name, deserialize_live_shapes, deserialize_markup, display_target, AnnotationExport,
+    AnnotationMarkup, Shape, TargetKind, Tool, COLORS, FONT_SIZES, WIDTHS,
 };

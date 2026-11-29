@@ -90,3 +90,42 @@ The first implementation used a screenshot for selection and queried the live DO
 - Keep investigation of agent access to the actual embedded tab, exclusive
   input handoff, and the local versus streamed runtime on record. BrowserBear
   login handoff continues on its existing route.
+
+### Human-only page inspector
+
+- Offer a compact bug button for Inspect in the existing Browser tab controls
+  for the selected ordinary Browser page. It calls the pinned CEF
+  `ShowDevTools` on that exact `PanelPage`; closing calls `CloseDevTools`. The
+  app reads synchronous `HasDevTools` after the open and only claims a window
+  CEF actually associated. Closing clears CEF's weak pointer before the
+  frontend window has necessarily finished tearing down; that remainder stays
+  CEF's. CEF makes its own inspector window for the one browser. There is no
+  remote-debugging port, Runner method, protocol request, page script bridge or
+  approval override. No automated client can inspect a page through this
+  route.
+- Refuse a loading page, the requested tab's initial `about:blank`, a tab that
+  is not selected, a closed tab, a non-web address, and every page made as
+  `PanelKind::Preview`, `PanelKind::Convex` or `PanelKind::Patch`. A named
+  profile tab follows the same rule once its document is committed.
+- While the inspector is open for one tab, `TabControl` refuses `browserDirect`
+  operations for that exact tab and invalidates operations already waiting on
+  it. Opening is refused while a command is already active on that tab, and a
+  page wait checks the gate before its next probe. Other tabs keep working.
+  The gate is separate from `human`, so closing the inspector does not leave
+  the tab controlled or change a mutation.
+- Close on actual departure using the existing `sweep` placed stamp: switching
+  tabs, closing the tab, hiding Browser, showing BrowserBear or leaving the
+  conversation. A transient menu, popover or dialog cover and a resize are not
+  departures. The sweep checks only the one inspected page during its existing
+  page pass; there is no second every-frame scan.
+- Keep the existing viewport, file offer, named-profile readiness, tab
+  selection, comment picker and tab strip controls unchanged. While a page
+  comment is being picked, Inspect is disabled and the click handler checks
+  that state again so the two focus paths cannot race.
+- The pure lifecycle fixture is `desktop/gpui/tests/browser_inspector.rs` with
+  the decision in `desktop/gpui/src/web_panels/browser_inspector.rs`, plus the
+  `TabControl` unit checks in `browser_direct.rs`. They use a fake page and
+  never open DevTools or take screen focus. The real CEF window still needs a
+  manual Mac check with the web runtime: open an ordinary page, choose
+  Inspect, confirm the window belongs only to that page, switch tabs and
+  confirm it closes, then close the tab and confirm it disappears.

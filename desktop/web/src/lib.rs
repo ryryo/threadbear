@@ -32,15 +32,37 @@ pub use mac::offscreen::{picture, png_size, Offscreen, Options, Reply};
 #[cfg(target_os = "macos")]
 pub use mac::page::Page;
 #[cfg(target_os = "macos")]
+pub use mac::panel::browser_auth::{
+    is_local_fixture_origin_url, AuthAnswer, AuthDecision, AuthView, Secret, SelectedAuthContext,
+};
+#[cfg(all(target_os = "macos", feature = "automation"))]
+pub use mac::panel::browser_auth_cef::{fixture_identity, FixtureIdentity};
+#[cfg(target_os = "macos")]
+pub use mac::panel::browser_permission::{MediaPermissions, Origin, PermissionTypes};
+#[cfg(target_os = "macos")]
+pub use mac::panel::browser_permission_cef::{
+    OsAuthorization, OsMedia, PermissionChoice, PermissionView, SelectedPermissionContext,
+};
+#[cfg(target_os = "macos")]
 pub use mac::panel::cef_input::CefInput;
 #[cfg(target_os = "macos")]
 pub use mac::panel::direct_input;
 #[cfg(target_os = "macos")]
 pub use mac::panel::environment;
 #[cfg(target_os = "macos")]
-pub use mac::panel::profile_host::{ProfileHost, ProfileHostError, ProfileSelection};
+pub use mac::panel::file_attachment::{
+    ArtifactView, CancelCause, CefFileError, ChooserId, ChooserOwner, ChooserReject, ChooserView,
+    DocumentId, DownloadId, DownloadTerminal, DownloadView, FileAttachmentHost, FileGrantKey,
+    FileHandle, Limits, LiveChooserAnswer, NativeChooserMode, PageId, StopReason, TransferFailure,
+};
+#[cfg(target_os = "macos")]
+pub use mac::panel::profile_host::{PreparedPage, ProfileHost, ProfileHostError, ProfileSelection};
 #[cfg(target_os = "macos")]
 pub use mac::panel::PanelPage;
+#[cfg(target_os = "macos")]
+pub use mac::panel::{
+    OwnedDownloadArtifact, OwnedDownloadId, OwnedDownloadRefusal, OwnedDownloadStatus,
+};
 
 /// One report from CEF's own find-in-page (`cef_browser_host_t::find` and
 /// `cef_find_handler_t::on_find_result`): which search it belongs to, how
@@ -267,6 +289,16 @@ mod elsewhere {
         }
         pub fn address(&self) -> String {
             String::new()
+        }
+        pub fn is_browser_page(&self) -> bool {
+            false
+        }
+        pub fn show_dev_tools(&self) -> bool {
+            false
+        }
+        pub fn close_dev_tools(&self) {}
+        pub fn has_dev_tools(&self) -> bool {
+            false
         }
         pub fn diagnostics(&self) -> Option<serde_json::Value> {
             None

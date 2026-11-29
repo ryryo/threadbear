@@ -2,9 +2,25 @@
 // HEIC and Photos' per-item representations on paste. Keep AppKit's original
 // pasteboard until Submit, then let the composer own its bytes before returning.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <dispatch/dispatch.h>
 #import <objc/runtime.h>
 #include <stdbool.h>
+
+// SEC-04: one requested device, after the person explicitly chose Allow in
+// the Browser permission bar. The bundle's Info.plist supplies the matching
+// NSCameraUsageDescription/NSMicrophoneUsageDescription; this function never
+// asks on page load or on an agent action. The completion block runs on the
+// main queue so Rust can revalidate the selected page before deciding.
+typedef void (*TBMediaPermissionAnswer)(void *, int);
+void tb_request_media_access(int video, TBMediaPermissionAnswer answer, void *context) {
+  if (answer == NULL) return;
+  AVMediaType type = video ? AVMediaTypeVideo : AVMediaTypeAudio;
+  [AVCaptureDevice requestAccessForMediaType:type completionHandler:^(BOOL granted) {
+    dispatch_async(dispatch_get_main_queue(), ^{ answer(context, granted ? 1 : 0); });
+  }];
+}
 
 static NSArray<NSString *> *attachmentExtensions(void) {
   return @[@"png", @"jpg", @"jpeg", @"gif", @"webp", @"heic", @"heif", @"tif", @"tiff", @"bmp"];

@@ -6,6 +6,10 @@ const SOURCE = readFileSync(
   new URL('../../../desktop/gpui/src/browser_direct/observe.js', import.meta.url),
   'utf8',
 );
+const CONTROL_SOURCE = readFileSync(
+  new URL('../../../desktop/gpui/src/browser_direct/control.js', import.meta.url),
+  'utf8',
+);
 
 interface TreeResult {
   status: string;
@@ -55,8 +59,22 @@ interface HighlightResult {
   reason?: string;
   phase?: string;
   id?: string;
+  ref?: string;
+  label?: string;
+  rect?: { x: number; y: number; width: number; height: number };
+  isolated?: boolean;
+  clipped?: boolean;
   reused?: boolean;
   cleared?: boolean;
+  legend?: Array<{ ref?: string; label?: string }>;
+}
+
+interface LegendResult {
+  status: string;
+  reason?: string;
+  phase?: string;
+  entries?: Array<{ ref?: string; label?: string }>;
+  truncated?: boolean;
 }
 
 interface Observation {
@@ -79,7 +97,18 @@ interface Observation {
   is(node: unknown, request: unknown, secrets?: readonly string[]): SemanticResult;
   highlight(node: unknown, options?: Record<string, unknown>): HighlightResult;
   clearHighlights(): { status: string; phase: string; cleared: number };
+  legend(entries: unknown, options?: Record<string, unknown>): LegendResult;
+  overlayRoot(): FakeShadowRoot | null;
+  ownsOverlay(node: unknown): boolean;
   sameFrameIdentity(left: unknown, right: unknown): boolean;
+  sameCdpFrameIdentity(left: unknown, right: unknown): boolean;
+  admitFrameObservation(frame: unknown, options?: unknown): {
+    ok: boolean; code?: string; reason?: string; depth?: number;
+  };
+  frameObservation(root: unknown, options?: Record<string, unknown>): {
+    status: string; reason?: string; code?: string; text?: string;
+    roles?: Array<Record<string, unknown>>; truncated?: boolean; capability?: string;
+  };
   frameRequestMatches(request: unknown, response: unknown): boolean;
   capabilities: Record<string, unknown>;
 }
@@ -99,18 +128,29 @@ interface FakeStyle {
   [key: string]: string;
 }
 
-interface FakeOverlay {
-  style: FakeStyle;
-  attributes: Record<string, string>;
-  parentNode: FakeParent | null;
-  setAttribute(name: string, value: string): void;
-  remove(): void;
-}
-
-interface FakeParent {
+interface FakeContainer {
+  childNodes: FakeOverlay[];
+  children: FakeOverlay[];
+  firstChild: FakeOverlay | null;
   appendChild(element: FakeOverlay): void;
   removeChild(element: FakeOverlay): void;
+  contains(node: FakeOverlay): boolean;
 }
+
+interface FakeOverlay extends FakeContainer {
+  style: FakeStyle;
+  attributes: Record<string, string>;
+  parentNode: FakeContainer | null;
+  localName: string;
+  textContent: string;
+  isConnected: boolean;
+  shadowRoot: FakeShadowRoot | null;
+  setAttribute(name: string, value: string): void;
+  remove(): void;
+  attachShadow?(init: { mode: 'open' | 'closed' }): FakeShadowRoot;
+}
+
+interface FakeParent extends FakeContainer {}
 
 interface FakeDocument {
   documentElement: FakeParent;
@@ -118,7 +158,22 @@ interface FakeDocument {
   overlays: FakeOverlay[];
   comments: number;
   activeElement: FakeNode | null;
-  defaultView: { innerWidth: number; innerHeight: number };
+  visibilityState: 'visible' | 'hidden';
+  defaultView: {
+    innerWidth: number;
+    innerHeight: number;
+    getComputedStyle(node: FakeNode): {
+      display: string;
+      position: string;
+      overflowX: string;
+      overflowY: string;
+    };
+    addEventListener(type: string, handler: () => void): void;
+    removeEventListener(type: string, handler: () => void): void;
+    dispatch(type: string): void;
+  };
+  addEventListener(type: string, handler: () => void): void;
+  removeEventListener(type: string, handler: () => void): void;
   createElement(tagName: string): FakeOverlay;
   createComment(text: string): object;
 }
@@ -141,6 +196,7 @@ interface FakeNode {
   isContentEditable?: boolean;
   labels: Array<{ textContent: string }>;
   parent?: FakeNode;
+  parentElement?: FakeNode | null;
   parentNode?: FakeNode | null;
   childNodes: Array<FakeNode>;
   children: Array<FakeNode>;
@@ -158,8 +214,12 @@ interface FakeNode {
 
 interface FakeShadowRoot {
   mode: 'open' | 'closed';
-  host: FakeNode;
-  childNodes: FakeNode[];
+  host: FakeNode | FakeOverlay;
+  childNodes: Array<FakeNode | FakeOverlay>;
+  children?: Array<FakeNode | FakeOverlay>;
+  firstChild?: FakeNode | FakeOverlay | null;
+  appendChild?(element: FakeOverlay): void;
+  removeChild?(element: FakeOverlay): void;
 }
 
 function loadFactory(): (dependencies?: Partial<Dependencies>) => Observation {
@@ -170,36 +230,136 @@ function loadFactory(): (dependencies?: Partial<Dependencies>) => Observation {
 
 const makeDirectObservation = loadFactory();
 
+function fakeContainer(): FakeContainer {
+  const children: FakeOverlay[] = [];
+  const container: FakeContainer = {
+    childNodes: children,
+    children,
+    firstChild: null,
+    appendChild(element) {
+      element.parentNode = container;
+      children.push(element);
+      container.firstChild = children[0] ?? null;
+    },
+    removeChild(element) {
+      const index = children.indexOf(element);
+      if (index >= 0) children.splice(index, 1);
+      element.parentNode = null;
+      container.firstChild = children[0] ?? null;
+    },
+    contains(node) {
+      return children.some(child => child === node || child.contains(node));
+    },
+  };
+  return container;
+}
+
 function fakeDocument(): FakeDocument {
   const overlays: FakeOverlay[] = [];
   const document = {} as FakeDocument;
-  const parent: FakeParent = {
-    appendChild(element) {
-      element.parentNode = parent;
-      if (!overlays.includes(element)) overlays.push(element);
-    },
-    removeChild(element) {
-      const index = overlays.indexOf(element);
-      if (index >= 0) overlays.splice(index, 1);
-      element.parentNode = null;
-    },
+  const parent = fakeContainer() as FakeParent;
+  parent.appendChild = (element) => {
+    element.parentNode = parent;
+    if (!overlays.includes(element)) overlays.push(element);
+    if (!parent.children.includes(element)) parent.children.push(element);
+    parent.firstChild = parent.children[0] ?? null;
+  };
+  parent.removeChild = (element) => {
+    const index = overlays.indexOf(element);
+    if (index >= 0) overlays.splice(index, 1);
+    const childIndex = parent.children.indexOf(element);
+    if (childIndex >= 0) parent.children.splice(childIndex, 1);
+    element.parentNode = null;
+    parent.firstChild = parent.children[0] ?? null;
   };
   document.documentElement = parent;
   document.body = parent;
   document.overlays = overlays;
   document.comments = 0;
   document.activeElement = null;
-  document.defaultView = { innerWidth: 1024, innerHeight: 768 };
+  document.visibilityState = 'visible';
+  const documentListeners = new Map<string, Set<() => void>>();
+  document.addEventListener = (type, handler) => {
+    const set = documentListeners.get(type) ?? new Set();
+    set.add(handler);
+    documentListeners.set(type, set);
+  };
+  document.removeEventListener = (type, handler) => {
+    documentListeners.get(type)?.delete(handler);
+  };
+  const windowListeners = new Map<string, Set<() => void>>();
+  document.defaultView = {
+    innerWidth: 1024,
+    innerHeight: 768,
+    getComputedStyle: () => ({
+      display: 'block',
+      position: 'relative',
+      overflowX: 'visible',
+      overflowY: 'visible',
+    }),
+    addEventListener: (type, handler) => {
+      const set = windowListeners.get(type) ?? new Set();
+      set.add(handler);
+      windowListeners.set(type, set);
+    },
+    removeEventListener: (type, handler) => {
+      windowListeners.get(type)?.delete(handler);
+    },
+    dispatch: (type) => {
+      for (const handler of windowListeners.get(type) ?? []) handler();
+      for (const handler of documentListeners.get(type) ?? []) handler();
+    },
+  };
   document.createElement = (tagName: string) => {
+    const children: FakeOverlay[] = [];
+    const style = {} as FakeStyle & {
+      setProperty(name: string, value: string, priority?: string): void;
+      getPropertyValue(name: string): string;
+    };
+    style.setProperty = (name, value) => {
+      style[toCamel(name)] = value;
+    };
+    style.getPropertyValue = (name) => style[toCamel(name)] ?? '';
     const overlay: FakeOverlay = {
-      style: {},
+      style,
       attributes: {},
       parentNode: null,
+      localName: tagName,
+      textContent: '',
+      isConnected: true,
+      shadowRoot: null,
+      childNodes: children,
+      children,
+      firstChild: null,
       setAttribute(name, value) {
         overlay.attributes[name] = value;
       },
+      appendChild(element) {
+        element.parentNode = overlay;
+        children.push(element);
+        overlay.firstChild = children[0] ?? null;
+      },
+      removeChild(element) {
+        const index = children.indexOf(element);
+        if (index >= 0) children.splice(index, 1);
+        element.parentNode = null;
+        overlay.firstChild = children[0] ?? null;
+      },
+      contains(node) {
+        return children.some(child => child === node || child.contains(node));
+      },
+      attachShadow(init) {
+        const root = {
+          mode: init.mode,
+          host: overlay,
+          ...fakeContainer(),
+        } as FakeShadowRoot;
+        overlay.shadowRoot = root;
+        return root;
+      },
       remove() {
-        parent.removeChild(overlay);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        overlay.isConnected = false;
       },
     };
     overlay.attributes['data-tag'] = tagName;
@@ -210,6 +370,35 @@ function fakeDocument(): FakeDocument {
     return {};
   };
   return document;
+}
+
+function toCamel(name: string): string {
+  return name.replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+}
+
+function overlayParts(document: FakeDocument): {
+  host: FakeOverlay | undefined;
+  children: FakeOverlay[];
+  boxes: FakeOverlay[];
+  legend: FakeOverlay | undefined;
+} {
+  const host = document.overlays[0];
+  const container = (host?.shadowRoot?.children?.[0] ?? host) as FakeOverlay | undefined;
+  const children = (container?.children ?? []) as FakeOverlay[];
+  return {
+    host,
+    children,
+    boxes: children.filter(child => String(child.style.border ?? '').includes('solid')),
+    legend: children.find(child => child.style.bottom === '8px'),
+  };
+}
+
+function overlayBoxes(document: FakeDocument): FakeOverlay[] {
+  return overlayParts(document).boxes;
+}
+
+function legendLines(document: FakeDocument): string[] {
+  return overlayParts(document).legend?.children.map(child => String(child.textContent)) ?? [];
 }
 
 function fakeNode(
@@ -273,6 +462,12 @@ function fakeNode(
     },
     ...overrides,
   };
+  if (overrides.parentElement === undefined) {
+    Object.defineProperty(node, 'parentElement', {
+      get: () => node.parent ?? null,
+      configurable: true,
+    });
+  }
   return node;
 }
 
@@ -626,9 +821,10 @@ test('factories do not share dependencies or state', () => {
   assert.deepEqual(visible.describe(button), { role: 'button', enabled: true });
   assert.deepEqual(hidden.describe(button), { role: 'none', enabled: false });
   assert.deepEqual(Object.keys(visible).sort(), [
-    'capabilities', 'clearHighlights', 'commitSnapshot', 'deltaLines', 'describe', 'flatten',
-    'frameRequestMatches', 'get', 'highlight', 'is', 'label', 'locate', 'matchesWait',
-    'sameFrameIdentity', 'snapshotNodePolicy', 'tree',
+    'admitFrameObservation', 'capabilities', 'clearHighlights', 'commitSnapshot', 'deltaLines',
+    'describe', 'flatten', 'frameObservation', 'frameRequestMatches', 'get', 'highlight', 'is',
+    'label', 'legend', 'locate', 'matchesWait', 'overlayRoot', 'ownsOverlay', 'sameCdpFrameIdentity', 'sameFrameIdentity',
+    'snapshotNodePolicy', 'tree',
   ]);
 });
 
@@ -638,6 +834,28 @@ test('renderer source exposes no selector, raw HTML or evaluation entry point', 
   assert.doesNotMatch(SOURCE, /new\s+Function\s*\(/);
   assert.doesNotMatch(SOURCE, /\bsetInterval\s*\(/);
   assert.doesNotMatch(SOURCE, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
+});
+
+test('control wires highlight only through live refs and clears it with the snapshot', () => {
+  assert.match(CONTROL_SOURCE, /request\.action === 'highlight_root'/);
+  assert.match(CONTROL_SOURCE, /request\.action === 'highlight'/);
+  assert.match(CONTROL_SOURCE, /request\.action === 'clear_highlights'/);
+  assert.match(CONTROL_SOURCE, /refs\.get\(request\.ref\)/);
+  assert.match(CONTROL_SOURCE, /refLabels\.get\(request\.ref\)/);
+  assert.match(CONTROL_SOURCE, /labels\.set\(ref, label\)/);
+  assert.match(CONTROL_SOURCE, /refLabels = labels/);
+  assert.match(CONTROL_SOURCE, /observe\.highlight\(target,/);
+  assert.match(CONTROL_SOURCE, /observe\.clearHighlights\(\)/);
+  assert.match(CONTROL_SOURCE, /replace: true/);
+  assert.match(CONTROL_SOURCE, /MutationObserver\(records =>/);
+  assert.match(CONTROL_SOURCE, /ownsOverlay\(record\.target\)/);
+  assert.match(CONTROL_SOURCE, /changed\.every\(node => ownsOverlay\(node\)\)/);
+  const start = CONTROL_SOURCE.indexOf('function highlightTarget');
+  const end = CONTROL_SOURCE.indexOf('function inspectElements');
+  assert.ok(start >= 0 && end > start);
+  const block = CONTROL_SOURCE.slice(start, end);
+  assert.doesNotMatch(block, /request\.(?:label|rect|color|durationMs|throttleMs|options|phase|id)\b/);
+  assert.doesNotMatch(block, /querySelector|aria-label|textContent|innerText|\.value\b/);
 });
 
 function pageFixture() {
@@ -840,11 +1058,14 @@ test('highlight is bounded, transient and reversible without touching page conte
     document, durationMs: 100, throttleMs: 1000, color: 'accent', now: () => 1000,
   });
   assert.equal(shown.status, 'done');
+  assert.equal(shown.isolated, true);
   assert.equal(document.overlays.length, 1);
-  const overlay = document.overlays[0]!;
+  const boxes = overlayBoxes(document);
+  assert.equal(boxes.length, 1);
+  const overlay = boxes[0]!;
   assert.equal(overlay.style.position, 'fixed');
   assert.equal(overlay.style.pointerEvents, 'none');
-  assert.match(overlay.style.border ?? '', /59, 130, 246/);
+  assert.match(String(overlay.style.border ?? ''), /59, 130, 246/);
   assert.equal(document.comments, 0);
   assert.deepEqual(style, { color: 'red' });
 
@@ -852,21 +1073,23 @@ test('highlight is bounded, transient and reversible without touching page conte
     document, durationMs: 100, throttleMs: 1000, color: 'accent', now: () => 1100,
   });
   assert.equal(throttled.reused, true);
-  assert.equal(document.overlays.length, 1);
+  assert.equal(overlayBoxes(document).length, 1);
 
   assert.equal(observe.highlight(button, { document, durationMs: 5 }).status, 'not_executed');
   assert.equal(observe.highlight(button, { document, phase: 'later' }).status, 'not_executed');
-  assert.equal(document.overlays.length, 1);
+  assert.equal(overlayBoxes(document).length, 1);
 
   const hidden = observe.highlight(button, { document, phase: 'hide', ref: shown.id });
   assert.equal(hidden.cleared, true);
   assert.equal(document.overlays.length, 0);
+  assert.equal(overlayBoxes(document).length, 0);
 
   const again = observe.highlight(button, { document, durationMs: 100, now: () => 2000 });
   assert.equal(again.status, 'done');
-  assert.equal(document.overlays.length, 1);
+  assert.equal(overlayBoxes(document).length, 1);
   clock.runAll();
   assert.equal(document.overlays.length, 0);
+  assert.equal(overlayBoxes(document).length, 0);
   assert.equal(clock.size(), 0);
 });
 
@@ -938,11 +1161,154 @@ test('frame identity fixtures match only the same tab, document, frame, process 
   }), false);
 });
 
-test('capabilities describe only explicit open shadow and no raw or cross-origin claims', () => {
+test('CDP frame identity keeps the loader document distinct and never matches the CEF shape', () => {
+  const observe = observation();
+  const frame = {
+    tabId: 'tab-abc-1', documentId: 'loader-1', frameId: 'frame-child-1',
+    contextId: 12, epoch: 4,
+  };
+  assert.equal(observe.sameCdpFrameIdentity(frame, { ...frame }), true);
+  assert.equal(observe.sameCdpFrameIdentity(frame, { ...frame, documentId: frame.frameId }), false,
+    'a document id may never double as the frame id');
+  for (const field of ['tabId', 'documentId', 'frameId', 'contextId', 'epoch']) {
+    assert.equal(observe.sameCdpFrameIdentity(frame, { ...frame, [field]: `other-${field}` }), false);
+    const missing = { ...frame } as Record<string, unknown>;
+    delete missing[field];
+    assert.equal(observe.sameCdpFrameIdentity(frame, missing), false);
+  }
+
+  const { document, body } = pageFixture();
+  assert.equal(observe.tree(body, { document, identity: frame, current: { ...frame } }).status, 'done');
+  assert.equal(observe.tree(body, {
+    document, identity: frame, current: { ...frame, documentId: 'loader-2' },
+  }).status, 'not_executed');
+
+  const request = { requestId: 'req-2', frame };
+  const response = { requestId: 'req-2', frame: { ...frame } };
+  assert.equal(observe.frameRequestMatches(request, response), true);
+  assert.equal(observe.frameRequestMatches(request, { ...response, requestId: 'req-3' }), false);
+  assert.equal(observe.frameRequestMatches(request, {
+    ...response, frame: { ...frame, documentId: 'loader-2' },
+  }), false);
+
+  const cef = {
+    tabId: 'tab-abc-1', documentId: 'doc-1', frameId: 'frame-main',
+    processId: 42, routingId: 7, epoch: 4,
+  };
+  const cefRequest = { requestId: 'req-4', identity: cef };
+  assert.equal(observe.frameRequestMatches(cefRequest, {
+    requestId: 'req-4', identity: { ...cef },
+  }), true);
+  assert.equal(observe.frameRequestMatches(cefRequest, {
+    requestId: 'req-4', identity: { ...frame },
+  }), false, 'a CDP-local reply must not satisfy a CEF identity request');
+  assert.equal(observe.frameRequestMatches(request, {
+    requestId: 'req-2', identity: { ...cef },
+  }), false, 'a CEF identity reply must not satisfy a CDP-local request');
+});
+
+test('frame admission refuses unproven origin, visibility, depth and document identity', () => {
+  const observe = observation();
+  const frame = {
+    frameId: 'frame-child-1', documentId: 'loader-1', status: 'committed',
+    originKey: 'same', topOriginKey: 'same', depth: 1, visible: true, admitted: true,
+  };
+  assert.deepEqual(observe.admitFrameObservation(frame), { ok: true, depth: 1 });
+  assert.equal(observe.admitFrameObservation({ ...frame, originKey: 'other' }).code, 'cross_origin');
+  assert.equal(observe.admitFrameObservation({ ...frame, originKey: 'null' }).code, 'opaque_origin');
+  assert.equal(observe.admitFrameObservation({ ...frame, opaqueOrigin: true }).code, 'opaque_origin');
+  assert.equal(observe.admitFrameObservation({ ...frame, visible: false }).code, 'invisible');
+  assert.equal(observe.admitFrameObservation({ ...frame, admitted: false }).code, 'invisible');
+  assert.equal(observe.admitFrameObservation({ ...frame, closedShadow: true }).code, 'closed_shadow');
+  assert.equal(observe.admitFrameObservation({ ...frame, status: 'provisional' }).code, 'unavailable');
+  assert.equal(observe.admitFrameObservation({ ...frame, depth: 5 }).code, 'depth');
+  assert.equal(observe.admitFrameObservation({ ...frame, documentId: 'frame-child-1' }).code,
+    'unverified_identity');
+  assert.equal(observe.admitFrameObservation({ ...frame, frameId: '' }).code, 'unavailable');
+
+  const identity = {
+    tabId: 'tab-abc-1', documentId: 'loader-1', frameId: 'frame-child-1',
+    contextId: 12, epoch: 4,
+  };
+  assert.equal(observe.admitFrameObservation(frame, {
+    identity, current: { ...identity, documentId: 'loader-2' },
+  }).code, 'document_changed');
+});
+
+test('child frame observation reads only bounded redacted roles without refs or origins', () => {
+  const observe = observation({
+    redact: (value, secrets, limit) => {
+      let text = value;
+      for (const secret of secrets) text = text.replaceAll(secret, '[protected]');
+      return text.slice(0, limit);
+    },
+  });
+  const document = fakeDocument();
+  const inside = fakeNode('button', { 'aria-label': 'Inside frame' }, { ownerDocument: document });
+  const secret = fakeNode('button', { 'aria-label': 'child-secret-value' }, { ownerDocument: document });
+  const host = fakeNode('x-card', {}, { ownerDocument: document });
+  const openRoot: FakeShadowRoot = { mode: 'open', host, childNodes: [inside, secret] };
+  host.shadowRoot = openRoot;
+  inside.parent = host;
+  inside.getRootNode = () => openRoot;
+  const body = fakeNode('body', {}, { ownerDocument: document, childNodes: [host], children: [host] });
+  const frame = {
+    frameId: 'frame-child-1', documentId: 'loader-1', status: 'committed',
+    originKey: 'same', topOriginKey: 'same', depth: 1, visible: true, admitted: true,
+  };
+  const result = observe.frameObservation(body, {
+    document, frame, admitted: true, treeDepth: 2, secrets: ['child-secret-value'],
+  });
+  assert.equal(result.status, 'done', result.reason ?? '');
+  assert.match(String(result.text), /Inside frame/);
+  assert.equal(result.roles?.some(role => role.role === 'button'), true);
+  assert.doesNotMatch(JSON.stringify(result), /"ref"|http:\/\/|https:\/\/|child-secret-value/);
+  assert.equal(result.capability, 'same-origin-local');
+
+  assert.equal(observe.frameObservation(body, {
+    document, frame: { ...frame, visible: false, admitted: false }, admitted: false,
+  }).code, 'invisible');
+  assert.equal(observe.frameObservation(body, {
+    document, frame: { ...frame, closedShadow: true }, admitted: true,
+  }).code, 'closed_shadow');
+
+  const identity = {
+    tabId: 'tab-abc-1', documentId: 'loader-1', frameId: 'frame-child-1',
+    contextId: 12, epoch: 4,
+  };
+  assert.equal(observe.frameObservation(body, {
+    document, frame, admitted: true, identity,
+    current: { ...identity, frameId: 'frame-other' },
+  }).code, 'document_changed');
+});
+
+test('child frame observation never publishes a file input ref or its metadata', () => {
+  const observe = observation();
+  const document = fakeDocument();
+  const file = fakeNode('input', { type: 'file', 'aria-label': 'Child file' }, {
+    ownerDocument: document, private: true,
+  });
+  const body = fakeNode('body', {}, {
+    ownerDocument: document, childNodes: [file], children: [file],
+  });
+  const frame = {
+    frameId: 'frame-child-1', documentId: 'loader-1', status: 'committed',
+    originKey: 'same', topOriginKey: 'same', depth: 1, visible: true, admitted: true,
+  };
+  const result = observe.frameObservation(body, {
+    document, frame, admitted: true, treeDepth: 2, secrets: [],
+  });
+  assert.equal(result.status, 'done', result.reason ?? '');
+  assert.doesNotMatch(JSON.stringify(result), /"ref"|"type":"file"|Child file|"multiple"/);
+  assert.equal(result.roles?.some(role => role.name === 'Child file' || role.role === 'textbox'), false);
+});
+
+test('capabilities describe only explicit open shadow, local child frames and no raw or cross-origin claims', () => {
   const observe = observation();
   assert.deepEqual(observe.capabilities, {
-    openShadow: 'explicit', closedShadow: false, detachedTargets: false,
-    crossOriginFrames: false, rawHtml: false, arbitrarySelectors: false,
+    openShadow: 'explicit', childFrames: 'same-origin-local', frameInput: false,
+    closedShadow: false, detachedTargets: false, crossOriginFrames: false,
+    rawHtml: false, arbitrarySelectors: false,
   });
 });
 
@@ -959,10 +1325,227 @@ test('highlight tracks a bounded set and clearHighlights removes every overlay',
     const result = observe.highlight(node, { document, durationMs: 1000, throttleMs: 0, now: () => 3000 + index });
     assert.equal(result.status, 'done');
   }
-  assert.equal(document.overlays.length, 6);
+  assert.equal(overlayBoxes(document).length, 6);
+  assert.equal(document.overlays.length, 1);
   const cleared = observe.clearHighlights();
   assert.equal(cleared.cleared, 6);
+  assert.equal(overlayBoxes(document).length, 0);
   assert.equal(document.overlays.length, 0);
+});
+
+test('highlight draws a closed-shadow legend from a live ref and redacted label only', () => {
+  const observe = observation({ now: () => 5000 });
+  const document = fakeDocument();
+  const button = fakeNode('button', { 'aria-label': 'Page-authored secret' }, {
+    ownerDocument: document,
+    textContent: 'Page-authored secret',
+  });
+  const refs = new Map([['tab-a:0', button]]);
+
+  const result = observe.highlight(null, {
+    document, refs, ref: 'tab-a:0', label: 'Save', durationMs: 1000, throttleMs: 0, now: () => 5000,
+  });
+  assert.equal(result.status, 'done', result.reason ?? '');
+  assert.equal(result.isolated, true);
+  assert.equal(result.ref, 'tab-a:0');
+  assert.equal(result.label, 'Save');
+  assert.deepEqual(result.rect, { x: 10, y: 20, width: 30, height: 40 });
+  assert.equal(JSON.stringify(result).includes('Page-authored secret'), false);
+
+  const parts = overlayParts(document);
+  assert.equal(parts.host?.shadowRoot?.mode, 'closed');
+  assert.equal(parts.host?.attributes['data-threadbear-highlight'], '');
+  assert.equal(button.getAttribute('data-threadbear-highlight'), null);
+  assert.equal(parts.boxes.length, 1);
+  assert.equal(parts.boxes[0]!.style.pointerEvents, 'none');
+  assert.deepEqual(legendLines(document), ['tab-a:0  Save']);
+  assert.equal(document.comments, 0);
+  assert.equal(observe.ownsOverlay(parts.host), true);
+  assert.equal(observe.ownsOverlay(parts.boxes[0]), true);
+  assert.equal(observe.ownsOverlay(document.documentElement), false);
+  observe.clearHighlights();
+  // The removed host stays recognizable so the page's mutation observer does
+  // not count its own overlay removal as a page change.
+  assert.equal(observe.ownsOverlay(parts.host), true);
+});
+
+test('the overlay root accessor never adopts a page-created closed root', () => {
+  const observe = observation({ now: () => 5200 });
+  const document = fakeDocument();
+  const button = fakeNode('button', {}, { ownerDocument: document });
+  const refs = new Map([['tab-a:0', button]]);
+  assert.equal(observe.overlayRoot(), null);
+
+  assert.equal(observe.highlight(button, {
+    document, refs, ref: 'tab-a:0', label: 'Save', durationMs: 1000, throttleMs: 0, now: () => 5200,
+  }).status, 'done');
+  const ours = document.overlays.filter(host => observe.ownsOverlay(host));
+  assert.equal(ours.length, 1);
+  const ownRoot = observe.overlayRoot();
+  assert.equal(ownRoot, ours[0]!.shadowRoot);
+
+  const spoof = document.createElement('div');
+  spoof.setAttribute('data-threadbear-highlight', '');
+  spoof.attachShadow!({ mode: 'closed' });
+  document.documentElement.appendChild(spoof);
+  assert.notEqual(observe.overlayRoot(), spoof.shadowRoot);
+  assert.equal(observe.ownsOverlay(spoof), false);
+
+  const replaced = observe.highlight(button, {
+    document, refs, ref: 'tab-a:0', label: 'Save', durationMs: 1000, throttleMs: 0,
+    replace: true, now: () => 5300,
+  });
+  assert.equal(replaced.status, 'done');
+  const nextOurs = document.overlays.filter(host => observe.ownsOverlay(host));
+  assert.equal(nextOurs.length, 1);
+  assert.notEqual(observe.overlayRoot(), ownRoot);
+  assert.equal(observe.overlayRoot(), nextOurs[0]!.shadowRoot);
+
+  observe.clearHighlights();
+  assert.equal(observe.overlayRoot(), null);
+  assert.equal(observe.ownsOverlay(spoof), false);
+});
+
+test('highlight refuses stale, private and unverified references before painting', () => {
+  const observe = observation();
+  const document = fakeDocument();
+  const publicButton = fakeNode('button', {}, { ownerDocument: document });
+  const privateInput = fakeNode('input', { type: 'password', 'data-threadbear-ref': 'tab-a:1' }, {
+    ownerDocument: document,
+    private: true,
+  });
+  const hiddenButton = fakeNode('button', {}, { ownerDocument: document, visible: false });
+  const refs = new Map([
+    ['tab-a:0', publicButton],
+    ['tab-a:1', privateInput],
+    ['tab-a:2', hiddenButton],
+  ]);
+
+  assert.equal(observe.highlight(null, { document, refs, ref: 'tab-a:9' }).status, 'not_executed');
+  assert.equal(observe.highlight(null, { document, refs, ref: 'tab-a:1' }).status, 'not_executed');
+  assert.equal(observe.highlight(null, { document, refs, ref: 'tab-a:2' }).status, 'not_executed');
+  assert.equal(observe.highlight(publicButton, { document, refs, ref: 'tab-a:1' }).status, 'not_executed');
+  assert.equal(observe.highlight(publicButton, { document, ref: 'tab-a:0' }).status, 'not_executed');
+  assert.equal(observe.highlight(null, { document, refs, ref: 'page-forged' }).status, 'not_executed');
+  const privateLegend = observe.legend([
+    { ref: 'tab-a:1', label: 'private' },
+    { ref: 'tab-a:2', label: 'hidden' },
+  ], { document, refs });
+  assert.equal(privateLegend.status, 'done');
+  assert.deepEqual(privateLegend.entries, []);
+  assert.equal(document.overlays.length, 0);
+});
+
+test('bounded viewport highlights clip to the viewport and cap the legend label', () => {
+  const observe = observation({ now: () => 6000 });
+  const document = fakeDocument();
+  const result = observe.highlight(null, {
+    document,
+    rect: { x: -50, y: -20, width: 500, height: 200 },
+    label: 'x'.repeat(300),
+    durationMs: 1000,
+    throttleMs: 0,
+    now: () => 6000,
+  });
+  assert.equal(result.status, 'done', result.reason ?? '');
+  assert.equal(result.clipped, true);
+  assert.deepEqual(result.rect, { x: 0, y: 0, width: 450, height: 180 });
+  assert.equal(result.label?.length, 120);
+  assert.equal(legendLines(document)[0]?.length, 120);
+
+  assert.equal(observe.highlight(null, {
+    document, rect: { x: 0, y: 0, width: 0, height: 10 },
+  }).status, 'not_executed');
+  assert.equal(observe.highlight(null, {
+    document, rect: { x: Number.NaN, y: 0, width: 10, height: 10 },
+  }).status, 'not_executed');
+  assert.equal(observe.highlight(null, {
+    document, rect: { x: 2000, y: 2000, width: 10, height: 10 },
+  }).status, 'not_executed');
+});
+
+test('a replacement clears the old outline and the ref legend stays bounded', () => {
+  const observe = observation({ now: () => 7000 });
+  const document = fakeDocument();
+  const nodes = Array.from({ length: 8 }, () => fakeNode('button', {}, { ownerDocument: document }));
+  const refs = new Map(nodes.map((node, index) => [`tab-a:${index}`, node]));
+
+  assert.equal(observe.highlight(nodes[0], {
+    document, refs, ref: 'tab-a:0', label: 'Zero', durationMs: 1000, throttleMs: 0,
+  }).status, 'done');
+  assert.equal(observe.highlight(nodes[1], {
+    document, refs, ref: 'tab-a:1', label: 'One', durationMs: 1000, throttleMs: 0,
+  }).status, 'done');
+  assert.equal(overlayBoxes(document).length, 2);
+  assert.deepEqual(legendLines(document), ['tab-a:0  Zero', 'tab-a:1  One']);
+
+  const replacement = observe.highlight(nodes[2], {
+    document, refs, ref: 'tab-a:2', label: 'Two', durationMs: 1000, throttleMs: 0, replace: true,
+  });
+  assert.equal(replacement.status, 'done');
+  assert.equal(overlayBoxes(document).length, 1);
+  assert.deepEqual(legendLines(document), ['tab-a:2  Two']);
+
+  const legend = observe.legend(nodes.map((_node, index) => ({
+    ref: `tab-a:${index}`, label: `L${index}`,
+  })), { document, refs });
+  assert.equal(legend.status, 'done', legend.reason ?? '');
+  assert.equal(legend.entries?.length, 6);
+  assert.equal(legend.truncated, true);
+  assert.equal(legendLines(document).length, 6);
+
+  const cleared = observe.clearHighlights();
+  assert.equal(cleared.cleared, 1);
+  assert.equal(overlayBoxes(document).length, 0);
+  assert.equal(legendLines(document).length, 0);
+  assert.equal(document.overlays.length, 0);
+});
+
+test('highlight expires, resets on a new document and follows viewport resize', () => {
+  const clock = fakeClock();
+  const observe = observation({
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    now: () => 8000,
+  });
+  const document = fakeDocument();
+  const button = fakeNode('button', {}, { ownerDocument: document });
+  const refs = new Map([['tab-a:0', button]]);
+
+  assert.equal(observe.highlight(button, {
+    document, refs, ref: 'tab-a:0', durationMs: 1000, throttleMs: 0,
+  }).status, 'done');
+  document.defaultView.innerWidth = 400;
+  document.defaultView.innerHeight = 300;
+  document.defaultView.dispatch('resize');
+  assert.equal(overlayBoxes(document)[0]!.style.width, '30px');
+
+  observe.clearHighlights();
+  const rectResult = observe.highlight(null, {
+    document, rect: { x: 0, y: 0, width: 800, height: 200 },
+    durationMs: 1000, throttleMs: 0,
+  });
+  assert.deepEqual(rectResult.rect, { x: 0, y: 0, width: 400, height: 200 });
+  document.defaultView.innerWidth = 300;
+  document.defaultView.dispatch('resize');
+  assert.equal(overlayBoxes(document)[0]!.style.width, '300px');
+  document.visibilityState = 'hidden';
+  document.defaultView.dispatch('visibilitychange');
+  document.visibilityState = 'visible';
+  document.defaultView.dispatch('visibilitychange');
+  assert.equal(overlayBoxes(document).length, 1);
+
+  const next = fakeDocument();
+  const nextButton = fakeNode('button', {}, { ownerDocument: next });
+  const nextRefs = new Map([['tab-b:0', nextButton]]);
+  assert.equal(observe.highlight(nextButton, {
+    document: next, refs: nextRefs, ref: 'tab-b:0', durationMs: 1000, throttleMs: 0, now: () => 8100,
+  }).status, 'done');
+  assert.equal(document.overlays.length, 0);
+  assert.equal(next.overlays.length, 1);
+  clock.runAll();
+  assert.equal(next.overlays.length, 0);
+  assert.equal(clock.size(), 0);
 });
 
 test('tree joins adjacent text before redaction so a split value cannot echo', () => {

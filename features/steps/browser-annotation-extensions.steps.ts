@@ -14,12 +14,15 @@ type BrowserPick = {
   target?: string | null;
   tool?: string;
   drawings?: number;
+  canUndo?: boolean;
+  canRedo?: boolean;
   textPending?: boolean;
 };
+type DraftPageComment = { target: string; image: boolean; drawings?: number };
 const pages = (dump: Dump) => ((dump as { webPanels?: { pages?: PageInfo[] } }).webPanels?.pages ?? []);
 const pick = (dump: Dump) => (pane(dump) as { pick?: BrowserPick } | undefined)?.pick;
 const pageComments = (dump: Dump) =>
-  ((dump.composer as { pageComments?: { target: string; image: boolean }[] }).pageComments ?? []);
+  ((dump.composer as { pageComments?: DraftPageComment[] }).pageComments ?? []);
 const LOADED_MS = 60_000;
 
 async function browserKey(world: ThreadbearWorld): Promise<string> {
@@ -159,11 +162,22 @@ Then('the live page annotation has {int} drawing', async function (this: Threadb
 });
 
 When('I undo the last page drawing', async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'click', title: 'Undo the last page drawing' });
+  okValue(await this.app.do({ cmd: 'click', tip: 'Undo the last page drawing' }));
+});
+
+When('I redo the last page drawing', async function (this: ThreadbearWorld) {
+  okValue(await this.app.do({ cmd: 'click', tip: 'Redo the last undone page drawing' }));
 });
 
 Then('the live page annotation has no drawings', async function (this: ThreadbearWorld) {
   await waitForDrawings(this, 0);
+});
+
+Then('the saved page comment has {int} drawing', async function (this: ThreadbearWorld, count: number) {
+  await this.until('the saved page comment drawing count', dump =>
+    pageComments(dump).some(note => note.drawings === count), LOADED_MS);
+  assert.ok(pageComments(await this.app.dump()).some(note => note.drawings === count),
+    `expected a saved page comment with ${count} drawings`);
 });
 
 Then('my draft has one page comment', async function (this: ThreadbearWorld) {

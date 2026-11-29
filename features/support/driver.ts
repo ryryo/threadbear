@@ -220,6 +220,8 @@ export interface Driver {
   /** The app's own log so far (the connection, failed requests, notices),
    * as `dev-app.sh log` shows the Swift app's. */
   appLog(): Promise<string>;
+  /** The app's data folder, when this driver owns one (the GPUI spec app). */
+  dataFolder?(): string | undefined;
   stop(): Promise<void>;
 }
 

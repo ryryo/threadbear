@@ -20,7 +20,21 @@ type Browser = {
   historyOpen?: boolean;
   find?: string;
 };
-type ControlsWorld = ThreadbearWorld & { controlThread?: string };
+type Route = { inspectable: boolean; reason?: string };
+type PipRoute = { available: boolean; reason?: string };
+type PipSample = { format: string; width: number; height: number; bytes: number; quality: number };
+type PipBefore = {
+  selected: string | null | undefined;
+  tabs: Pick<Tab, 'id' | 'title' | 'url' | 'selected' | 'pinned'>[];
+};
+type ControlsWorld = ThreadbearWorld & {
+  controlThread?: string;
+  inspectorKey?: string;
+  pipKey?: string;
+  pipBackgroundKey?: string;
+  pipBefore?: PipBefore;
+  pipSample?: PipSample;
+};
 
 const browser = (d: Dump): Browser | undefined =>
   (d as Dump & { panels?: { browser?: Browser } }).panels?.browser;
@@ -145,6 +159,153 @@ When('I close the selected Browser tab', async function (this: ThreadbearWorld) 
   const shown = selectedTab(await this.app.dump());
   assert.ok(shown, 'the Browser has no selected tab to close');
   await clickTip(this, `Close Browser tab ${shown.title}`);
+});
+
+// The human inspector's route only. This must never click Inspect: the real
+// DevTools window would take a screen and is a manual check.
+Then('the inspector route accepts the selected Browser page', async function (this: ControlsWorld) {
+  const shown = selectedTab(await this.app.dump());
+  assert.ok(shown, 'the Browser has no selected page');
+  assert.ok(this.controlThread, 'the Browser was not opened for a thread');
+  const key = `browser:${this.controlThread}:${shown.id}`;
+  this.inspectorKey = key;
+  const result = JSON.parse(okValue(await this.app.do({ cmd: 'webPanel', do: 'inspect-route', key }))) as Route;
+  assert.equal(result.inspectable, true, result.reason ?? '');
+});
+
+Then('the inspector route refuses the closed Browser tab', async function (this: ControlsWorld) {
+  const key = this.inspectorKey;
+  assert.ok(key, 'no Browser tab was remembered for the inspector route');
+  const result = JSON.parse(okValue(await this.app.do({ cmd: 'webPanel', do: 'inspect-route', key }))) as Route;
+  assert.equal(result.inspectable, false);
+  assert.equal(result.reason, 'NoSuchTab');
+});
+
+Then('the inspector route refuses a page outside the Browser', async function (this: ControlsWorld) {
+  const result = JSON.parse(okValue(await this.app.do({ cmd: 'webPanel', do: 'inspect-route', key: 'convex:not-a-browser-page' }))) as Route;
+  assert.equal(result.inspectable, false);
+  assert.equal(result.reason, 'NotBrowserPage');
+});
+
+When('I open an empty Browser tab', async function (this: ControlsWorld) {
+  const before = tabs(await this.app.dump()).length;
+  await this.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
+  await this.until('an empty Browser tab selected', (d) => {
+    const shown = selectedTab(d);
+    return tabs(d).length === before + 1 && shown !== undefined && shown.url === '';
+  });
+});
+
+Then('the inspector route refuses the uncommitted Browser page', async function (this: ControlsWorld) {
+  const shown = selectedTab(await this.app.dump());
+  assert.ok(shown, 'the Browser has no selected page');
+  assert.ok(this.controlThread, 'the Browser was not opened for a thread');
+  const key = `browser:${this.controlThread}:${shown.id}`;
+  const result = JSON.parse(okValue(await this.app.do({ cmd: 'webPanel', do: 'inspect-route', key }))) as Route;
+  assert.equal(result.inspectable, false);
+  assert.equal(result.reason, 'NotReady');
+});
+
+Then('the picture-in-picture route accepts the selected Browser page', async function (this: ControlsWorld) {
+  const d = await this.app.dump();
+  const shown = selectedTab(d);
+  assert.ok(shown, 'the Browser has no selected page');
+  assert.ok(this.controlThread, 'the Browser was not opened for a thread');
+  const key = `browser:${this.controlThread}:${shown.id}`;
+  const other = tabs(d).find((tab) => tab.id !== shown.id);
+  this.pipKey = key;
+  this.pipBackgroundKey = other ? `browser:${this.controlThread}:${other.id}` : undefined;
+  this.pipBefore = {
+    selected: browser(d)?.selectedTab,
+    tabs: tabs(d).map(({ id, title, url, selected, pinned }) => ({ id, title, url, selected, pinned })),
+  };
+  const result = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'picture-in-picture', operation: 'route', key,
+  }))) as PipRoute;
+  assert.equal(result.available, true, result.reason ?? '');
+});
+
+Then('the picture-in-picture route refuses the background Browser tab', async function (this: ControlsWorld) {
+  const key = this.pipBackgroundKey;
+  assert.ok(key, 'no background Browser tab was remembered for picture in picture');
+  const result = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'picture-in-picture', operation: 'route', key,
+  }))) as PipRoute;
+  assert.equal(result.available, false);
+  assert.equal(result.reason, 'That Browser tab is no longer selected.');
+});
+
+Then('the picture-in-picture route refuses the uncommitted Browser page', async function (this: ControlsWorld) {
+  const shown = selectedTab(await this.app.dump());
+  assert.ok(shown, 'the Browser has no selected page');
+  assert.ok(this.controlThread, 'the Browser was not opened for a thread');
+  const key = `browser:${this.controlThread}:${shown.id}`;
+  const result = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'picture-in-picture', operation: 'route', key,
+  }))) as PipRoute;
+  assert.equal(result.available, false);
+  assert.ok(result.reason, 'the uncommitted page should say why');
+});
+
+When('I sample the selected Browser page in picture in picture', async function (this: ControlsWorld) {
+  const key = this.pipKey;
+  assert.ok(key, 'the picture-in-picture route was not accepted');
+  this.pipSample = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'picture-in-picture', operation: 'sample', key,
+  }))) as PipSample;
+});
+
+When('the selected Browser page has a protected picture-in-picture fixture', async function (this: ControlsWorld) {
+  await evalPage(this, `(() => {
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.value = 'synthetic-fixture-value';
+    document.body.append(input);
+    return true;
+  })()`);
+});
+
+Then('the picture-in-picture route stays structurally available', async function (this: ControlsWorld) {
+  const key = this.pipKey;
+  assert.ok(key, 'the picture-in-picture route was not accepted');
+  const result = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'picture-in-picture', operation: 'route', key,
+  }))) as PipRoute;
+  assert.equal(result.available, true, result.reason ?? '');
+});
+
+Then('the picture-in-picture sample refuses the protected page', async function (this: ControlsWorld) {
+  const key = this.pipKey;
+  assert.ok(key, 'the picture-in-picture route was not accepted');
+  await assert.rejects(
+    () => this.app.do({ cmd: 'webPanel', do: 'picture-in-picture', operation: 'sample', key }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message.split('\n', 1)[0], "webPanel: The Browser page can't be sampled.");
+      assert.doesNotMatch(error.message, /jpeg|synthetic-fixture-value/i);
+      return true;
+    },
+  );
+});
+
+Then('the picture-in-picture sample is bounded and JPEG', async function (this: ControlsWorld) {
+  const sample = this.pipSample;
+  assert.ok(sample, 'the picture-in-picture sample is missing');
+  assert.equal(sample.format, 'jpeg');
+  assert.ok(sample.width > 0 && sample.width <= 8192, `width ${sample.width}`);
+  assert.ok(sample.height > 0 && sample.height <= 8192, `height ${sample.height}`);
+  assert.ok(sample.bytes > 0 && sample.bytes <= 2 * 1024 * 1024, `bytes ${sample.bytes}`);
+  assert.ok(sample.width * sample.height <= 16 * 1024 * 1024, 'the sample exceeds 16 MP');
+  assert.ok(sample.quality === 70 || sample.quality === 40, `quality ${sample.quality}`);
+});
+
+Then('the Browser tabs and selection are unchanged', async function (this: ControlsWorld) {
+  const before = this.pipBefore;
+  assert.ok(before, 'no Browser tab state was remembered');
+  const d = await this.app.dump();
+  assert.equal(browser(d)?.selectedTab, before.selected);
+  const after = tabs(d).map(({ id, title, url, selected, pinned }) => ({ id, title, url, selected, pinned }));
+  assert.deepEqual(after, before.tabs);
 });
 
 When('I reopen the last closed Browser tab', async function (this: ThreadbearWorld) {

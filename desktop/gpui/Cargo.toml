@@ -114,7 +114,7 @@ cc = "=1.11.0"
 [features]
 # The scripted control the behaviour specs use (src/automation.rs). Off in
 # anything anyone runs for real: only `cargo build --features automation` has it.
-automation = ["gpui-kit/test-support", "tokio/net", "tokio/io-util", "tokio/macros"]
+automation = ["gpui-kit/test-support", "threadbear-web/automation", "tokio/net", "tokio/io-util", "tokio/macros"]
 # GPUI's frame profiler (src/frame_stats.rs): View > Show Frame Rate, and the
 # numbers behind features/tools/scroll-perf.ts. In the build installed for Mike
 # (desktop/scripts/install-app.sh) and the perf runs, not the specs' builds.

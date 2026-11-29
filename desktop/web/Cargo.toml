@@ -5,6 +5,10 @@ description = "The web runtime for Threadbear's GPUI app: CEF fetched on first u
 edition = "2021"
 publish = false
 
+[features]
+# Used only by the scripted GPUI behaviour fixture.
+automation = []
+
 [dependencies]
 threadbear-core = { path = "../core" }
 serde_json = "1"

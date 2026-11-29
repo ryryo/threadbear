@@ -28,17 +28,29 @@
 //! exact setup calls are:
 //!
 //! ```ignore
-//! // Persistent/named:
+//! // Persistent/named, with the handler that reports initialization:
 //! let mut settings = cef::RequestContextSettings::default();
 //! let cache_path = cache_path.to_string_lossy();
 //! settings.cache_path = cef::CefString::from(cache_path.as_ref());
 //! settings.persist_session_cookies = 1;
-//! cef::request_context_create_context(Some(&settings), None)
+//! let mut handler = NamedContextHandler::new(...);
+//! cef::request_context_create_context(Some(&settings), Some(&mut handler))
+//! // handler impl RequestContextHandler:
+//! // fn on_request_context_initialized(&self, request_context) { ... }
 //!
 //! // Temporary/isolated: an empty cache_path and zero persist flag.
 //! let settings = cef::RequestContextSettings::default();
 //! cef::request_context_create_context(Some(&settings), None)
 //! ```
+//!
+//! The callback is CEF's pinned
+//! `include/cef_request_context_handler.h::OnRequestContextInitialized`; it
+//! runs on the browser UI thread after the context is ready. Its one result is
+//! kept in [`ContextReady`] and shared by every lease for that named context.
+//! The pinned `libcef/browser/browser_host_create.cc` waits inside the
+//! asynchronous `CreateBrowser`; this seam instead waits before the existing
+//! synchronous page creation, so no browser is built on an uninitialized
+//! context. No caller blocks the UI thread.
 //!
 //! `cef::RequestContext` is reference counted (`Clone` adds a reference and
 //! `Drop` releases one). The map keeps one reference while at least one lease
@@ -66,6 +78,9 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use futures::channel::oneshot;
+use futures::future::{BoxFuture, Shared};
+use futures::FutureExt as _;
 use threadbear_core::browser_data::{
     OwnerId, PersistentStorage, ProfileCatalog, ProfileId, ProfileInstance, ProfileKind,
     ProfileLease, StorageId, TabId,
@@ -100,6 +115,55 @@ pub(crate) enum PathError {
     RootNotDirectory,
     PathEscapesRoot,
     PathUnavailable,
+}
+
+type ContextReadiness = Shared<BoxFuture<'static, Result<(), ContextError>>>;
+
+/// CEF initializes a non-global request context asynchronously. One named
+/// context's readiness is shared by every lease and page that use it: the
+/// parent's `CefRequestContextHandler::OnRequestContextInitialized` sends the
+/// result once, and any number of waiters observe the same outcome. `wait`
+/// returns only `Ok(())` or `Err(())`, so the CEF handle and its error details
+/// stay inside this module. Creating one never blocks the UI thread.
+#[derive(Clone)]
+pub(crate) struct ContextReady(ContextReadiness);
+
+impl ContextReady {
+    /// A context that needs no asynchronous initialization, such as the
+    /// existing in-memory temporary context.
+    pub(crate) fn ready() -> Self {
+        Self(
+            futures::future::ready(Ok::<(), ContextError>(()))
+                .boxed()
+                .shared(),
+        )
+    }
+
+    /// One context's readiness, completed by the parent's initialized
+    /// callback. Dropping the sender without a result is a context failure,
+    /// never readiness.
+    pub(crate) fn from_callback(receiver: oneshot::Receiver<Result<(), ContextError>>) -> Self {
+        Self(
+            async move { receiver.await.unwrap_or(Err(ContextError::CreateFailed)) }
+                .boxed()
+                .shared(),
+        )
+    }
+
+    /// Polls without waiting. The parent uses this to keep a ready context on
+    /// its existing synchronous page path.
+    pub(crate) fn now(&self) -> Option<Result<(), ContextError>> {
+        self.0.clone().now_or_never()
+    }
+
+    /// Waits for the callback. The error stays opaque: the caller reports the
+    /// context-startup stage, not a path or another context's details.
+    pub(crate) async fn wait(&self) -> Result<(), ()> {
+        match self.0.clone().await {
+            Ok(()) => Ok(()),
+            Err(_) => Err(()),
+        }
+    }
 }
 
 /// The canonical launcher profile root. It is the app-owned
@@ -174,9 +238,12 @@ impl ContextRoot {
 pub(crate) trait ContextFactory {
     type Handle: Clone;
 
-    /// A persistent context with exactly this cache path. The parent maps it
-    /// to `RequestContextSettings { cache_path, persist_session_cookies: 1 }`.
-    fn create_named(&mut self, cache_path: &Path) -> Option<Self::Handle>;
+    /// A persistent context with exactly this cache path, and the signal that
+    /// CEF has initialized it. The parent maps it to
+    /// `RequestContextSettings { cache_path, persist_session_cookies: 1 }`
+    /// plus a `RequestContextHandler::OnRequestContextInitialized` that
+    /// verifies the same path again and resolves the signal.
+    fn create_named(&mut self, cache_path: &Path) -> Option<(Self::Handle, ContextReady)>;
 
     /// An in-memory context with the default settings (empty `cache_path`,
     /// no persisted session cookies).
@@ -219,6 +286,7 @@ impl NamedContextKey {
 struct NamedSlot<H> {
     path: PathBuf,
     handle: H,
+    ready: ContextReady,
 }
 
 struct TemporarySlot<H> {
@@ -254,11 +322,13 @@ impl<F: ContextFactory> BrowserContexts<F> {
     /// The context a current lease selects: an app-owned named profile or a
     /// temporary context for its own isolated tab. The launcher profile is
     /// refused here; its existing in-memory context stays outside this seam.
+    /// A named context comes with its shared readiness; a temporary one is
+    /// already usable, so its readiness is immediate.
     pub(crate) fn for_lease(
         &mut self,
         catalog: &ProfileCatalog,
         lease: &ProfileLease,
-    ) -> Result<F::Handle, ContextError> {
+    ) -> Result<(F::Handle, ContextReady), ContextError> {
         if !catalog.lease_is_current(lease) {
             return Err(ContextError::StaleLease);
         }
@@ -266,20 +336,34 @@ impl<F: ContextFactory> BrowserContexts<F> {
             .profile(lease.profile())
             .ok_or(ContextError::UnknownProfile)?;
         match profile.storage() {
-            Some(PersistentStorage::AppOwned(_)) => self.named(catalog, lease),
+            Some(PersistentStorage::AppOwned(_)) => self.named_ready(catalog, lease),
             Some(PersistentStorage::Launcher) => Err(ContextError::LauncherIsDefaultOnly),
-            None => self.temporary(catalog, lease),
+            None => self
+                .temporary(catalog, lease)
+                .map(|handle| (handle, ContextReady::ready())),
         }
     }
 
     /// A persistent custom profile's context. The lease must still be the
     /// tab's current binding; the profile must be persistent with app-owned
     /// storage, and the owner must permit sharing.
+    #[cfg(test)]
     pub(crate) fn named(
         &mut self,
         catalog: &ProfileCatalog,
         lease: &ProfileLease,
     ) -> Result<F::Handle, ContextError> {
+        self.named_ready(catalog, lease).map(|(handle, _)| handle)
+    }
+
+    /// The named context and the shared signal that CEF has initialized it.
+    /// Every lease that selects the same named context gets the same signal,
+    /// including one that arrives while the first is still starting.
+    pub(crate) fn named_ready(
+        &mut self,
+        catalog: &ProfileCatalog,
+        lease: &ProfileLease,
+    ) -> Result<(F::Handle, ContextReady), ContextError> {
         if !catalog.lease_is_current(lease) {
             return Err(ContextError::StaleLease);
         }
@@ -301,10 +385,10 @@ impl<F: ContextFactory> BrowserContexts<F> {
             if slot.path != path {
                 return Err(ContextError::ContextIdentityChanged);
             }
-            return Ok(slot.handle.clone());
+            return Ok((slot.handle.clone(), slot.ready.clone()));
         }
 
-        let handle = self
+        let (handle, ready) = self
             .factory
             .create_named(&path)
             .ok_or(ContextError::CreateFailed)?;
@@ -313,9 +397,10 @@ impl<F: ContextFactory> BrowserContexts<F> {
             NamedSlot {
                 path,
                 handle: handle.clone(),
+                ready: ready.clone(),
             },
         );
-        Ok(handle)
+        Ok((handle, ready))
     }
 
     /// An isolated profile's context, for exactly its own tab. A second tab
@@ -407,11 +492,16 @@ impl<F: ContextFactory> BrowserContexts<F> {
     pub(crate) fn is_empty(&self) -> bool {
         self.named.is_empty() && self.temporary.is_empty()
     }
+
+    pub(crate) fn root(&self) -> &ContextRoot {
+        &self.root
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::channel::oneshot;
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -516,14 +606,14 @@ mod tests {
     impl ContextFactory for FakeFactory {
         type Handle = FakeHandle;
 
-        fn create_named(&mut self, _cache_path: &Path) -> Option<Self::Handle> {
+        fn create_named(&mut self, _cache_path: &Path) -> Option<(Self::Handle, ContextReady)> {
             if self.fail_named {
                 return None;
             }
             self.named_created += 1;
             let id = self.next;
             self.next += 1;
-            Some(FakeHandle::new(id, &self.live))
+            Some((FakeHandle::new(id, &self.live), ContextReady::ready()))
         }
 
         fn create_temporary(&mut self) -> Option<Self::Handle> {
@@ -534,6 +624,41 @@ mod tests {
             let id = self.next;
             self.next += 1;
             Some(FakeHandle::new(id, &self.live))
+        }
+    }
+
+    struct PendingNamedFactory {
+        next: u32,
+        sender: Rc<std::cell::RefCell<Option<oneshot::Sender<Result<(), ContextError>>>>>,
+        live: Rc<Cell<usize>>,
+    }
+
+    impl PendingNamedFactory {
+        fn new() -> Self {
+            Self {
+                next: 1,
+                sender: Rc::new(std::cell::RefCell::new(None)),
+                live: Rc::new(Cell::new(0)),
+            }
+        }
+    }
+
+    impl ContextFactory for PendingNamedFactory {
+        type Handle = FakeHandle;
+
+        fn create_named(&mut self, _cache_path: &Path) -> Option<(Self::Handle, ContextReady)> {
+            let (tx, rx) = oneshot::channel();
+            *self.sender.borrow_mut() = Some(tx);
+            let id = self.next;
+            self.next += 1;
+            Some((
+                FakeHandle::new(id, &self.live),
+                ContextReady::from_callback(rx),
+            ))
+        }
+
+        fn create_temporary(&mut self) -> Option<Self::Handle> {
+            None
         }
     }
 
@@ -574,6 +699,55 @@ mod tests {
         drop(shared);
         drop(existing);
         assert_eq!(live.get(), 0);
+    }
+
+    #[test]
+    fn a_named_context_shares_one_readiness_until_its_callback_fires() {
+        let (tx, rx) = oneshot::channel();
+        let ready = ContextReady::from_callback(rx);
+        let same = ready.clone();
+        assert_eq!(ready.now(), None);
+        assert_eq!(same.now(), None);
+
+        tx.send(Ok(())).unwrap();
+        assert_eq!(ready.now(), Some(Ok(())));
+        assert_eq!(same.now(), Some(Ok(())));
+
+        let (tx, rx) = oneshot::channel();
+        let failed = ContextReady::from_callback(rx);
+        drop(tx);
+        assert_eq!(failed.now(), Some(Err(ContextError::CreateFailed)));
+    }
+
+    #[test]
+    fn a_named_context_started_by_one_tab_serves_the_next_while_it_initializes() {
+        let root = TempRoot::new("pending-shared");
+        let mut catalog = ProfileCatalog::new();
+        let shared = add_persistent(&mut catalog, "shared", "app");
+        let first = catalog
+            .assign_tab(tab("tab-a"), owner("thread-a"), &shared)
+            .unwrap();
+        let second = catalog
+            .assign_tab(tab("tab-b"), owner("thread-b"), &shared)
+            .unwrap();
+        let factory = PendingNamedFactory::new();
+        let sender = factory.sender.clone();
+        let mut contexts = BrowserContexts::new(ContextRoot::new(root.path()).unwrap(), factory);
+
+        let (a, a_ready) = contexts.named_ready(&catalog, &first).unwrap();
+        let (b, b_ready) = contexts.named_ready(&catalog, &second).unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(contexts.named_len(), 1);
+        assert_eq!(a_ready.now(), None);
+        assert_eq!(b_ready.now(), None);
+        sender
+            .borrow_mut()
+            .take()
+            .expect("one named context creation")
+            .send(Ok(()))
+            .unwrap();
+        assert_eq!(a_ready.now(), Some(Ok(())));
+        assert_eq!(b_ready.now(), Some(Ok(())));
     }
 
     #[test]

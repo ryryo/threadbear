@@ -15,6 +15,9 @@
 //!   has no on-disk identity here.
 //! - A profile can be deleted only when its owner asks, no tab is using it,
 //!   and the result names only app-owned storage. The default is refused.
+//! - A named profile's label can be renamed without changing its id or
+//!   storage; removing its catalog entry is metadata-only and leaves every
+//!   directory and site-data file alone.
 //! - Data controls (cookies, site data, extra headers and passwords) are
 //!   checked against one exact profile, one exact origin and one capability.
 //!   There is no wildcard, no cross-host fallback and no plaintext value type.
@@ -356,6 +359,16 @@ impl PersistentProfile {
     pub fn storage(&self) -> &PersistentStorage {
         &self.storage
     }
+
+    /// The same profile with a new display label. The id and its derived
+    /// storage name never change, so renaming touches no site data.
+    pub fn with_label(&self, label: ProfileLabel) -> Self {
+        Self {
+            id: self.id.clone(),
+            label,
+            storage: self.storage.clone(),
+        }
+    }
 }
 
 /// An isolated profile. It belongs to one tab and has no persistent storage
@@ -645,6 +658,65 @@ impl ProfileCatalog {
         Ok(())
     }
 
+    /// Renames one named persistent profile owned by `requester`. The default,
+    /// isolated profiles and another owner's profile are refused. The id and
+    /// derived storage stay exactly as they were, so no path or site data
+    /// changes.
+    pub fn rename_named(
+        &mut self,
+        id: &ProfileId,
+        requester: &OwnerId,
+        label: ProfileLabel,
+    ) -> Result<(), ProfileError> {
+        if id.is_default() {
+            return Err(ProfileError::LauncherProfile);
+        }
+        if self.owners.get(id) != Some(requester) {
+            return Err(ProfileError::NotOwner);
+        }
+        let Some(BrowserProfile::Persistent(profile)) = self.profiles.get(id).cloned() else {
+            return Err(ProfileError::UnknownProfile);
+        };
+        if matches!(profile.storage(), PersistentStorage::Launcher) {
+            return Err(ProfileError::LauncherProfile);
+        }
+        self.profiles.insert(
+            id.clone(),
+            BrowserProfile::Persistent(profile.with_label(label)),
+        );
+        Ok(())
+    }
+
+    /// Removes one named persistent profile's catalog entry, and nothing else.
+    /// The requester must own it, no tab may still hold its lease, and the
+    /// default/isolated profiles are refused. This module has no site-data
+    /// deletion path: the caller keeps the directory and its storage id
+    /// derivation is never reused for another profile.
+    pub fn remove_named(
+        &mut self,
+        id: &ProfileId,
+        requester: &OwnerId,
+    ) -> Result<(), ProfileError> {
+        if id.is_default() {
+            return Err(ProfileError::LauncherProfile);
+        }
+        if self.owners.get(id) != Some(requester) {
+            return Err(ProfileError::NotOwner);
+        }
+        if !self.tabs_using(id).is_empty() {
+            return Err(ProfileError::ProfileInUse);
+        }
+        let Some(BrowserProfile::Persistent(profile)) = self.profiles.get(id).cloned() else {
+            return Err(ProfileError::UnknownProfile);
+        };
+        if matches!(profile.storage(), PersistentStorage::Launcher) {
+            return Err(ProfileError::LauncherProfile);
+        }
+        self.profiles.remove(id);
+        self.owners.remove(id);
+        Ok(())
+    }
+
     pub fn add_isolated(
         &mut self,
         id: ProfileId,
@@ -781,6 +853,37 @@ impl ProfileCatalog {
             .collect()
     }
 
+    /// Whether this lease is the profile's only live binding, so a reset
+    /// cannot overlap another tab in the same profile. The launcher and any
+    /// shared context are always refused. An isolated profile is exclusive
+    /// to its one tab; a persistent profile is accepted only when it has
+    /// app-owned storage, the lease's owner may use it, and exactly this tab
+    /// is bound to it.
+    pub fn exclusive_binding(&self, lease: &ProfileLease) -> bool {
+        if !self.lease_is_current(lease) {
+            return false;
+        }
+        let Some(profile) = self.profiles.get(lease.profile()) else {
+            return false;
+        };
+        if profile.id().is_default() {
+            return false;
+        }
+        if !self.can_use(lease.profile(), lease.owner()) {
+            return false;
+        }
+        match profile.kind() {
+            ProfileKind::Isolated => profile.isolated_tab() == Some(lease.tab()),
+            ProfileKind::Persistent => {
+                if !matches!(profile.storage(), Some(PersistentStorage::AppOwned(_))) {
+                    return false;
+                }
+                let tabs = self.tabs_using(lease.profile());
+                tabs.len() == 1 && tabs.first() == Some(lease.tab())
+            }
+        }
+    }
+
     /// Decides a delete. A profile in use is never deleted, even by its owner:
     /// the parent closes the tab first, then asks again. The launcher profile
     /// is never deleted. An agent may remove its own isolated profile, but not
@@ -898,6 +1001,7 @@ pub enum ProfileError {
     UnknownProfile,
     UnknownTab,
     TabAlreadyAssigned,
+    ProfileInUse,
     IsolatedProfileTabMismatch,
     NotOwner,
     NeedsPerson,
@@ -928,9 +1032,15 @@ pub enum ProfileError {
 // must not be exposed as a general read.
 //
 // DAT-02: CEF 156's public `RequestContext` API has `clear_http_cache()` but
-// no clear-storage/site-data call. Local/session storage and service workers
-// need a DevTools `Storage.clearDataForOrigin` (or an equivalent page-side
-// operation) with the exact origin, and a real profile isolation test.
+// no clear-storage/site-data call. A person's reset therefore uses the page's
+// own fixed DevTools command `Storage.clearDataForOrigin` with the exact
+// origin and fixed storage types. That is origin-scoped within the page's
+// RequestContext; it is not a per-origin HTTP cache clear. Chromium 156's
+// `StoragePartitionImpl::DataDeletionHelper::ClearData` calls
+// `DeleteLocalStorage` and `ClearSessionStorage` for the `local_storage` mask;
+// no HTTP cache mask exists there. The plan and witness below still need the
+// signed isolated-profile test described after these notes before the product
+// path is called verified.
 //
 // DAT-03: a CEF `ResourceRequestHandler::on_before_resource_load` can call
 // `Request::set_header_by_name`, so per-profile/per-origin rules are possible.
@@ -1380,6 +1490,9 @@ pub enum DataRefusal {
     NotGranted,
     PersonOnly,
     StaleLease,
+    MissingLease,
+    SharedProfile,
+    NotClearable,
 }
 
 /// A cookie as metadata only. There is deliberately no value field, so a
@@ -1708,11 +1821,38 @@ impl CookieImportResult {
 /// list, so a general read cannot enumerate tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SiteDataType {
+    /// Local storage. Chromium 156's `local_storage` mask also clears session
+    /// storage for the same origin and profile.
     LocalStorage,
+    /// Session storage alone. It has no origin-wide clear of its own; close
+    /// the tab or clear `LocalStorage`.
     SessionStorage,
+    IndexedDatabase,
+    /// The Cache Storage API (CacheStorage), not the HTTP disk cache.
     Cache,
     ServiceWorkers,
+    /// Every kind above that has a fixed origin-scoped command. It still
+    /// excludes cookies, file systems, shader cache and the HTTP cache.
     AllSiteData,
+}
+
+/// The fixed `storageTypes` value for `Storage.clearDataForOrigin`. It is the
+/// only list the product sends: no caller, page or agent can add a type.
+pub const SITE_DATA_CLEAR_TYPES: &str = "local_storage,indexeddb,service_workers,cache_storage";
+
+impl SiteDataType {
+    /// The CDP storage token(s) this kind clears. `None` means this kind has
+    /// no supported origin-scoped clear.
+    pub fn storage_types(self) -> Option<&'static str> {
+        match self {
+            Self::LocalStorage => Some("local_storage"),
+            Self::IndexedDatabase => Some("indexeddb"),
+            Self::Cache => Some("cache_storage"),
+            Self::ServiceWorkers => Some("service_workers"),
+            Self::AllSiteData => Some(SITE_DATA_CLEAR_TYPES),
+            Self::SessionStorage => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1722,18 +1862,172 @@ pub struct SiteDataSummary {
     pub bytes: u64,
 }
 
-/// A clear for one exact profile and origin. `AllSiteData` is the only
-/// multi-kind value; it still does not become a profile-wide delete.
+/// A clear for one exact profile and origin, with the exact binding that
+/// authorized it. The plan carries no page, path, cookie, key or value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteDataClearPlan {
-    pub target: DataTarget,
-    pub data: SiteDataType,
+    target: DataTarget,
+    data: SiteDataType,
+    lease: ProfileLease,
+    storage_types: &'static str,
 }
 
 impl SiteDataClearPlan {
-    pub fn new(target: DataTarget, data: SiteDataType) -> Self {
-        Self { target, data }
+    /// Checks one person-only `SiteDataClear` request against the catalog and
+    /// its exact lease. The profile must be exclusive (see
+    /// [`ProfileCatalog::exclusive_binding`]); the default/shared profiles are
+    /// refused. `SessionStorage` is not a supported clear target.
+    pub fn new(
+        catalog: &ProfileCatalog,
+        grant: &Grant,
+        request: &DataRequest<'_>,
+        data: SiteDataType,
+    ) -> Result<Self, DataRefusal> {
+        if request.capability != Capability::SiteDataClear {
+            return Err(DataRefusal::NotClearable);
+        }
+        let lease = request.lease.ok_or(DataRefusal::MissingLease)?;
+        grant.authorize(catalog, request)?;
+        if !catalog.exclusive_binding(lease) {
+            return Err(DataRefusal::SharedProfile);
+        }
+        let storage_types = data.storage_types().ok_or(DataRefusal::NotClearable)?;
+        Ok(Self {
+            target: DataTarget::new(request.profile.clone(), request.origin.clone()),
+            data,
+            lease: lease.clone(),
+            storage_types,
+        })
     }
+
+    pub fn target(&self) -> &DataTarget {
+        &self.target
+    }
+
+    pub fn data(&self) -> SiteDataType {
+        self.data
+    }
+
+    pub fn lease(&self) -> &ProfileLease {
+        &self.lease
+    }
+
+    pub fn storage_types(&self) -> &'static str {
+        self.storage_types
+    }
+}
+
+/// The exact Browser tab, main frame, document, load and profile binding
+/// captured when the person asks to reset site data. It is compared again
+/// before the command and after its reply. A mismatch means no command or no
+/// success; a captured plan never retargets itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteDataClearWitness {
+    plan: SiteDataClearPlan,
+    page: u64,
+    document: u64,
+    frame: String,
+    loads: u32,
+    address: String,
+    epoch: u64,
+}
+
+impl SiteDataClearWitness {
+    pub fn new(
+        plan: SiteDataClearPlan,
+        page: u64,
+        document: u64,
+        frame: String,
+        loads: u32,
+        address: String,
+        epoch: u64,
+    ) -> Self {
+        Self {
+            plan,
+            page,
+            document,
+            frame,
+            loads,
+            address,
+            epoch,
+        }
+    }
+
+    pub fn plan(&self) -> &SiteDataClearPlan {
+        &self.plan
+    }
+
+    pub fn target(&self) -> &DataTarget {
+        self.plan.target()
+    }
+
+    pub fn origin(&self) -> &Origin {
+        self.plan.target().origin()
+    }
+
+    pub fn profile(&self) -> &ProfileId {
+        self.plan.lease().profile()
+    }
+
+    pub fn storage_types(&self) -> &'static str {
+        self.plan.storage_types()
+    }
+
+    pub fn page(&self) -> u64 {
+        self.page
+    }
+
+    pub fn document(&self) -> u64 {
+        self.document
+    }
+
+    pub fn frame(&self) -> &str {
+        &self.frame
+    }
+
+    pub fn loads(&self) -> u32 {
+        self.loads
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Whether the live Browser state is still exactly the captured one. The
+    /// caller supplies its own current selection, exclusivity and IDs; this
+    /// type never reads CEF, a page or storage.
+    pub fn matches(&self, live: &SiteDataClearLive<'_>) -> bool {
+        live.selected
+            && live.exclusive
+            && self.plan.lease() == live.lease
+            && self.plan.target() == live.target
+            && self.page == live.page
+            && self.document == live.document
+            && self.frame == live.frame
+            && self.loads == live.loads
+            && self.address == live.address
+            && self.epoch == live.epoch
+    }
+}
+
+/// The parent's current Browser state, compared to a
+/// [`SiteDataClearWitness`] without starting a command.
+#[derive(Clone, Copy, Debug)]
+pub struct SiteDataClearLive<'a> {
+    pub lease: &'a ProfileLease,
+    pub target: &'a DataTarget,
+    pub page: u64,
+    pub document: u64,
+    pub frame: &'a str,
+    pub loads: u32,
+    pub address: &'a str,
+    pub epoch: u64,
+    pub selected: bool,
+    pub exclusive: bool,
 }
 
 /// The kind of secret an opaque handle stands for.
@@ -2398,6 +2692,82 @@ mod tests {
         (catalog, work)
     }
 
+    fn isolated_profile(
+        catalog: &mut ProfileCatalog,
+        profile: &str,
+        owner_id: &str,
+        tab_id: &str,
+    ) -> ProfileLease {
+        catalog
+            .add_isolated(
+                id(profile),
+                label("Temporary"),
+                owner(owner_id),
+                tab(tab_id),
+            )
+            .unwrap();
+        catalog
+            .assign_tab(tab(tab_id), owner(owner_id), &id(profile))
+            .unwrap()
+    }
+
+    fn site_plan(
+        catalog: &ProfileCatalog,
+        lease: &ProfileLease,
+        raw_origin: &str,
+        data: SiteDataType,
+    ) -> Result<SiteDataClearPlan, DataRefusal> {
+        let origin = origin(raw_origin);
+        let target = DataTarget::new(lease.profile().clone(), origin.clone());
+        let grant = Grant::person(lease.profile().clone(), origin);
+        let request = DataRequest::new(&target, Principal::Person, Capability::SiteDataClear)
+            .with_lease(lease);
+        SiteDataClearPlan::new(catalog, &grant, &request, data)
+    }
+
+    /// A synthetic store with profile/origin/kind entries. It is only a
+    /// policy fixture; it never touches CEF, a profile directory or a page.
+    #[derive(Clone, Default)]
+    struct FakeSiteStore {
+        entries: BTreeMap<(String, String, String), String>,
+    }
+
+    impl FakeSiteStore {
+        fn put(&mut self, profile: &str, origin: &str, kind: &str) {
+            self.entries.insert(
+                (profile.to_owned(), origin.to_owned(), kind.to_owned()),
+                "present".to_owned(),
+            );
+        }
+
+        fn has(&self, profile: &str, origin: &str, kind: &str) -> bool {
+            self.entries
+                .contains_key(&(profile.to_owned(), origin.to_owned(), kind.to_owned()))
+        }
+
+        fn apply(&mut self, plan: &SiteDataClearPlan) {
+            let profile = plan.target().profile().as_str().to_owned();
+            let origin = plan.target().origin().as_str();
+            let kinds: Vec<&str> = plan
+                .storage_types()
+                .split(',')
+                .flat_map(|kind| {
+                    if kind == "local_storage" {
+                        vec!["local_storage", "session_storage"]
+                    } else {
+                        vec![kind]
+                    }
+                })
+                .collect();
+            self.entries
+                .retain(|(entry_profile, entry_origin, entry_kind), _| {
+                    !(entry_profile == &profile
+                        && entry_origin == &origin
+                        && kinds.contains(&entry_kind.as_str()))
+                });
+        }
+    }
+
     #[test]
     fn launcher_is_the_existing_default() {
         let catalog = ProfileCatalog::new();
@@ -2596,6 +2966,55 @@ mod tests {
                 profile: work.clone(),
                 reason: DeleteRefusal::PersistentNeedsPerson,
             }
+        );
+    }
+
+    #[test]
+    fn rename_and_remove_keep_the_id_storage_and_owner_rules() {
+        let (mut catalog, work) = catalog_with_work();
+        let storage = StorageId::for_profile(&work);
+        assert_eq!(
+            catalog.rename_named(&work, &owner("thread-b"), label("Nope")),
+            Err(ProfileError::NotOwner)
+        );
+        catalog
+            .rename_named(&work, &owner("thread-a"), label("Work notes"))
+            .unwrap();
+        let renamed = catalog.profile(&work).unwrap();
+        assert_eq!(renamed.id(), &work);
+        assert_eq!(renamed.label().as_str(), "Work notes");
+        assert_eq!(
+            renamed.storage(),
+            Some(&PersistentStorage::AppOwned(storage))
+        );
+        assert_eq!(
+            catalog.rename_named(
+                &ProfileId::default_profile(),
+                &OwnerId::app(),
+                label("Nope")
+            ),
+            Err(ProfileError::LauncherProfile)
+        );
+
+        assert_eq!(
+            catalog.remove_named(&work, &owner("thread-b")),
+            Err(ProfileError::NotOwner)
+        );
+        let lease = catalog
+            .assign_tab(tab("tab-1"), owner("thread-a"), &work)
+            .unwrap();
+        assert_eq!(
+            catalog.remove_named(&work, &owner("thread-a")),
+            Err(ProfileError::ProfileInUse)
+        );
+        assert!(catalog.release_tab(lease.tab()));
+        catalog.remove_named(&work, &owner("thread-a")).unwrap();
+        assert!(catalog.profile(&work).is_none());
+        assert!(catalog.profile_owner(&work).is_none());
+        assert!(catalog.profile(&ProfileId::default_profile()).is_some());
+        assert_eq!(
+            catalog.remove_named(&work, &owner("thread-a")),
+            Err(ProfileError::NotOwner)
         );
     }
 
@@ -2985,17 +3404,270 @@ mod tests {
 
     #[test]
     fn site_data_summary_has_no_keys_or_values() {
-        let (_, work) = catalog_with_work();
-        let target = DataTarget::new(work, origin("https://example.com"));
+        let mut catalog = ProfileCatalog::new();
+        let lease = isolated_profile(&mut catalog, "iso-summary", "thread-a", "tab-summary");
+        let target = DataTarget::new(lease.profile().clone(), origin("https://example.com"));
         let summary = SiteDataSummary {
             data: SiteDataType::LocalStorage,
             entries: 3,
             bytes: 42,
         };
         assert_eq!(summary.entries, 3);
-        let clear = SiteDataClearPlan::new(target.clone(), SiteDataType::AllSiteData);
-        assert_eq!(clear.target, target);
-        assert_eq!(clear.data, SiteDataType::AllSiteData);
+        let clear = site_plan(
+            &catalog,
+            &lease,
+            "https://example.com",
+            SiteDataType::AllSiteData,
+        )
+        .unwrap();
+        assert_eq!(clear.target(), &target);
+        assert_eq!(clear.data(), SiteDataType::AllSiteData);
+        assert_eq!(clear.storage_types(), SITE_DATA_CLEAR_TYPES);
+    }
+
+    #[test]
+    fn site_data_reset_is_fixed_and_clears_only_two_exclusive_origins() {
+        let mut catalog = ProfileCatalog::new();
+        let profile_a = isolated_profile(&mut catalog, "iso-a", "thread-a", "tab-a");
+        let profile_b = isolated_profile(&mut catalog, "iso-b", "thread-b", "tab-b");
+        let earth = "https://earth.example";
+        let mars = "https://mars.example:8443";
+        let kinds = [
+            "local_storage",
+            "session_storage",
+            "indexeddb",
+            "cache_storage",
+            "service_workers",
+            "cookies",
+            "http_cache",
+            "password",
+        ];
+        let mut store = FakeSiteStore::default();
+        for (profile, origin) in [
+            ("iso-a", earth),
+            ("iso-a", mars),
+            ("iso-b", earth),
+            ("iso-b", mars),
+        ] {
+            for kind in kinds {
+                store.put(profile, origin, kind);
+            }
+        }
+
+        let plan_a = site_plan(&catalog, &profile_a, earth, SiteDataType::AllSiteData).unwrap();
+        assert_eq!(plan_a.target().profile().as_str(), "iso-a");
+        assert_eq!(plan_a.target().origin().as_str(), earth);
+        assert_eq!(plan_a.storage_types(), SITE_DATA_CLEAR_TYPES);
+        for excluded in ["cookies", "file_systems", "shader_cache", "all"] {
+            assert!(!plan_a.storage_types().contains(excluded));
+        }
+        for included in [
+            "local_storage",
+            "indexeddb",
+            "service_workers",
+            "cache_storage",
+        ] {
+            assert!(plan_a.storage_types().contains(included));
+        }
+
+        // Making a plan is inert: cancel changes nothing.
+        assert_eq!(store.entries.len(), 32);
+        assert!(store.has("iso-a", earth, "local_storage"));
+
+        store.apply(&plan_a);
+        for kind in [
+            "local_storage",
+            "session_storage",
+            "indexeddb",
+            "cache_storage",
+            "service_workers",
+        ] {
+            assert!(!store.has("iso-a", earth, kind), "{kind}");
+        }
+        for kept in ["cookies", "http_cache", "password"] {
+            assert!(store.has("iso-a", earth, kept), "{kept}");
+        }
+        assert!(store.has("iso-a", mars, "local_storage"));
+        assert!(store.has("iso-b", earth, "local_storage"));
+        assert!(store.has("iso-b", mars, "local_storage"));
+
+        let plan_b = site_plan(&catalog, &profile_b, mars, SiteDataType::AllSiteData).unwrap();
+        store.apply(&plan_b);
+        for kind in [
+            "local_storage",
+            "session_storage",
+            "indexeddb",
+            "cache_storage",
+            "service_workers",
+        ] {
+            assert!(!store.has("iso-b", mars, kind), "{kind}");
+        }
+        assert!(store.has("iso-b", earth, "local_storage"));
+        assert!(store.has("iso-a", mars, "local_storage"));
+    }
+
+    #[test]
+    fn site_data_reset_refuses_shared_foreign_stale_and_session_only_targets() {
+        let (mut catalog, work) = catalog_with_work();
+        let first = catalog
+            .assign_tab(tab("tab-1"), owner("thread-a"), &work)
+            .unwrap();
+        let earth = "https://earth.example";
+        assert!(site_plan(&catalog, &first, earth, SiteDataType::AllSiteData).is_ok());
+
+        // Session storage alone has no origin-wide command.
+        assert_eq!(
+            site_plan(&catalog, &first, earth, SiteDataType::SessionStorage),
+            Err(DataRefusal::NotClearable)
+        );
+
+        // A second live tab in the same named profile is a shared profile.
+        let second = catalog
+            .assign_tab(tab("tab-2"), owner("thread-a"), &work)
+            .unwrap();
+        assert_eq!(
+            site_plan(&catalog, &second, earth, SiteDataType::AllSiteData),
+            Err(DataRefusal::SharedProfile)
+        );
+
+        // The launcher/default profile is never a reset target.
+        let launcher = catalog
+            .assign_tab(
+                tab("tab-3"),
+                owner("thread-a"),
+                &ProfileId::default_profile(),
+            )
+            .unwrap();
+        assert_eq!(
+            site_plan(&catalog, &launcher, earth, SiteDataType::AllSiteData),
+            Err(DataRefusal::SharedProfile)
+        );
+
+        // A plan is one exact profile and origin; it cannot borrow another.
+        catalog
+            .add_persistent(id("other"), label("Other"), owner("thread-a"))
+            .unwrap();
+        let target_other = DataTarget::new(id("other"), origin(earth));
+        let grant = Grant::person(work.clone(), origin(earth));
+        let request = DataRequest::new(&target_other, Principal::Person, Capability::SiteDataClear)
+            .with_lease(&first);
+        assert_eq!(
+            SiteDataClearPlan::new(&catalog, &grant, &request, SiteDataType::AllSiteData),
+            Err(DataRefusal::WrongProfile)
+        );
+        let target_work = DataTarget::new(work.clone(), origin(earth));
+        let other_origin =
+            DataRequest::new(&target_work, Principal::Person, Capability::SiteDataClear)
+                .with_lease(&first);
+        let mars_grant = Grant::person(work.clone(), origin("https://mars.example"));
+        assert_eq!(
+            SiteDataClearPlan::new(
+                &catalog,
+                &mars_grant,
+                &other_origin,
+                SiteDataType::AllSiteData
+            ),
+            Err(DataRefusal::WrongOrigin)
+        );
+
+        // A person-only capability cannot be granted to an agent.
+        assert_eq!(
+            Grant::new(
+                work.clone(),
+                origin(earth),
+                Principal::Agent,
+                [Capability::SiteDataClear]
+            ),
+            Err(DataRefusal::PersonOnly)
+        );
+
+        let no_lease = DataRequest::new(&target_work, Principal::Person, Capability::SiteDataClear);
+        assert_eq!(
+            SiteDataClearPlan::new(
+                &catalog,
+                &Grant::person(work.clone(), origin(earth)),
+                &no_lease,
+                SiteDataType::AllSiteData
+            ),
+            Err(DataRefusal::MissingLease)
+        );
+
+        // A profile switch makes the old lease stale before any command.
+        catalog.switch_tab(&tab("tab-1"), &id("other")).unwrap();
+        assert_eq!(
+            site_plan(&catalog, &first, earth, SiteDataType::AllSiteData),
+            Err(DataRefusal::StaleLease)
+        );
+    }
+
+    #[test]
+    fn site_data_witness_refuses_navigation_selection_and_foreign_context() {
+        let mut catalog = ProfileCatalog::new();
+        let lease = isolated_profile(&mut catalog, "iso-witness", "thread-a", "tab-witness");
+        let plan = site_plan(
+            &catalog,
+            &lease,
+            "https://earth.example",
+            SiteDataType::AllSiteData,
+        )
+        .unwrap();
+        let target = plan.target().clone();
+        let witness = SiteDataClearWitness::new(
+            plan,
+            7,
+            8,
+            "frame-1".to_owned(),
+            12,
+            "https://earth.example/a".to_owned(),
+            3,
+        );
+        let live = SiteDataClearLive {
+            lease: &lease,
+            target: &target,
+            page: 7,
+            document: 8,
+            frame: "frame-1",
+            loads: 12,
+            address: "https://earth.example/a",
+            epoch: 3,
+            selected: true,
+            exclusive: true,
+        };
+        assert!(witness.matches(&live));
+
+        for changed in [
+            SiteDataClearLive {
+                selected: false,
+                ..live
+            },
+            SiteDataClearLive {
+                exclusive: false,
+                ..live
+            },
+            SiteDataClearLive { page: 9, ..live },
+            SiteDataClearLive {
+                document: 9,
+                ..live
+            },
+            SiteDataClearLive { loads: 13, ..live },
+            SiteDataClearLive {
+                frame: "frame-2",
+                ..live
+            },
+            SiteDataClearLive {
+                address: "https://earth.example/b",
+                ..live
+            },
+            SiteDataClearLive { epoch: 4, ..live },
+        ] {
+            assert!(!witness.matches(&changed));
+        }
+
+        let other_target = DataTarget::new(lease.profile().clone(), origin("https://mars.example"));
+        assert!(!witness.matches(&SiteDataClearLive {
+            target: &other_target,
+            ..live
+        }));
     }
 
     #[test]

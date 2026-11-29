@@ -68,6 +68,61 @@ Feature: Browser tab controls and page navigation
     Then the Browser find bar is closed
     And the Browser page is still showing
 
+  # These checks ask the same routing decision as the Inspect control. They
+  # never open a separate window or take the system pointer or keyboard.
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: The inspector route follows the selected ordinary page and refuses a closed tab
+    Given the Browser has two pages open in this thread
+    Then the inspector route accepts the selected Browser page
+    When I close the selected Browser tab
+    Then the inspector route refuses the closed Browser tab
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: The inspector route refuses a page outside the Browser
+    Given the Browser has one page open in this thread
+    Then the inspector route refuses a page outside the Browser
+    And the inspector route accepts the selected Browser page
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: The inspector route refuses an uncommitted page
+    Given the Browser has one page open in this thread
+    When I open an empty Browser tab
+    Then the inspector route refuses the uncommitted Browser page
+
+  # The picture-in-picture route and sample never open a window or take the
+  # keyboard. THREADBEAR_KEEP_BEHIND keeps the app behind the person's work;
+  # the sample is the actual bounded JPEG from a selected local page. The
+  # floating native window is checked separately on a visible isolated Mac.
+  # The CEF/GPUI PiP window is macOS-only. These sample/route checks are held
+  # for the signed actual run, not the background suite.
+  @gpui-pending @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
+  Scenario: Picture in picture samples the selected page without a window
+    Given the Browser has two pages open in this thread
+    Then the picture-in-picture route accepts the selected Browser page
+    When I sample the selected Browser page in picture in picture
+    Then the picture-in-picture sample is bounded and JPEG
+    And the Browser tabs and selection are unchanged
+    When I choose the Browser tab "Panel home"
+    Then the picture-in-picture route accepts the selected Browser page
+    Then the picture-in-picture route refuses the background Browser tab
+
+  @gpui-pending @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
+  Scenario: Picture in picture refuses an uncommitted page
+    Given the Browser has one page open in this thread
+    When I open an empty Browser tab
+    Then the picture-in-picture route refuses the uncommitted Browser page
+
+  # The route and button are structural (selection, committed page, control and
+  # keyboard gates). The asynchronous screenshot gate runs in `sample` and in
+  # the window's capture path, so they answer different questions.
+  @gpui-pending @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
+  Scenario: Picture in picture uses the existing screenshot privacy check
+    Given the Browser has one page open in this thread
+    Then the picture-in-picture route accepts the selected Browser page
+    When the selected Browser page has a protected picture-in-picture fixture
+    Then the picture-in-picture route stays structurally available
+    Then the picture-in-picture sample refuses the protected page
+
   # CEF's Copy goes to Chromium's clipboard, which on a Mac is the real system
   # clipboard. The harness's `clipboard` command reads and writes that, so this
   # stays manual until it can run in an isolated clipboard environment.

@@ -1,4 +1,4 @@
-use super::extensions::Tool;
+use super::extensions::{deserialize_live_shapes, AnnotationMarkup, Shape, Tool};
 use super::geometry::Rect;
 use gpui_kit::{AsyncApp, Image, ImageFormat};
 use serde::Deserialize;
@@ -15,6 +15,14 @@ static NEXT_PICKER: AtomicU32 = AtomicU32::new(1);
 
 pub(super) struct Capture {
     pub(super) image: Arc<Image>,
+    shapes: Vec<Shape>,
+    revision: u32,
+}
+
+impl Capture {
+    pub(super) fn markup(&self, document: String) -> Option<AnnotationMarkup> {
+        AnnotationMarkup::new(document, self.revision, self.shapes.clone())
+    }
 }
 
 #[derive(Deserialize)]
@@ -29,6 +37,10 @@ pub(super) struct Selection {
     pub(super) shape_count: u32,
     #[serde(default, rename = "shapeRevision")]
     pub(super) shape_revision: u32,
+    #[serde(default, rename = "canUndo")]
+    pub(super) can_undo: bool,
+    #[serde(default, rename = "canRedo")]
+    pub(super) can_redo: bool,
     #[serde(default, rename = "textRequest")]
     pub(super) text_request: Option<TextRequest>,
     #[serde(default)]
@@ -115,6 +127,8 @@ struct Stamp {
     shape_revision: u32,
     #[serde(default, rename = "textRequest")]
     text_request: Option<TextRequest>,
+    #[serde(default, deserialize_with = "deserialize_live_shapes")]
+    shapes: Vec<Shape>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -270,6 +284,10 @@ impl LivePicker {
         self.dispatch("undo()".to_owned())
     }
 
+    pub(super) fn redo(&self) -> bool {
+        self.dispatch("redo()".to_owned())
+    }
+
     /// Send only a confirmed text shape, in the picker's isolated world.
     /// `text` is JSON-escaped, never interpolated as page script.
     pub(super) async fn add_text(
@@ -331,7 +349,7 @@ impl LivePicker {
         )
         .await?;
         let after: Stamp =
-            serde_json::from_value(self.eval(self.command("stamp()")?, cx).await?).ok()?;
+            serde_json::from_value(self.eval(self.command("stamp(true)")?, cx).await?).ok()?;
         if self.stopped.get() || before != after {
             return None;
         }
@@ -341,9 +359,24 @@ impl LivePicker {
         }
         let bytes = threadbear_core::folders::base64_decode(png)?;
         let rect = before.rect()?;
-        cx.background_executor()
+        // A shape this build could not read leaves `shapeCount` higher than
+        // the typed list. Keep the PNG and drop the vector model, rather than
+        // saving a drawing different from the one the person confirmed.
+        let shapes = if after.shapes.len() == after.shape_count as usize {
+            after.shapes.clone()
+        } else {
+            Vec::new()
+        };
+        let revision = after.shape_revision;
+        let image = cx
+            .background_executor()
             .spawn(async move { crop(&bytes, rect) })
-            .await
+            .await?;
+        Some(Capture {
+            image,
+            shapes,
+            revision,
+        })
     }
 }
 
@@ -361,7 +394,7 @@ async fn call(page: &PanelPage, method: &str, params: Value, cx: &AsyncApp) -> O
     }
 }
 
-fn crop(bytes: &[u8], rect: Rect) -> Option<Capture> {
+fn crop(bytes: &[u8], rect: Rect) -> Option<Arc<Image>> {
     use image::{ImageDecoder as _, ImageEncoder as _};
     let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let profile = decoder.icc_profile().ok().flatten();
@@ -374,7 +407,5 @@ fn crop(bytes: &[u8], rect: Rect) -> Option<Capture> {
         encoder.set_icc_profile(profile).ok()?;
     }
     picture.write_with_encoder(encoder).ok()?;
-    Some(Capture {
-        image: Arc::new(Image::from_bytes(ImageFormat::Png, out)),
-    })
+    Some(Arc::new(Image::from_bytes(ImageFormat::Png, out)))
 }

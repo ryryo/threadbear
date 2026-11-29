@@ -27,25 +27,59 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use threadbear_client::runner::Client;
+use threadbear_core::browser_data::ProfileId;
+#[cfg(target_os = "macos")]
+use threadbear_core::browser_data::{
+    DataRefusal, Origin, OwnerId, SiteDataClearWitness, SiteDataType, TabId,
+};
 use threadbear_core::convex_panel::{self as convex, Choice, Deployment, Key, Login};
 use threadbear_core::highlights::Panel;
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::tr;
 use threadbear_core::web_runtime::State;
+#[cfg(target_os = "macos")]
+use threadbear_web::PreparedPage;
 use threadbear_web::{PanelEvent, PanelKind, PanelPage};
 
+#[cfg(target_os = "macos")]
+pub(crate) mod browser_auth;
+#[cfg(target_os = "macos")]
+pub(crate) mod browser_file;
+#[cfg(target_os = "macos")]
+pub(crate) mod browser_file_host;
+#[cfg(target_os = "macos")]
+pub(crate) mod browser_permission;
+#[cfg(target_os = "macos")]
+pub(crate) mod browser_permission_os;
+#[cfg(target_os = "macos")]
+use self::browser_file::BrowserFileHostSlot;
+
+pub(crate) mod browser_inspector;
+pub(crate) mod named_profiles;
+#[cfg(target_os = "macos")]
+mod profile_clone;
+#[cfg(target_os = "macos")]
+pub(crate) mod site_data;
+#[cfg(target_os = "macos")]
+pub(crate) use profile_clone::SourceWitness as BrowserCloneWitness;
 pub(crate) mod tab_lifetime;
 
 /// Pages kept loaded at once (WebPanelPool.capacity).
 const CAPACITY: usize = 4;
 const BROWSER_CAPACITY: usize = 12;
+/// A bound on a named context that never reports initialized, so a pending
+/// page cannot hold its lease forever. It is a failure deadline, not a wait.
+#[cfg(target_os = "macos")]
+const NAMED_CONTEXT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(crate) struct BrowserTab {
@@ -53,6 +87,142 @@ pub(crate) struct BrowserTab {
     pub(crate) url: String,
     pub(crate) control: Rc<crate::browser_direct::TabControl>,
     pub(crate) isolated: bool,
+    /// The named profile this tab opened with. A tab never changes it.
+    #[cfg(target_os = "macos")]
+    pub(crate) profile: Option<ProfileId>,
+    #[cfg(target_os = "macos")]
+    pub(crate) binding: Option<named_profiles::NamedBinding>,
+    /// The stable CEF-side file host for this tab. Its inner host is replaced
+    /// for each exact request, so it is not a tab-wide permission.
+    #[cfg(target_os = "macos")]
+    pub(crate) file_host: Arc<BrowserFileHostSlot>,
+}
+
+impl BrowserTab {
+    pub(crate) fn profile_id(&self) -> Option<&ProfileId> {
+        #[cfg(target_os = "macos")]
+        {
+            self.profile.as_ref()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+}
+
+/// A named page waiting for CEF to initialize its context. It keeps the
+/// prepared page, and so exactly one lease and context, until it is finished,
+/// abandoned or its deadline passes.
+#[cfg(target_os = "macos")]
+struct PendingNamedPage {
+    prepared: PreparedPage,
+    window: gpui_kit::AnyWindowHandle,
+    url: String,
+    thread: String,
+    tab: String,
+    generation: u64,
+}
+
+#[cfg(target_os = "macos")]
+enum NamedReady {
+    Ready,
+    Failed,
+    TimedOut,
+}
+
+#[cfg(target_os = "macos")]
+impl NamedReady {
+    fn message(&self) -> String {
+        match self {
+            Self::Ready => "Chromium started the named Browser profile.".into(),
+            Self::Failed => "Chromium couldn't finish starting the named Browser profile.".into(),
+            Self::TimedOut => {
+                "Chromium didn't finish starting the named Browser profile in time.".into()
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) type NamedReadyFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), threadbear_web::ProfileHostError>> + 'static>,
+>;
+
+/// A named Browser open that has allocated its tab and reserved its lease,
+/// but has not made a page yet. The caller waits for `ready` and then either
+/// finishes or abandons it.
+#[cfg(target_os = "macos")]
+pub(crate) struct PendingNamedBrowser {
+    key: String,
+    thread: String,
+    tab: BrowserTab,
+    control_generation: u64,
+    ready: Option<NamedReadyFuture>,
+}
+
+#[cfg(target_os = "macos")]
+impl PendingNamedBrowser {
+    fn changed(&self) -> bool {
+        self.tab.control.generation.get() != self.control_generation
+    }
+
+    pub(crate) fn take_ready(&mut self) -> NamedReadyFuture {
+        self.ready
+            .take()
+            .expect("a pending named Browser open has one readiness future")
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn wait_named_ready(
+    ready: impl std::future::Future<Output = Result<(), threadbear_web::ProfileHostError>>,
+    timeout: Duration,
+    cx: &gpui_kit::AsyncApp,
+) -> NamedReady {
+    let ready = Box::pin(ready);
+    futures::pin_mut!(ready);
+    let timer = cx.background_executor().timer(timeout);
+    futures::pin_mut!(timer);
+    match futures::future::select(ready, timer).await {
+        futures::future::Either::Left((Ok(()), _)) => NamedReady::Ready,
+        futures::future::Either::Left((Err(_), _)) => NamedReady::Failed,
+        futures::future::Either::Right((_, _)) => NamedReady::TimedOut,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn named_stage_error() -> String {
+    "A named Browser context could not be created.".to_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn named_host_error(error: threadbear_web::ProfileHostError) -> String {
+    use threadbear_web::ProfileHostError;
+    match error {
+        ProfileHostError::ContextCreationFailed => {
+            "Chromium couldn't create the named Browser profile.".to_owned()
+        }
+        ProfileHostError::ContextNotReady => {
+            "Chromium is still starting the named Browser profile.".to_owned()
+        }
+        ProfileHostError::Page(_) => {
+            "Chromium couldn't create a page in the named Browser profile.".to_owned()
+        }
+        ProfileHostError::RuntimeNotReady => "The web runtime is unavailable.".to_owned(),
+        ProfileHostError::LeaseStale | ProfileHostError::TabInUse => {
+            "The Browser tab's profile binding changed before it started.".to_owned()
+        }
+        _ => named_stage_error(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn named_profile_error(error: named_profiles::NamedProfileError) -> String {
+    match error {
+        named_profiles::NamedProfileError::Host(host) => named_host_error(host),
+        _ => named_stage_error(),
+    }
 }
 
 #[derive(Default)]
@@ -75,11 +245,18 @@ impl BrowserTabs {
                 .unwrap_or_default()
                 .as_nanos()
         });
+        let id = format!("tab-{generation:x}-{}", self.next);
         let tab = BrowserTab {
-            id: format!("tab-{generation:x}-{}", self.next),
+            #[cfg(target_os = "macos")]
+            file_host: BrowserFileHostSlot::new(thread, &id),
+            id,
             url: url.to_owned(),
             control: Rc::default(),
             isolated: false,
+            #[cfg(target_os = "macos")]
+            profile: None,
+            #[cfg(target_os = "macos")]
+            binding: None,
         };
         self.tabs
             .entry(thread.to_owned())
@@ -94,6 +271,26 @@ impl BrowserTabs {
 
     fn get(&self, thread: &str, id: &str) -> Option<&BrowserTab> {
         self.tabs.get(thread)?.iter().find(|tab| tab.id == id)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn add_named(
+        &mut self,
+        thread: &str,
+        url: &str,
+        binding: named_profiles::NamedBinding,
+    ) -> Option<BrowserTab> {
+        let mut tab = self.add(thread, url)?;
+        let stored = self
+            .tabs
+            .get_mut(thread)?
+            .iter_mut()
+            .find(|candidate| candidate.id == tab.id)?;
+        stored.profile = Some(binding.profile().clone());
+        stored.binding = Some(binding.clone());
+        tab.profile = stored.profile.clone();
+        tab.binding = Some(binding);
+        Some(tab)
     }
 }
 
@@ -147,7 +344,23 @@ pub(crate) struct WebPanels {
     browser_urls: HashMap<String, String>,
     browser_tabs: BrowserTabs,
     #[cfg(target_os = "macos")]
-    profile_host: Option<threadbear_web::ProfileHost>,
+    named_profiles: named_profiles::NamedProfiles,
+    /// Named pages whose context CEF is still initializing, by their page key.
+    #[cfg(target_os = "macos")]
+    pending_named: HashMap<String, PendingNamedPage>,
+    /// File offers whose native picker is already open for this exact
+    /// identity. A second click must not open a duplicate dialog.
+    #[cfg(target_os = "macos")]
+    file_choosing: std::cell::RefCell<HashSet<threadbear_web::ChooserId>>,
+    /// The one site-data confirmation or command in flight for a tab. A
+    /// second click or confirm is refused rather than opening another dialog
+    /// or sending another clear.
+    #[cfg(target_os = "macos")]
+    site_data: site_data::Gate,
+    /// SEC-02's two fields for the selected Browser sign-in, by page key.
+    /// They are dropped with the page and never written anywhere.
+    #[cfg(target_os = "macos")]
+    auth_forms: HashMap<String, browser_auth::Form>,
     /// Pages asked for this frame, made just after it.
     making: HashSet<String>,
     convex: HashMap<String, ConvexState>,
@@ -162,6 +375,9 @@ pub(crate) struct WebPanels {
     left: Vec<String>,
     /// Whether something could be over the pages in the last frame.
     covered: bool,
+    /// The one human inspector and the exact page that owns it. Opening
+    /// replaces any previous owner; an offscreen page takes only its own.
+    inspector: RefCell<browser_inspector::Lifecycle>,
 }
 
 struct Shared(Entity<WebPanels>);
@@ -175,7 +391,15 @@ pub(crate) fn init(cx: &mut App) {
         browser_urls: HashMap::new(),
         browser_tabs: BrowserTabs::default(),
         #[cfg(target_os = "macos")]
-        profile_host: None,
+        named_profiles: named_profiles::NamedProfiles::new(),
+        #[cfg(target_os = "macos")]
+        pending_named: HashMap::new(),
+        #[cfg(target_os = "macos")]
+        file_choosing: std::cell::RefCell::new(HashSet::new()),
+        #[cfg(target_os = "macos")]
+        site_data: site_data::Gate::default(),
+        #[cfg(target_os = "macos")]
+        auth_forms: HashMap::new(),
         making: HashSet::new(),
         convex: HashMap::new(),
         selections,
@@ -183,6 +407,7 @@ pub(crate) fn init(cx: &mut App) {
         client: None,
         left: Vec::new(),
         covered: false,
+        inspector: RefCell::new(browser_inspector::Lifecycle::default()),
     });
     cx.set_global(Shared(entity.clone()));
     // The app draws the panels, so it's told when a page, a Convex panel or
@@ -214,9 +439,11 @@ pub(crate) fn close_at_quit(cx: &mut App) {
     if let Some(panels) = panels(cx) {
         panels.update(cx, |panels, _| {
             panels.pages.clear();
-            if let Some(host) = panels.profile_host.take() {
-                host.release_all();
-            }
+            #[cfg(target_os = "macos")]
+            panels.pending_named.clear();
+            #[cfg(target_os = "macos")]
+            panels.auth_forms.clear();
+            panels.named_profiles.release_all();
         });
     }
 }
@@ -501,12 +728,29 @@ fn sweep(
     let kit_menus = crate::media_view::open_menus(window, cx);
     let mut covered_any = false;
     let mut kit_covered = false;
+    // The one inspector's page, sampled before the page loop: the loop's
+    // existing stamp already says whether its page was placed, so leaving is
+    // a check of that stamp, not another scan of every page.
+    let inspector_page = panels
+        .read(cx)
+        .inspector
+        .borrow()
+        .owner()
+        .map(|owner| owner.page);
+    let mut inspector_left = false;
     for kept in &panels.read(cx).pages {
         let (mut stamp, mut b) = kept.drawn.get();
         if stamp != frame {
             if let Some(at) = card_replayed(&kept.drawn, frame) {
                 (stamp, b) = (frame, at);
             }
+        }
+        let placed = stamp == frame;
+        // `covered` below is a menu, popover or dialog over a page that was
+        // still placed: it is not a departure and must not close the
+        // inspector. Only a page that was not placed leaves.
+        if !placed && inspector_page == Some(WebPanels::inspector_page(&kept.page)) {
+            inspector_left = true;
         }
         // A menu opens down and to the right of where it was asked for, about
         // this wide: one reaching the page's column covers it.
@@ -551,6 +795,14 @@ fn sweep(
             kept.page.set_comment_cover(None);
             kept.page.set_hidden(true);
         }
+    }
+    if let Some(leaving_page) = inspector_page.filter(|_| inspector_left) {
+        panels.update(cx, |p, _| {
+            let owner = p.inspector.borrow_mut().leaves(false, leaving_page);
+            if let Some(owner) = owner {
+                p.close_inspector_owner(owner);
+            }
+        });
     }
     if kit_covered {
         crate::media_view::look_again_soon(window, cx);
@@ -607,6 +859,116 @@ impl WebPanels {
         self.pages.iter().find(|k| k.key == key).map(|k| &k.page)
     }
 
+    /// What the human inspector may open, and the exact page it belongs to.
+    /// The checks are the same ones the menu draws and the fixture asks about.
+    /// A loading page and the requested tab's initial `about:blank` are not a
+    /// committed page: only the address CEF settled on is inspected.
+    fn inspector_request<'a>(
+        &'a self,
+        thread: &'a str,
+        id: &'a str,
+    ) -> (browser_inspector::Request<'a>, Option<Rc<PanelPage>>) {
+        let tab = self.browser_tabs.get(thread, id);
+        let selected = self.browser_tabs.selected.get(thread).map(String::as_str);
+        let page = self.page(&browser_key(thread, id)).cloned();
+        let address = page
+            .as_ref()
+            .map(|page| page.address())
+            .filter(|address| !address.is_empty());
+        let loading = page.as_ref().is_some_and(|page| page.loading());
+        let committed = !loading
+            && address
+                .as_deref()
+                .is_some_and(|address| address != "about:blank");
+        let web = committed
+            && address
+                .as_deref()
+                .is_some_and(|address| threadbear_web::site(address).is_some());
+        let request = browser_inspector::Request {
+            thread,
+            selected,
+            requested: id,
+            tab_thread: tab.map(|_| thread),
+            closed: tab.is_none_or(|tab| tab.control.closed.get()),
+            page_ready: committed,
+            web,
+            browser_page: page.as_ref().is_some_and(|page| page.is_browser_page()),
+        };
+        (request, page)
+    }
+
+    fn inspector_page(page: &Rc<PanelPage>) -> usize {
+        Rc::as_ptr(page) as usize
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn site_data_busy(&self, thread: &str, tab: &str) -> bool {
+        self.site_data.busy(thread, tab)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn begin_site_data(&mut self, thread: &str, tab: &str) -> Option<u64> {
+        self.site_data.begin(thread, tab)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn mark_site_data_sending(&mut self, thread: &str, tab: &str, token: u64) -> bool {
+        self.site_data.sending(thread, tab, token)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn site_data_sending(&self, thread: &str, tab: &str, token: u64) -> bool {
+        self.site_data.is_sending(thread, tab, token)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn end_site_data(&mut self, thread: &str, tab: &str, token: u64) {
+        self.site_data.end(thread, tab, token);
+    }
+
+    /// Closes the page, releases the agent gate and forgets the owner. The
+    /// page close is exact: a replacement page at the same tab is only
+    /// released, never asked to close another page's inspector.
+    fn close_inspector_owner(&self, owner: browser_inspector::Owner) {
+        let page = self.page(&browser_key(&owner.thread, &owner.tab)).cloned();
+        if let Some(page) = page {
+            if Self::inspector_page(&page) == owner.page {
+                browser_inspector::close_if_open(&page);
+            }
+        }
+        if let Some(tab) = self.browser_tabs.get(&owner.thread, &owner.tab) {
+            tab.control.set_inspected(false);
+        }
+    }
+
+    fn close_inspector_page(&self, thread: &str, tab: &str, page: &Rc<PanelPage>) -> bool {
+        let owner = self
+            .inspector
+            .borrow_mut()
+            .close_page(thread, tab, Self::inspector_page(page));
+        if let Some(owner) = owner {
+            self.close_inspector_owner(owner);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn close_inspector_tab(&self, thread: &str, tab: &str) {
+        let owner = self.inspector.borrow_mut().close_tab(thread, tab);
+        if let Some(owner) = owner {
+            self.close_inspector_owner(owner);
+        }
+    }
+
+    /// Closes whichever page holds the one inspector before another opens.
+    fn close_previous_inspector(&self) {
+        let owner = self.inspector.borrow_mut().close();
+        if let Some(owner) = owner {
+            self.close_inspector_owner(owner);
+        }
+    }
+
     /// Makes the page for `key` in `parent`, closing the one used longest ago
     /// if that makes more than four.
     fn make(
@@ -615,44 +977,67 @@ impl WebPanels {
         url: String,
         kind: PanelKind,
         parent: *mut c_void,
+        window: gpui_kit::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        if self.pending_named.contains_key(&key) {
+            return;
+        }
         if !self.making.remove(&key) || self.page(&key).is_some() {
             return;
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
         let url = self.browser_urls.get(&key).cloned().unwrap_or(url);
+        #[cfg(target_os = "macos")]
+        let file_host = key
+            .strip_prefix("browser:")
+            .and_then(|rest| rest.rsplit_once(':'))
+            .and_then(|(thread, id)| self.browser_tabs.get(thread, id))
+            .map(|tab| Arc::clone(&tab.file_host) as Arc<dyn threadbear_web::FileAttachmentHost>);
+        #[cfg(target_os = "macos")]
+        let opened = match self.named_tab(&key) {
+            Some((thread, id, Some(binding))) => {
+                match self.prepare_named_page(&thread, &id, &binding, file_host) {
+                    Ok(prepared) => match prepared.ready_now() {
+                        Some(Ok(())) => prepared.open(parent, &url).map_err(named_host_error),
+                        Some(Err(error)) => Err(named_host_error(error)),
+                        None => {
+                            let generation = binding.generation();
+                            self.pending_named.insert(
+                                key.clone(),
+                                PendingNamedPage {
+                                    prepared,
+                                    window,
+                                    url,
+                                    thread,
+                                    tab: id,
+                                    generation,
+                                },
+                            );
+                            self.spawn_pending_named(key.clone(), cx);
+                            return;
+                        }
+                    },
+                    Err(why) => Err(why),
+                }
+            }
+            Some(_) => Err("A named Browser context could not be created.".to_owned()),
+            None => match self.isolated_tab(&key) {
+                Some((thread, id)) => {
+                    self.open_isolated_page(parent, &url, thread, id, file_host, cx)
+                }
+                None => PanelPage::open_with_file_host(parent, &url, kind, file_host),
+            },
+        };
+        #[cfg(not(target_os = "macos"))]
         let opened = match self.isolated_tab(&key) {
             Some((thread, id)) => self.open_isolated_page(parent, &url, thread, id, cx),
             None => PanelPage::open(parent, &url, kind),
         };
         match opened {
-            Ok((page, mut events)) => {
-                let named = key.clone();
-                let task = cx.spawn(async move |this, cx| {
-                    while let Some(event) = events.next().await {
-                        if this
-                            .update(cx, |p, cx| p.page_said(&named, event, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-                self.failed.remove(&key);
-                self.pages.push(Kept {
-                    key,
-                    page: Rc::new(page),
-                    drawn: Rc::new(Cell::new((0, Bounds::default()))),
-                    _events: task,
-                    focus_events: 0,
-                });
-                let ephemeral = |page: &Kept| !page.key.starts_with("browser:");
-                if self.pages.iter().filter(|page| ephemeral(page)).count() > CAPACITY {
-                    if let Some(oldest) = self.pages.iter().position(ephemeral) {
-                        self.pages.remove(oldest).page.set_hidden(true);
-                    }
-                }
-            }
+            Ok((page, events)) => self.keep_page(key, page, events, cx),
             Err(why) => {
                 let reason = if key.starts_with("owner-memory:") {
                     "Could not open conversation memory".to_owned()
@@ -660,17 +1045,222 @@ impl WebPanels {
                     why
                 };
                 self.failed.insert(key, reason);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Keeps one made page and follows what it says, as `make` did inline.
+    fn keep_page(
+        &mut self,
+        key: String,
+        page: PanelPage,
+        mut events: futures::channel::mpsc::UnboundedReceiver<PanelEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let named = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this
+                    .update(cx, |p, cx| p.page_said(&named, event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.failed.remove(&key);
+        self.making.remove(&key);
+        self.pages.push(Kept {
+            key,
+            page: Rc::new(page),
+            drawn: Rc::new(Cell::new((0, Bounds::default()))),
+            _events: task,
+            focus_events: 0,
+        });
+        let ephemeral = |page: &Kept| !page.key.starts_with("browser:");
+        if self.pages.iter().filter(|page| ephemeral(page)).count() > CAPACITY {
+            if let Some(oldest) = self.pages.iter().position(ephemeral) {
+                self.pages.remove(oldest).page.set_hidden(true);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_named_page(
+        &self,
+        thread: &str,
+        id: &str,
+        binding: &named_profiles::NamedBinding,
+        file_host: Option<Arc<dyn threadbear_web::FileAttachmentHost>>,
+    ) -> Result<PreparedPage, String> {
+        let owner = OwnerId::parse(thread).map_err(|_| named_stage_error())?;
+        let tab = TabId::parse(id).map_err(|_| named_stage_error())?;
+        self.named_profiles
+            .prepare_page_with_file_host(&owner, binding, tab, file_host)
+            .map_err(named_profile_error)
+    }
+
+    /// Waits for one pending named context without blocking this frame. The
+    /// task only observes the context's shared readiness; the lease and
+    /// context stay in `pending_named`, so closing the tab can release them
+    /// before the callback fires.
+    #[cfg(target_os = "macos")]
+    fn spawn_pending_named(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_named.get(&key) else {
+            return;
+        };
+        let ready = pending.prepared.ready();
+        let window = pending.window;
+        let panels = cx.entity();
+        let task_key = key.clone();
+        cx.spawn(async move |_, cx| {
+            let outcome = wait_named_ready(ready, NAMED_CONTEXT_TIMEOUT, cx).await;
+            let updated = window.update(cx, |_, window, cx| {
+                panels.update(cx, |p, cx| {
+                    p.finish_pending_named(&task_key, outcome, window, cx)
+                })
+            });
+            if updated.is_err() {
+                panels.update(cx, |p, _| {
+                    p.pending_named.remove(&task_key);
+                    p.making.remove(&task_key);
+                    p.failed
+                        .insert(task_key, "The Browser's window is unavailable.".to_owned());
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Finishes the pending page of a direct agent open from the same map a
+    /// frame-driven restore uses, so closing either releases the same lease.
+    #[cfg(target_os = "macos")]
+    fn finish_direct_named(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<BrowserTab, String> {
+        let Some(pending) = self.pending_named.remove(key) else {
+            self.making.remove(key);
+            return Err("The Browser tab closed before its named profile started.".into());
+        };
+        let opened = self.complete_named_page(pending, window, cx);
+        cx.notify();
+        opened
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_pending_named(
+        &mut self,
+        key: &str,
+        outcome: NamedReady,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_named.remove(key) else {
+            return;
+        };
+        if self
+            .browser_tabs
+            .get(&pending.thread, &pending.tab)
+            .is_none()
+        {
+            self.making.remove(key);
+            return;
+        }
+        match outcome {
+            NamedReady::Ready => {
+                let thread = pending.thread.clone();
+                let tab = pending.tab.clone();
+                if let Err(reason) = self.complete_named_page(pending, window, cx) {
+                    self.making.remove(key);
+                    if self.browser_tabs.get(&thread, &tab).is_some() {
+                        self.failed.insert(key.to_owned(), reason);
+                    }
+                }
+            }
+            other => {
+                self.making.remove(key);
+                self.failed.insert(key.to_owned(), other.message());
             }
         }
         cx.notify();
     }
 
+    /// Finishes one prepared named page after a fresh check of the tab, its
+    /// binding generation, its lease and the window. The page starts at
+    /// `about:blank`; `url` loads only after all of those still hold.
+    #[cfg(target_os = "macos")]
+    fn complete_named_page(
+        &mut self,
+        pending: PendingNamedPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<BrowserTab, String> {
+        let PendingNamedPage {
+            prepared,
+            url,
+            thread,
+            tab,
+            generation,
+            ..
+        } = pending;
+        let key = browser_key(&thread, &tab);
+        let Some(current) = self.browser_tabs.get(&thread, &tab).cloned() else {
+            return Err("The Browser tab closed before its named profile started.".into());
+        };
+        if current.control.closed.get() {
+            return Err("The Browser tab closed before its named profile started.".into());
+        }
+        if current.binding.as_ref().map(|binding| binding.generation()) != Some(generation) {
+            return Err("The Browser tab's profile binding changed before it started.".into());
+        }
+        if !prepared.lease_current() {
+            return Err("The Browser tab's profile lease changed before it started.".into());
+        }
+        let parent = native_view(window)
+            .ok_or_else(|| "The Browser's window has no native view.".to_owned())?;
+        let (page, events) = prepared
+            .open(parent, "about:blank")
+            .map_err(named_host_error)?;
+        let Some(current) = self.browser_tabs.get(&thread, &tab).cloned() else {
+            return Err("The Browser tab closed before its named profile started.".into());
+        };
+        if current.control.closed.get() {
+            return Err("The Browser tab closed before its named profile started.".into());
+        }
+        page.set_bounds(0., 0., 960., 720., 720.);
+        page.begin_direct_action();
+        page.load(&url);
+        // Put the page in the pool only after its first navigation has been
+        // asked for: a frame-driven caller (the selected restored tab) then
+        // sees the requested address as soon as the page is available.
+        self.keep_page(key.clone(), page, events, cx);
+        Ok(current)
+    }
+
     fn isolated_tab<'a>(&self, key: &'a str) -> Option<(&'a str, &'a str)> {
         let (thread, id) = key.strip_prefix("browser:")?.rsplit_once(':')?;
-        self.browser_tabs
-            .get(thread, id)?
-            .isolated
-            .then_some((thread, id))
+        let tab = self.browser_tabs.get(thread, id)?;
+        #[cfg(target_os = "macos")]
+        let named = tab.profile.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let named = false;
+        (!named && tab.isolated).then_some((thread, id))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn named_tab(
+        &self,
+        key: &str,
+    ) -> Option<(String, String, Option<named_profiles::NamedBinding>)> {
+        let (thread, id) = key.strip_prefix("browser:")?.rsplit_once(':')?;
+        let tab = self.browser_tabs.get(thread, id)?;
+        tab.profile
+            .as_ref()
+            .map(|_| (thread.to_owned(), id.to_owned(), tab.binding.clone()))
     }
 
     #[cfg(target_os = "macos")]
@@ -680,6 +1270,7 @@ impl WebPanels {
         url: &str,
         thread: &str,
         id: &str,
+        file_host: Option<Arc<dyn threadbear_web::FileAttachmentHost>>,
         cx: &App,
     ) -> Result<
         (
@@ -689,30 +1280,35 @@ impl WebPanels {
         String,
     > {
         use threadbear_core::browser_data::{OwnerId, ProfileId, ProfileLabel, TabId};
-        use threadbear_web::{ProfileHost, ProfileSelection};
+        use threadbear_web::ProfileSelection;
 
         let fail = || "An isolated Browser context could not be created.".to_owned();
         let owner = OwnerId::parse(thread).map_err(|_| fail())?;
         let tab = TabId::parse(id).map_err(|_| fail())?;
         let profile = ProfileId::parse(id).map_err(|_| fail())?;
         let label = ProfileLabel::parse("Temporary Browser tab").map_err(|_| fail())?;
-        if self.profile_host.is_none() {
-            let root = web_runtime::runtime(cx)
-                .and_then(|runtime| {
-                    runtime
-                        .read(cx)
-                        .layout
-                        .as_ref()
-                        .map(|layout| layout.profile())
-                })
-                .ok_or_else(fail)?;
-            self.profile_host = Some(ProfileHost::new(&root).map_err(|_| fail())?);
-        }
-        let host = self.profile_host.as_ref().ok_or_else(fail)?;
+        let root = web_runtime::runtime(cx)
+            .and_then(|runtime| {
+                runtime
+                    .read(cx)
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.profile())
+            })
+            .ok_or_else(fail)?;
+        // Only the host is needed here. A corrupt named metadata file must not
+        // stop ordinary temporary tabs from opening.
+        self.named_profiles.ensure_host(&root).map_err(|_| fail())?;
+        let host = self.named_profiles.host().ok_or_else(fail)?;
         host.add_isolated(profile.clone(), label, owner.clone(), tab.clone())
             .map_err(|_| fail())?;
-        host.open_page(parent, url, ProfileSelection::new(tab, owner, profile))
-            .map_err(|_| fail())
+        host.open_page_with_file_host(
+            parent,
+            url,
+            ProfileSelection::new(tab, owner, profile),
+            file_host,
+        )
+        .map_err(|_| fail())
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -748,6 +1344,13 @@ impl WebPanels {
                 crate::open_gate::open_web(&url, cx);
             }
             PanelEvent::Changed => {
+                #[cfg(target_os = "macos")]
+                if self
+                    .page(key)
+                    .is_some_and(|page| page.auth_request().is_none())
+                {
+                    self.auth_forms.remove(key);
+                }
                 if key.starts_with("browser:") {
                     let current = self.page(key).filter(|p| !p.loading()).map(|p| {
                         if let Some((thread, id)) =
@@ -784,6 +1387,10 @@ impl WebPanels {
         self.pages.retain(|k| k.key != key);
         self.failed.remove(key);
         self.making.remove(key);
+        #[cfg(target_os = "macos")]
+        self.pending_named.remove(key);
+        #[cfg(target_os = "macos")]
+        self.auth_forms.remove(key);
     }
 }
 
@@ -839,6 +1446,7 @@ fn slot(
     url: &str,
     kind: impl FnOnce() -> PanelKind,
     parent: *mut c_void,
+    window: gpui_kit::AnyWindowHandle,
     open: Option<Opener>,
     cx: &mut App,
 ) -> AnyElement {
@@ -855,9 +1463,10 @@ fn slot(
     }
     if panels.update(cx, |p, _| p.making.insert(key.to_owned())) {
         let (panels, key, url, kind) = (panels.clone(), key.to_owned(), url.to_owned(), kind());
+        let window = window;
         // After this frame: Chromium makes its view as it's asked, which
         // shouldn't happen in the middle of the app's drawing.
-        cx.defer(move |cx| panels.update(cx, |p, cx| p.make(key, url, kind, parent, cx)));
+        cx.defer(move |cx| panels.update(cx, |p, cx| p.make(key, url, kind, parent, window, cx)));
     }
     div().size_full().into_any_element()
 }
@@ -1190,10 +1799,11 @@ fn sealed_page(
                     threadbear_web::PreviewSite::new(site, scripts_for.is_some())
                 };
                 let (panels, url) = (panels.clone(), preview.page_url());
+                let window = window.window_handle();
                 // After this frame, as a panel's page is made.
                 cx.defer(move |cx| {
                     panels.update(cx, |p, cx| {
-                        p.make(key, url, PanelKind::Preview(preview), parent, cx)
+                        p.make(key, url, PanelKind::Preview(preview), parent, window, cx)
                     })
                 });
             }
@@ -1362,6 +1972,101 @@ pub(crate) fn restore_browser_lifetime(
         .unwrap_or_default()
 }
 
+/// Restore a thread's named tabs against the current named controller and
+/// attach a fresh binding generation to each one. Missing/foreign/corrupt
+/// named references drop that saved tab; they are never opened as default.
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_browser_lifetime_named(
+    record: &tab_lifetime::ThreadTabs,
+    cx: &mut App,
+) -> tab_lifetime::RestoredThread {
+    let Some(root) = named_profile_root(cx) else {
+        return tab_lifetime::RestoredThread::default();
+    };
+    let Some(panels) = panels(cx) else {
+        return tab_lifetime::RestoredThread::default();
+    };
+    panels.update(cx, |p, _| {
+        let _ = p.named_profiles.ensure_named(&root);
+        let owner = OwnerId::parse(&record.thread).ok();
+        let available: HashSet<String> = owner
+            .as_ref()
+            .and_then(|owner| p.named_profiles.list(owner).ok())
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| entry.id().as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut restored = p
+            .browser_tabs
+            .restore_lifetime_with(record, |profile| available.contains(profile));
+        let Some(owner) = owner else {
+            return restored;
+        };
+        let ids = restored.ids.clone();
+        let profiles = restored.profiles.clone();
+        let mut invalid = HashSet::new();
+        for (id, saved) in ids.iter().zip(profiles.iter()) {
+            let Some(saved) = saved.as_deref() else {
+                continue;
+            };
+            match p.named_profiles.restore_reference(&owner, saved) {
+                Ok(binding) => {
+                    let Some(tab) = p
+                        .browser_tabs
+                        .tabs
+                        .get_mut(&record.thread)
+                        .and_then(|tabs| tabs.iter_mut().find(|tab| &tab.id == id))
+                    else {
+                        invalid.insert(id.clone());
+                        continue;
+                    };
+                    tab.profile = Some(binding.profile().clone());
+                    tab.binding = Some(binding);
+                }
+                Err(_) => {
+                    invalid.insert(id.clone());
+                }
+            }
+        }
+        if !invalid.is_empty() {
+            if let Some(tabs) = p.browser_tabs.tabs.get_mut(&record.thread) {
+                tabs.retain(|tab| !invalid.contains(&tab.id));
+            }
+            let keep: Vec<usize> = ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| !invalid.contains(*id))
+                .map(|(index, _)| index)
+                .collect();
+            restored.ids = keep.iter().map(|index| ids[*index].clone()).collect();
+            restored.profiles = keep.iter().map(|index| profiles[*index].clone()).collect();
+            restored.pinned.retain(|id| !invalid.contains(id));
+            restored.skipped = restored.skipped.saturating_add(invalid.len());
+            if restored
+                .selected
+                .as_ref()
+                .is_some_and(|id| invalid.contains(id))
+            {
+                restored.selected = restored.ids.first().cloned();
+            }
+            match &restored.selected {
+                Some(selected) => {
+                    p.browser_tabs
+                        .selected
+                        .insert(record.thread.clone(), selected.clone());
+                }
+                None => {
+                    p.browser_tabs.selected.remove(&record.thread);
+                }
+            }
+        }
+        restored
+    })
+}
+
 /// The address to save for one live tab: the page's last completed address,
 /// or the URL the pane last loaded. A restored tab that hasn't been chosen
 /// has neither, so its saved address stays as it was.
@@ -1394,6 +2099,19 @@ pub(crate) fn browser_select(thread: &str, id: &str, cx: &mut App) {
     if let Some(panels) = panels(cx) {
         panels.update(cx, |p, cx| {
             if p.browser_tabs.get(thread, id).is_some() {
+                let previous = p.browser_tabs.selected.get(thread).cloned();
+                if previous.as_deref() != Some(id) {
+                    if let Some(previous) = previous {
+                        #[cfg(target_os = "macos")]
+                        if let Some(page) = p.page(&browser_key(thread, &previous)).cloned() {
+                            page.dismiss_permission();
+                            page.dismiss_auth();
+                        }
+                        #[cfg(target_os = "macos")]
+                        p.auth_forms.remove(&browser_key(thread, &previous));
+                        p.close_inspector_tab(thread, &previous);
+                    }
+                }
                 p.browser_tabs
                     .selected
                     .insert(thread.to_owned(), id.to_owned());
@@ -1429,6 +2147,770 @@ pub(crate) fn browser_add_mode(
     })
 }
 
+#[cfg(target_os = "macos")]
+fn named_profile_root(cx: &App) -> Option<PathBuf> {
+    web_runtime::runtime(cx).and_then(|runtime| {
+        runtime
+            .read(cx)
+            .layout
+            .as_ref()
+            .map(|layout| layout.profile())
+    })
+}
+
+/// Whether a live Browser tab (including a restored tab whose page hasn't
+/// started yet) is still bound to this profile. Its lease may not exist yet,
+/// so the catalog alone cannot see it.
+#[cfg(target_os = "macos")]
+fn live_tab_uses_profile(profile: &str, cx: &App) -> bool {
+    panels(cx).is_some_and(|panels| {
+        panels
+            .read(cx)
+            .browser_tabs
+            .tabs
+            .values()
+            .flatten()
+            .any(|tab| {
+                tab.profile_id()
+                    .is_some_and(|bound| bound.as_str() == profile)
+            })
+    })
+}
+
+/// Whether a durable Browser tab record still names this profile. Saved tabs
+/// are references too: removing a profile they name would drop those tabs on
+/// the next restore, so confirmed cleanup waits until they are reopened and
+/// closed (which clears their record) or that thread's tabs are closed.
+#[cfg(target_os = "macos")]
+fn saved_tab_uses_profile(records: &[tab_lifetime::ThreadTabs], profile: &str) -> bool {
+    records.iter().any(|record| {
+        record
+            .tabs
+            .iter()
+            .any(|tab| tab.profile.as_deref() == Some(profile))
+    })
+}
+
+/// One named profile as the Profiles menu presents it. The id is opaque and
+/// the label is already bounded; no path, storage name or data is included.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NamedProfileChoice {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) is_default: bool,
+    pub(crate) can_remove: bool,
+}
+
+/// The Profiles menu's named entries and whether this conversation has any
+/// persisted default, including one that can no longer be verified.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NamedProfileMenu {
+    pub(crate) profiles: Vec<NamedProfileChoice>,
+    pub(crate) has_default: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn named_action_error(error: named_profiles::NamedProfileError, fallback: &str) -> String {
+    match error {
+        named_profiles::NamedProfileError::InvalidLabel(_) => {
+            "Use a short Browser profile name.".to_owned()
+        }
+        named_profiles::NamedProfileError::NotOwner => {
+            "That profile belongs to another conversation.".to_owned()
+        }
+        named_profiles::NamedProfileError::NotPermitted => {
+            "That isn't a named Browser profile.".to_owned()
+        }
+        named_profiles::NamedProfileError::UnknownProfile => {
+            "That named Browser profile isn't available.".to_owned()
+        }
+        named_profiles::NamedProfileError::Referenced => {
+            "That profile is still in use. Close its tabs and stop using it for new tabs first."
+                .to_owned()
+        }
+        named_profiles::NamedProfileError::NoSelection => {
+            "No Browser profile is set for new tabs.".to_owned()
+        }
+        _ => fallback.to_owned(),
+    }
+}
+
+/// The Profiles menu's named entries and default state. Reading this never
+/// selects a tab, rebinds one or draws a page.
+pub(crate) fn named_profile_menu(thread: &str, cx: &mut App) -> Result<NamedProfileMenu, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        let panels = panels.read(cx);
+        let profiles = panels
+            .named_profiles
+            .list(&owner)
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        let selected = panels
+            .named_profiles
+            .selected(&owner)
+            .map(|binding| binding.profile().clone());
+        let saved_tabs = tab_lifetime::load();
+        Ok(NamedProfileMenu {
+            has_default: panels.named_profiles.has_default(&owner),
+            profiles: profiles
+                .into_iter()
+                .map(|entry| NamedProfileChoice {
+                    id: entry.id().as_str().to_owned(),
+                    label: entry.label().as_str().to_owned(),
+                    is_default: selected.as_ref() == Some(entry.id()),
+                    can_remove: !live_tab_uses_profile(entry.id().as_str(), cx)
+                        && !saved_tab_uses_profile(&saved_tabs, entry.id().as_str())
+                        && panels
+                            .named_profiles
+                            .removal_allowed(&owner, entry.id())
+                            .is_ok(),
+                })
+                .collect(),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Read the named profiles this conversation may use, as `(id, label)`.
+/// This never selects a tab or draws a page.
+pub(crate) fn named_profile_list(
+    thread: &str,
+    cx: &mut App,
+) -> Result<Vec<(String, String)>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        let profiles = panels
+            .read(cx)
+            .named_profiles
+            .list(&owner)
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        Ok(profiles
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.id().as_str().to_owned(),
+                    entry.label().as_str().to_owned(),
+                )
+            })
+            .collect())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Create one conversation-scoped named profile. The id is minted by the app;
+/// only the bounded label crosses this boundary.
+pub(crate) fn create_named_profile(
+    thread: &str,
+    label: &str,
+    cx: &mut App,
+) -> Result<(String, String), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.create_label(&owner, label))
+            .map(|entry| {
+                (
+                    entry.id().as_str().to_owned(),
+                    entry.label().as_str().to_owned(),
+                )
+            })
+            .map_err(|error| match error {
+                named_profiles::NamedProfileError::InvalidLabel(_) => {
+                    "Use a short Browser profile name.".to_owned()
+                }
+                _ => "The Browser profile couldn't be created.".to_owned(),
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, label, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Whether this conversation may open that exact named id. Called before the
+/// Chromium engine starts so a corrupt named file fails only named requests.
+pub(crate) fn named_profile_validate(
+    thread: &str,
+    profile: &str,
+    cx: &mut App,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let profile = ProfileId::parse(profile)
+            .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        panels
+            .read(cx)
+            .named_profiles
+            .list(&owner)
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?
+            .iter()
+            .find(|entry| entry.id() == &profile)
+            .map(|_| ())
+            .ok_or_else(|| "That named Browser profile isn't available.".to_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, profile, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Makes one named profile this conversation's explicit default for newly
+/// created tabs. The selection file is written before the in-memory default
+/// changes, and no open tab is rebound.
+pub(crate) fn set_default_named_profile(
+    thread: &str,
+    profile: &str,
+    cx: &mut App,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let profile = ProfileId::parse(profile)
+            .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.set_default(&owner, &profile))
+            .map(|_| ())
+            .map_err(|error| {
+                named_action_error(error, "The Browser profile couldn't be used for new tabs.")
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, profile, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Stops using a named profile for newly created tabs. Existing tabs keep the
+/// profile they opened with.
+pub(crate) fn clear_default_named_profile(thread: &str, cx: &mut App) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.clear_default(&owner))
+            .map_err(|error| {
+                named_action_error(error, "The Browser profile default couldn't be cleared.")
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Renames one named profile owned by this conversation. The id and site data
+/// stay; only the bounded label and the metadata file change.
+pub(crate) fn rename_named_profile(
+    thread: &str,
+    profile: &str,
+    label: &str,
+    cx: &mut App,
+) -> Result<(String, String), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let profile = ProfileId::parse(profile)
+            .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.rename(&owner, &profile, label))
+            .map(|entry| {
+                (
+                    entry.id().as_str().to_owned(),
+                    entry.label().as_str().to_owned(),
+                )
+            })
+            .map_err(|error| named_action_error(error, "The Browser profile couldn't be renamed."))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, profile, label, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// Confirms one unreferenced named profile's metadata-only removal. The site
+/// data directory is kept; a refusal names why nothing changed.
+pub(crate) fn remove_named_profile(
+    thread: &str,
+    profile: &str,
+    cx: &mut App,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner =
+            OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+        let profile = ProfileId::parse(profile)
+            .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+        if live_tab_uses_profile(profile.as_str(), cx) {
+            return Err(
+                "That profile is still open in a Browser tab. Close its tabs first.".to_owned(),
+            );
+        }
+        if saved_tab_uses_profile(&tab_lifetime::load(), profile.as_str()) {
+            return Err(
+                "That profile is still referenced by a saved Browser tab. Open and close that tab first."
+                    .to_owned(),
+            );
+        }
+        let root =
+            named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+            .map_err(|_| "Named Browser profiles are unavailable.".to_owned())?;
+        panels
+            .update(cx, |p, _| p.named_profiles.remove(&owner, &profile))
+            .map_err(|error| named_action_error(error, "The Browser profile couldn't be removed."))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, profile, cx);
+        Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// The binding a newly created tab should use. `Ok(None)` means the
+/// conversation never chose a default. A saved default that can no longer be
+/// verified is an error, never a silent normal-context tab.
+#[cfg(target_os = "macos")]
+pub(crate) fn default_browser_binding(
+    thread: &str,
+    cx: &mut App,
+) -> Result<Option<named_profiles::NamedBinding>, String> {
+    let owner =
+        OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+    let root =
+        named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+    let panels = panels(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+    let loaded = panels
+        .update(cx, |p, _| p.named_profiles.ensure_named(&root))
+        .map_err(|_| "Named Browser profiles are unavailable.".to_owned());
+    let panels = panels.read(cx);
+    match loaded {
+        Ok(()) => panels.named_profiles.default_for(&owner).map_err(|error| {
+            named_action_error(error, "The default Browser profile isn't available.")
+        }),
+        Err(_) => {
+            if panels.named_profiles.has_default(&owner) {
+                Err(
+                    "The default Browser profile isn't available. Use Normal tab from Profiles."
+                        .to_owned(),
+                )
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Create a new empty Browser tab bound to a named profile, without making a
+/// page yet. The pane draws it and opens its address bar.
+pub(crate) fn add_named_browser_tab(
+    thread: &str,
+    profile: &str,
+    cx: &mut App,
+) -> Result<BrowserTab, &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        let owner = OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.")?;
+        let profile =
+            ProfileId::parse(profile).map_err(|_| "That named Browser profile isn't available.")?;
+        let Some(panels) = panels(cx) else {
+            return Err("The web runtime is unavailable.");
+        };
+        let binding = panels
+            .update(cx, |p, _| {
+                p.named_profiles.restore_reference(&owner, profile.as_str())
+            })
+            .map_err(|_| "That named Browser profile isn't available.")?;
+        browser_add_named(thread, "", binding, cx).ok_or("Could not allocate a Browser tab.")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, profile, cx);
+        Err("Named Browser profiles are unavailable on this platform.")
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_add_named(
+    thread: &str,
+    url: &str,
+    binding: named_profiles::NamedBinding,
+    cx: &mut App,
+) -> Option<BrowserTab> {
+    panels(cx)?.update(cx, |p, cx| {
+        let tab = p.browser_tabs.add_named(thread, url, binding)?;
+        cx.notify();
+        Some(tab)
+    })
+}
+
+/// The exact selected Browser page and committed-load witness for a clone
+/// menu. This reuses `browser_inspector::Request` for the selection, readiness,
+/// web-address and Browser-page checks, then records the page and document
+/// identifiers, load counter and address that the final callback must see.
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_clone_witness(thread: &str, cx: &App) -> Option<BrowserCloneWitness> {
+    let source = browser_selected(thread, cx)?;
+    let panels = panels(cx)?;
+    let p = panels.read(cx);
+    let (request, page) = p.inspector_request(thread, &source);
+    browser_inspector::route(request).ok()?;
+    let page = page?;
+    let address = page.address();
+    if !profile_clone::safe_web_address(&address) {
+        return None;
+    }
+    let tab = p.browser_tabs.get(thread, &source)?;
+    if tab.control.mutating() {
+        return None;
+    }
+    Some(BrowserCloneWitness {
+        thread: thread.to_owned(),
+        tab: source,
+        profile: tab.profile_id().map(|profile| profile.as_str().to_owned()),
+        page: page.file_page_id()?.get(),
+        document: page.file_document_id()?.get(),
+        loads: page.loads(),
+        address,
+    })
+}
+
+/// The exact selected tab, page, document, frame, load, address, control
+/// generation and exclusive profile binding for a person's site-data reset.
+/// Every value is read from the app's current state; the dialog and the
+/// command recheck this witness rather than trusting the click.
+#[cfg(target_os = "macos")]
+pub(crate) fn site_data_plan_for(
+    thread: &str,
+    id: &str,
+    cx: &App,
+) -> Result<site_data::Plan, site_data::Refusal> {
+    use site_data::Refusal;
+    let panels = panels(cx).ok_or(Refusal::RuntimeUnavailable)?;
+    let p = panels.read(cx);
+    let (request, page) = p.inspector_request(thread, id);
+    browser_inspector::route(request).map_err(site_data_inspector_refusal)?;
+    let page = page.ok_or(Refusal::NotReady)?;
+    let tab = p.browser_tabs.get(thread, id).ok_or(Refusal::NoSuchTab)?;
+    if tab.control.closed.get() {
+        return Err(Refusal::Closed);
+    }
+    if page.loading() {
+        return Err(Refusal::NotReady);
+    }
+    if tab.control.active() || tab.control.mutating() {
+        return Err(Refusal::AgentBusy);
+    }
+    if tab.control.inspected.get() {
+        return Err(Refusal::InspectorOpen);
+    }
+    let lease = page.profile_lease().ok_or(Refusal::SharedProfile)?;
+    match tab.profile_id() {
+        Some(bound) if bound == lease.profile() => {}
+        Some(_) => return Err(Refusal::Changed),
+        None if tab.isolated => {}
+        None => return Err(Refusal::Changed),
+    }
+    let host = p.named_profiles.host().ok_or(Refusal::RuntimeUnavailable)?;
+    if !host.exclusive_binding(lease) {
+        return Err(Refusal::NotExclusive);
+    }
+    let profile = host.profile(lease.profile()).ok_or(Refusal::NotExclusive)?;
+    let address = page.address();
+    let origin = Origin::from_url(&address).map_err(|_| Refusal::NotWeb)?;
+    let page_id = page.file_page_id().ok_or(Refusal::NotReady)?.get();
+    let document = page.file_document_id().ok_or(Refusal::NotReady)?.get();
+    let frame = page.main_frame_id().ok_or(Refusal::NotReady)?;
+    let loads = page.loads();
+    let epoch = tab.control.generation.get();
+    let clear = host
+        .site_data_plan(lease, &origin, SiteDataType::AllSiteData)
+        .map_err(site_data_data_refusal)?;
+    let witness = SiteDataClearWitness::new(clear, page_id, document, frame, loads, address, epoch);
+    Ok(site_data::Plan {
+        thread: thread.to_owned(),
+        tab: id.to_owned(),
+        profile_label: profile.label().as_str().to_owned(),
+        page: page.clone(),
+        witness,
+    })
+}
+
+/// The button's view: the same exact plan, but disabled while this tab's one
+/// confirmation or command is already in flight.
+#[cfg(target_os = "macos")]
+pub(crate) fn site_data_button_plan(
+    thread: &str,
+    tab: &str,
+    cx: &App,
+) -> Result<site_data::Plan, site_data::Refusal> {
+    let plan = site_data_plan_for(thread, tab, cx)?;
+    if panels(cx).is_some_and(|panels| panels.read(cx).site_data_busy(thread, tab)) {
+        return Err(site_data::Refusal::Busy);
+    }
+    Ok(plan)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn begin_site_data(thread: &str, tab: &str, cx: &mut App) -> Option<u64> {
+    panels(cx)?.update(cx, |panels, _| panels.begin_site_data(thread, tab))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mark_site_data_sending(thread: &str, tab: &str, token: u64, cx: &mut App) -> bool {
+    panels(cx).is_some_and(|panels| {
+        panels.update(cx, |panels, _| {
+            panels.mark_site_data_sending(thread, tab, token)
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn end_site_data(thread: &str, tab: &str, token: u64, cx: &mut App) {
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |panels, _| panels.end_site_data(thread, tab, token));
+    }
+}
+
+/// Release a dialog's claim when it closes without a send. A dialog that
+/// started a send keeps the claim until the async command ends it.
+#[cfg(target_os = "macos")]
+pub(crate) fn end_site_data_if_idle(thread: &str, tab: &str, token: u64, cx: &mut App) {
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |panels, _| {
+            if !panels.site_data_sending(thread, tab, token) {
+                panels.end_site_data(thread, tab, token);
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn site_data_inspector_refusal(refusal: browser_inspector::Refusal) -> site_data::Refusal {
+    use browser_inspector::Refusal as Inspector;
+    use site_data::Refusal;
+    match refusal {
+        Inspector::RuntimeUnavailable => Refusal::RuntimeUnavailable,
+        Inspector::NoSuchTab => Refusal::NoSuchTab,
+        Inspector::NotSelected => Refusal::NotSelected,
+        Inspector::Closed => Refusal::Closed,
+        Inspector::NotReady => Refusal::NotReady,
+        Inspector::NotWeb => Refusal::NotWeb,
+        Inspector::NotBrowserPage => Refusal::NotBrowserPage,
+        Inspector::AgentChanging => Refusal::AgentBusy,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn site_data_data_refusal(refusal: DataRefusal) -> site_data::Refusal {
+    use site_data::Refusal;
+    match refusal {
+        DataRefusal::SharedProfile => Refusal::NotExclusive,
+        DataRefusal::MissingLease | DataRefusal::StaleLease => Refusal::Changed,
+        DataRefusal::NotClearable => Refusal::NotClearable,
+        DataRefusal::UnknownProfile
+        | DataRefusal::WrongProfile
+        | DataRefusal::WrongOrigin
+        | DataRefusal::WrongPrincipal
+        | DataRefusal::NotGranted
+        | DataRefusal::PersonOnly => Refusal::NotExclusive,
+    }
+}
+
+/// Clone one live Browser tab into a different named profile.
+///
+/// Only the source page's committed web address is carried over. The source
+/// tab, its DOM, cookies, local storage, history and the conversation draft
+/// are untouched; the destination gets a fresh page through the existing
+/// named `PreparedPage` initializer. The witness captured at menu creation is
+/// checked against the actual selection, page, document, load counter and
+/// address here, before a tab is allocated.
+#[cfg(target_os = "macos")]
+pub(crate) fn clone_browser_tab_to_profile(
+    thread: &str,
+    witness: &BrowserCloneWitness,
+    profile: &str,
+    cx: &mut App,
+) -> Result<BrowserTab, String> {
+    let owner =
+        OwnerId::parse(thread).map_err(|_| "The conversation is unavailable.".to_owned())?;
+    let target_id = ProfileId::parse(profile)
+        .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+    let root =
+        named_profile_root(cx).ok_or_else(|| "The web runtime is unavailable.".to_owned())?;
+    let Some(panels) = panels(cx) else {
+        return Err("The web runtime is unavailable.".to_owned());
+    };
+
+    let selected = browser_selected(thread, cx).as_deref() == Some(witness.tab.as_str());
+    let (
+        closed,
+        source_profile,
+        page,
+        document,
+        loads,
+        address,
+        loading,
+        browser_page,
+        at_capacity,
+    ) = {
+        let p = panels.read(cx);
+        let (request, page) = p.inspector_request(thread, &witness.tab);
+        if let Err(refusal) = browser_inspector::route(request) {
+            return Err(clone_refusal(refusal).to_string());
+        }
+        let page = page.ok_or_else(|| profile_clone::CloneRefusal::StaleSource.to_string())?;
+        let tab = p
+            .browser_tabs
+            .get(thread, &witness.tab)
+            .ok_or_else(|| profile_clone::CloneRefusal::StaleSource.to_string())?;
+        if tab.control.mutating() {
+            return Err(profile_clone::CloneRefusal::StaleSource.to_string());
+        }
+        let page_id = page
+            .file_page_id()
+            .ok_or_else(|| profile_clone::CloneRefusal::StaleSource.to_string())?;
+        let document = page
+            .file_document_id()
+            .ok_or_else(|| profile_clone::CloneRefusal::StaleSource.to_string())?;
+        (
+            tab.control.closed.get(),
+            tab.profile_id().cloned(),
+            page_id.get(),
+            document.get(),
+            page.loads(),
+            page.address(),
+            page.loading(),
+            page.is_browser_page(),
+            p.browser_tabs.at_capacity(),
+        )
+    };
+
+    let binding = panels
+        .update(cx, |p, _| {
+            p.named_profiles.ensure_named(&root)?;
+            p.named_profiles
+                .restore_reference(&owner, target_id.as_str())
+        })
+        .map_err(|error| {
+            named_action_error(error, "That named Browser profile isn't available.")
+        })?;
+
+    let web = threadbear_web::site(&address).is_some();
+    let plan = profile_clone::plan(
+        witness,
+        profile_clone::LiveSource {
+            tab: &witness.tab,
+            profile: source_profile.as_ref().map(ProfileId::as_str),
+            page,
+            document,
+            loads,
+            address: &address,
+            selected,
+            web,
+            loading,
+            browser_page,
+            closed,
+        },
+        profile_clone::Target {
+            profile: target_id.as_str(),
+            owner: binding.owner().as_str(),
+        },
+        owner.as_str(),
+        at_capacity,
+    )
+    .map_err(|refusal| refusal.to_string())?;
+
+    let tab = browser_add_named(thread, plan.source_url(), binding, cx)
+        .ok_or_else(|| "The Browser tab limit has been reached.".to_owned())?;
+    debug_assert_eq!(
+        tab.profile_id().map(ProfileId::as_str),
+        Some(plan.target_profile())
+    );
+    Ok(tab)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_refusal(refusal: browser_inspector::Refusal) -> profile_clone::CloneRefusal {
+    match refusal {
+        browser_inspector::Refusal::NotSelected => profile_clone::CloneRefusal::SelectionChanged,
+        browser_inspector::Refusal::NotReady => profile_clone::CloneRefusal::SourceLoading,
+        browser_inspector::Refusal::NotWeb => profile_clone::CloneRefusal::SourceNotWeb,
+        browser_inspector::Refusal::NotBrowserPage => profile_clone::CloneRefusal::SourceProtected,
+        browser_inspector::Refusal::RuntimeUnavailable
+        | browser_inspector::Refusal::NoSuchTab
+        | browser_inspector::Refusal::Closed
+        | browser_inspector::Refusal::AgentChanging => profile_clone::CloneRefusal::StaleSource,
+    }
+}
+
 pub(crate) fn browser_forget_thread(thread: &str, cx: &mut App) {
     crate::browser_direct::cancel_thread(thread);
     for tab in browser_tabs(thread, cx) {
@@ -1444,8 +2926,15 @@ pub(crate) fn browser_forget_thread(thread: &str, cx: &mut App) {
 }
 
 pub(crate) fn browser_close(thread: &str, id: &str, cx: &mut App) {
+    // A closed tab loses every download receipt before its page is dropped.
+    #[cfg(target_os = "macos")]
+    crate::browser_direct::download::forget_tab(thread, id);
+    #[cfg(target_os = "macos")]
+    let _ = crate::browser_direct::picture_in_picture::close(thread, id, cx);
     let Some(panels) = panels(cx) else { return };
     panels.update(cx, |p, cx| {
+        let key = browser_key(thread, id);
+        p.close_inspector_tab(thread, id);
         let Some(tabs) = p.browser_tabs.tabs.get_mut(thread) else {
             return;
         };
@@ -1468,7 +2957,13 @@ pub(crate) fn browser_close(thread: &str, id: &str, cx: &mut App) {
                 p.browser_tabs.selected.insert(thread.to_owned(), first);
             }
         }
-        let key = browser_key(thread, id);
+        #[cfg(target_os = "macos")]
+        if let Some(page) = p.page(&key) {
+            page.dismiss_permission();
+            page.dismiss_auth();
+        }
+        #[cfg(target_os = "macos")]
+        p.auth_forms.remove(&key);
         p.forget(&key);
         p.browser_urls.remove(&key);
         cx.notify();
@@ -1487,6 +2982,233 @@ pub(crate) fn browser_tab_page(thread: &str, id: &str, cx: &App) -> Option<Rc<Pa
     let panels = panels(cx)?;
     panels.read(cx).browser_tabs.get(thread, id)?;
     panels.read(cx).page(&browser_key(thread, id)).cloned()
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+pub(crate) struct PictureWitness {
+    loads: u32,
+    address: String,
+}
+
+/// The exact page/document the person clicked for. Rechecked after the click's
+/// deferred window open, so a commit in between cannot show a different page.
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_picture_in_picture_witness(
+    thread: &str,
+    id: &str,
+    cx: &App,
+) -> Option<PictureWitness> {
+    let page = browser_tab_page(thread, id, cx)?;
+    Some(PictureWitness {
+        loads: page.loads(),
+        address: page.address(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_picture_in_picture_state(
+    thread: &str,
+    id: &str,
+    cx: &App,
+) -> Result<(), crate::browser_direct::picture_in_picture::StartRefusal> {
+    use crate::browser_direct::picture_in_picture::StartRefusal;
+    let Some(tab) = browser_tab(thread, id, cx) else {
+        return Err(StartRefusal::Closed);
+    };
+    if browser_selected(thread, cx).as_deref() != Some(id) {
+        return Err(StartRefusal::NotSelected);
+    }
+    let Some(page) = browser_tab_page(thread, id, cx) else {
+        return Err(StartRefusal::NotReady);
+    };
+    crate::browser_direct::picture_in_picture::precheck(
+        thread,
+        id,
+        page.as_ref(),
+        tab.control.as_ref(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_open_picture_in_picture(
+    thread: &str,
+    id: &str,
+    witness: PictureWitness,
+    cx: &mut App,
+) -> Result<
+    crate::browser_direct::picture_in_picture::Status,
+    crate::browser_direct::picture_in_picture::StartRefusal,
+> {
+    use crate::browser_direct::picture_in_picture::StartRefusal;
+    let Some(tab) = browser_tab(thread, id, cx) else {
+        return Err(StartRefusal::Closed);
+    };
+    if browser_selected(thread, cx).as_deref() != Some(id) {
+        return Err(StartRefusal::NotSelected);
+    }
+    let Some(page) = browser_tab_page(thread, id, cx) else {
+        return Err(StartRefusal::NotReady);
+    };
+    if page.loads() != witness.loads || page.address() != witness.address {
+        return Err(StartRefusal::Changed);
+    }
+    let title: String = page
+        .title()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(180)
+        .collect();
+    crate::browser_direct::picture_in_picture::open(thread, id, title, page, tab.control, cx)
+}
+
+#[cfg(target_os = "macos")]
+fn picture_in_picture_json(status: crate::browser_direct::picture_in_picture::Status) -> Value {
+    json!({
+        "windowId": status.window_id,
+        "delivered": status.delivered,
+        "skipped": status.skipped,
+        "nextDueMs": status.next_due_ms,
+        "ended": status.ended.map(|reason| reason.said()),
+        "open": status.ended.is_none(),
+    })
+}
+
+impl browser_inspector::Page for Rc<PanelPage> {
+    fn show_dev_tools(&self) -> bool {
+        self.as_ref().show_dev_tools()
+    }
+
+    fn close_dev_tools(&self) {
+        self.as_ref().close_dev_tools();
+    }
+
+    fn has_dev_tools(&self) -> bool {
+        self.as_ref().has_dev_tools()
+    }
+}
+
+/// Whether the inspector may open for this exact tab, without opening it. The
+/// automation fixture and the menu's disabled state both use this, so neither
+/// has to make a window or take focus.
+#[cfg(feature = "automation")]
+pub(crate) fn browser_inspector_route(
+    thread: &str,
+    id: &str,
+    cx: &App,
+) -> Result<(), browser_inspector::Refusal> {
+    let panels = panels(cx).ok_or(browser_inspector::Refusal::RuntimeUnavailable)?;
+    let panels = panels.read(cx);
+    let (request, _) = panels.inspector_request(thread, id);
+    browser_inspector::route(request)?;
+    if panels
+        .browser_tabs
+        .get(thread, id)
+        .is_some_and(|tab| tab.control.active() || tab.control.mutating())
+    {
+        return Err(browser_inspector::Refusal::AgentChanging);
+    }
+    Ok(())
+}
+
+/// Whether the selected page's inspector is open. A refusal says why the menu
+/// is disabled; the page itself is never made or focused here. Reading CEF's
+/// open state also releases a page whose inspector the person closed itself.
+pub(crate) fn browser_inspector_state(
+    thread: &str,
+    cx: &App,
+) -> Result<bool, browser_inspector::Refusal> {
+    let id = browser_selected(thread, cx).ok_or(browser_inspector::Refusal::NoSuchTab)?;
+    let panels = panels(cx).ok_or(browser_inspector::Refusal::RuntimeUnavailable)?;
+    let panels = panels.read(cx);
+    let (request, page) = panels.inspector_request(thread, &id);
+    let Some(control) = panels
+        .browser_tabs
+        .get(thread, &id)
+        .map(|tab| tab.control.clone())
+    else {
+        return Err(browser_inspector::Refusal::NoSuchTab);
+    };
+    // An open inspector must still be closable after its page navigates to a
+    // non-committed address or starts loading. Only opening is gated.
+    if let Some(page) = page.as_ref() {
+        if browser_inspector::Page::has_dev_tools(page) {
+            let ptr = WebPanels::inspector_page(page);
+            let (same, present) = {
+                let owner = panels.inspector.borrow();
+                (
+                    owner.owner().is_some_and(|owner| {
+                        owner.thread == thread && owner.tab == id && owner.page == ptr
+                    }),
+                    owner.owner().is_some(),
+                )
+            };
+            if !same {
+                if present {
+                    panels.close_previous_inspector();
+                }
+                panels.inspector.borrow_mut().open(thread, &id, ptr);
+            }
+            control.set_inspected(true);
+            return Ok(true);
+        }
+    }
+    control.set_inspected(false);
+    let _ = panels.inspector.borrow_mut().close_tab(thread, &id);
+    browser_inspector::route(request)?;
+    if control.active() || control.mutating() {
+        return Err(browser_inspector::Refusal::AgentChanging);
+    }
+    Ok(false)
+}
+
+/// Opens or closes the inspector for the selected page. This is only reached
+/// from the app's human Browser menu; no Runner or page script calls it.
+pub(crate) fn browser_toggle_inspector(
+    thread: &str,
+    id: &str,
+    cx: &mut App,
+) -> Result<bool, browser_inspector::Refusal> {
+    let panels = panels(cx).ok_or(browser_inspector::Refusal::RuntimeUnavailable)?;
+    if browser_selected(thread, cx).as_deref() != Some(id) {
+        return Err(browser_inspector::Refusal::NotSelected);
+    }
+    panels.update(cx, |panels, cx| {
+        let (request, page) = panels.inspector_request(thread, id);
+        let page = page.ok_or(browser_inspector::Refusal::NotReady)?;
+        let tab = panels
+            .browser_tabs
+            .get(thread, id)
+            .cloned()
+            .ok_or(browser_inspector::Refusal::NoSuchTab)?;
+        let ptr = WebPanels::inspector_page(&page);
+        // Closing stays possible even when the document has since become
+        // loading or non-web; the open path below is what route gates.
+        if browser_inspector::Page::has_dev_tools(&page) {
+            if !panels.close_inspector_page(thread, id, &page) {
+                browser_inspector::close_if_open(&page);
+            }
+            tab.control.set_inspected(false);
+            let _ = panels.inspector.borrow_mut().close_tab(thread, id);
+            cx.notify();
+            return Ok(false);
+        }
+        browser_inspector::route(request)?;
+        if tab.control.active() || tab.control.mutating() {
+            return Err(browser_inspector::Refusal::AgentChanging);
+        }
+        panels.close_previous_inspector();
+        if !browser_inspector::toggle(request, &page)? {
+            tab.control.set_inspected(false);
+            let _ = panels.inspector.borrow_mut().close_tab(thread, id);
+            cx.notify();
+            return Ok(false);
+        }
+        tab.control.set_inspected(true);
+        panels.inspector.borrow_mut().open(thread, id, ptr);
+        cx.notify();
+        Ok(true)
+    })
 }
 
 pub(crate) fn navigate_browser(thread: &str, url: &str, cx: &mut App) -> bool {
@@ -1519,6 +3241,10 @@ pub(crate) fn navigate_browser_tab(thread: &str, id: &str, url: &str, cx: &mut A
         tab.control.invalidate();
         p.failed.remove(&key);
         p.browser_urls.insert(key.clone(), url.to_owned());
+        #[cfg(target_os = "macos")]
+        if let Some(pending) = p.pending_named.get_mut(&key) {
+            pending.url = url.to_owned();
+        }
         cx.notify();
         (true, p.page(&key).cloned())
     });
@@ -1554,6 +3280,7 @@ pub(crate) fn open_background_browser(
             "about:blank".to_owned(),
             PanelKind::Browser,
             parent,
+            window.window_handle(),
             cx,
         );
         if let Some(page) = p.page(&key) {
@@ -1570,6 +3297,117 @@ pub(crate) fn open_background_browser(
     } else {
         browser_close(thread, &tab.id, cx);
         Err("Chromium couldn't start a page in the new tab.")
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn begin_named_browser(
+    thread: &str,
+    profile: &str,
+    url: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<PendingNamedBrowser, String> {
+    if browser_at_capacity(cx) {
+        return Err("The open Browser tab limit has been reached.".into());
+    }
+    if native_view(window).is_none() {
+        return Err("The Browser's window has no native view.".to_owned());
+    }
+    let owner = OwnerId::parse(thread).map_err(|_| named_stage_error())?;
+    let profile = ProfileId::parse(profile)
+        .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+    let Some(panels) = panels(cx) else {
+        return Err("The web runtime is unavailable.".into());
+    };
+    let binding = panels
+        .update(cx, |p, _| {
+            p.named_profiles.restore_reference(&owner, profile.as_str())
+        })
+        .map_err(|_| "That named Browser profile isn't available.".to_owned())?;
+    let tab = browser_add_named(thread, url, binding.clone(), cx)
+        .ok_or("Could not allocate a Browser tab.")?;
+    let key = browser_key(thread, &tab.id);
+    let tab_id = match TabId::parse(&tab.id) {
+        Ok(tab_id) => tab_id,
+        Err(_) => {
+            browser_close(thread, &tab.id, cx);
+            return Err(named_stage_error());
+        }
+    };
+    let prepared = panels.update(cx, |p, _| {
+        p.named_profiles.prepare_page_with_file_host(
+            &owner,
+            &binding,
+            tab_id,
+            Some(Arc::clone(&tab.file_host) as Arc<dyn threadbear_web::FileAttachmentHost>),
+        )
+    });
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            browser_close(thread, &tab.id, cx);
+            return Err(named_profile_error(error));
+        }
+    };
+    let generation = binding.generation();
+    let ready: NamedReadyFuture = Box::pin(prepared.ready());
+    panels.update(cx, |p, _| {
+        // Keep the first drawn frame from asking for a second lease.
+        p.making.insert(key.clone());
+        p.pending_named.insert(
+            key.clone(),
+            PendingNamedPage {
+                prepared,
+                window: window.window_handle(),
+                url: url.to_owned(),
+                thread: thread.to_owned(),
+                tab: tab.id.clone(),
+                generation,
+            },
+        );
+    });
+    Ok(PendingNamedBrowser {
+        key,
+        thread: thread.to_owned(),
+        control_generation: tab.control.generation.get(),
+        tab,
+        ready: Some(ready),
+    })
+}
+
+/// Finishes a prepared named Browser open. The page starts at `about:blank`;
+/// the requested URL loads only after the tab, binding, lease and window all
+/// still hold. On error the prepared lease is already dropped and the caller
+/// closes the tab.
+#[cfg(target_os = "macos")]
+pub(crate) fn finish_named_browser(
+    pending: &PendingNamedBrowser,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<BrowserTab, String> {
+    if pending.changed() {
+        return Err("The Browser tab changed while its named profile was starting.".into());
+    }
+    let Some(panels) = panels(cx) else {
+        return Err("The web runtime is unavailable.".into());
+    };
+    panels.update(cx, |p, cx| p.finish_direct_named(&pending.key, window, cx))
+}
+
+/// Releases the pending lease without navigating. A person who has already
+/// changed the tab keeps it and its current address.
+#[cfg(target_os = "macos")]
+pub(crate) fn abandon_named_browser(pending: PendingNamedBrowser, cx: &mut App) {
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |p, cx| {
+            p.pending_named.remove(&pending.key);
+            p.making.remove(&pending.key);
+            cx.notify();
+        });
+    }
+    if !pending.changed() {
+        browser_close(&pending.thread, &pending.tab.id, cx);
     }
 }
 
@@ -1597,10 +3435,41 @@ pub(crate) fn browser_view(
         url: url.clone(),
         tip: threadbear_core::tr!("Open in browser").into(),
     });
-    match running(&key, "this page", main, open.clone(), window, cx) {
-        Ok(parent) => slot(&panels, &key, &url, || PanelKind::Browser, parent, open, cx),
+    let window_handle = window.window_handle();
+    let body = match running(&key, "this page", main, open.clone(), window, cx) {
+        Ok(parent) => slot(
+            &panels,
+            &key,
+            &url,
+            || PanelKind::Browser,
+            parent,
+            window_handle,
+            open,
+            cx,
+        ),
         Err(instead) => instead,
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(page) = panels.read(cx).page(&key).cloned() {
+        let mut bars = Vec::new();
+        if let Some(bar) = browser_auth::offer_bar(thread, &id, &page, window, cx) {
+            bars.push(bar);
+        }
+        if let Some(bar) = browser_permission::offer_bar(thread, &id, &page, window, cx) {
+            bars.push(bar);
+        }
+        if let Some(bar) = browser_file::offer_bar(thread, &id, &page, window, cx) {
+            bars.push(bar);
+        }
+        if !bars.is_empty() {
+            return v_flex()
+                .size_full()
+                .children(bars)
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element();
+        }
     }
+    body
 }
 
 fn public_page(
@@ -1622,6 +3491,7 @@ fn public_page(
             cx,
         );
     }
+    let window_handle = window.window_handle();
     match running(
         &format!("web-panel-{key}"),
         "this panel's page",
@@ -1630,7 +3500,16 @@ fn public_page(
         window,
         cx,
     ) {
-        Ok(parent) => slot(panels, key, url, || PanelKind::Patch, parent, open, cx),
+        Ok(parent) => slot(
+            panels,
+            key,
+            url,
+            || PanelKind::Patch,
+            parent,
+            window_handle,
+            open,
+            cx,
+        ),
         Err(instead) => instead,
     }
 }
@@ -2249,9 +4128,19 @@ fn convex_view(
         p.ensure_convex(&state_key, thread, panel, configured, parent.is_ok(), cx)
     });
     let header = convex_header(panels, &state_key, configured, &selected, window, cx);
+    let window_handle = window.window_handle();
     let body = match parent {
         Err(instead) => instead,
-        Ok(parent) => convex_body(panels, &state_key, &selected, pinned, parent, open, cx),
+        Ok(parent) => convex_body(
+            panels,
+            &state_key,
+            &selected,
+            pinned,
+            parent,
+            window_handle,
+            open,
+            cx,
+        ),
     };
     v_flex()
         .size_full()
@@ -2441,6 +4330,7 @@ fn convex_body(
     selected: &str,
     pinned: bool,
     parent: *mut c_void,
+    window: gpui_kit::AnyWindowHandle,
     open: Option<Opener>,
     cx: &mut App,
 ) -> AnyElement {
@@ -2467,6 +4357,7 @@ fn convex_body(
             &url,
             script,
             parent,
+            window,
             open,
             cx,
         );
@@ -2650,6 +4541,67 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
         Some(k) => {
             let (stamp, b) = k.drawn.get();
             let (x, y, w, h) = k.page.bounds();
+            #[cfg(all(feature = "automation", target_os = "macos"))]
+            let file_chooser = k.page.file_chooser_state().map(|[event, callback, decision, slot]| {
+                json!({"event": event, "callback": callback, "decision": decision, "slot": slot})
+            });
+            #[cfg(not(all(feature = "automation", target_os = "macos")))]
+            let file_chooser: Option<Value> = None;
+            #[cfg(all(feature = "automation", target_os = "macos"))]
+            let permission = k.page.permission_request().map(|p| {
+                json!({
+                    "id": p.id,
+                    "profile": p.profile,
+                    "page": p.page,
+                    "document": p.document,
+                    "origin": p.origin,
+                    "text": browser_permission::title(&p),
+                    "media": p.media.map(|m| m.bits()),
+                    "prompt": p.prompt.map(|p| p.bits()),
+                })
+            });
+            #[cfg(not(all(feature = "automation", target_os = "macos")))]
+            let permission: Option<Value> = None;
+            #[cfg(all(feature = "automation", target_os = "macos"))]
+            let last_permission = k.page.last_permission().map(|p| {
+                json!({
+                    "id": p.id,
+                    "page": p.page,
+                    "document": p.document,
+                    "origin": p.origin,
+                    "reason": p.reason,
+                    "granted": p.granted,
+                })
+            });
+            #[cfg(not(all(feature = "automation", target_os = "macos")))]
+            let last_permission: Option<Value> = None;
+            #[cfg(all(feature = "automation", target_os = "macos"))]
+            let authentication = k.page.auth_request().map(|a| {
+                json!({
+                    "id": a.id,
+                    "profile": a.profile,
+                    "page": a.page,
+                    "document": a.document,
+                    "origin": a.origin,
+                    "scheme": a.scheme,
+                    "text": browser_auth::title(),
+                })
+            });
+            #[cfg(not(all(feature = "automation", target_os = "macos")))]
+            let authentication: Option<Value> = None;
+            #[cfg(all(feature = "automation", target_os = "macos"))]
+            let last_authentication = k.page.last_auth().map(|a| {
+                json!({
+                    "id": a.id,
+                    "page": a.page,
+                    "document": a.document,
+                    "origin": a.origin,
+                    "reason": a.reason,
+                    "granted": a.granted,
+                })
+            });
+            #[cfg(not(all(feature = "automation", target_os = "macos")))]
+            let last_authentication: Option<Value> = None;
             json!({
                 "key": key,
                 "url": dumped_url(&k.key),
@@ -2663,6 +4615,11 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "hasKeyboard": k.page.has_keyboard(),
                 "focusEvents": k.focus_events,
                 "inputBlocked": k.page.browser_input_blocked(),
+                "fileChooser": file_chooser,
+                "permission": permission,
+                "lastPermission": last_permission,
+                "authentication": authentication,
+                "lastAuthentication": last_authentication,
                 "placedThisFrame": stamp == frame,
                 "slot": [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
                 "frame": [x, y, w, h],
@@ -2818,7 +4775,7 @@ pub(crate) fn fill_pane_dump(
 
 // ---------------------------------------------------------------- automation
 
-/// `{"cmd":"webPanel","do":"eval"|"click"|"pointer"|"drop"|"focus"|"wait"|"choose", "key"?, "js"?, "selector"?, "times"?, "file"?, "title"?, "deployment"?, "wait"?}`:
+/// `{"cmd":"webPanel","do":"eval"|"click"|"pointer"|"drop"|"focus"|"wait"|"choose"|"inspect-route"|"owned-download", "key"?, "js"?, "selector"?, "times"?, "file"?, "title"?, "deployment"?, "case"?, "bytes"?, "wait"?}`:
 /// a script's way into a panel's page, the one shown last unless `key` names
 /// another. `eval` runs `js` in the page and answers its value; `click`
 /// clicks the element `selector` finds with a person's gesture behind it
@@ -2829,11 +4786,213 @@ pub(crate) fn fill_pane_dump(
 /// would; `focus` gives the page
 /// the keyboard, as a click in it does; `wait` waits until it's done loading
 /// (and has `title`, if given). Each answers the page's dump. `choose` picks
-/// `deployment` in the Convex panel that offers it.
+/// `deployment` in the Convex panel that offers it. `inspect-route` answers
+/// whether the human inspector menu would accept this exact `key`, without
+/// opening the inspector or taking focus. `site-data-route` answers the same
+/// read-only eligibility/busy question for the person's site-data reset.
+#[cfg(all(feature = "automation", target_os = "macos"))]
+fn permission_os_media(value: Option<&Value>) -> threadbear_web::OsMedia {
+    let status = |name: &str| match value.and_then(|v| v.get(name)).and_then(Value::as_str) {
+        Some("authorized") => threadbear_web::OsAuthorization::Authorized,
+        Some("denied") => threadbear_web::OsAuthorization::Denied,
+        Some("restricted") => threadbear_web::OsAuthorization::Restricted,
+        Some("not-determined") => threadbear_web::OsAuthorization::NotDetermined,
+        Some("not-required") => threadbear_web::OsAuthorization::NotRequired,
+        _ => threadbear_web::OsAuthorization::Unavailable,
+    };
+    threadbear_web::OsMedia {
+        camera: status("camera"),
+        microphone: status("microphone"),
+    }
+}
+
 #[cfg(feature = "automation")]
 pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
     let wait = Duration::from_secs_f64(cmd["wait"].as_f64().unwrap_or(10.));
     let since = std::time::Instant::now();
+    // `site-data-route`: whether the person's site-data reset would accept
+    // this exact page key, and whether one confirmation/command is already in
+    // flight. It only reads the same plan; it never opens a dialog, claims a
+    // token or sends a clear.
+    if cmd["do"] == "site-data-route" {
+        let key = cmd["key"]
+            .as_str()
+            .ok_or("site-data-route needs a page key")?;
+        return cx.update(|cx| {
+            let Some((thread, id)) = key
+                .strip_prefix("browser:")
+                .and_then(|rest| rest.rsplit_once(':'))
+            else {
+                return Ok(json!({
+                    "available": false,
+                    "reason": site_data::Refusal::NotBrowserPage.name(),
+                }));
+            };
+            let busy = panels(cx).is_some_and(|panels| panels.read(cx).site_data_busy(thread, id));
+            match site_data_plan_for(thread, id, cx) {
+                Ok(plan) => Ok(json!({
+                    "available": true,
+                    "busy": busy,
+                    "origin": plan.origin().as_str(),
+                    "profile": plan.profile_label(),
+                })),
+                Err(reason) => Ok(json!({
+                    "available": false,
+                    "busy": busy,
+                    "reason": reason.name(),
+                })),
+            }
+        });
+    }
+    // `inspect-route`: whether the human inspector menu would be enabled for
+    // this exact page key. It never opens the inspector, makes a window or
+    // takes focus, so the specs can prove the route without a real screen.
+    if cmd["do"] == "inspect-route" {
+        let key = cmd["key"]
+            .as_str()
+            .ok_or("inspect-route needs a page key")?;
+        return cx.update(|cx| {
+            let Some((thread, id)) = key
+                .strip_prefix("browser:")
+                .and_then(|rest| rest.rsplit_once(':'))
+            else {
+                return Ok(json!({
+                    "inspectable": false,
+                    "reason": browser_inspector::Refusal::NotBrowserPage.name(),
+                }));
+            };
+            match browser_inspector_route(thread, id, cx) {
+                Ok(()) => Ok(json!({ "inspectable": true })),
+                Err(reason) => Ok(json!({
+                    "inspectable": false,
+                    "reason": reason.name(),
+                })),
+            }
+        });
+    }
+    // `auth-answer`: the automation-only last seam for SEC-02. It is a
+    // scripted-build fixture only: the launcher's token and synthetic
+    // credentials must match, the origin must be the exact loopback fixture,
+    // and the ordinary selected-page answer path still checks the request,
+    // page, document, profile, origin and generation. No product Browser
+    // tool reaches this command.
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    if cmd["do"] == "auth-answer" {
+        let Some(fixture) = threadbear_web::fixture_identity() else {
+            return Err("auth-answer is unavailable outside the signed fixture launcher".into());
+        };
+        let token = cmd["fixtureToken"]
+            .as_str()
+            .ok_or("auth-answer needs the fixture token")?;
+        if token != fixture.token.as_str() {
+            return Err("auth-answer is not from this fixture launcher".into());
+        }
+        let key = cmd["key"].as_str().ok_or("auth-answer needs a page key")?;
+        let (thread, tab) = key
+            .strip_prefix("browser:")
+            .and_then(|rest| rest.rsplit_once(':'))
+            .ok_or("auth-answer needs a Browser page key")?;
+        let id = cmd["id"]
+            .as_u64()
+            .ok_or("auth-answer needs the request id")?;
+        let choice = cmd["choice"].as_str().ok_or("auth-answer needs choice")?;
+        let (username, password) = match choice {
+            "cancel" => (None, None),
+            "accept" => (
+                Some(
+                    cmd["username"]
+                        .as_str()
+                        .ok_or("auth-answer accept needs a username")?
+                        .to_owned(),
+                ),
+                Some(
+                    cmd["password"]
+                        .as_str()
+                        .ok_or("auth-answer accept needs a password")?
+                        .to_owned(),
+                ),
+            ),
+            _ => return Err("auth-answer choice is accept or cancel".into()),
+        };
+        if let (Some(username), Some(password)) = (&username, &password) {
+            if username != &fixture.user || password != &fixture.password {
+                return Err("auth-answer only accepts the fixture's synthetic credentials".into());
+            }
+        }
+        let answer = match (username, password) {
+            (Some(username), Some(password)) => {
+                threadbear_web::AuthAnswer::accept(username, password)
+            }
+            _ => threadbear_web::AuthAnswer::Cancel,
+        };
+        return cx.update(|cx| {
+            if browser_selected(thread, cx).as_deref() != Some(tab) {
+                return Err("auth-answer is not the selected Browser tab".to_owned());
+            }
+            let page = browser_tab_page(thread, tab, cx).ok_or("auth-answer has no page")?;
+            let request = page
+                .auth_request()
+                .ok_or("auth-answer has no pending request")?;
+            if request.id != id {
+                return Err("auth-answer request id changed".to_owned());
+            }
+            if request.scheme != "basic"
+                || !threadbear_web::is_local_fixture_origin_url(&request.origin)
+                || request.origin != fixture.origin
+            {
+                return Err("auth-answer is only for the exact local Basic fixture".to_owned());
+            }
+            let selected = browser_auth::selected_context(page.as_ref(), 0)
+                .ok_or("auth-answer has no selected context")?;
+            if selected.origin != request.origin {
+                return Err("auth-answer selected origin changed".to_owned());
+            }
+            let answered = page.answer_auth(id, answer, &selected);
+            Ok(json!({ "answered": answered }))
+        });
+    }
+    // `permission-answer`: the automation-only last seam for SEC-04. It
+    // supplies the known OS decision and calls the same selected-page answer
+    // path as the bar. The page still checks the selected tab, exact request,
+    // document, profile, origin and generation; it cannot bypass them.
+    #[cfg(target_os = "macos")]
+    if cmd["do"] == "permission-answer" {
+        let key = cmd["key"]
+            .as_str()
+            .ok_or("permission-answer needs a page key")?;
+        let (thread, tab) = key
+            .strip_prefix("browser:")
+            .and_then(|rest| rest.rsplit_once(':'))
+            .ok_or("permission-answer needs a Browser page key")?;
+        let id = cmd["id"]
+            .as_u64()
+            .ok_or("permission-answer needs the request id")?;
+        let choice = match cmd["choice"]
+            .as_str()
+            .ok_or("permission-answer needs choice")?
+        {
+            "allow" => threadbear_web::PermissionChoice::Allow,
+            "block" => threadbear_web::PermissionChoice::Block,
+            _ => return Err("permission-answer choice is allow or block".into()),
+        };
+        let os_media = permission_os_media(cmd.get("os"));
+        return cx.update(|cx| {
+            if browser_selected(thread, cx).as_deref() != Some(tab) {
+                return Err("permission-answer is not the selected Browser tab".to_owned());
+            }
+            let page = browser_tab_page(thread, tab, cx).ok_or("permission-answer has no page")?;
+            let request = page
+                .permission_request()
+                .ok_or("permission-answer has no pending request")?;
+            if request.id != id {
+                return Err("permission-answer request id changed".to_owned());
+            }
+            let selected = browser_permission::selected_context(page.as_ref(), 0)
+                .ok_or("permission-answer has no selected context")?;
+            let answered = page.answer_permission(id, choice, &selected, os_media);
+            Ok(json!({ "answered": answered }))
+        });
+    }
     // `choose`: a pick from a Convex panel's deployment menu, which is a
     // native menu a script can't reach.
     if cmd["do"] == "choose" {
@@ -2854,6 +5013,69 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
                 Ok(json!({ "chosen": deployment }))
             })
         });
+    }
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    if cmd["do"] == "picture-in-picture" {
+        // This is the bounded picture sample, not the permission-answer seam
+        // below and not the existing viewport pixel probe. It reads only the
+        // selected exact Browser page and never grants or answers a permission.
+        let key = cmd["key"]
+            .as_str()
+            .ok_or("picture-in-picture needs a browser page key")?;
+        let (thread, tab) = key
+            .strip_prefix("browser:")
+            .and_then(|rest| rest.rsplit_once(':'))
+            .ok_or("picture-in-picture needs a browser page key")?;
+        let operation = cmd["operation"].as_str().unwrap_or("status");
+        return match operation {
+            "route" => {
+                Ok(cx.update(
+                    |cx| match browser_picture_in_picture_state(thread, tab, cx) {
+                        Ok(()) => json!({ "available": true }),
+                        Err(reason) => json!({ "available": false, "reason": reason.said() }),
+                    },
+                ))
+            }
+            "sample" => {
+                cx.update(|cx| browser_picture_in_picture_state(thread, tab, cx))
+                    .map_err(|reason| reason.said().to_owned())?;
+                let (page, control) = cx
+                    .update(|cx| {
+                        Some((
+                            browser_tab_page(thread, tab, cx)?,
+                            browser_tab(thread, tab, cx)?.control,
+                        ))
+                    })
+                    .ok_or("that Browser page is unavailable")?;
+                let sample = crate::browser_direct::picture_in_picture::sample(
+                    thread,
+                    tab,
+                    page.as_ref(),
+                    &control,
+                    cx,
+                )
+                .await
+                .map_err(|reason| reason.said().to_owned())?;
+                Ok(json!({
+                    "format": "jpeg",
+                    "width": sample.width,
+                    "height": sample.height,
+                    "bytes": sample.bytes,
+                    "quality": sample.quality,
+                }))
+            }
+            "close" => Ok(json!({
+                "closed": cx.update(|cx| {
+                    crate::browser_direct::picture_in_picture::close(thread, tab, cx)
+                }),
+            })),
+            "status" => Ok(
+                crate::browser_direct::picture_in_picture::status(thread, tab)
+                    .map(picture_in_picture_json)
+                    .unwrap_or(Value::Null),
+            ),
+            _ => Err("picture-in-picture needs route, sample, close or status".into()),
+        };
     }
     let find = |cx: &mut AsyncApp| -> Option<(String, Rc<PanelPage>)> {
         cx.update(|cx| {
@@ -2878,6 +5100,61 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
             .timer(Duration::from_millis(100))
             .await;
     };
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    if cmd["do"] == "owned-download" {
+        let case = cmd["case"]
+            .as_str()
+            .ok_or("owned-download needs a fixture case")?;
+        let bytes = cmd["bytes"]
+            .as_u64()
+            .filter(|bytes| (1..=4096).contains(bytes))
+            .ok_or("owned-download needs a bounded byte count")?;
+        let root = cx.update(|cx| {
+            let runtime = web_runtime::runtime(cx).ok_or("the web runtime is unavailable")?;
+            runtime
+                .read(cx)
+                .layout
+                .as_ref()
+                .map(|layout| layout.root.join("owned-download-fixture"))
+                .ok_or_else(|| "the web runtime has no temporary root".to_owned())
+        })?;
+        cx.update(|_| page.fixture_download_start(case, bytes, &root))?;
+        if case == "navigation" || case == "close" {
+            // Let the loopback receiver see the slow request before the
+            // fixture's document/close cancellation wins.
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            if case == "navigation" {
+                return cx.update(|_| page.fixture_download_navigate());
+            }
+            return cx.update(|_| page.fixture_download_close());
+        }
+        loop {
+            let reply = cx.update(|_| page.fixture_download_poll())?;
+            if reply["status"] != "active" {
+                return Ok(reply);
+            }
+            if since.elapsed() > wait {
+                return cx.update(|_| page.fixture_download_cancel("expired"));
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    }
+
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    if cmd["do"] == "file-choose" {
+        let (thread, tab) = key
+            .strip_prefix("browser:")
+            .and_then(|rest| rest.rsplit_once(':'))
+            .ok_or("file-choose needs a Browser page")?;
+        return cx.update(|cx| {
+            browser_file::fixture_choose(thread, tab, cx)
+                .map(|()| json!({ "chosen": "fixture.txt" }))
+        });
+    }
     match cmd["do"].as_str().unwrap_or("") {
         "eval" => {
             let js = cmd["js"].as_str().ok_or("eval needs js")?;

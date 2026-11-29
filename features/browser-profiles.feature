@@ -1,0 +1,118 @@
+Feature: Named Browser profiles in the Browser pane
+  As a person using the embedded Browser
+  I can choose which profile a new tab opens in, without changing the tabs already open.
+
+  Background:
+    Given the app is connected to a runner with the demo threads
+    And the web runtime is installed
+
+  # Synthetic demo threads and the scripted web-runtime profile only: no real
+  # browser profile, cookie jar, password store or file is read.
+  @browser.profiles @panel.web @web-runtime @swift-pending
+  Scenario: Two conversations choose their own named profiles and leave open tabs alone
+    Given the Browser has two live tabs in this thread
+    And I remember the open Browser tabs
+    When I open the profile menu
+    Then the profile menu offers "Normal tab"
+    And the profile menu offers "Temporary tab"
+    And the profile menu offers "New named profile…"
+    When I create a named Browser profile "Work notes"
+    And I open the profile menu
+    Then the profile menu lists "Work notes"
+    When I open a named Browser tab in "Work notes"
+    Then a new selected Browser tab is bound to a named profile
+    And the remembered Browser tabs are unchanged
+    When I open the conversation "Add dark mode to the dashboard" in its Browser
+    And I open the profile menu
+    Then the profile menu does not list "Work notes"
+    When I create a named Browser profile "Personal notes"
+    And I open the profile menu
+    Then the profile menu lists "Personal notes"
+    And the profile menu does not list "Work notes"
+    When I open the conversation "Morning brief" in its Browser
+    And I open the profile menu
+    Then the profile menu lists "Work notes"
+    And the profile menu does not list "Personal notes"
+    When I open a named Browser tab in "Work notes"
+    Then the selected named tab can load a page
+
+  @browser.profiles @panel.web @web-runtime @web-runtime-fresh @swift-pending
+  Scenario: Rename a named profile, choose it for new tabs, and remove it after confirming
+    Given the Browser has two live tabs in this thread
+    When I create a named Browser profile "Old notes"
+    And I close every Browser tab in this thread
+    And I rename the named Browser profile "Old notes" to "Work notes"
+    And I use the named Browser profile "Work notes" for new tabs
+    And I open the profile menu
+    Then the profile menu lists "★ Work notes"
+    When I open a new Browser tab with the plus button
+    Then the selected Browser tab is bound to a named profile
+    When I close every Browser tab in this thread
+    And I stop using the named Browser profile "Work notes" for new tabs
+    And I choose to remove the named Browser profile "Work notes"
+    And I cancel removing the Browser profile
+    And I open the profile menu
+    Then the profile menu lists "Work notes"
+    When I choose to remove the named Browser profile "Work notes"
+    And I confirm removing the Browser profile
+    And I open the profile menu
+    Then the profile menu does not list "Work notes"
+
+  @browser.profiles @panel.web @web-runtime @swift-pending @gpui-pending
+  Scenario: Clone a tab into a different named profile without moving its page or storage
+    Given the Browser has two live tabs in this thread
+    And I remember the open Browser tabs
+    And tab B is visible with an unfinished chat draft
+    And I remember the Browser thread draft
+    And the visible Browser page has synthetic site data
+    When I create a named Browser profile "Work notes"
+    And I choose the Browser tab "Video"
+    And I open the profile menu
+    Then the profile menu offers "Clone this tab to…"
+    When I clone this tab into "Work notes"
+    Then a clone of "Video" is selected in a different profile
+    And the clone shows the same page address as "Video"
+    And the original "Video" tab is still open
+    And the remembered Browser tabs are unchanged
+    And the Browser thread draft is unchanged
+    And the cloned Browser tab has no source site data
+
+  # Signed fixture only: two named profiles, two loopback origins, synthetic
+  # local/session storage, IndexedDB, Cache Storage and a cookie. The scenario
+  # exercises the person's normal button and confirmation. It stays pending
+  # until the parent runs the signed CEF build.
+  @browser.profiles @browser.site_data @panel.web @web-runtime @gpui-pending @swift-pending
+  Scenario: Reset exactly one origin's site data in one exclusive profile
+    Given the Browser has two live tabs in this thread
+    When I create a named Browser profile "Work notes"
+    And I open a named Browser tab in "Work notes"
+    And I load the second page of the home fixture in the selected Browser tab
+    And I seed synthetic site data in the selected Browser tab as "work-home"
+    And I remember the selected Browser tab as "work"
+    When I create a named Browser profile "Personal notes"
+    And I open a named Browser tab in "Personal notes"
+    And I load the docs page of the other fixture in the selected Browser tab
+    And I seed synthetic site data in the selected Browser tab as "personal-other"
+    And I remember the selected Browser tab as "personal"
+    When I choose the Browser tab "Second page"
+    Then the site-data route for the remembered "personal" tab is unavailable as "NotSelected"
+    When I open the Browser site-data confirmation
+    Then the site-data route for the selected Browser tab is busy
+    When I cancel the Browser site-data confirmation
+    Then the selected Browser tab has synthetic site data "work-home"
+    When I open the Browser site-data confirmation
+    And the selected Browser page navigates behind the confirmation to the other fixture site
+    And I confirm the Browser site-data reset
+    Then the Browser says the page or profile changed
+    When I load the home fixture site in the selected Browser tab
+    Then the selected Browser tab has synthetic site data "work-home"
+    When I open the Browser site-data confirmation
+    And I confirm the Browser site-data reset
+    Then the Browser reset notice names the selected origin
+    And the site-data route for the selected Browser tab is not busy
+    And the selected Browser tab cleared synthetic site data "work-home" but keeps its cookie
+    When I choose the Browser tab "Docs"
+    Then the selected Browser tab has synthetic site data "personal-other"
+    When I open a named Browser tab in "Work notes"
+    And I choose the Browser tab "Second page"
+    Then the site-data route for the remembered "work" tab is unavailable as "NotExclusive"

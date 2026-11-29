@@ -22,7 +22,7 @@ pub(super) fn snapshot(from: &File, folder: &Path, name: &str, limit: u64) -> io
         return Err(io::Error::other("The preview cache isn't private"));
     }
     super::clear_old(folder, std::time::Duration::from_secs(24 * 60 * 60));
-    let owned = super::new_dir(folder)?;
+    let owned = super::new_dir(folder, "")?;
     let path = owned.join(name);
     let mut remaining = limit;
     let mut entries = 10_000;

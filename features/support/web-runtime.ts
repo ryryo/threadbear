@@ -48,8 +48,26 @@ export async function webRuntimeSetup(tags: string[]): Promise<'skipped' | undef
   if (tags.some((t) => t.startsWith('@panel.web') || t.startsWith('@panel.bar') || t.startsWith('@panel.convex'))) {
     shown = await startSites();
     process.env.THREADBEAR_CONVEX_EMBEDDED = shown.dashboard;
+    if (tags.includes('@browser.auth')) {
+      process.env.THREADBEAR_AUTH_FIXTURE = '1';
+      process.env.THREADBEAR_AUTH_FIXTURE_TOKEN = shown.authToken;
+      process.env.THREADBEAR_AUTH_FIXTURE_ORIGIN = new URL(shown.auth).origin;
+      process.env.THREADBEAR_AUTH_FIXTURE_USER = shown.authUser;
+      process.env.THREADBEAR_AUTH_FIXTURE_PASSWORD = shown.authPassword;
+    } else {
+      delete process.env.THREADBEAR_AUTH_FIXTURE;
+      delete process.env.THREADBEAR_AUTH_FIXTURE_TOKEN;
+      delete process.env.THREADBEAR_AUTH_FIXTURE_ORIGIN;
+      delete process.env.THREADBEAR_AUTH_FIXTURE_USER;
+      delete process.env.THREADBEAR_AUTH_FIXTURE_PASSWORD;
+    }
   } else {
     delete process.env.THREADBEAR_CONVEX_EMBEDDED;
+    delete process.env.THREADBEAR_AUTH_FIXTURE;
+    delete process.env.THREADBEAR_AUTH_FIXTURE_TOKEN;
+    delete process.env.THREADBEAR_AUTH_FIXTURE_ORIGIN;
+    delete process.env.THREADBEAR_AUTH_FIXTURE_USER;
+    delete process.env.THREADBEAR_AUTH_FIXTURE_PASSWORD;
   }
   if (gpui && tags.includes('@web-runtime')) {
     if (mac && !process.env.TB_WEB_RUNTIME_ARCHIVE && process.env.GITHUB_ACTIONS === 'true') {
@@ -80,4 +98,9 @@ export function webRuntimeCleanup() {
   for (const dir of made.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   stopSites();
   shown = undefined;
+  delete process.env.THREADBEAR_AUTH_FIXTURE;
+  delete process.env.THREADBEAR_AUTH_FIXTURE_TOKEN;
+  delete process.env.THREADBEAR_AUTH_FIXTURE_ORIGIN;
+  delete process.env.THREADBEAR_AUTH_FIXTURE_USER;
+  delete process.env.THREADBEAR_AUTH_FIXTURE_PASSWORD;
 }

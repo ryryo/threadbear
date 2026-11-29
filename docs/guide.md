@@ -465,6 +465,34 @@ turn and a Done button, even if the panel was closed; your selected thread
 stays yours. The agent waits for Done or for the page to settle after your step.
 Normal browsing by the agent doesn't open the panel.
 
+On Mac, **Profiles** in the Browser tab bar opens a normal, temporary or
+named tab. A named profile belongs to its conversation and keeps its own site
+data. Choose **New named profile…** to create one and open a tab in it.
+**Manage named profiles** renames a profile, marks one with a star as the
+conversation's choice for new tabs, or removes an unused one after you
+confirm. The plus button opens a tab in the starred profile when you chose
+one, and a normal tab otherwise. **Normal tab** always opens a normal tab.
+
+Removing a profile takes it off your list but keeps its site data on disk, so
+cookies and sign-ins aren't deleted. Close its tabs and stop using it for new
+tabs first. Renaming doesn't move or delete any site data.
+
+**Reset site data** in the Browser tab bar clears one page's origin in its
+own temporary tab or in a profile with only that tab open. It asks first and
+names the page's origin and profile; one reset can wait or run at a time per
+tab. It clears local and session storage, IndexedDB, Cache Storage and
+service workers for that origin. Cookies, passwords and the page cache stay,
+and other profiles and sites aren't changed. A profile with another tab open,
+or the normal Browser context, can't be reset this way.
+
+Choose the bug button (**Inspect**) in the Browser tab bar to open Chromium's
+inspector for the selected page in its own window. Only a finished HTTP(S) page
+can be inspected. It only inspects that page. A sealed preview, the Convex
+panel, another tab and the app's own window can't be inspected this way. The
+agent can't act on that tab while its inspector is open. Choose the bug button
+again, switch tabs, hide Browser or close the tab to close it. A menu over the
+page does not close it.
+
 An agent opening an embedded tab directly waits for Chromium to start.
 The new tab opens in the background and the page you're using stays selected.
 

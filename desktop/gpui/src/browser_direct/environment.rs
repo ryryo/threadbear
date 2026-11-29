@@ -23,7 +23,18 @@
 //! {"setting":"offline","offline":true}
 //! {"setting":"geolocation","latitude":35.6812,"longitude":139.7671,"accuracy":25}
 //! {"setting":"reset_geolocation"}
+//! {"setting":"zoom","factor":1.25}
+//! {"setting":"reset_zoom"}
 //! ```
+//!
+//! Zoom is native Browser zoom, not a CSS transform or page scale. It is
+//! applied only when the caller passes `PageZoomScope::PerPage`, which the
+//! parent does for a tab opened with its own isolated CEF storage partition.
+//! The default `execute` passes `Shared` and refuses zoom before any host
+//! call, so a same-origin tab in a shared partition is never changed. A fixed
+//! viewport or preset and page zoom are mutually exclusive. A capture holding
+//! the page refuses the zoom before the host call, and an accepted call is
+//! confirmed against CEF's actual level; a mismatch is `outcome_unknown`.
 //!
 //! `execute` keeps the web layer's distinction between:
 //! - `NotExecuted`: nothing reached the page (bad request, busy capture,
@@ -52,6 +63,11 @@
 //!    `Environment::capture_count() == 0` and that the next capture can begin.
 //! 5. Set and clear media, offline and geolocation, checking the page's own
 //!    values after each; use the app's normal observation, not a new script.
+//! 6. On an isolated tab, set `zoom: 2.0`, check the page's CSS viewport and
+//!    pixel ratio, take a capture and map an annotation point at several pane
+//!    widths, then `reset_zoom`. On a tab in the shared context the same
+//!    request must be `not_executed` and leave a same-origin second tab's
+//!    zoom and page alone.
 //!
 //! Adapted from T3 Code at `46c0db9b2753a4b3501c039be16ff0bac8d86000`
 //! (`ServerBrowser.ts`'s capture lock, late viewport changes and the rule that
@@ -69,9 +85,10 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+pub(crate) use threadbear_web::environment::PageZoomScope;
 use threadbear_web::environment::{
     CaptureDone, CaptureGuard, Clip, ColorScheme, Environment, Error as EnvironmentError,
-    Geolocation, Host, Layout, Outcome, Preset, ReducedMotion, Settings, Viewport,
+    Geolocation, Host, Layout, Outcome, Preset, ReducedMotion, Settings, Viewport, ZoomOutcome,
 };
 use threadbear_web::PanelPage;
 
@@ -180,6 +197,12 @@ pub(crate) enum Request {
         accuracy: Option<f64>,
     },
     ResetGeolocation,
+    /// Native Browser page zoom. The application supplies the storage-partition
+    /// scope separately; it is never part of this agent-facing JSON.
+    Zoom {
+        factor: f64,
+    },
+    ResetZoom,
 }
 
 fn default_device_scale_factor() -> f64 {
@@ -191,6 +214,11 @@ impl Request {
     /// only the selected field(s); a viewport preset never changes pane
     /// layout or any field of `Layout`.
     fn into_settings(self, mut settings: Settings) -> Result<Settings, Failure> {
+        if settings.zoom.is_some() && matches!(&self, Self::Viewport { .. } | Self::Preset { .. }) {
+            return Err(Failure::NotExecuted(
+                "Reset the page zoom before setting a fixed viewport.".to_owned(),
+            ));
+        }
         match self {
             Self::Viewport {
                 width,
@@ -242,6 +270,12 @@ impl Request {
                 ));
             }
             Self::ResetGeolocation => settings.geolocation = None,
+            Self::Zoom { .. } | Self::ResetZoom => {
+                return Err(Failure::NotExecuted(
+                    "Page zoom is applied by the page's zoom path, not as a settings value."
+                        .to_owned(),
+                ));
+            }
         }
         Ok(settings)
     }
@@ -294,6 +328,21 @@ impl Response {
             },
         }
     }
+
+    fn from_zoom(outcome: ZoomOutcome, environment: &Environment) -> Self {
+        match outcome {
+            ZoomOutcome::Unchanged { generation, .. } => Self::Unchanged {
+                generation: generation.value(),
+            },
+            ZoomOutcome::Settled { generation, .. } => Self::Applied {
+                generation: generation.value(),
+            },
+            ZoomOutcome::Deferred { generation } => Self::Deferred {
+                generation: generation.value(),
+                captures: environment.capture_count(),
+            },
+        }
+    }
 }
 
 /// A refusal or partial dispatch, kept distinct from a successful/deferred
@@ -339,6 +388,18 @@ impl From<EnvironmentError> for Failure {
                 reason: why,
                 generation: generation.value(),
             },
+            EnvironmentError::ZoomUnconfirmed {
+                expected,
+                actual,
+                generation,
+            } => Self::PartlyApplied {
+                command: "BrowserHost.setZoomLevel",
+                reason: format!(
+                    "the page reported zoom level {} after the call asked for {expected}",
+                    actual.map_or_else(|| "none".to_owned(), |level| level.to_string())
+                ),
+                generation: generation.value(),
+            },
             other => Self::NotExecuted(other.to_string()),
         }
     }
@@ -348,12 +409,29 @@ impl From<EnvironmentError> for Failure {
 /// already have resolved the page and own the existing per-tab serialization;
 /// this function itself refuses while a capture is active or an earlier
 /// change is still landing.
+///
+/// This entry point treats the tab as sharing its CEF storage partition. A
+/// zoom request is therefore refused. The Browser binder uses
+/// [`execute_in_scope`] and passes `PageZoomScope::PerPage` only for a
+/// temporary tab; every ordinary or named context stays `Shared`.
 pub(crate) async fn execute(
     page: &PanelPage,
     environment: &Environment,
     request: Request,
 ) -> Result<Response, Failure> {
-    apply_to(page, environment, request).await
+    execute_in_scope(page, environment, request, PageZoomScope::Shared).await
+}
+
+/// The scope-aware entry point. `scope` is computed by the application from
+/// the tab's own state, never from the agent's request. Only `PerPage` lets a
+/// native zoom reach the host.
+pub(crate) async fn execute_in_scope(
+    page: &PanelPage,
+    environment: &Environment,
+    request: Request,
+    scope: PageZoomScope,
+) -> Result<Response, Failure> {
+    apply_to_in_scope(page, environment, request, scope).await
 }
 
 async fn apply_to<H: Host>(
@@ -361,12 +439,33 @@ async fn apply_to<H: Host>(
     environment: &Environment,
     request: Request,
 ) -> Result<Response, Failure> {
-    let next = request.into_settings(environment.settings())?;
-    environment
-        .apply(host, next)
-        .await
-        .map(|outcome| Response::from_outcome(outcome, environment))
-        .map_err(Failure::from)
+    apply_to_in_scope(host, environment, request, PageZoomScope::Shared).await
+}
+
+async fn apply_to_in_scope<H: Host>(
+    host: &H,
+    environment: &Environment,
+    request: Request,
+    scope: PageZoomScope,
+) -> Result<Response, Failure> {
+    match request {
+        Request::Zoom { factor } => environment
+            .set_page_zoom(host, factor, scope)
+            .map(|outcome| Response::from_zoom(outcome, environment))
+            .map_err(Failure::from),
+        Request::ResetZoom => environment
+            .reset_page_zoom(host, scope)
+            .map(|outcome| Response::from_zoom(outcome, environment))
+            .map_err(Failure::from),
+        other => {
+            let next = other.into_settings(environment.settings())?;
+            environment
+                .apply(host, next)
+                .await
+                .map(|outcome| Response::from_outcome(outcome, environment))
+                .map_err(Failure::from)
+        }
+    }
 }
 
 /// A capture claim that is always released. `begin` records the host layout;
@@ -470,6 +569,10 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         calls: RefCell<Vec<&'static str>>,
+        zooms: RefCell<Vec<f64>>,
+        zoom_level: RefCell<f64>,
+        default_zoom_level: RefCell<f64>,
+        ignore_zoom: RefCell<bool>,
         fail: RefCell<Option<&'static str>>,
     }
 
@@ -485,7 +588,24 @@ mod tests {
             rx
         }
 
-        fn set_zoom_level(&self, _level: f64) {}
+        fn set_zoom_level(&self, level: f64) {
+            self.zooms.borrow_mut().push(level);
+            if !*self.ignore_zoom.borrow() {
+                *self.zoom_level.borrow_mut() = if level == 0.0 {
+                    *self.default_zoom_level.borrow()
+                } else {
+                    level
+                };
+            }
+        }
+
+        fn zoom_level(&self) -> Option<f64> {
+            Some(*self.zoom_level.borrow())
+        }
+
+        fn default_zoom_level(&self) -> Option<f64> {
+            Some(*self.default_zoom_level.borrow())
+        }
     }
 
     fn viewport() -> Viewport {
@@ -566,6 +686,11 @@ mod tests {
                 accuracy: None,
             }
         );
+        let zoom: Request =
+            serde_json::from_value(json!({"setting":"zoom","factor":1.25})).unwrap();
+        assert_eq!(zoom, Request::Zoom { factor: 1.25 });
+        let reset: Request = serde_json::from_value(json!({"setting":"reset_zoom"})).unwrap();
+        assert_eq!(reset, Request::ResetZoom);
     }
 
     #[test]
@@ -725,6 +850,208 @@ mod tests {
         );
         assert!(host.calls.borrow().is_empty());
         environment.end_capture(guard).unwrap();
+    }
+
+    #[test]
+    fn a_shared_partition_refuses_zoom_before_the_host() {
+        let environment = Environment::new();
+        let host = FakeHost::default();
+        let failure = block_on(apply_to_in_scope(
+            &host,
+            &environment,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::Shared,
+        ))
+        .unwrap_err();
+        let reason = match failure {
+            Failure::NotExecuted(reason) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(reason.contains("own isolated Browser profile"));
+        assert!(host.zooms.borrow().is_empty());
+        assert!(host.calls.borrow().is_empty());
+        assert_eq!(environment.settings().zoom, None);
+        assert_eq!(environment.generation().value(), 0);
+    }
+
+    #[test]
+    fn an_owned_partition_zooms_one_page_and_leaves_its_sibling_alone() {
+        let first = Environment::new();
+        let second = Environment::new();
+        let first_host = FakeHost::default();
+        let second_host = FakeHost::default();
+        let response = block_on(apply_to_in_scope(
+            &first_host,
+            &first,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap();
+        assert_eq!(response, Response::Applied { generation: 1 });
+        let level = threadbear_web::preview_rules::zoom_level(1.5).unwrap();
+        assert_eq!(first_host.zooms.borrow().as_slice(), &[level]);
+        assert_eq!(first.settings().zoom, Some(1.5));
+
+        assert_eq!(second.settings().zoom, None);
+        assert_eq!(second.generation().value(), 0);
+        assert!(second_host.zooms.borrow().is_empty());
+
+        let reset = block_on(apply_to_in_scope(
+            &first_host,
+            &first,
+            Request::ResetZoom,
+            PageZoomScope::PerPage,
+        ))
+        .unwrap();
+        assert_eq!(reset, Response::Applied { generation: 2 });
+        assert_eq!(first.settings().zoom, None);
+        assert_eq!(first_host.zooms.borrow().last().copied(), Some(0.0));
+        assert!(second_host.zooms.borrow().is_empty());
+    }
+
+    #[test]
+    fn zoom_refuses_a_fixed_viewport_and_a_capture() {
+        let environment = Environment::new();
+        let host = FakeHost::default();
+        block_on(apply_to(
+            &host,
+            &environment,
+            Request::Preset {
+                preset: PresetName::MobileM,
+            },
+        ))
+        .unwrap();
+        let failure = block_on(apply_to_in_scope(
+            &host,
+            &environment,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(failure, Failure::NotExecuted(ref reason) if reason.contains("fixed viewport"))
+        );
+        assert!(host.zooms.borrow().is_empty());
+
+        let environment = Environment::new();
+        let host = FakeHost::default();
+        let guard = environment.begin_capture().unwrap();
+        let failure = block_on(apply_to_in_scope(
+            &host,
+            &environment,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap_err();
+        assert!(matches!(
+            failure,
+            Failure::NotExecuted(ref reason) if reason.contains("capture is using this page")
+        ));
+        assert!(host.zooms.borrow().is_empty());
+        assert_eq!(environment.pending(), None);
+        environment.end_capture(guard).unwrap();
+        let response = block_on(apply_to_in_scope(
+            &host,
+            &environment,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap();
+        assert_eq!(response, Response::Applied { generation: 1 });
+        assert_eq!(environment.settings().zoom, Some(1.5));
+        assert_eq!(host.zooms.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_unconfirmed_zoom_reports_an_unknown_outcome() {
+        let environment = Environment::new();
+        let host = FakeHost::default();
+        *host.ignore_zoom.borrow_mut() = true;
+        let failure = block_on(apply_to_in_scope(
+            &host,
+            &environment,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap_err();
+        match failure {
+            Failure::PartlyApplied {
+                command,
+                reason,
+                generation,
+            } => {
+                assert_eq!(command, "BrowserHost.setZoomLevel");
+                assert!(reason.contains("asked for"), "{reason}");
+                assert_eq!(generation, 1);
+            }
+            other => panic!("expected an uncertain outcome, got {other:?}"),
+        }
+        assert!(!environment.is_settled());
+        assert_eq!(host.zooms.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_fixed_viewport_after_zoom_is_refused_before_dispatch() {
+        let environment = Environment::new();
+        let host = FakeHost::default();
+        block_on(apply_to_in_scope(
+            &host,
+            &environment,
+            Request::Zoom { factor: 1.5 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap();
+        let calls = host.calls.borrow().len();
+        let failure = block_on(apply_to(
+            &host,
+            &environment,
+            Request::Preset {
+                preset: PresetName::MobileM,
+            },
+        ))
+        .unwrap_err();
+        assert!(matches!(
+            failure,
+            Failure::NotExecuted(ref reason) if reason.contains("Reset the page zoom")
+        ));
+        assert_eq!(host.calls.borrow().len(), calls);
+        assert_eq!(environment.settings().viewport, None);
+        assert_eq!(environment.settings().zoom, Some(1.5));
+    }
+
+    #[test]
+    fn same_origin_sibling_and_pane_widths_keep_page_geometry() {
+        // Synthetic fixture: two tabs at the same origin, one with its own
+        // CEF storage partition and one shared. Zooming the first must leave
+        // the second alone, and the page point must map by zoom, not pane
+        // width, so a crop or annotation stays on the same target.
+        let first = Environment::new();
+        let second = Environment::new();
+        let first_host = FakeHost::default();
+        block_on(apply_to_in_scope(
+            &first_host,
+            &first,
+            Request::Zoom { factor: 2.0 },
+            PageZoomScope::PerPage,
+        ))
+        .unwrap();
+        assert_eq!(first.settings().zoom, Some(2.0));
+        assert_eq!(second.settings().zoom, None);
+
+        let page_point = (25.0, 30.0);
+        for width in [800.0, 1200.0, 1600.0] {
+            let placed = layout(Size::new(width, 900.0), None, 2.0);
+            assert!((placed.scale - 2.0).abs() < 1e-9);
+            assert!((placed.zoom - 2.0).abs() < 1e-9);
+            let window = placed.to_window(page_point.0, page_point.1);
+            assert!((window.0 - page_point.0 * 2.0).abs() < 1e-9);
+            assert!((window.1 - page_point.1 * 2.0).abs() < 1e-9);
+            let round_trip = placed.to_page(window.0, window.1).unwrap();
+            assert!((round_trip.0 - page_point.0).abs() < 1e-9);
+            assert!((round_trip.1 - page_point.1).abs() < 1e-9);
+            assert!((placed.width / placed.scale - width / 2.0).abs() < 1e-9);
+        }
+        assert!(threadbear_web::environment::screenshot_clip(None).is_none());
     }
 
     #[test]

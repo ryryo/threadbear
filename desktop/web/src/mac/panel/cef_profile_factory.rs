@@ -31,12 +31,28 @@
 //! default is passed into [`super::browser_contexts::BrowserContexts`] as
 //! `default_shared`; this adapter never creates, replaces or stores it.
 //!
+//! # Reusing CEF's initialized callback
+//!
+//! A named context is made with CEF's original
+//! `cef::request_context_create_context(Some(&settings), Some(&mut handler))`,
+//! exactly as before, but the handler now implements
+//! `OnRequestContextInitialized` from the pinned
+//! `include/cef_request_context_handler.h`. CEF calls it on the browser UI
+//! thread after the context is ready, including for a context that shares an
+//! existing cache path. The callback verifies the same exact `cache_path`,
+//! owner and directory as creation, then sends one result to the shared
+//! [`super::browser_contexts::ContextReady`]. The pinned
+//! `libcef/browser/browser_host_create.cc` waits inside the asynchronous
+//! `CreateBrowser`; this app keeps its existing synchronous page construction
+//! and waits for the callback first instead, so it never builds a browser on
+//! an uninitialized context. No second context or fallback is created.
+//!
 //! This file does not make directories or delete anything, does not read
-//! cookies, passwords or headers, and adds no request handler, network
-//! extension, import, browser launch, installer or command. CEF may create the
-//! named cache directory as part of a successful context creation; callers
-//! must not do that under the real launcher profile until the signed-CEF
-//! isolation evidence below exists.
+//! cookies, passwords or headers, and adds no request or network handler
+//! beyond the initialized callback above. CEF may create the named cache
+//! directory as part of a successful context creation; callers must not do
+//! that under the real launcher profile until the signed-CEF isolation
+//! evidence below exists.
 //!
 //! # What is still conditional on real signed-CEF evidence
 //!
@@ -53,11 +69,17 @@
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use cef::{CefString, ImplRequestContext as _, RequestContext, RequestContextSettings};
+use cef::rc::Rc as _;
+use cef::{
+    CefString, ImplRequestContext as _, ImplRequestContextHandler, RequestContext,
+    RequestContextHandler, RequestContextSettings, WrapRequestContextHandler,
+};
+use futures::channel::oneshot;
 use threadbear_core::browser_data::StorageId;
 
-use super::browser_contexts::{ContextFactory, ContextRoot};
+use super::browser_contexts::{ContextError, ContextFactory, ContextReady, ContextRoot};
 
 /// The pinned CEF implementation of [`ContextFactory`]. It owns no registry
 /// and no global: [`super::browser_contexts::BrowserContexts`] owns the handles.
@@ -96,14 +118,7 @@ impl CefProfileFactory {
     }
 
     fn check_root_owner(&self) -> Option<()> {
-        let metadata = std::fs::symlink_metadata(self.root.canonical()).ok()?;
-        if metadata.file_type().is_symlink()
-            || !metadata.is_dir()
-            || metadata.uid() != effective_uid()
-        {
-            return None;
-        }
-        Some(())
+        verify_root(self.root.canonical()).then_some(())
     }
 
     fn check_existing_path(&self, path: &Path) -> Option<()> {
@@ -137,15 +152,27 @@ fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The canonical root is the current user's own ordinary directory, not a
+/// symlink.
+fn verify_root(root: &Path) -> bool {
+    std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        !metadata.file_type().is_symlink() && metadata.is_dir() && metadata.uid() == effective_uid()
+    })
+}
+
 /// CEF must report the exact path it was asked for, not the global default or
-/// a cleaned-up sibling. If it created the directory, it must still be the
-/// current user's ordinary directory directly under the root.
+/// a cleaned-up sibling. It must still be the current user's ordinary
+/// directory directly under their own root, both at creation and when CEF
+/// reports the context initialized.
 fn verify_named_context(context: &RequestContext, expected: &Path) -> bool {
     if context.is_global() != 0 {
         return false;
     }
     let actual = CefString::from(&context.cache_path()).to_string();
     if Path::new(&actual) != expected {
+        return false;
+    }
+    if !expected.parent().is_some_and(verify_root) {
         return false;
     }
     match std::fs::symlink_metadata(expected) {
@@ -164,10 +191,37 @@ fn verify_temporary_context(context: &RequestContext) -> bool {
     context.is_global() == 0 && CefString::from(&context.cache_path()).as_slice().is_none()
 }
 
+// CEF calls this once the named context is initialized, on the browser UI
+// thread (`include/cef_request_context_handler.h`,
+// `OnRequestContextInitialized`). The handler is retained by the context until
+// all of its objects are destroyed, so it keeps the one-shot sender until the
+// callback fires or the context itself goes away. The callback re-verifies the
+// exact cache path after initialization, then resolves every waiter.
+cef::wrap_request_context_handler! {
+    struct NamedContextHandler {
+        ready: Arc<Mutex<Option<oneshot::Sender<Result<(), ContextError>>>>>,
+        expected: PathBuf,
+    }
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, request_context: Option<&mut RequestContext>) {
+            let result = match request_context {
+                Some(context) if verify_named_context(context, &self.expected) => Ok(()),
+                _ => Err(ContextError::ContextIdentityChanged),
+            };
+            if let Ok(mut ready) = self.ready.lock() {
+                if let Some(sender) = ready.take() {
+                    let _ = sender.send(result);
+                }
+            }
+        }
+    }
+}
+
 impl ContextFactory for CefProfileFactory {
     type Handle = RequestContext;
 
-    fn create_named(&mut self, cache_path: &Path) -> Option<Self::Handle> {
+    fn create_named(&mut self, cache_path: &Path) -> Option<(Self::Handle, ContextReady)> {
         let cache_path = self.checked_named_path(cache_path)?;
         let cache = cache_path.to_str()?;
         let settings = RequestContextSettings {
@@ -179,8 +233,12 @@ impl ContextFactory for CefProfileFactory {
         // silently create an incognito context. Refuse that, then check the
         // created context's reported path again below.
         settings.cache_path.as_slice()?;
-        let context = cef::request_context_create_context(Some(&settings), None)?;
-        verify_named_context(&context, &cache_path).then_some(context)
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let mut handler =
+            NamedContextHandler::new(Arc::new(Mutex::new(Some(ready_tx))), cache_path.clone());
+        let context = cef::request_context_create_context(Some(&settings), Some(&mut handler))?;
+        verify_named_context(&context, &cache_path)
+            .then_some((context, ContextReady::from_callback(ready_rx)))
     }
 
     fn create_temporary(&mut self) -> Option<Self::Handle> {

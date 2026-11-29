@@ -39,9 +39,11 @@ change something or act elsewhere ask too (`pin`, `show_options` and
 `show_panel` among them, as they can open a URL or a panel that runs
 commands), and the ones that only read or end the turn
 (`NEVER_ASK_TOOLS`: `end_turn`, the list and read tools, `unpin`,
-`ask_secret`) never do, in any mode. No tool can delete, interrupt, snooze
-or archive the thread that's calling it; `tb` inside a thread refuses the
-same.
+`ask_secret`) never do, in any mode. `browser_read` is one of those: its
+captures return an image and never store one. A persistent Browser capture
+or PDF is `browser_act` with `save: true`, so it asks outside full access
+like any other write. No tool can delete, interrupt, snooze or archive the
+thread that's calling it; `tb` inside a thread refuses the same.
 
 Raising access. From a thread whose mode isn't `full`, a call that would let
 something run with more access than the caller has puts up its own

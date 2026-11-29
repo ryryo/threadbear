@@ -99,14 +99,27 @@
 //     expressions are refused. Request may be a string or {what, document?,
 //     openShadow?, attribute?}.
 //
-//   observe.highlight(node, options) -> { status, id?, phase, reused? }
+//   observe.highlight(node, options) -> { status, id?, phase, reused?, ... }
 //   observe.clearHighlights()
-//     OBS-06. One fixed, pointer-transparent overlay is appended to the page's
-//     existing layer; the target's style, scroll, comments and HTML are never
-//     written. phase is "show" (default) or "hide"; durationMs is 80..5000,
-//     throttleMs 0..5000 and color is accent/danger/success. Invalid options
-//     leave every existing overlay untouched. At most six overlays are tracked;
-//     clearHighlights removes them all.
+//   observe.legend(entries, options)
+//     OBS-06. A transient fixed outline on one admitted public element, or on
+//     one viewport-bounded rectangle. The live mark uses a closed shadow root
+//     (or the caller's existing per-tab layer), is pointer-transparent and
+//     never writes the target's style, attributes, scroll, comments or HTML.
+//     `ref` must be verified against `options.refs`; `label` is the caller's
+//     already-redacted snapshot label, never page text. phase is "show"
+//     (default) or "hide"; durationMs is 80..5000, throttleMs 0..5000 and color
+//     is accent/danger/success. `rect`, `replace` and `includeShadow` are
+//     bounded options. At most six marks and six legend rows are tracked; a new
+//     snapshot or a document change and clearHighlights remove every mark. Resize, scroll
+//     and visibility changes recheck the clipped geometry, and expiry is
+//     checked again before a background tab is refreshed.
+//     Image capture legends are the parent's compositing job (W03); this
+//     module only returns the bounded ref/label rows.
+//   observe.ownsOverlay(node) -> boolean
+//     True for a node this factory created for a highlight, even after the
+//     host is removed. The control's page MutationObserver uses it so its own
+//     transient host is not counted as a page mutation.
 //
 //   observe.commitSnapshot(previous, candidate)
 //     OBS-01 lifecycle. A non-done or partial candidate returns the previous
@@ -119,7 +132,23 @@
 //     arbitrary selectors are never claimed.
 //
 //   observe.sameFrameIdentity(left, right) / observe.frameRequestMatches(request, response)
-//     Strict six-field identity checks for the OBS-04 CEF handoff below.
+//     Strict six-field identity checks for the OBS-04 CEF handoff below. The
+//     CEF handoff shape has tabId, documentId, frameId, processId, routingId
+//     and epoch. A second, separately named CDP-local shape is used by the
+//     bounded child-frame observation: tabId, documentId (the Page.Frame
+//     loaderId), frameId (the Page.Frame id), contextId (the isolated world's
+//     execution context) and epoch. It deliberately does not invent a process
+//     or routing id that Page.getFrameTree does not expose.
+//
+//   observe.admitFrameObservation(frame, options) / observe.frameObservation(root, options)
+//     OBS-04 bounded child-frame admission and read. The caller supplies the
+//     frame's opaque origin key (never a URL), its top frame's origin key,
+//     the committed loaderId and frame id as separate values, its depth, and
+//     the visibility/admission result. Cross-origin, opaque-origin, invisible,
+//     detached, provisional, closed-shadow and changed frames are refused with
+//     a typed code. frameObservation reads only through tree(), with the
+//     explicit open-shadow capability, and returns redacted lines and roles.
+//     It never returns a frame URL, security origin, selector or element ref.
 //
 // Sanitized snapshot shape (all fields optional; extra fields are ignored):
 //   {
@@ -138,17 +167,20 @@
 // selected/expanded fields must all match. Nothing in a query is ever parsed as
 // CSS or evaluated.
 //
-// Frame and closed-root handoff (deliberately not provided here): T3 Code's
-// openReaders() creates one isolated world per frame, reads the DOTTED_SCRIPT
-// in each, and rejects a changed frame list; this module only observes a node
-// or a snapshot that is already scoped to one document. The parent must keep
-// refs, frame identity and document identity outside this module, supply a
-// subframe's own sanitized snapshot rather than top-level text/url, and invoke
-// "ready" in that frame's isolated world. Open shadow roots are not walked
-// here: control.js's inspectPrivate() and the Rust known_document() check remain
-// the fail-closed owners for open/closed shadow roots. Do not expose frame or
-// closed-root inspection as supported until that isolated-context work and its
-// identity checks land.
+// Frame and closed-root handoff: T3 Code's openReaders() creates one isolated
+// world per frame, reads the DOTTED_SCRIPT in each, and rejects a changed frame
+// list. Chrome's Page.getFrameTree (Chromium 156, Page.pdl) walks only
+// LocalFrame children, so its Frame.id, loaderId and securityOrigin are the
+// provable local-frame identity; a cross-process OOPIF is absent rather than
+// reported as success. CEF's public CefFrame.GetIdentifier() is a separate
+// processId-LocalFrameToken value with no public mapping to the DevTools
+// DevToolsFrameToken, so this module never fabricates that match. The parent
+// supplies each frame's own isolated world, checks the same loaderId/frameId
+// before and after a read, and passes the frame's own document. This module
+// observes one document at a time; it never falls back to the top frame.
+// control.js's inspectPrivate() and the Rust known_document() check remain the
+// fail-closed owners for closed shadow roots. Open shadow roots are read only
+// through tree({shadow:"open"}) or the caller's explicit snapshot flag.
 //
 // Highlight/inspect handoff: call describe()/label() only for nodes the snapshot
 // walker accepted. A "none" observation means the node is hidden or protected
@@ -179,10 +211,17 @@ function makeDirectObservation(dependencies) {
   const MAX_TREE_NODES = 400;
   const MAX_TREE_CHILDREN = 80;
   const MAX_TREE_NAME = 120;
+  const MAX_FRAME_DEPTH = 4;
+  const MAX_FRAME_TEXT = 4_000;
+  const MAX_FRAME_ROLES = 40;
   const MAX_HIGHLIGHTS = 6;
   const MAX_HIGHLIGHT_MS = 5_000;
   const MIN_HIGHLIGHT_MS = 80;
   const MAX_THROTTLE_MS = 5_000;
+  const MAX_HIGHLIGHT_LABEL = 120;
+  const MAX_LEGEND_ROWS = 6;
+  const MAX_LEGEND_INPUT = 64;
+  const MAX_LEGEND_WIDTH = 320;
 
   const HIDDEN_TREE = 'script, style, select, iframe, frame, object, embed, [contenteditable], [inert], [aria-hidden="true"]';
   const HIDDEN_ANCESTORS = '[inert], [aria-hidden="true"]';
@@ -450,7 +489,7 @@ function makeDirectObservation(dependencies) {
         const labelled = prop(first, 'textContent');
         if (typeof labelled === 'string') raw = labelled;
       }
-      if (raw === null) {
+      if (raw === null && prop(node, 'isContentEditable') !== true) {
         raw = field(node) ? prop(node, 'placeholder') : prop(node, 'textContent');
       }
       if (typeof raw !== 'string') return '';
@@ -643,6 +682,8 @@ function makeDirectObservation(dependencies) {
   // shadow roots, detached targets and unknown shadow modes also fail closed.
   const CAPABILITIES = Object.freeze({
     openShadow: 'explicit',
+    childFrames: 'same-origin-local',
+    frameInput: false,
     closedShadow: false,
     detachedTargets: false,
     crossOriginFrames: false,
@@ -670,11 +711,158 @@ function makeDirectObservation(dependencies) {
     return true;
   }
 
+  // The CDP-local shape. Page.getFrameTree exposes a frame id, a loaderId and
+  // a securityOrigin, but no process or routing id, so this shape claims only
+  // what the protocol proves. documentId is always the loaderId, never the
+  // frame id.
+  const CDP_FRAME_IDENTITY_FIELDS = ['tabId', 'documentId', 'frameId', 'contextId', 'epoch'];
+
+  function sameCdpFrameIdentity(expected, actual) {
+    if (!expected || !actual || typeof expected !== 'object' || typeof actual !== 'object') return false;
+    for (const field of CDP_FRAME_IDENTITY_FIELDS) {
+      if (expected[field] === undefined || actual[field] === undefined) return false;
+      if (expected[field] !== actual[field]) return false;
+    }
+    // A loader/document id is never the frame id, even if a caller supplies
+    // the same value twice.
+    if (expected.documentId === expected.frameId || actual.documentId === actual.frameId) return false;
+    return true;
+  }
+
+  function sameObservationIdentity(expected, actual) {
+    if (!expected || !actual || typeof expected !== 'object' || typeof actual !== 'object') return false;
+    if ('contextId' in expected || 'contextId' in actual) {
+      return sameCdpFrameIdentity(expected, actual);
+    }
+    return sameFrameIdentity(expected, actual);
+  }
+
   function frameRequestMatches(request, response) {
     if (!request || !response || typeof request !== 'object' || typeof response !== 'object') return false;
     if (typeof request.requestId !== 'string' || request.requestId.length === 0 ||
         request.requestId !== response.requestId) return false;
-    return sameFrameIdentity(request.identity, response.identity);
+    if (request.frame !== undefined || response.frame !== undefined) {
+      return sameCdpFrameIdentity(request.frame, response.frame);
+    }
+    const expected = request.identity;
+    const actual = response.identity;
+    if (!expected || !actual || typeof expected !== 'object' || typeof actual !== 'object') return false;
+    // Never let a six-field CEF handoff match a CDP-local reply (or the
+    // reverse) merely because the shared field names happen to be equal.
+    if ('contextId' in expected || 'contextId' in actual) {
+      return sameCdpFrameIdentity(expected, actual);
+    }
+    return sameFrameIdentity(expected, actual);
+  }
+
+  function frameRefusal(code, reason) {
+    return { ok: false, code, reason };
+  }
+
+  // Admission is pure. It never reads the page, the network, or an origin
+  // string into a reply: originKey is the caller's opaque key, and only
+  // equality with the top frame's key is used.
+  function admitFrameObservation(frame, options) {
+    try {
+      const settings = options && typeof options === 'object' ? options : {};
+      const candidate = frame && typeof frame === 'object' ? frame : {};
+      if (settings.identity !== undefined || settings.current !== undefined) {
+        if (!sameCdpFrameIdentity(settings.identity, settings.current)) {
+          return frameRefusal('document_changed', 'The child frame document changed.');
+        }
+      }
+      if (typeof candidate.frameId !== 'string' || !validRef(candidate.frameId) ||
+          typeof candidate.documentId !== 'string' || !validRef(candidate.documentId)) {
+        return frameRefusal('unavailable', 'The child frame identity is unavailable.');
+      }
+      if (candidate.frameId === candidate.documentId) {
+        return frameRefusal('unverified_identity', 'The child frame document identity is not distinct from its frame identity.');
+      }
+      if (candidate.status !== 'committed' || candidate.unreachable === true) {
+        return frameRefusal('unavailable', 'The child frame document is not committed.');
+      }
+      if (candidate.opaqueOrigin === true || candidate.originKey === 'opaque' ||
+          candidate.originKey === 'null' || candidate.originKey === undefined ||
+          candidate.originKey === null || candidate.originKey === '' ||
+          candidate.topOriginKey === undefined || candidate.topOriginKey === null ||
+          candidate.topOriginKey === '') {
+        return frameRefusal('opaque_origin', 'The child frame has no provable same-origin identity.');
+      }
+      if (candidate.originKey !== candidate.topOriginKey) {
+        return frameRefusal('cross_origin', 'The child frame is cross-origin or out of process.');
+      }
+      if (!Number.isInteger(candidate.depth) || candidate.depth < 1 ||
+          candidate.depth > MAX_FRAME_DEPTH) {
+        return frameRefusal('depth', `Child frame depth is limited to ${MAX_FRAME_DEPTH}.`);
+      }
+      if (candidate.visible !== true || candidate.admitted !== true) {
+        return frameRefusal('invisible', 'The child frame is not visible or admitted.');
+      }
+      if (candidate.closedShadow === true) {
+        return frameRefusal('closed_shadow', 'A closed shadow root prevents a safe child-frame snapshot.');
+      }
+      return { ok: true, depth: candidate.depth };
+    } catch {
+      return frameRefusal('unavailable', 'The child frame identity could not be read.');
+    }
+  }
+
+  // One admitted child frame, read through the same bounded tree as the main
+  // document. Roles never carry a ref: child-frame element refs have no action
+  // route in this package, and returning one would imply a route that does not
+  // exist. The result carries no URL, security origin or frame id.
+  function frameObservation(root, options) {
+    try {
+      const settings = options && typeof options === 'object' ? options : {};
+      const admission = admitFrameObservation(settings.frame, settings);
+      if (!admission.ok) {
+        return { status: 'not_executed', code: admission.code, reason: admission.reason };
+      }
+      if (settings.admitted !== true) {
+        return { status: 'not_executed', code: 'invisible', reason: 'The child frame is not visible or admitted.' };
+      }
+      const result = tree(root, {
+        document: settings.document,
+        identity: settings.identity,
+        current: settings.current,
+        depth: settings.treeDepth === undefined ? 2 : settings.treeDepth,
+        shadow: 'open',
+        secrets: settings.secrets,
+        includeText: true,
+        maxNodes: settings.maxNodes === undefined ? 120 : settings.maxNodes,
+        maxChildren: settings.maxChildren === undefined ? 40 : settings.maxChildren,
+        maxName: settings.maxName === undefined ? 120 : settings.maxName,
+      });
+      if (result.status !== 'done') {
+        const closed = /closed shadow/i.test(String(result.reason ?? ''));
+        return { status: 'not_executed', code: closed ? 'closed_shadow' : 'unavailable',
+          reason: result.reason ?? 'The child frame could not be read.' };
+      }
+      const roles = [];
+      let rolesTruncated = false;
+      for (const entry of result.flat ?? []) {
+        if (entry.role === 'text') continue;
+        if (roles.length >= MAX_FRAME_ROLES) {
+          rolesTruncated = true;
+          break;
+        }
+        const role = { role: entry.role, name: entry.name, enabled: entry.enabled };
+        if (entry.checked !== undefined) role.checked = entry.checked;
+        if (entry.selected !== undefined) role.selected = entry.selected;
+        if (entry.expanded !== undefined) role.expanded = entry.expanded;
+        roles.push(role);
+      }
+      const text = (result.lines ?? []).join('\n').slice(0, MAX_FRAME_TEXT).toWellFormed();
+      return {
+        status: 'done',
+        text,
+        roles,
+        truncated: result.truncated === true || rolesTruncated || text.length >= MAX_FRAME_TEXT,
+        capability: CAPABILITIES.childFrames,
+      };
+    } catch {
+      return { status: 'not_executed', code: 'unavailable', reason: 'The child frame could not be read.' };
+    }
   }
 
   function currentDocument(options) {
@@ -795,7 +983,7 @@ function makeDirectObservation(dependencies) {
     try {
       const settings = options && typeof options === 'object' ? options : {};
       if (settings.identity !== undefined || settings.current !== undefined) {
-        if (!sameFrameIdentity(settings.identity, settings.current)) {
+        if (!sameObservationIdentity(settings.identity, settings.current)) {
           return refuse('The frame/document identity changed before the structured snapshot.');
         }
       }
@@ -1068,7 +1256,7 @@ function makeDirectObservation(dependencies) {
       const settings = context && typeof context === 'object' ? context : {};
       if (!query || typeof query !== 'object') return refuse('A locator request is required.');
       if (settings.identity !== undefined || settings.current !== undefined) {
-        if (!sameFrameIdentity(settings.identity, settings.current)) {
+        if (!sameObservationIdentity(settings.identity, settings.current)) {
           return refuse('The frame/document identity changed before the locator ran.');
         }
       }
@@ -1234,6 +1422,7 @@ function makeDirectObservation(dependencies) {
       if (what === 'role') return { status: 'done', what, value: description.role };
       if (what === 'name' || what === 'label') return { status: 'done', what, value: label(node, values) };
       if (what === 'text') {
+        if (prop(node, 'isContentEditable') === true) return refuse('Editable text contents are not available.');
         const text = redact(prop(node, 'innerText') ?? prop(node, 'textContent') ?? '', values, 8_000);
         return { status: 'done', what, value: text };
       }
@@ -1353,36 +1542,408 @@ function makeDirectObservation(dependencies) {
     success: 'rgba(22, 163, 74, 0.12)',
   });
   const highlights = new Map();
+  const overlayNodes = typeof WeakSet === 'function' ? new WeakSet() : null;
   let nextHighlight = 1;
+  let explicitLegend = null;
+  let highlightOverlay = null;
 
-  function removeHighlight(entry) {
+  function rememberOverlay(node) {
+    if (overlayNodes && node && typeof node === 'object') overlayNodes.add(node);
+    return node;
+  }
+
+  function styleSet(style, name, value) {
+    if (!style || typeof style !== 'object') return false;
+    const property = name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
+    try {
+      if (typeof style.setProperty === 'function') {
+        style.setProperty(property, value, 'important');
+      } else {
+        style[name] = value;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function highlightLabel(value) {
+    if (typeof value !== 'string') return '';
+    const text = value
+      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+      .replace(/\s+/g, ' ').trim().slice(0, MAX_HIGHLIGHT_LABEL);
+    return typeof text.toWellFormed === 'function' ? text.toWellFormed() : text;
+  }
+
+  function highlightView(settings) {
+    const owner = currentDocument(settings);
+    const view = prop(owner, 'defaultView') ?? (typeof window !== 'undefined' ? window : null);
+    const width = Number(prop(view, 'innerWidth'));
+    const height = Number(prop(view, 'innerHeight'));
+    return {
+      owner, view,
+      width: Number.isFinite(width) && width > 0 ? width : 0,
+      height: Number.isFinite(height) && height > 0 ? height : 0,
+    };
+  }
+
+  function finiteRect(value) {
+    if (!value || typeof value !== 'object') return null;
+    const x = Number(value.x);
+    const y = Number(value.y);
+    const width = Number(value.width);
+    const height = Number(value.height);
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+    return { x, y, width, height };
+  }
+
+  function clipToViewport(rect, view) {
+    if (!rect || !view || view.width <= 0 || view.height <= 0) return null;
+    const left = Math.max(0, Math.min(view.width, rect.x));
+    const top = Math.max(0, Math.min(view.height, rect.y));
+    const right = Math.max(0, Math.min(view.width, rect.x + rect.width));
+    const bottom = Math.max(0, Math.min(view.height, rect.y + rect.height));
+    if (right - left <= 0 || bottom - top <= 0) return null;
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  }
+
+  function sameRect(left, right) {
+    return Boolean(left && right && left.x === right.x && left.y === right.y &&
+      left.width === right.width && left.height === right.height);
+  }
+
+  function styleOf(node, settings) {
+    try {
+      const view = highlightView(settings).view;
+      if (view && typeof view.getComputedStyle === 'function') return view.getComputedStyle(node);
+      if (typeof getComputedStyle === 'function') return getComputedStyle(node);
+    } catch {}
+    return null;
+  }
+
+  // The Browser comment picker already clips a selected element to its scrolling
+  // ancestors. Highlight reuses that geometry rule, then the current viewport;
+  // it never writes to the element or asks the page to lay out again.
+  function boundedElementRect(node, settings) {
+    const view = highlightView(settings);
+    const raw = rectOf(node);
+    if (!raw) return null;
+    let left = raw.x;
+    let top = raw.y;
+    let right = raw.x + raw.width;
+    let bottom = raw.y + raw.height;
+    const style = styleOf(node, settings);
+    if (!style || prop(style, 'position') !== 'fixed') {
+      let parent = prop(node, 'parentElement');
+      for (let depth = 0; parent && depth < 64; depth++) {
+        if (parent === view.owner?.body || parent === view.owner?.documentElement) break;
+        const parentStyle = styleOf(parent, settings);
+        const bounds = rectOf(parent);
+        if (parentStyle && bounds) {
+          const clipLeft = bounds.x + (Number(prop(parent, 'clientLeft')) || 0);
+          const clipTop = bounds.y + (Number(prop(parent, 'clientTop')) || 0);
+          if (prop(parentStyle, 'overflowX') !== 'visible') {
+            left = Math.max(left, clipLeft);
+            right = Math.min(right, clipLeft + (Number(prop(parent, 'clientWidth')) || 0));
+          }
+          if (prop(parentStyle, 'overflowY') !== 'visible') {
+            top = Math.max(top, clipTop);
+            bottom = Math.min(bottom, clipTop + (Number(prop(parent, 'clientHeight')) || 0));
+          }
+        }
+        parent = prop(parent, 'parentElement');
+      }
+    }
+    left = Math.max(0, Math.min(view.width, left));
+    top = Math.max(0, Math.min(view.height, top));
+    right = Math.max(0, Math.min(view.width, right));
+    bottom = Math.max(0, Math.min(view.height, bottom));
+    if (right - left <= 0 || bottom - top <= 0) return null;
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  }
+
+  function createOverlayNode(owner, name, styles) {
+    if (!owner || typeof owner.createElement !== 'function') return null;
+    const node = owner.createElement(name);
+    if (!node || typeof node !== 'object') return null;
+    const style = prop(node, 'style');
+    if (!style || typeof style !== 'object') return null;
+    for (const [name, value] of Object.entries(styles)) styleSet(style, name, value);
+    try {
+      if (typeof node.setAttribute === 'function') node.setAttribute('aria-hidden', 'true');
+    } catch {}
+    return rememberOverlay(node);
+  }
+
+  function positionOverlay(node, rect) {
+    const style = prop(node, 'style');
+    if (!style || !rect) return false;
+    return styleSet(style, 'left', `${rect.x}px`) &&
+      styleSet(style, 'top', `${rect.y}px`) &&
+      styleSet(style, 'width', `${rect.width}px`) &&
+      styleSet(style, 'height', `${rect.height}px`);
+  }
+
+  function publicLegend() {
+    const rows = legendRows().slice(0, MAX_LEGEND_ROWS);
+    return rows.map(row => row.ref ? { ref: row.ref, label: row.label } : { label: row.label });
+  }
+
+  function legendRows() {
+    if (Array.isArray(explicitLegend)) return explicitLegend;
+    const rows = [];
+    for (const entry of [...highlights.values()].sort((left, right) => left.at - right.at)) {
+      if (!entry.legendRef && !entry.legendLabel) continue;
+      rows.push({ ref: entry.legendRef, label: entry.legendLabel });
+    }
+    return rows;
+  }
+
+  function renderLegend() {
+    if (!highlightOverlay) return;
+    const layer = highlightOverlay.layer;
+    const rows = legendRows().slice(0, MAX_LEGEND_ROWS);
+    if (rows.length === 0) {
+      if (highlightOverlay.legend) {
+        try {
+          if (typeof highlightOverlay.legend.remove === 'function') highlightOverlay.legend.remove();
+          else {
+            const parent = prop(highlightOverlay.legend, 'parentNode');
+            if (parent && typeof parent.removeChild === 'function') parent.removeChild(highlightOverlay.legend);
+          }
+        } catch {}
+        highlightOverlay.legend = null;
+      }
+      return;
+    }
+    if (!highlightOverlay.legend) {
+      const legend = createOverlayNode(highlightOverlay.owner, 'div', {
+        position: 'fixed', left: '8px', bottom: '8px', maxWidth: `min(${MAX_LEGEND_WIDTH}px, calc(100vw - 16px))`,
+        maxHeight: '40vh', overflow: 'hidden', pointerEvents: 'none', zIndex: '2147483647',
+        background: 'rgba(17, 24, 39, 0.92)', color: '#fff', borderRadius: '4px',
+        padding: '4px 6px', margin: '0', boxShadow: '0 2px 8px rgba(0, 0, 0, 0.3)',
+        font: '11px/1.35 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+      });
+      if (!legend) return;
+      highlightOverlay.legend = legend;
+      layer.appendChild(legend);
+    }
+    const legend = highlightOverlay.legend;
+    const children = prop(legend, 'childNodes');
+    if (children && typeof children.length === 'number') {
+      for (const child of Array.from(children)) {
+        try {
+          if (typeof child.remove === 'function') child.remove();
+          else if (typeof legend.removeChild === 'function') legend.removeChild(child);
+        } catch {}
+      }
+    }
+    for (const row of rows) {
+      const line = createOverlayNode(highlightOverlay.owner, 'div', {
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', pointerEvents: 'none',
+      });
+      if (!line) continue;
+      line.textContent = row.ref ? `${row.ref}  ${row.label}` : row.label;
+      legend.appendChild(line);
+    }
+  }
+
+  function teardownOverlay() {
+    if (!highlightOverlay) return;
+    for (const listener of highlightOverlay.listeners) {
+      try {
+        listener.target.removeEventListener(listener.type, listener.handler, listener.options);
+      } catch {}
+    }
+    if (highlightOverlay.legend) {
+      try {
+        if (typeof highlightOverlay.legend.remove === 'function') highlightOverlay.legend.remove();
+      } catch {}
+    }
+    if (highlightOverlay.host) {
+      try {
+        if (typeof highlightOverlay.host.remove === 'function') highlightOverlay.host.remove();
+      } catch {}
+    }
+    highlightOverlay = null;
+  }
+
+  function overlayFor(settings) {
+    const view = highlightView(settings);
+    const owner = view.owner;
+    if (!owner || typeof owner.createElement !== 'function') return null;
+    if (highlightOverlay && highlightOverlay.owner === owner &&
+        (!settings.layer || highlightOverlay.layer === settings.layer) &&
+        (!highlightOverlay.host || prop(highlightOverlay.host, 'isConnected') !== false)) {
+      return highlightOverlay;
+    }
+    // A new document, or a page that removed our host, invalidates every old
+    // ref-addressed outline. Reset rather than leaving one over the new page.
+    clearHighlights();
+    const listeners = [];
+    let host = null;
+    let layer = null;
+    let root = null;
+    let isolated = false;
+    if (settings.layer && typeof settings.layer.appendChild === 'function') {
+      layer = settings.layer;
+    } else {
+      const parent = prop(owner, 'documentElement') ?? prop(owner, 'body');
+      if (!parent || typeof parent.appendChild !== 'function') return null;
+      host = createOverlayNode(owner, 'div', {
+        position: 'fixed', inset: '0', width: 'auto', height: 'auto', margin: '0', padding: '0',
+        border: '0', overflow: 'visible', background: 'transparent', pointerEvents: 'none',
+        zIndex: '2147483647', display: 'block',
+      });
+      if (!host) return null;
+      try {
+        if (typeof host.setAttribute === 'function') {
+          host.setAttribute('data-threadbear-highlight', '');
+          // Manual popovers sit over page dialogs without taking pointer input.
+          if (typeof host.showPopover === 'function') host.setAttribute('popover', 'manual');
+        }
+        if (typeof host.attachShadow === 'function') {
+          const shadow = host.attachShadow({ mode: 'closed' });
+          if (shadow && typeof shadow.appendChild === 'function') {
+            layer = shadow;
+            root = shadow;
+            isolated = true;
+          }
+        }
+      } catch {
+        layer = null;
+      }
+      if (!layer) layer = host;
+      if (layer !== host) {
+        const container = createOverlayNode(owner, 'div', {
+          position: 'fixed', inset: '0', width: 'auto', height: 'auto', margin: '0', padding: '0',
+          border: '0', overflow: 'visible', pointerEvents: 'none',
+        });
+        if (!container) return null;
+        layer.appendChild(container);
+        layer = container;
+      }
+      try {
+        parent.appendChild(host);
+      } catch {
+        return null;
+      }
+      try {
+        if (typeof host.showPopover === 'function') host.showPopover();
+      } catch {
+        try {
+          if (typeof host.removeAttribute === 'function') host.removeAttribute('popover');
+        } catch {}
+      }
+    }
+    highlightOverlay = { owner, host, layer, root, isolated, legend: null, listeners };
+    const add = (target, type, handler, options) => {
+      try {
+        target.addEventListener(type, handler, options);
+        listeners.push({ target, type, handler, options });
+      } catch {}
+    };
+    const windowObject = view.view;
+    if (windowObject) {
+      add(windowObject, 'resize', refreshHighlights, { passive: true });
+      const visual = prop(windowObject, 'visualViewport');
+      if (visual) add(visual, 'resize', refreshHighlights, { passive: true });
+    }
+    add(owner, 'scroll', refreshHighlights, { capture: true, passive: true });
+    add(owner, 'visibilitychange', refreshHighlights, { passive: true });
+    return highlightOverlay;
+  }
+
+  // Internal, isolated-world accessor for the privacy preflight. It returns
+  // the renderer's own closed root object, never a node found by a selector or
+  // a caller-supplied argument. Rust resolves its browser-owned backend id.
+  function overlayRoot() {
+    if (!highlightOverlay || !highlightOverlay.isolated || !highlightOverlay.root) return null;
+    if (highlights.size === 0) return null;
+    if (highlightOverlay.host && prop(highlightOverlay.host, 'isConnected') === false) return null;
+    return highlightOverlay.root;
+  }
+
+  function ownsOverlay(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (overlayNodes && overlayNodes.has(node)) return true;
+    if (!highlightOverlay) return false;
+    if (node === highlightOverlay.host) return true;
+    try {
+      const layer = highlightOverlay.layer;
+      return Boolean(layer && (layer === node ||
+        (typeof layer.contains === 'function' && layer.contains(node))));
+    } catch {
+      return false;
+    }
+  }
+
+  function removeHighlight(entry, render = true) {
     if (!entry) return;
     if (entry.timer !== null && clearTimer) {
       try { clearTimer(entry.timer); } catch {}
     }
     entry.timer = null;
     try {
-      if (entry.overlay && typeof entry.overlay.remove === 'function') entry.overlay.remove();
+      if (entry.box && typeof entry.box.remove === 'function') entry.box.remove();
       else {
-        const parent = entry.overlay && entry.overlay.parentNode;
-        if (parent && typeof parent.removeChild === 'function') parent.removeChild(entry.overlay);
+        const parent = entry.box && entry.box.parentNode;
+        if (parent && typeof parent.removeChild === 'function') parent.removeChild(entry.box);
       }
     } catch {}
     highlights.delete(entry.id);
+    if (!render) return;
+    renderLegend();
+    if (highlights.size === 0 && !Array.isArray(explicitLegend)) teardownOverlay();
   }
 
   function clearHighlights() {
     const entries = [...highlights.values()];
-    for (const entry of entries) removeHighlight(entry);
+    for (const entry of entries) removeHighlight(entry, false);
+    explicitLegend = null;
+    teardownOverlay();
     return { status: 'done', phase: 'cleared', cleared: entries.length };
   }
 
-  // The highlight is one fixed, pointer-transparent overlay. It reads a rect,
-  // never writes to the target, scrolls, creates comments or replaces HTML; it
-  // is removed by its bounded timer, clearHighlights() or a later hide phase.
-  // The parent should pass `layer` from its CEF overlay host when it has one;
-  // documentElement is only the in-page fallback, and a fixed child there must
-  // not be treated as part of the page's authoritative layout.
+  function refreshHighlights() {
+    if (!highlightOverlay) return;
+    const view = highlightView({ document: highlightOverlay.owner });
+    const at = typeof now() === 'number' ? now() : Date.now();
+    for (const entry of [...highlights.values()]) {
+      try {
+        if (entry.expiresAt <= at) {
+          removeHighlight(entry, false);
+          continue;
+        }
+        if (entry.node && (privateField(entry.node) || intrinsicallyPrivate(entry.node) ||
+            insideHiddenTree(entry.node) || !visible(entry.node))) {
+          removeHighlight(entry, false);
+          continue;
+        }
+        const rect = entry.node
+          ? boundedElementRect(entry.node, entry.settings)
+          : clipToViewport(entry.sourceRect, view);
+        if (!rect) {
+          removeHighlight(entry, false);
+          continue;
+        }
+        if (!positionOverlay(entry.box, rect)) {
+          removeHighlight(entry, false);
+          continue;
+        }
+        entry.rect = rect;
+      } catch {
+        removeHighlight(entry, false);
+      }
+    }
+    renderLegend();
+    if (highlights.size === 0 && !Array.isArray(explicitLegend)) teardownOverlay();
+  }
+
+  // OBS-06. A highlight is a fixed, pointer-transparent box in a closed shadow
+  // root, or in the caller's existing overlay layer. It never writes to the
+  // target, scrolls, focuses, creates a comment or reads a page label: a legend
+  // row uses only the caller's live registry ref and already-redacted label.
   function highlight(node, options) {
     try {
       const settings = options && typeof options === 'object' ? options : {};
@@ -1405,7 +1966,8 @@ function makeDirectObservation(dependencies) {
       if (phase === 'hide') {
         let entry = typeof settings.id === 'string' ? highlights.get(settings.id) : null;
         if (!entry && settings.ref !== undefined) {
-          entry = [...highlights.values()].find(candidate => candidate.ref === settings.ref) ?? null;
+          entry = [...highlights.values()].find(candidate =>
+            candidate.id === settings.ref || candidate.ref === settings.ref) ?? null;
         }
         if (!entry && node) entry = [...highlights.values()].find(candidate => candidate.node === node) ?? null;
         if (!entry) return { status: 'done', phase: 'cleared', cleared: false };
@@ -1413,84 +1975,164 @@ function makeDirectObservation(dependencies) {
         removeHighlight(entry);
         return { status: 'done', phase: 'cleared', cleared: true, id };
       }
-      if (!isElement(node)) return refuse('The highlight target is not an element.');
-      const admission = admitTarget(node, { ...settings, openShadow: settings.openShadow === true });
-      if (!admission.ok) return refuse(admission.reason);
-      if (privateField(node) || intrinsicallyPrivate(node)) return refuse('The highlight target is protected.');
-      if (!visible(node)) return refuse('The highlight target is not visible.');
-      const ref = typeof settings.ref === 'string' && validRef(settings.ref) ? settings.ref
-        : stableRef(node, settings, reverseRefs(settings.refs));
-      const existing = [...highlights.values()].find(entry => entry.node === node || (ref && entry.ref === ref));
+
+      const view = highlightView(settings);
+      if (!view.owner) return refuse('The page cannot draw a highlight.');
+      const refs = refsOf(settings);
+      let target = isElement(node) ? node : null;
+      let ref = null;
+      if (settings.ref !== undefined) {
+        if (!validRef(settings.ref)) return refuse('The highlight ref is malformed.');
+        if (!refs) {
+          return refuse('The highlight ref cannot be verified without its snapshot registry.');
+        }
+        const mapped = refs.get(settings.ref);
+        if (!mapped) return refuse('The highlight ref is stale or belongs to another tab.');
+        if (target && mapped !== target) return refuse('The highlight ref names a different element.');
+        target = mapped;
+        ref = settings.ref;
+      }
+      let sourceRect = null;
+      if (settings.rect !== undefined) {
+        if (target) return refuse('A highlight takes one target, not an element and a rectangle.');
+        sourceRect = finiteRect(settings.rect);
+        if (!sourceRect) return refuse('The highlight rectangle must have finite x, y, width and height.');
+        if (!clipToViewport(sourceRect, view)) return refuse('The highlight rectangle is outside the viewport.');
+      }
+      if (!target && !sourceRect) return refuse('A highlight needs an element ref or a bounded rectangle.');
+      let rect = null;
+      if (target) {
+        const admission = admitTarget(target, { ...settings, openShadow: settings.openShadow === true });
+        if (!admission.ok) return refuse(admission.reason);
+        if (privateField(target) || intrinsicallyPrivate(target)) return refuse('The highlight target is protected.');
+        if (insideHiddenTree(target) || OUTSIDE_SURFACE.has(localName(target))) {
+          return refuse('The highlight target is not part of the public page surface.');
+        }
+        if (!visible(target)) return refuse('The highlight target is not visible.');
+        if (!ref && refs) ref = stableRef(target, settings, reverseRefs(refs));
+        rect = boundedElementRect(target, settings);
+        if (!rect) return refuse('The highlight target has no visible box.');
+      } else {
+        rect = clipToViewport(sourceRect, view);
+        if (!rect) return refuse('The highlight rectangle is outside the viewport.');
+      }
+      const label = highlightLabel(settings.label);
+      if (settings.replace === true || settings.replaceExisting === true) clearHighlights();
+      const existing = [...highlights.values()].find(entry =>
+        (target && (entry.node === target || (ref && entry.ref === ref))) ||
+        (!target && sameRect(entry.sourceRect, sourceRect)));
       const at = typeof now() === 'number' ? now() : Date.now();
       if (existing && at - existing.at < throttleMs) {
         return {
           status: 'done', phase: 'shown', id: existing.id, reused: true,
+          ref: existing.legendRef ?? undefined, label: existing.legendLabel || undefined,
+          rect: existing.rect ?? rect, isolated: highlightOverlay?.isolated === true,
           durationMs: existing.expiresAt - existing.at, expiresAt: existing.expiresAt,
+          legend: publicLegend(),
         };
       }
-      const rect = rectOf(node);
-      if (!rect || rect.width <= 0 || rect.height <= 0) return refuse('The highlight target has no visible box.');
-      const owner = currentDocument(settings) ?? prop(node, 'ownerDocument');
-      if (!owner || typeof owner.createElement !== 'function') return refuse('The page cannot draw a highlight.');
-      const overlay = owner.createElement('div');
-      if (!overlay || typeof overlay !== 'object') return refuse('The page cannot draw a highlight.');
-      const style = prop(overlay, 'style');
-      if (!style || typeof style !== 'object') return refuse('The page cannot draw a highlight.');
-      try {
-        if (typeof overlay.setAttribute === 'function') {
-          overlay.setAttribute('aria-hidden', 'true');
-          overlay.setAttribute('data-threadbear-highlight', '');
-        }
-        style.position = 'fixed';
-        style.pointerEvents = 'none';
-        style.boxSizing = 'border-box';
-        style.zIndex = '2147483647';
-        style.left = `${rect.x}px`;
-        style.top = `${rect.y}px`;
-        style.width = `${rect.width}px`;
-        style.height = `${rect.height}px`;
-        style.border = `2px solid ${HIGHLIGHT_COLORS[color]}`;
-        style.background = HIGHLIGHT_BACKGROUNDS[color];
-      } catch {
-        return refuse('The page cannot style a highlight.');
+      const drawSettings = { ...settings, document: view.owner };
+      const overlay = overlayFor(drawSettings);
+      if (!overlay) return refuse('The page cannot draw a highlight.');
+      const box = createOverlayNode(view.owner, 'div', {
+        position: 'fixed', left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`,
+        height: `${rect.height}px`, boxSizing: 'border-box', margin: '0', padding: '0',
+        border: `2px solid ${HIGHLIGHT_COLORS[color]}`, background: HIGHLIGHT_BACKGROUNDS[color],
+        borderRadius: '3px', pointerEvents: 'none', zIndex: '2147483647',
+      });
+      if (!box) {
+        if (highlights.size === 0 && !Array.isArray(explicitLegend)) teardownOverlay();
+        return refuse('The page cannot draw a highlight.');
       }
-      const parent = settings.layer ?? prop(owner, 'documentElement') ?? prop(owner, 'body');
-      if (!parent || typeof parent.appendChild !== 'function') return refuse('The page has no layer for a highlight.');
       try {
-        parent.appendChild(overlay);
+        overlay.layer.appendChild(box);
       } catch {
         try {
-          if (typeof overlay.remove === 'function') overlay.remove();
+          if (typeof box.remove === 'function') box.remove();
         } catch {}
+        if (highlights.size === 0 && !Array.isArray(explicitLegend)) teardownOverlay();
         return refuse('The page refused the highlight overlay.');
       }
       const id = `highlight-${nextHighlight++}`;
       const entry = {
-        id, node, ref, overlay, at, expiresAt: at + durationMs, timer: null,
+        id, node: target, ref, box, rect, sourceRect: target ? null : sourceRect,
+        legendRef: ref, legendLabel: label, at, expiresAt: at + durationMs, timer: null,
+        settings: { document: view.owner, openShadow: settings.openShadow === true },
       };
-      const cleanup = () => removeHighlight(entry);
+      const cleanup = () => {
+        if (highlights.get(id) !== entry) return;
+        removeHighlight(entry);
+      };
       if (setTimer) {
         try { entry.timer = setTimer(cleanup, durationMs) ?? null; } catch { entry.timer = null; }
       }
       highlights.set(id, entry);
-      if (existing && existing.id !== id) removeHighlight(existing);
+      if (existing && existing.id !== id) removeHighlight(existing, false);
       while (highlights.size > MAX_HIGHLIGHTS) {
         const oldest = [...highlights.values()].sort((left, right) => left.at - right.at)[0];
         if (!oldest) break;
-        removeHighlight(oldest);
+        removeHighlight(oldest, false);
       }
+      renderLegend();
       return {
-        status: 'done', phase: 'shown', id, durationMs, expiresAt: entry.expiresAt,
-        reused: false,
+        status: 'done', phase: 'shown', id, ref: ref ?? undefined, label: label || undefined,
+        rect, isolated: overlay.isolated === true, durationMs, expiresAt: entry.expiresAt,
+        reused: false, legend: publicLegend(),
+        clipped: Boolean(sourceRect && (rect.x !== sourceRect.x || rect.y !== sourceRect.y ||
+          rect.width !== sourceRect.width || rect.height !== sourceRect.height)),
       };
     } catch {
       return refuse('The highlight could not be drawn.');
     }
   }
 
+  function legend(entries, options) {
+    try {
+      if (!Array.isArray(entries)) return refuse('A highlight legend needs an entry list.');
+      const settings = options && typeof options === 'object' ? options : {};
+      const view = highlightView(settings);
+      if (!view.owner) return refuse('The page cannot draw a highlight legend.');
+      const refs = refsOf(settings);
+      const rows = [];
+      for (const raw of entries.slice(0, MAX_LEGEND_INPUT)) {
+        if (rows.length >= MAX_LEGEND_ROWS) break;
+        const item = typeof raw === 'string' ? { label: raw } : raw;
+        if (!item || typeof item !== 'object') continue;
+        const candidateRef = item.ref === undefined ? null : item.ref;
+        if (candidateRef !== null && !validRef(candidateRef)) continue;
+        if (candidateRef !== null && refs) {
+          const target = refs.get(candidateRef);
+          if (!target) continue;
+          const admission = admitTarget(target, { ...settings, openShadow: settings.openShadow === true });
+          if (!admission.ok) continue;
+          if (privateField(target) || intrinsicallyPrivate(target) || insideHiddenTree(target) ||
+              OUTSIDE_SURFACE.has(localName(target)) || !visible(target)) continue;
+        }
+        const label = highlightLabel(item.label);
+        if (!candidateRef && !label) continue;
+        rows.push({ ref: candidateRef, label });
+      }
+      if (rows.length > 0 && !overlayFor({ ...settings, document: view.owner })) {
+        explicitLegend = null;
+        return refuse('The page cannot draw a highlight legend.');
+      }
+      explicitLegend = rows;
+      renderLegend();
+      if (rows.length === 0 && highlights.size === 0) teardownOverlay();
+      return {
+        status: 'done', phase: 'legend', entries: rows.map(row =>
+          row.ref ? { ref: row.ref, label: row.label } : { label: row.label }),
+        truncated: entries.length > rows.length,
+      };
+    } catch {
+      return refuse('The highlight legend could not be drawn.');
+    }
+  }
+
   return {
     describe, matchesWait, label, snapshotNodePolicy, tree, flatten, deltaLines,
-    commitSnapshot, locate, get, is, highlight, clearHighlights, sameFrameIdentity,
-    frameRequestMatches, capabilities: CAPABILITIES,
+    commitSnapshot, locate, get, is, highlight, clearHighlights, legend, overlayRoot, ownsOverlay, sameFrameIdentity,
+    sameCdpFrameIdentity, admitFrameObservation, frameObservation, frameRequestMatches,
+    capabilities: CAPABILITIES,
   };
 }

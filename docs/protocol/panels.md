@@ -289,6 +289,273 @@ browser is `agent-chrome`), as the same tab number can be in two. Replies use
 files are read or imported, and stills stay in memory on this Mac. Both sides
 ignore fields they don't know.
 
+### Named Browser profiles
+
+The embedded Browser can open a named persistent profile selected for the
+conversation. Its metadata is only an app identifier, a bounded display label
+and an owner. No path, storage name, cookie, site content, credential or
+plaintext state is part of the named-profile contract.
+
+The app keeps one named-profile controller, lazily initialized from the
+canonical Browser profile root. It restores the named catalog without opening
+every context. The launcher/default context and temporary (`isolated`) tabs
+keep their existing behavior; a named request never falls back to either.
+
+- A conversation sees only named persistent profiles owned by `app` or by
+  that conversation. They are ordered by exact display label, then stable id.
+- Selection is exact by opaque id or exact display label. A missing or
+  ambiguous name is refused.
+- The conversation owner is the default owner of a profile it creates. The
+  profile metadata is written before the catalog changes; a failed write leaves
+  no profile behind, and a refused catalog add restores the previous metadata.
+- The selected id for each conversation is persisted in an owner-only private
+  file under the same root. On startup only a known, permitted id is restored.
+  It gets a new reference generation, and its next page gets a new profile
+  lease. An unknown or foreign saved id is reported and never opens the
+  default Browser profile. When the named catalog itself can't be read, the
+  saved selection is still kept so a new tab is refused rather than silently
+  opened in the normal context.
+- That selection is the conversation's explicit default for newly created
+  tabs, marked with a star in the Profiles menu. It is not a global default,
+  not inferred from the last used tab, and never rebinds an existing tab. The
+  Normal tab entry and the adjacent plus button still exist: Normal always
+  opens the existing normal context, and plus uses the named default only when
+  the conversation explicitly set one.
+- Renaming changes exactly one bounded display label in the catalog and its
+  metadata file. The app-minted id, its derived storage name and all site data
+  stay unchanged, so open and saved tab references keep working.
+- A profile selected by a conversation or held by a live Browser page is
+  referenced. Removing it while referenced is refused, including while it is
+  the conversation's default or another conversation's saved selection.
+  Confirmed removal is metadata-only: it atomically writes the next metadata
+  file, then removes the catalog entry, and restores the previous file if the
+  catalog refuses the change. The profile directory, cookies, site storage,
+  cache and any other browser data are kept on disk. Deleting them would first
+  need no selection or lease, no cached `RequestContext`, CEF's browser process
+  to have closed the context and its files, and the derived path to resolve to
+  one real directory directly under the checked root with no symlink. Those
+  conditions aren't provable here while CEF may still run, so no directory is
+  removed.
+- Profile management changes no prepared page: the named open still waits for
+  CEF's context readiness, rechecks the tab control epoch and binding, and
+  forwards exactly that tab's one file host through `PreparedPage::open`.
+- Direct tools and other channels accept only an opaque profile id for a
+  profile the conversation may use. They do not accept paths, storage names,
+  labels as keys, cookies, credentials or plaintext state. A foreign private
+  profile is refused, never replaced with the default profile. There is no
+  agent rename, delete or cleanup tool; profile management is person-initiated
+  in the app.
+
+If a person changes a tab while an agent's named open waits for the
+context, the pending agent open is refused. The person's tab and most
+recent navigation are kept.
+
+The Browser pane's Profiles menu opens a new tab in the normal context, a
+temporary context where supported, or a named profile available to the
+conversation. Creating a named profile there also opens a new tab bound to
+that profile. Selecting a profile for a new tab does not rebind any existing
+tab. The menu's Manage named profiles submenu renames a profile, sets or
+clears the conversation's default for new tabs, and opens the confirmed
+metadata-only removal. If the named catalog is unavailable, normal and
+temporary entries remain usable.
+
+On macOS, the Profiles menu can also open the selected page's current HTTP(S)
+address in a fresh tab under a different named profile in this conversation.
+The choice is tied to the page and document the menu was opened for. If
+another tab is selected, a navigation commits, or an agent mutation is in
+flight, the app refuses the choice. The original page and draft stay open.
+
+This contract still reads no cookie, site storage, password or credential,
+and imports no account or cookie data. The separate person-only site-data
+reset below is the only profile data operation this contract adds; the CEF
+prerequisites for the remaining conditional DAT-01/03 work stay recorded in
+`desktop/core/src/browser_data.rs`, and profile management neither exposes
+them nor weakens them.
+
+The direct Browser route exposes the same access narrowly:
+
+```ts
+// browser_read
+{ action: "profiles" }
+// -> { status: "done", profiles: [{ id, label }] }
+
+// browser_act
+{ action: "create_profile", label: string }
+// -> { status: "done", profile: { id, label } }
+
+{ action: "open", url: string, profileId?: string }
+// -> { status: "done", tab: string } (the usual legacy shape)
+```
+
+- `profiles` lists only the conversation's permitted named profiles, in the
+  controller's label/stable-id order. It changes neither the selected tab nor
+  the displayed pane.
+- `create_profile` takes only a bounded label. The app mints the opaque
+  `id`, owns it for that conversation, persists it, and changes no displayed
+  pane. It imports no cookies or storage and clears nothing.
+- `open` may carry `profileId` or `isolated: true`, never both. The named tab
+  is permanently bound to that context instance: changing profile opens a new
+  tab with a new tab id, rather than moving the old page. Browsing within the
+  named context is ordinary Browser browsing.
+- A named context is usable only after CEF reports it initialized. The first
+  open for a profile waits for that report before making the page; concurrent
+  opens for the same profile share the one context and its readiness. The page
+  starts at `about:blank`, and the requested URL loads only after the tab, its
+  profile lease and generation, the conversation and the window are still
+  current. A deadline, a closed tab or thread, a closed window or a cancelled
+  direct request releases exactly that lease and opens no page; a cancelled
+  request never loads its URL.
+- Only a known, permitted named tab is restored. A missing, foreign or
+  corrupt named reference drops the saved tab; its URL must never open in the
+  default context. A restored tab selected on startup waits for its context
+  the same way, so its first draw needs no user retry.
+- A corrupt named metadata file fails `profiles`, `create_profile` and
+  `open` with `profileId`. Ordinary `open` and `open` with `isolated: true`
+  keep working through the existing default and temporary contexts.
+- No request mutates the global/default profile. Errors name no other
+  conversation's profiles or metadata.
+
+### Resetting one Browser origin's site data
+
+The GPUI Mac app's Browser tab bar has a person-only **Reset site data**
+action for the selected ordinary Browser page. It is available only on a
+finished HTTP(S) page whose exact profile binding is exclusive: a temporary
+(isolated) tab, or an app-owned named profile with exactly this one live tab.
+The launcher/default context and a profile with any other live tab are
+refused. The action reads no URL, origin, path, cookie, credential, storage
+key or DevTools command from a caller.
+
+Choosing it opens a separate confirmation naming the committed origin and
+the profile label. It lists what clears and what stays. The person confirms
+in that dialog; cancel sends nothing. One tab has at most one confirmation or
+command in flight: a second click is disabled and refused as busy, and the
+dialog's OK cannot start a second send. Before sending, the app rechecks the
+same selected tab, Browser page, main frame, document, load counter, address,
+committed origin, control generation and profile lease instance, and that the
+profile is still exclusive. It rechecks all of them after the reply. A change
+before the command means no command; a change after it, a missing reply or a
+timeout is reported as unconfirmed, never as success.
+
+The fixed command is the page session's
+`Storage.clearDataForOrigin` with exactly:
+
+```json
+{ "origin": "<the committed HTTP(S) origin>", "storageTypes": "local_storage,indexeddb,service_workers,cache_storage" }
+```
+
+The page's CEF `RequestContext` selects the profile, so the command stays in
+that context. The storage types and the method are constants in the app; no
+page script, Runner request, agent tool or person input can add or replace
+one.
+
+Cleared for that exact origin and profile:
+
+- local storage and session storage (`local_storage`; Chromium 156's mask
+  includes both, and `ClearData` calls `DeleteLocalStorage` and
+  `ClearSessionStorage` for the exact first-party storage key);
+- IndexedDB (`indexeddb`);
+- service workers (`service_workers`);
+- Cache Storage (`cache_storage`).
+
+Not cleared:
+
+- cookies; DAT-01 owns exact cookie operations, not this action;
+- passwords and credential material; SEC-06 owns those;
+- the HTTP disk cache. CEF 156 exposes
+  `RequestContext::clear_http_cache()` for the whole context, not one origin,
+  and this action never calls it. `cache_storage` above means the web Cache
+  Storage API, not the HTTP cache;
+- code/shader caches, file-system storage, WebSQL/AppCache, storage buckets,
+  shared storage, interest groups, media licences, HSTS, permissions,
+  history, downloads and autofill.
+
+The command is Chromium's `Storage.clearDataForOrigin`
+(`content/browser/devtools/protocol/storage_handler.cc`, pinned Chromium
+156.0.8078.100): its fixed types map to the storage-partition masks, and it
+creates a first-party storage key for the exact origin. CEF 156's public
+`RequestContext` API has only `clear_http_cache()`, so the app does not claim
+a per-origin cache clear. A signed CEF run with separate disposable profiles
+is still required before this product path is called verified; the policy
+fixture alone does not prove Chromium's storage deletion.
+
+### Human inspection of a Browser page
+
+The GPUI Mac app's Browser tab bar has a compact bug button for **Inspect** on
+the page on show. It is a person's menu action only. It calls CEF's pinned
+`CefBrowserHost::ShowDevTools` for that exact browser host; closing it calls
+`CloseDevTools`. CEF opens its inspector in its own window, associated with
+that one browser. There is no remote-debugging port, socket, CDP request, page
+script bridge or Runner request behind it, and no new `browserDirect`
+operation. No agent can call it, and it approves nothing.
+
+CEF installs the DevTools browser host synchronously when the open is allowed,
+so the app reads `HasDevTools` immediately after `ShowDevTools` and claims the
+inspector only when that association exists. `CloseDevTools` calls
+`TryCloseBrowser` and then clears CEF's weak pointer; `HasDevTools` stops
+witnessing before the frontend window has necessarily finished tearing down.
+The app releases the agent gate at that point and leaves the remaining window
+destruction to CEF. It adds no second lifecycle or UI system for it.
+
+The button is enabled only for a committed HTTP(S) document in the selected
+ordinary Browser tab. A loading page and the requested tab's initial
+`about:blank` are refused rather than treated as the requested page. It is
+also refused for a tab that is not selected, a closed tab, a non-web address
+and every page that was not made as `PanelKind::Browser` (a sealed preview,
+the Convex dashboard and a patch panel). A named Browser profile's tab
+follows the same rule once its document is committed. An inspector already
+open stays closable after its page navigates or starts loading.
+
+While that page's inspector is open, `browserDirect` operations for the same
+tab are refused, and operations already waiting for it are invalidated. An
+opening is also refused while an agent command is already active on that tab,
+including a read or a page wait, so the two cannot share the DevTools session.
+A waiting page wait observes the inspector gate before its next probe. Other
+tabs are unaffected. This is a separate gate from the person's Take control:
+closing the inspector releases the gate and does not leave the tab controlled.
+
+Switching tabs, closing the tab, hiding Browser, showing BrowserBear's Agent
+tabs or leaving the conversation closes the inspector once that page is no
+longer placed. The close uses the pages' existing per-frame placed stamp, not
+the transient menu, popover or dialog cover marker, so a menu over the page or
+a resize does not close it. The inspector sees the page, not the app's chrome,
+another tab or another conversation's page. What the person sees in it stays
+in that CEF window; the app and the Runner receive no page contents from it.
+
+### Picture in picture of a Browser page
+
+The GPUI Mac app's Browser tab bar has a compact picture-in-picture button for
+the page on show. It is a person's action only: no Runner operation, page
+script, raw CDP request or agent can open or control the window. The button is
+enabled only for the exact selected ordinary Browser page, and the click
+rechecks that selection before it opens anything.
+
+It is a sampled image, not an interactive live view. The app captures the
+selected page's committed HTTP(S) document through the same CEF screenshot
+route, protected-input checks and `CaptureLease` as the existing image capture,
+bounds the frame
+(4 fps default, 1 fps after an unchanged still, JPEG quality 70 with one
+quality 40 retry, 2 MiB / 8192-edge / 16 MP caps), skips unchanged JPEG bytes,
+and draws the result in a separate nonactivating floating GPUI window. The
+source tab is not moved, reparented, selected or hidden; its placement,
+foreground tab, AppKit keyboard and draft stay as they were. The T3 Code
+content-size fit is reused for the image window, not for the live page.
+
+The window and capture end when the window closes, the source tab closes, its
+conversation is removed, or the page navigates or starts loading. Capture is
+refused or stops while the page is protected (human control, page comment,
+inspector, an unconfirmed earlier mutation, or native keyboard focus) or an
+agent command is in flight. A navigation, close or protection change never
+shows a stale frame.
+
+The automation-only app seam is `webPanel` with
+`do: "picture-in-picture"` and
+`operation: "route" | "sample" | "close" | "status"` for an exact
+`browser:<thread>:<tab>` key. `route` and `sample` open no window:
+`sample` returns the actual bounded still's format, width, height, byte count
+and quality. That is the safe `THREADBEAR_KEEP_BEHIND` fixture. `open` is not
+part of the automation seam; the floating native window is verified separately
+on a visible isolated Mac.
+
 ### Direct control of embedded Browser tabs
 
 On a local Mac runner with the matching GPUI app, the agent tools can operate
@@ -308,9 +575,51 @@ element references tied to the requesting thread, tab, document and snapshot.
 A stale or foreign reference fails before dispatch. Hidden, disabled, sensitive
 and unsupported controls can't be activated with a reference. A page's own
 content and returned screenshots are untrusted input. Browser commands do
-not expose generic evaluation, arbitrary DevTools methods, profile data or
-browser credentials. Only HTTP(S) pages are eligible. An agent action never
+not expose generic evaluation, arbitrary DevTools methods, profile storage or
+browser credentials; the only profile metadata is the narrow named list above.
+Only HTTP(S) pages are eligible. An agent action never
 opens a native file chooser, download, external application or surprise window.
+An embedded upload is admitted only after the typed `file_offer` Browser
+operation takes one fresh top-frame snapshot reference to a file input, checks
+that the element is still that exact file input through the existing native
+ownership, viewport and hit-target gates, and arms one short-lived capability
+bound to the live CEF page and document. A child-frame observation never
+publishes a file-input reference. The top-frame snapshot's file row carries
+only a redacted label, its ref, `type: "file"` and `multiple`; click and fill
+stay false and no value, path, filename, FileList or raw HTML is returned.
+The file dialog can consume this capability only after Chromium reports the
+same backend node and main frame through its passive chooser event. The app
+matches one event to the same page, document, mode and deadline, and declines
+when the event is missing, late, ambiguous or from another input. The app
+shows the resulting offer to the person, and only the descriptors the
+person's ordinary native picker returns can become one-use grants. Neither the
+command nor the offer carries a path, a filename, a user selection, or copied
+bytes, and the standard `click`/`fill` routes still refuse file inputs and
+download links. An owned download starts with `download` and one fresh
+top-frame link reference; it takes no URL, path or byte count. Starting it
+takes the same page-change gate as a click, while `download_status`,
+`download_save` and `download_cancel` stay outside that page gate. The app reads
+the page's own same-origin link, and the first single frame-owned response's
+`Content-Length` becomes the exact size within an app-owned cap. A missing,
+ambiguous, cached, non-attachment or active-MIME response is refused, and no
+HEAD or replay is made. Start returns an opaque receipt and an opaque artifact
+id. `download_status` takes that receipt on the same tab and is pure: it
+reports `active`, `completed`, `failed` or `cancelled`, and never takes,
+moves, registers, consumes or changes a permission. A completed file is
+finalized only by `download_save` in the write-authorized tool, with
+`save: true`, the same receipt and the same artifact id on the same owner,
+tab, page and document. That action hands bounded bytes to the Runner, which
+writes them once through the existing Browser conversation media store and
+returns only an opaque `browser-download-...` artifact id. Status and save
+never carry a staging path. The save action first returns the staged
+`completed` receipt and its `browser-dl-...` artifact; the Runner then reports
+the final `saved` state in its own `browser-download-...` id space only after
+that store has the attachment. `download_status` never reports `saved`.
+`download_cancel` takes the same receipt and cancels only that
+transfer. An unaccepted completed file expires with the app-owned transfer
+lifetime and is removed by the existing retention. A receipt or artifact from
+another thread, tab, page, document or load is not permission.
+
 When the user is using a tab or marking the page for a comment, agent
 mutations fail before dispatch. A handoff only affects its target tab. It
 invalidates earlier requests and waits for a dispatched mutation to settle
@@ -337,7 +646,11 @@ The owner desktop can also advertise `browserDirectOps` in hello. This is an
 optional list of supported extensions on that connection. The runner sends
 an extension's commands only to an attested app which advertised it, and
 otherwise returns `not_executed` without dispatch. Older peers still use
-`browserDirect: 1` and the original operations and response shapes.
+`browserDirect: 1` and the original operations and response shapes. The
+`named_profiles` capability covers `profiles`, `create_profile` and `open`
+with `profileId`; without it those requests are `not_executed`, and ordinary
+default and `isolated` opens keep their original shapes. The `highlight`
+capability covers the ref-bound `highlight` and `clear_highlights` actions.
 
 An `open` starts an installed Chromium runtime on demand and waits within
 the original request's deadline. With the `open_wait` capability the runner
@@ -387,6 +700,46 @@ format and actual pixel dimensions. A capture discards a frame if the
 page, viewport, protected-value check or ownership changes during the
 read. The original `screenshot` reply still returns a PNG.
 
+Persistent captures are a write, so they live on `browser_act`, not
+`browser_read`. `browser_read`'s `capture` and `capture_full_page` never
+store anything and have no `save` field. `browser_act` takes the same
+capture actions with `save: true` required: it goes to the user as an
+ordinary write outside Full access, and a stale `browser_read` save form
+can never write. The Runner validates the flag, removes it
+before sending the command to the desktop, and keeps the save decision only
+on its own pending request. A saved capture still returns the original
+`image` unchanged and adds:
+
+```ts
+saved:
+  | { status: "saved"; artifact: {
+      id: string; mediaType: "image/png" | "image/jpeg";
+      width: number; height: number; bytes: number
+    } }
+  | { status: "not_saved"; reason: string }
+```
+
+The artifact is Runner-owned and opaque: no filesystem path, temporary
+path, desktop-supplied artifact or sharing URL is returned. The desktop
+cannot assert that an artifact was saved. Saving is performed only for a
+plain successful result of that same request ID from the original
+attested desktop connection, while the thread, tab, permission and
+request are still current and before the request deadline. It uses the
+existing bounded image payload and the same media quota as other
+non-Full-access picture additions. If saving is refused, unavailable,
+too large, cancelled or expired, the capture remains `done` with its
+original image and `saved.status` is `"not_saved"`; no path or newly
+persisted artifact is returned.
+
+A saved image can be read back later with `browser_read`
+`{ action: "artifact", id }`. The Runner derives the filename from the
+opaque content-addressed ID under this conversation's own media root,
+reads it without following a link, and checks its owner, mode, size, hash
+and image signature before returning the same `image` and artifact facts.
+A PDF artifact ID returns its facts only, never bytes. The action is
+read-only, scoped to the conversation that saved it, and accepts no path;
+no tool lists artifacts, so an ID comes from the capture that saved it.
+
 The `diagnostics` extension reads bounded console, network and completed
 action metadata from one committed Browser document. Each stream reports
 the count of older entries it dropped. Console text, full request paths,
@@ -400,11 +753,111 @@ it can release the original action. A tab handoff, an expired offer, close
 or navigation retires the offer. This is separate from native authentication
 and file pickers.
 
+## Browser site and OS permissions
+
+A site permission is a person-only decision on the selected Browser tab, not
+a Browser tool operation and not an agent grant. CEF supplies the native
+`requesting_origin`, media or prompt bits, and browser/frame identity. The
+app binds one pending request to the live page, document, profile binding and
+ownership generation. Patch, Convex and Preview contexts are refused; Preview
+keeps its existing `Permissions-Policy` denial.
+
+The person answers once, from the Browser bar. The bar's label names every
+permission bit in the request, so one Allow cannot grant a hidden second
+permission. Before any grant the app rechecks the selected tab, request id,
+page, document, profile, canonical origin and generation. A handoff,
+navigation, close, timeout, stale answer or different profile/origin denies;
+a second answer cannot settle the callback. Leaving the selected tab revokes
+the page's short-lived leases, so returning asks again. There is no
+persistent site grant, no automatic prompt, and no grant exposed to the agent
+protocol.
+
+For camera and microphone, the app reads AV authorization status per device.
+Only `Authorized` grants immediately. After the person explicitly chooses
+Allow, a `NotDetermined` requested device may raise one OS authorization
+request through the app bundle’s usage descriptions. After every asynchronous
+prompt the app re-reads both device statuses, so a device revoked while the
+other prompt was open cannot ride along as stale `Authorized`. The async
+answer carries the token for exactly the pending callback, and the page
+revalidates the same thread, tab, page, document, profile, origin and
+generation immediately before settling it. Denied, Restricted, Unavailable
+and unknown status stay denied, and a denied device does not start a second
+prompt. Camera and microphone are separate; desktop capture is outside this
+route. If the OS answer is unavailable, the read-only status path refuses
+rather than claiming success.
+
+The automation fixture may inject only that known OS decision at the last
+answer seam or inspect the stored native decision. It does not bypass the
+page checks, and it is absent from production builds.
+
+## Browser HTTP authentication
+
+An HTTP authentication challenge is a person-only decision in the selected
+Browser tab, not a Browser tool operation and not an agent write. CEF 156's
+`RequestHandler::GetAuthCredentials` runs on the IO thread and supplies the
+native `origin_url`, `is_proxy`, challenger `host` and `port`, `realm`, the
+authentication `scheme` (`basic` or `digest`), and a single-use
+`AuthCallback`. `cont(username, password)` or `cancel()` may be called later;
+CEF's `AuthCallbackImpl` posts a continuation from another thread back to its
+UI-bound task runner (`libcef/browser/net_service/login_delegate.cc` at
+`e603d97d`).
+
+The app holds at most one challenge per Browser page for 60 seconds, bound to
+the live page, live main-frame document identity, profile binding and
+ownership generation. Only a visible, selected `Kind::Browser` page can show
+the bar. The bar shows the canonical origin and authentication scheme only;
+the realm is page text and is not read, stored, logged or displayed. The
+person types a username and a password into the bar's own masked fields. No
+agent operation, Runner request, page script or automation path in a
+production build can fill them.
+
+Production credentials are HTTPS only. The one HTTP path is the signed-CEF
+fixture's exact `127.0.0.1`/`::1` loopback origin. That exception exists only
+in a build with the `automation` feature and only when the test launcher sets
+the fixture token, synthetic username and synthetic password; a production
+build and an automation build without that launcher both require HTTPS. The
+fixture's answer seam accepts only the launcher's token, those exact synthetic
+values, the exact local Basic request id, and the selected page's own origin.
+It is not a Browser tool, Runner request or public automation operation.
+
+The automation fixture may answer with those synthetic values at the same
+last seam, and its input is absent from the protocol. The values are never
+written to a page, dump, log or file by the app.
+
+Before a credential reaches CEF, the app rechecks the selected tab, request
+id, page, document, profile, canonical origin and generation. A navigation, a
+tab switch, a replaced or hidden page, a close, a timeout, a stale request, a
+proxy challenge, a foreign origin, a non-origin URL or an unsupported
+authentication scheme cancels the callback. A second answer cannot settle it.
+No credential is written to a profile, artifact, settings file, transcript,
+log or dump.
+
+CEF's callback has no frame, request, method or body. The app therefore
+proves only that the challenge's origin is the live top-level document's
+origin and that the challenger host and port are that same origin. A
+same-origin child frame or subresource is indistinguishable from the top
+document. This is not a top-frame-only acceptance: the bar may appear for a
+same-origin child or subresource challenge, and no UI or protocol text claims
+otherwise. Such a challenge still cannot receive credentials for another
+origin. If exact frame or request authority is required, the bounded
+alternative is the `BrowserOnly` evidence path, which cancels every challenge
+instead of offering the bar. This source limitation is deliberate and is not
+papered over with a guessed frame or page URL.
+
 On the local Mac Runner, `dev_servers` lists TCP listeners for live agent
 processes owned by the conversation. The result carries an opaque server
 ID and a loopback URL. `open_dev_server` verifies that ID against fresh
 process and socket results before using the existing embedded Browser open
 route. These operations take no PID, host, port or path from the model.
+
+There is no stop operation for these servers, and no typed or catalog route
+that signals one. The Runner records the agent CLI it started and derives live
+descendants from the process table; it has no exclusive launch handle for an
+individual server, so a discovered PID, port, path, group or name cannot be
+authority to signal. The capability stays absent until a first-class,
+per-conversation instance handle can prove the exact live process start and
+stop only that instance, leaving the agent, unrelated listeners and other
+worktrees alone.
 
 The `environment` extension changes one embedded tab's viewport emulation,
 device preset, color scheme, reduced motion, offline state or explicit
@@ -412,6 +865,63 @@ location override. It uses the same input ownership and queue as other
 mutations. Emulation dimensions describe the page. The app's panel retains
 its own resize behavior. Screenshots discard a frame if the panel layout
 or the emulated page changes before capture completes.
+
+The extension also accepts native Browser page zoom for one tab:
+
+```ts
+{"setting":"zoom","factor":1.25}
+{"setting":"reset_zoom"}
+```
+
+`factor` is a finite CSS factor from 0.1 to 10; 1.0 is the same as
+`reset_zoom`. This is Chromium's own page zoom, not a CSS transform or a
+page-scale override: the CSS viewport, effective device pixel ratio, media
+queries and pointer coordinates behave as they do under ordinary browser
+zoom, and focus is not moved. `reset_zoom` restores the page's configured
+default zoom level, which is 100% unless a default is set. A screenshot
+crop and a selected target stay in the page's CSS coordinates: the layout
+maps them through the tab's zoom and current pane size, and a capture is
+discarded if the page or pane changes before it is read.
+
+Zoom is page-local only when the tab owns its CEF storage partition. The
+typed environment takes that fact from the app, never from the agent's
+request. The supported case is a tab opened with `isolated: true`, whose
+temporary CEF context belongs to that tab alone. The ordinary shared
+Browser context and every named profile are refused with `not_executed`
+before dispatch, with the reason that native zoom would change every
+same-origin tab in that partition. Nothing is changed on the refused tab
+or on another tab. A zoom request is also refused before dispatch while a
+capture holds the page, while the page is loading, during human review, or
+once the deadline has passed or the tab has closed. If the tab closes or
+the deadline expires after dispatch, it reports `outcome_unknown` rather
+than claiming the zoom. Zoom changes only the view: it does not read field
+values or bypass the existing protected-value and human-review gates.
+
+The command completes only after the host reports the actual zoom level it
+applied. For `zoom` that is the requested factor; for `reset_zoom` it is
+the configured default. A mismatch returns `outcome_unknown` and leaves
+the environment unsettled, rather than claiming a zoom the page did not
+take. The existing `Shared::apply_zoom` load hook re-applies an owned
+level, and the typed environment's `resync` sends it after a failed or
+dropped change.
+
+The technical limit is in the pinned CEF and Chromium sources. CEF
+`e603d97` `libcef/browser/browser_host_base.cc` `SetZoomLevel` delegates
+to Chromium's `zoom::ZoomController` and maps level 0.0 to
+`GetDefaultZoomLevel`. Chromium `156.0.8078.100`
+`components/zoom/zoom_controller.cc` uses
+`HostZoomMap::SetZoomLevelForHost` in the default mode; only
+`ZOOM_MODE_ISOLATED` or an existing temporary zoom uses
+`SetTemporaryZoomLevel`, which is per tab. `HostZoomMap::Get` in
+`content/browser/host_zoom_map_impl.cc` is per storage partition. CEF's
+public `include/cef_browser.h` exposes `SetZoomLevel` but not
+`SetZoomMode`, and `CefRequestContext::CreateContext(other)` in
+`libcef/browser/request_context_impl.cc` reuses the same
+`CefBrowserContext`, so it does not isolate zoom. Only a separate
+in-memory context, as the temporary Browser tab already has, does. The app
+therefore uses the real native path for a certified temporary tab and
+refuses named and shared contexts rather than substituting page scale,
+device-metrics scaling or CSS zoom.
 
 The `inspect_elements` extension reads a bounded semantic view of the same
 embedded document. An unscoped `tree` can be read directly. Scoped trees and
@@ -421,12 +931,205 @@ element reads use refs from the latest successful snapshot on that tab.
 focuses nor scrolls the page. Arbitrary DOM selectors, raw HTML, and hidden
 frame contents are outside this operation.
 
+`tree` accepts `openShadow: true` to enter open shadow roots explicitly. A
+closed root, or a page whose closed component cannot be checked, refuses the
+read rather than treating it as ordinary DOM.
+
+The `frames` operation reads admitted child frames of the same embedded
+document. It is observation-only: it returns a bounded opaque `frameRef`, a
+depth, redacted lines and roles, and counts of refused frames. It never
+returns a frame URL, security origin, document id, element ref or action. A
+same-origin child frame is read in its own isolated world. The document
+identity is Chromium's `loaderId` and the frame identity is its separate
+`Page.Frame.id`; a same-URL child replacement therefore changes the document
+identity and invalidates the old `frameRef`. Cross-origin and out-of-process
+frames, opaque origins, provisional or detached frames, invisible frames and
+closed shadow or protected subtrees are refused. A child frame is never
+reported through the top frame's text or refs, and a stale or foreign
+`frameRef` is refused without falling back to the top frame. A `frameRef` may
+be passed to `tree` for one unscoped, read-only semantic tree; child-frame
+element refs are not available for actions, and that includes file inputs: a
+child frame's file control never gets a ref or file metadata. The normal
+`observe` read also includes open shadow roots, and child-frame discovery
+follows `Page.getFrameTree`, which lists local frames only.
+
+#### Transient highlight and ref legend (OBS-06 draft)
+
+`browser_act` also defines one ref-bound `highlight` action and a
+`clear_highlights` action on an explicit tab. This is a small, transient mark,
+not a page comment, a saved annotation or a new snapshot. The parent owns the
+native Rust/CEF gate, the ref registry and the transport; the renderer owns
+the closed-root box and its expiry.
+
+```ts
+// action: "highlight"
+{ tab: string, ref: string }   // one ref from the latest successful snapshot
+
+// action: "clear_highlights"
+{ tab: string }
+
+// highlight result
+{
+  status: "done",
+  ref: string,
+  label: string,               // the same snapshot row's redacted label
+  expiresAt: number,
+}
+
+// clear result
+{ status: "done", cleared: number }
+```
+
+The typed command takes no label, rectangle, colour, duration, script,
+selector, path or options object. Its legend label is the already-redacted
+label stored with that same ref when the snapshot was committed. It is never
+agent-supplied text and is never read again from the page. A page-authored
+attribute, id, class, selector or script is never a ref. The renderer does
+not call `querySelector`, evaluate page code, read a label or value, or take
+a new snapshot for a highlight.
+
+The parent's existing `requestId`, tab, document, input count and epoch
+envelope still applies. A ref is resolved only through the live registry for
+the same tab, document and epoch; a stale, foreign, malformed, unverified or
+cross-tab ref is refused before any paint. The target is rechecked at draw
+time: attached, in the same document, visible, and outside an inert,
+`aria-hidden`, closed-shadow or protected subtree. A password, file or hidden
+input is refused, as is a control that has become private or hidden since the
+snapshot. Failures use the existing `not_executed` and `reason` shape rather
+than a painted partial result.
+
+The live mark is one fixed, pointer-transparent box in an isolated closed
+shadow root. It replaces any older typed mark before it is drawn. It never
+writes the target's style, attributes, HTML or scroll position, never creates
+a comment, and never focuses, scrolls, moves the OS pointer or activates
+another tab. A page's own CSS cannot style inside the closed root; page
+geometry is unchanged. While it is visible, resize, scroll and
+`visibilitychange` recheck the target and the viewport, so a background tab
+or a resized pane drops a mark that no longer fits. The page mutation
+observer ignores the renderer's own host insertion and removal, so a capture
+or action cannot mistake the transient overlay for a page change. It still
+counts real page mutations.
+
+The privacy walk does not accept a closed root by an attribute, element
+name, id, selector, app-prefix or page exception. The isolated-world
+renderer exposes only its actual closed ShadowRoot object through a fixed,
+argument-free accessor. The app evaluates that fixed expression without
+serializing it, resolves the object to its browser-owned
+`backendNodeId` with one fixed `DOM.describeNode`, releases the handle, and
+rechecks the same tab, load, address, input count, generation and deadline.
+The walk may allow exactly that backend id and refuses every other closed
+root, including one created by the page before or after the mark. A page
+imitating `data-threadbear-highlight` therefore cannot make its root trusted.
+If the object handle or backend id cannot be proved, the app fails closed;
+the direct read/capture paths remove only the app's own mark before their
+strict scan rather than relaxing it.
+
+The defaults are fixed: one typed mark, a 2000 ms lifetime, a 120-character
+legend label, a six-row legend cap and a 320 px legend width. The renderer
+component also enforces an 80 to 5000 ms bound and a hard cap of six marks,
+but the typed action always replaces. A new successful
+snapshot, a document or epoch change, the duration timer, `clear_highlights`,
+a handoff, or the person's own control remove the mark. The closed root is
+removed with its last box; nothing is left in the page or saved with a
+comment.
+
+The legend drawn for the person uses only those same-snapshot ref labels.
+Any legend composited into a capture image belongs to the parent's capture
+path (W03); this operation does not add pixels to a screenshot.
+
+The existing page-comment picker and this highlight both use isolated closed
+roots. The highlight never captures pointer input, so it cannot conflict
+with the picker's pointer handling or change the page's layout. The direct
+path clears the mark before handoff; opening the annotator or picking a
+target must use the same cleanup adapter before the picker mounts. Older
+peers do not advertise `highlight` and the Runner returns `not_executed`
+without dispatch.
+
+`clear_highlights` is idempotent and does not need a ref. It does not affect
+any page comment or saved draft.
+
 `capture_full_page` reads the full document of a specified embedded tab as
 a PNG. It has a separate deadline and image-dimension cap. Chromium takes
 bounded document tiles without changing the visible tab or scrolling the
 page. If the document, host layout, inputs, ownership, or tile seams change
 before the image is complete, the operation returns no image. Protected
 pages remain unavailable for capture.
+
+`capture_pdf` is advertised by a desktop through `browserDirectOps`; the
+current implementation is the signed macOS GPUI Browser. It prints the
+current committed document of one embedded tab to a PDF as a conversation
+artifact. It is a separate, typed operation, not the page's
+`window.print`, an evaluated script, an external program or a
+person's print dialog. It takes no paper size, margin, header, footer,
+page-range or destination parameters, and no path from the caller. The
+desktop uses CEF's `CefBrowserHost::PrintToPDF` with background graphics and
+the page's CSS page size preferred, then checks the completed bytes before
+offering anything. It is a persistent write: the caller asks for it with
+`browser_act` and `save: true`, which asks outside Full access. Plain PDF
+bytes are not a tool result.
+
+The desktop stages the file at a fresh app-minted path in an owner-only
+folder under its own Chromium data folder. It creates the staging file
+exclusively, records its device and inode, and after the CEF callback reads
+it without following a symlink. It requires a regular file owned by this
+user with no group or other access, the same device and inode, at most
+16 MiB, a `%PDF-` header, a final `%%EOF`, and at least one page. The
+response carries only bounded bytes and facts:
+
+```ts
+pdf: {
+  data: string;                 // base64, internal to Runner-side retention
+  mimeType: "application/pdf";
+  bytes: number;                // 1..16 MiB
+  pages: number;                // at least 1
+}
+```
+
+The CEF writer's own behaviour is part of the staging contract. Pinned CEF
+calls Chromium's POSIX `base::WriteFile`, which uses `creat(path, 0666)`:
+an existing regular file is truncated in place, keeping its inode and its
+existing owner-only mode, while a symlink would be followed and a removed
+name created with a new inode. The desktop therefore reopens the recorded
+file for writing with `O_NOFOLLOW` immediately before dispatch, and checks
+that same device and inode again after the callback. The staging folder is
+`0700`, the file `0600`, its parent is the app's own runtime folder, and no
+other root or caller path is accepted.
+
+The Runner keeps `data` internal. It bounds the base64 to the 16 MiB payload
+(about 22.4 MB, below the 64 MiB transport frame), decodes once with the
+exact declared byte count, and requires the `%PDF-` header, final `%%EOF`,
+and page count to agree before writing. With `save: true` it saves through
+the same conversation-owned, path-free private artifact boundary as a
+capture. Existing conversation media directories can be used if owned by
+the Runner user and writable by that user alone. Saved files use mode
+`0600`.
+
+`{ status: "saved"; artifact: { id: string; mediaType:
+"application/pdf"; bytes: number; pages: number } }`. A save refusal or an
+unavailable artifact store returns `status: "not_saved"` with a reason and
+no bytes. The tool result contains neither the base64 bytes nor a path,
+whether saving succeeds or not. Unlike an image, a PDF has no unsaved reply:
+`capture_pdf` is only a `browser_act` action with `save: true`, and the
+Runner refuses it before dispatch otherwise.
+
+The request shares the capture gates: a committed HTTP(S) document, the
+tab's existing busy ownership, no protected or unknown closed-shadow
+document, the same request deadline and cancellation token, and a fresh
+document/input/layout/ownership check before dispatch and again after the
+callback. A changed page, a closed tab, a user taking control, a protected
+document or a failed callback produces no artifact. PDF printing has a
+60-second request budget.
+
+CEF has no API to cancel an ongoing `PrintToPDF`. Its callback is the only
+completion signal. If the request deadline passes first, the reply is
+`outcome_unknown` and the staging file stays owned by that print job until
+the callback arrives; the late callback is checked and cleaned exactly
+once, and is never turned into an artifact. The same applies to a closed
+tab and a cancelled request. The desktop also sweeps app-named staging
+folders older than a day before starting another PDF, skipping any folder a
+live job in this app still owns, so bytes abandoned by a callback that never
+arrives are removed after a later app run, never at the deadline.
+The normal user print path and every other tab are unchanged.
 
 An `open` on a desktop with `isolated_profile` may set `isolated: true`.
 The new tab gets its own temporary Chromium context; it cannot reuse another
@@ -443,6 +1146,28 @@ The macOS native host cannot deliver a wheel through this route. A wheel
 request returns `not_executed`; use `scroll` or `scroll_container` for page
 scrolling.
 
+`insert_text` inserts bounded committed text into one fresh, same-tab,
+same-document `input`, `textarea` or contenteditable ref. It takes only `ref`
+and `text`. Text is limited to 4,000 Unicode scalar values; tabs and other
+control characters are refused. Line breaks are allowed in a textarea or
+contenteditable target and refused for a single-line input. The exact element
+must already own page focus, and it must still be connected, visible, enabled,
+editable, non-private and focused when the renderer applies the text. The
+renderer resolves the ref once, dispatches one cancelable synthetic
+`beforeinput`, rechecks those facts for that same node, then writes the node
+and dispatches one synthetic `input`.
+Both events have `isTrusted:false`; there is no `keydown`/`keyup`, no `change`,
+no OS key and no `Input.insertText`/`dispatchKeyEvent`. The command never calls
+`focus()` or changes AppKit or first-responder focus. If focus moved before the
+write, it returns `not_executed` and no field receives the text. Enter, Tab,
+Escape and every other key chord are not exposed: the pinned CEF and Chromium
+have no exact-node keyboard route, so a key request fails before dispatch
+(an old `native_keyboard` request no longer matches the typed schema).
+This is not a native typing or undo transaction: it creates no undo entry, and
+the page's existing undo state is left alone. Existing `fill` keeps its full
+value-replacement, input/change behaviour and its own existing semantics.
+Inspect the page to learn the field's final value.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity
@@ -450,6 +1175,32 @@ recipient. It matches all four TCP endpoints and the single process identity
 Process replacement, multiple recipients, or a nonmatching installed build
 makes the feature unavailable. The phone, web, Swift, other runners and Box
 do not register as a Browser command recipient.
+
+### Page annotation drawings in drafts
+
+The embedded Browser's note workflow keeps its cropped PNG in the draft as
+before. The app may also keep a bounded, optional vector drawing in that
+draft's private page-comment record. This is app-local draft state, not a
+runner or agent field:
+
+- `version` is `1`; `document` is the same cleaned URL the note already
+  shows; `revision` is the picker's shape generation at confirmation.
+- Shapes are the picker's fixed pen, highlight, arrow, rectangle, ellipse or
+  text kinds, with finite CSS-viewport points and the picker's existing
+  palette, widths and text sizes. A drawing is at most 512 shapes, 4,096
+  points per stroke, 32,768 points overall and 512 KiB serialized; text is at
+  most 2,000 characters.
+- The record is `markup` on the app's private page-comment draft. Older drafts
+  have no field and still read. An unknown, corrupt or out-of-bounds record
+  reads as none; the comment and PNG still attach.
+- It is attached only from the same `capture` whose before/after page stamps
+  matched, and only while `document` matches the note. Reopening a draft,
+  replacing a target or reloading a page never replays shapes, selectors or
+  pending text into the live page.
+- The vector record is not part of `pageComments`, `threads.send` or
+  `threads.edit`, and is not sent to a runner or model. Those keep the
+  existing readable text, display ranges and PNG image. Editing a sent
+  message therefore keeps the picture but cannot restore individual strokes.
 
 ## Pull requests
 

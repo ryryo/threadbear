@@ -239,6 +239,7 @@ pub(crate) fn draft_from_sent(
             target: comment.target,
             comment: comment.comment,
             image,
+            markup: None,
         });
         at = if text[end..].starts_with("\n\n") {
             end + 2
@@ -492,6 +493,7 @@ impl Composer {
         }
         let note = self.page_comment(id)?;
         let image = note.image();
+        let drawings = note.drawing_count();
         let remove = cx.listener({
             let id = id.clone();
             move |this, _: &ClickEvent, _, cx| {
@@ -526,6 +528,14 @@ impl Composer {
                 )
                 .small()
                 .render(cx, remove),
+            )
+        })
+        .when(drawings > 0, |card| {
+            card.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(style::secondary_label(cx))
+                    .child(tr!("Drawing saved with this page comment")),
             )
         });
         Some(
@@ -618,6 +628,7 @@ impl Composer {
                 "target": note.target,
                 "comment": note.comment,
                 "image": note.image().is_some(),
+                "drawings": note.drawing_count(),
             })
         };
         if !draft.page_notes.is_empty() {
@@ -663,6 +674,7 @@ mod tests {
             target: "Element: <a>".to_owned(),
             comment: comment.to_owned(),
             image: image.map(crate::composer::image_ref_json),
+            markup: None,
         }
     }
 
@@ -713,6 +725,49 @@ mod tests {
             .map(|n| (n.offset, n.comment.as_str()))
             .collect::<Vec<_>>();
         assert_eq!(restored, [(Some(0), ""), (Some(0), "次")]);
+    }
+
+    #[test]
+    fn a_saved_drawing_stays_in_the_draft_and_out_of_the_sent_reference() {
+        let marked: PageNote = serde_json::from_value(serde_json::json!({
+            "title": "頁", "url": "https://example.org/a", "target": "Drawing",
+            "comment": "ここ", "image": null,
+            "markup": { "version": 1, "document": "https://example.org/a", "revision": 2,
+                        "shapes": [{ "kind": "pen", "color": "#ef4444", "width": 4.0,
+                                     "points": [{ "x": 1.0, "y": 2.0 }] }] }
+        }))
+        .unwrap();
+        assert_eq!(marked.drawing_count(), 1);
+        let (wire, images, references) =
+            expand_comments("", std::iter::empty(), &[marked], 0).sent(1);
+        let projected = serde_json::to_string(&references[0]).unwrap();
+        assert!(!projected.contains("markup"));
+        assert!(!projected.contains("#ef4444"));
+        assert!(wire.contains("ここ"));
+        // A sent message's pageComments carry only the display ranges, so an
+        // edit cannot bring the vector drawing back. The PNG is still there.
+        let restored = draft_from_sent(&wire, &images, &references);
+        assert!(restored.page_notes[0].markup.is_none());
+    }
+
+    #[test]
+    fn a_saved_drawing_moves_with_its_note_when_held_drafts_join() {
+        let mut marked: PageNote = serde_json::from_value(serde_json::json!({
+            "title": "頁", "url": "https://example.org/a", "target": "Drawing",
+            "comment": "ここ", "image": null,
+            "markup": { "version": 1, "document": "https://example.org/a", "revision": 2,
+                        "shapes": [{ "kind": "pen", "color": "#ef4444", "width": 4.0,
+                                     "points": [{ "x": 1.0, "y": 2.0 }] }] }
+        }))
+        .unwrap();
+        marked.offset = Some(0);
+        let mut first = RestoreDraft::plain("待機".into(), Vec::new());
+        first.page_notes.push(marked);
+        let mut then = RestoreDraft::plain(String::new(), Vec::new());
+        then.page_notes.push(note("後の指摘", 0, None));
+        let combined = RestoreDraft::joined(first, then);
+        assert_eq!(combined.page_notes[0].drawing_count(), 1);
+        assert_eq!(combined.page_notes[0].offset, Some("待機".len()));
     }
 
     #[test]

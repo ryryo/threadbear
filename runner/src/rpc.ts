@@ -22,7 +22,10 @@ import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ConversationMemoryConnection, ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
-import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserResult } from './browser-direct.ts';
+import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserDownloadRetention, type BrowserImageRetention, type BrowserPdfRetention, type BrowserResult } from './browser-direct.ts';
+import { readBrowserImageArtifact, saveBrowserImageArtifact } from './browser-image-artifacts.ts';
+import { readBrowserDownloadArtifact, saveBrowserDownloadArtifact } from './browser-download-artifacts.ts';
+import { readBrowserPdfArtifact, saveBrowserPdfArtifact } from './browser-pdf-artifacts.ts';
 import { threadEventForClient } from './runner/messages.ts';
 
 type Conn = {
@@ -337,6 +340,22 @@ export class RpcServer {
 
   async browserCommand(thread: string, cmd: BrowserCommand, authorize: () => boolean, signal?: AbortSignal): Promise<BrowserResult> {
     if (!this.opts.runner.has(thread)) return notExecuted("This conversation isn't on this Runner.");
+    // Artifacts are Runner-side files in this conversation's own media root:
+    // reading one is local, needs no desktop, and accepts no path. The ID is
+    // re-derived and re-hashed inside each reader.
+    if (cmd.action === 'artifact') {
+      if (signal?.aborted) return notExecuted('The tool call was cancelled.');
+      if (!authorize()) return notExecuted('This conversation can no longer read that Browser artifact.');
+      const read = cmd.id.startsWith('browser-pdf-')
+        ? readBrowserPdfArtifact({ store: this.opts.runner.store, threadId: thread, id: cmd.id })
+        : cmd.id.startsWith('browser-download-')
+          ? readBrowserDownloadArtifact({ store: this.opts.runner.store, threadId: thread, id: cmd.id })
+          : readBrowserImageArtifact({ store: this.opts.runner.store, threadId: thread, id: cmd.id });
+      if (read.status !== 'done') return notExecuted(read.reason);
+      if (signal?.aborted || !authorize()) return notExecuted('This conversation can no longer read that Browser artifact.');
+      const { status: _status, ...value } = read;
+      return { status: 'done', ...value };
+    }
     const eligible = (conn: Conn) => conn.owner && conn.browserDirect && !conn.dropped
       && conn.ws.readyState === WebSocket.OPEN && !conn.drainLink && conn.ownerPids?.length === 1 && conn.peer;
     const candidates = [...this.conns].filter(eligible);
@@ -360,11 +379,152 @@ export class RpcServer {
     if (!browserDirectSupports(cmd, app.browserDirectOps)) {
       return notExecuted('The connected desktop does not support this Browser action. Update the desktop app.');
     }
+    const saveRequested =
+      (cmd.action === 'capture' || cmd.action === 'capture_full_page' || cmd.action === 'capture_pdf')
+      && 'save' in cmd && cmd.save === true;
+    let retention: BrowserImageRetention | undefined;
+    let pdfRetention: BrowserPdfRetention | undefined;
+    if (saveRequested) {
+      let limited = true;
+      try {
+        limited = this.opts.runner.get(thread).permissionMode !== 'full';
+      } catch {
+        return notExecuted('This conversation is no longer on this Runner.');
+      }
+      const reserve = (bytes: number) => limited
+        ? this.opts.runner.importQuota.reserveBrowserImage(thread, bytes)
+        : () => () => {};
+      const stillCurrent = (context: { signal?: AbortSignal; deadline: number }) => Boolean(eligible(app))
+        && this.conns.has(app) && authorize() && this.opts.runner.has(thread)
+        && !context.signal?.aborted && Date.now() < context.deadline;
+      if (cmd.action === 'capture_pdf') {
+        pdfRetention = (pdf, context) => {
+          if (context.thread !== thread || !stillCurrent(context)) {
+            return { status: 'not_saved', reason: 'The Browser PDF is no longer authorized.' };
+          }
+          const saved = saveBrowserPdfArtifact({
+            store: this.opts.runner.store,
+            scope: {
+              threadId: thread,
+              requestId: context.id,
+              tabId: context.tab,
+              deadline: context.deadline,
+              ...(context.signal ? { signal: context.signal } : {}),
+              isCurrent: () => stillCurrent(context),
+            },
+            pdf,
+            reserve,
+          });
+          if (saved.status === 'saved') {
+            const artifact = saved.artifact;
+            return {
+              status: 'saved',
+              artifact: {
+                id: artifact.id,
+                mediaType: artifact.mediaType,
+                bytes: artifact.bytes,
+                pages: artifact.pages,
+              },
+            };
+          }
+          return { status: 'not_saved', reason: saved.reason };
+        };
+      } else {
+        retention = (image, context) => {
+          if (context.thread !== thread || !eligible(app) || !this.conns.has(app)
+            || !authorize() || !this.opts.runner.has(thread)) {
+            return { status: 'not_saved', reason: 'The Browser capture is no longer authorized.' };
+          }
+          if (context.signal?.aborted) {
+            return { status: 'not_saved', reason: 'The Browser capture was cancelled.' };
+          }
+          if (Date.now() >= context.deadline) {
+            return { status: 'not_saved', reason: 'The Browser capture expired before it could be saved.' };
+          }
+          const saved = saveBrowserImageArtifact({
+            store: this.opts.runner.store,
+            scope: {
+              threadId: thread,
+              requestId: context.id,
+              tabId: context.tab,
+              deadline: context.deadline,
+              ...(context.signal ? { signal: context.signal } : {}),
+              isCurrent: () => Boolean(eligible(app)) && this.conns.has(app)
+                && authorize() && this.opts.runner.has(thread),
+            },
+            image,
+            reserve,
+          });
+          if (saved.status === 'saved') {
+            const artifact = saved.artifact;
+            return {
+              status: 'saved',
+              artifact: {
+                id: artifact.id,
+                mediaType: artifact.mediaType,
+                width: artifact.width,
+                height: artifact.height,
+                bytes: artifact.bytes,
+              },
+            };
+          }
+          return { status: 'not_saved', reason: saved.reason };
+        };
+      }
+    }
+    let downloadRetention: BrowserDownloadRetention | undefined;
+    if (cmd.action === 'download_save') {
+      let limited = true;
+      try {
+        limited = this.opts.runner.get(thread).permissionMode !== 'full';
+      } catch {
+        return notExecuted('This conversation is no longer on this Runner.');
+      }
+      const reserve = (bytes: number) => limited
+        ? this.opts.runner.importQuota.reserveBrowserImage(thread, bytes)
+        : () => () => {};
+      const stillCurrent = (context: { signal?: AbortSignal; deadline: number }) => Boolean(eligible(app))
+        && this.conns.has(app) && authorize() && this.opts.runner.has(thread)
+        && !context.signal?.aborted && Date.now() < context.deadline;
+      downloadRetention = (download, context) => {
+        if (context.thread !== thread || !stillCurrent(context)) {
+          return { status: 'not_saved', reason: 'The Browser download is no longer authorized.' };
+        }
+        const saved = saveBrowserDownloadArtifact({
+          store: this.opts.runner.store,
+          scope: {
+            threadId: thread,
+            requestId: context.id,
+            tabId: context.tab,
+            deadline: context.deadline,
+            ...(context.signal ? { signal: context.signal } : {}),
+            isCurrent: () => stillCurrent(context),
+          },
+          data: download.data,
+          mediaType: download.mediaType,
+          bytes: download.bytes,
+          reserve,
+        });
+        if (saved.status === 'saved') {
+          return {
+            status: 'saved',
+            artifact: {
+              id: saved.artifact.id,
+              mediaType: saved.artifact.mediaType,
+              bytes: saved.artifact.bytes,
+              name: saved.artifact.name,
+            },
+          };
+        }
+        return { status: 'not_saved', reason: saved.reason };
+      };
+    }
     return this.browser.run(app, thread, cmd, signal, (request) => {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
     }, (id) => {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCancel', params: { id } });
-    }, app.browserDirectOps);
+    }, app.browserDirectOps, saveRequested && cmd.action !== 'capture_pdf' ? retention : undefined,
+    saveRequested && cmd.action === 'capture_pdf' ? pdfRetention : undefined, downloadRetention);
   }
 
   // Whether the Mac app itself is connected (hello's client), for presence.ts.

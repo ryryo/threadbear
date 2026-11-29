@@ -10,17 +10,55 @@
 //   and says in its title whose it got, never the key itself. The GPUI app
 //   is pointed at it with THREADBEAR_CONVEX_EMBEDDED, which only a scripted
 //   build reads.
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-export type Sites = { home: string; other: string; dashboard: string };
+export type DownloadCounts = {
+  attachment: number;
+  redirect: number;
+  target: number;
+  auth: number;
+  authorization: number;
+  slow: number;
+  wrongSize: number;
+  noLength: number;
+};
+
+export type AuthCounts = {
+  challenges: number;
+  accepted: number;
+  rejected: number;
+};
+
+export type Sites = {
+  home: string;
+  other: string;
+  dashboard: string;
+  /** The same-origin page that asks for the synthetic Basic credential. */
+  auth: string;
+  /** A second same-origin document, for the navigation-cancels fixture. */
+  authSecond: string;
+  /** Exact generated loopback payload for the owned-download fixture. */
+  downloadText: string;
+  downloadBytes: number;
+  downloads: () => DownloadCounts;
+  authCounts: () => AuthCounts;
+  /** Synthetic launcher values. Never put these in a page, dump or file. */
+  authUser: string;
+  authPassword: string;
+  authToken: string;
+};
 
 let servers: http.Server[] = [];
 
-function serve(pages: (base: string) => Record<string, string>): Promise<string> {
+type ExtraRoute = (req: http.IncomingMessage, res: http.ServerResponse, base: string) => boolean;
+
+function serve(pages: (base: string) => Record<string, string>, extra?: ExtraRoute): Promise<string> {
   return new Promise((resolve, reject) => {
     let base = '';
     const server = http.createServer((req, res) => {
+      if (extra?.(req, res, base)) return;
       const page = pages(base)[(req.url ?? '/').split('?')[0]];
       res.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(page ?? '<title>Not here</title>');
@@ -34,10 +72,151 @@ function serve(pages: (base: string) => Record<string, string>): Promise<string>
   });
 }
 
+const DOWNLOAD_TEXT = 'threadbear-owned-download\n';
+const DOWNLOAD = Buffer.from(DOWNLOAD_TEXT);
+
+function downloadRoute(
+  counts: DownloadCounts,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): boolean {
+  const pathname = (req.url ?? '/').split('?')[0];
+  if (!pathname.startsWith('/download/')) return false;
+  const attachment = () => {
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="fixture.bin"',
+      'content-length': String(DOWNLOAD.length),
+      'cache-control': 'no-store',
+    });
+    res.end(DOWNLOAD);
+  };
+  switch (pathname) {
+    case '/download/counts':
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(counts));
+      return true;
+    case '/download/attachment':
+      counts.attachment += 1;
+      attachment();
+      return true;
+    case '/download/redirect':
+      counts.redirect += 1;
+      res.writeHead(302, { location: '/download/target', 'cache-control': 'no-store' });
+      res.end();
+      return true;
+    case '/download/target':
+      counts.target += 1;
+      attachment();
+      return true;
+    case '/download/auth':
+      counts.auth += 1;
+      if (req.headers.authorization !== undefined) counts.authorization += 1;
+      res.writeHead(401, {
+        'www-authenticate': 'Basic realm="fixture"',
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      res.end('credentials are not accepted');
+      return true;
+    case '/download/wrong-size':
+      counts.wrongSize += 1;
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="wrong-size.bin"',
+        'content-length': String(DOWNLOAD.length + 1),
+        'cache-control': 'no-store',
+      });
+      res.end(DOWNLOAD);
+      return true;
+    case '/download/no-length':
+      counts.noLength += 1;
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="no-length.bin"',
+        'cache-control': 'no-store',
+        'transfer-encoding': 'chunked',
+      });
+      res.write(DOWNLOAD.subarray(0, 4));
+      res.end(DOWNLOAD.subarray(4));
+      return true;
+    case '/download/slow':
+      counts.slow += 1;
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="slow.bin"',
+        'content-length': String(DOWNLOAD.length),
+        'cache-control': 'no-store',
+      });
+      res.write(DOWNLOAD.subarray(0, 3));
+      setTimeout(() => {
+        if (!res.destroyed && !res.writableEnded) res.end(DOWNLOAD.subarray(3));
+      }, 3000);
+      return true;
+    default:
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('not here');
+      return true;
+  }
+}
+
+function authRoute(
+  counts: AuthCounts,
+  user: string,
+  password: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): boolean {
+  const pathname = (req.url ?? '/').split('?')[0];
+  if (!pathname.startsWith('/auth/')) return false;
+  if (pathname === '/auth/counts') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(counts));
+    return true;
+  }
+  if (pathname === '/auth/second') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('<!doctype html><title>Second auth page</title><p id="result">second</p>');
+    return true;
+  }
+  if (pathname !== '/auth/basic') {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('not here');
+    return true;
+  }
+  const expected = 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64');
+  if (req.headers.authorization === expected) {
+    counts.accepted += 1;
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-threadbear-fixture': 'accepted',
+    });
+    res.end('<!doctype html><title>Signed in</title><p id="result">accepted</p>');
+    return true;
+  }
+  counts.challenges += 1;
+  if (req.headers.authorization !== undefined) counts.rejected += 1;
+  res.writeHead(401, {
+    'www-authenticate': 'Basic realm="threadbear-fixture"',
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end('<!doctype html><title>Authentication required</title><p id="result">required</p>');
+  return true;
+}
+
 export async function startSites(): Promise<Sites> {
   const other = await serve(() => ({ '/video': '<!doctype html><title>Video</title><p>A video on another site.</p>', '/docs': '<!doctype html><title>Docs</title>' }));
+  const counts: DownloadCounts = { attachment: 0, redirect: 0, target: 0, auth: 0, authorization: 0, slow: 0, wrongSize: 0, noLength: 0 };
+  const authCounts: AuthCounts = { challenges: 0, accepted: 0, rejected: 0 };
+  const authUser = 'fixture-user';
+  const authPassword = `synthetic-${randomUUID()}`;
+  const authToken = randomUUID();
   const home = await serve((base) => ({
     '/': `<!doctype html><title>Panel home</title><body style="font:14px -apple-system,system-ui;padding:16px">
+<p><a id="download" href="${base}/download/attachment">Download the fixture file</a></p>
+<p><a id="auth" href="${base}/auth/basic">Sign in to the fixture page</a></p>
 <p><a id="other" href="${other}/video">A video on another site</a></p>
 <p><a id="next" href="${base}/second">Another of this site's pages</a></p>
 <p><a id="next-window" target="_blank" href="${base}/second">The same, in a new window</a></p>
@@ -96,7 +275,7 @@ document.getElementById('late-link').onclick = () => {
 window.hits = [];
 addEventListener('mousedown', (e) => hits.push({ x: e.clientX, y: e.clientY, on: e.target.id || e.target.tagName }), true);
 </script>`,
-  }));
+  }), (req, res) => downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res));
   const dashboard = await serve(() => ({
     '/': `<!doctype html><title>Waiting for credentials</title><body style="font:14px -apple-system,system-ui;padding:16px">
 <p><a id="docs" href="${other}/docs">Convex's docs</a></p>
@@ -109,7 +288,20 @@ addEventListener('message', (e) => {
 postMessage({ type: 'dashboard-credentials-request' }, location.origin);
 </script>`,
   }));
-  return { home: `${home}/`, other, dashboard: `${dashboard}/` };
+  return {
+    home: `${home}/`,
+    other,
+    dashboard: `${dashboard}/`,
+    auth: `${home}/auth/basic`,
+    authSecond: `${home}/auth/second`,
+    downloadText: DOWNLOAD_TEXT,
+    downloadBytes: DOWNLOAD.length,
+    downloads: () => ({ ...counts }),
+    authCounts: () => ({ ...authCounts }),
+    authUser,
+    authPassword,
+    authToken,
+  };
 }
 
 export function stopSites() {

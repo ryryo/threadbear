@@ -19,6 +19,7 @@
 //! take the access of the folder they're in, which in the user's own profile
 //! is that user's.
 
+use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -73,6 +74,286 @@ pub fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<(
 /// go through `write` and `append` (the activity log's).
 pub fn dir(dir: &Path) -> std::io::Result<()> {
     make_dir(dir)
+}
+
+/// Which file a path or an open file is, and how long it was when stamped:
+/// for a download's `.partial`, so a terminal result is checked against the
+/// same inode and byte count and cleanup can never remove a file put at that
+/// path since. Device and inode (or the Windows file index) are compared;
+/// `len` is separate, so a partial that grew is still the same file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    #[cfg(unix)]
+    node: (u64, u64),
+    #[cfg(windows)]
+    node: [u64; 3],
+    #[cfg(not(any(unix, windows)))]
+    node: (),
+    len: u64,
+}
+
+impl FileStamp {
+    /// The open file itself, not a name that might point elsewhere later.
+    pub fn of(file: &File) -> std::io::Result<Self> {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not an ordinary file",
+            ));
+        }
+        Ok(Self {
+            node: stamp_node(&meta),
+            len: meta.len(),
+        })
+    }
+
+    /// The file `path` names now, refusing a link rather than following it.
+    pub fn of_path(path: &Path) -> std::io::Result<Self> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not an ordinary file",
+            ));
+        }
+        Ok(Self {
+            node: stamp_node(&meta),
+            len: meta.len(),
+        })
+    }
+
+    /// Whether both stamps name the same file, whatever its length now is.
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.node == other.node
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+#[cfg(unix)]
+fn stamp_node(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt as _;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(windows)]
+fn stamp_node(meta: &std::fs::Metadata) -> [u64; 3] {
+    use std::os::windows::fs::MetadataExt as _;
+    [
+        u64::from(meta.volume_serial_number().unwrap_or(0)),
+        meta.file_index().unwrap_or(0),
+        0,
+    ]
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stamp_node(_meta: &std::fs::Metadata) {}
+
+/// An existing folder this user owns and only this user can enter, or write
+/// to. A link is refused: whichever folder it points at isn't this one.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} isn't a folder of this user's own", dir.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: geteuid takes no arguments and always returns this
+        // process's effective user id.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me || meta.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} isn't a folder of this user's own", dir.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Makes a new file at exactly `path`, owner-only from its first byte, and
+/// refuses one already there (or a link there) rather than reusing it. For a
+/// download's private `.partial`: the destination is the app's, not the
+/// page's.
+pub fn create_exclusive(path: &Path) -> std::io::Result<File> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    make_dir(&dir)?;
+    private_dir(&dir)?;
+    if path.file_name().is_none_or(|name| name.is_empty()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no name to create",
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not an ordinary file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the new file isn't owner-only",
+            ));
+        }
+    }
+    Ok(file)
+}
+
+/// Opens an existing private file to read, refusing a link (and, on Unix, a
+/// special file that could block the open). The returned file is what the
+/// caller stamps and reads, not the name.
+pub fn open_private(path: &Path) -> std::io::Result<File> {
+    open_existing(path, false)
+}
+
+/// Opens an existing staging file for an external writer's preflight check.
+/// This leaves the file intact and returns the handle for identity checks.
+pub fn preflight_write(path: &Path) -> std::io::Result<File> {
+    open_existing(path, true)
+}
+
+fn open_existing(path: &Path, writable: bool) -> std::io::Result<File> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is a symlink", path.display()),
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(!writable).write(writable);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} isn't an ordinary file", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Moves `from` to `to` if and only if `to` doesn't exist, keeping the same
+/// inode and owner-only mode. The final name for a verified download is
+/// never allowed to replace a file someone else made there.
+pub fn finalize_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let dir = match to.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    make_dir(&dir)?;
+    private_dir(&dir)?;
+    let stamp = FileStamp::of_path(from)?;
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "something is already there",
+        ));
+    }
+    match rename_no_replace(from, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => {
+            // A filesystem with no no-replace rename: a hard link is the same
+            // atomic refusal (EEXIST) and keeps the inode. The source name
+            // then goes, leaving one name for the bytes.
+            std::fs::hard_link(from, to)?;
+            if let Err(error) = std::fs::remove_file(from) {
+                let _ = remove_if_same(to, stamp);
+                return Err(error);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Removes `path` only if it still names the stamped file. A path swapped for
+/// another file since is left alone, so terminal cleanup can't delete it.
+pub fn remove_if_same(path: &Path, stamp: FileStamp) -> std::io::Result<bool> {
+    let Ok(now) = FileStamp::of_path(path) else {
+        return Ok(false);
+    };
+    if !now.same_file(&stamp) {
+        return Ok(false);
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths that live until the call returns.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths that live until the call returns.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rename_no_replace(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "no no-replace rename here",
+    ))
 }
 
 /// Opens `path` to add to its end, for a log written a line at a time that
@@ -158,24 +439,36 @@ pub fn snapshot(
         ));
     }
     clear_old(folder, std::time::Duration::from_secs(24 * 60 * 60));
-    let dir = new_dir(folder)?;
+    // Bounded before a clone as well as before a copy: a clone of a file
+    // over the limit would still put those bytes in private media.
+    let len = from.metadata()?.len();
+    if len > copy_limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "too big to copy",
+        ));
+    }
+    let dir = new_dir(folder, "")?;
     let path = dir.join(&name);
     #[cfg(target_os = "macos")]
     match clone_file(from, &path) {
-        Ok(true) => return Ok(path),
+        Ok(true) => {
+            // The open file can grow between the check and the clone; charge
+            // what was actually cloned before accepting the copy.
+            if std::fs::metadata(&path)?.len() > copy_limit {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::FileTooLarge,
+                    "too big to copy",
+                ));
+            }
+            return Ok(path);
+        }
         Ok(false) => {}
         Err(error) => {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }
-    }
-    let len = from.metadata()?.len();
-    if len > copy_limit {
-        let _ = std::fs::remove_dir(&dir);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::FileTooLarge,
-            "too big to copy",
-        ));
     }
     let (mut file, temp) = new_file(&dir, &path, 0o600)?;
     // Not synced: it's a hand-over, read straight away, not kept.
@@ -255,8 +548,25 @@ fn copy_all(from: &std::fs::File, to: &mut std::fs::File, len: u64) -> std::io::
     Ok(())
 }
 
+/// Creates a fresh owner-only staging directory under a checked private root.
+/// The prefix identifies this app's own staging folders for later cleanup.
+pub fn staging_dir(folder: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+    if prefix.is_empty()
+        || !prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphabetic() || byte == b'-')
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid staging prefix",
+        ));
+    }
+    private_dir(folder)?;
+    new_dir(folder, prefix)
+}
+
 /// A new folder under `folder`, this user's only, that wasn't there before.
-fn new_dir(folder: &Path) -> std::io::Result<PathBuf> {
+fn new_dir(folder: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let mut last = None;
@@ -265,7 +575,7 @@ fn new_dir(folder: &Path) -> std::io::Result<PathBuf> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let dir = folder.join(format!(
-            "{}-{nanos:x}-{}",
+            "{prefix}{}-{nanos:x}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -395,6 +705,31 @@ mod tests {
     }
 
     #[test]
+    fn private_staging_can_check_the_writer_without_replacing_the_file() {
+        use std::io::Write as _;
+        let root = scratch("stage");
+        assert!(staging_dir(&root, "pdf-").is_err());
+        let parent = root.join("private");
+        dir(&parent).unwrap();
+        assert!(staging_dir(&parent, "../").is_err());
+        let staged = staging_dir(&parent, "pdf-").unwrap();
+        assert_eq!(mode(&staged), 0o700);
+        let path = staged.join("document.pdf");
+        let mut file = create_exclusive(&path).unwrap();
+        file.write_all(b"original").unwrap();
+        let reopened = preflight_write(&path).unwrap();
+        assert!(FileStamp::of(&reopened)
+            .unwrap()
+            .same_file(&FileStamp::of(&file).unwrap()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        let link = staged.join("other.pdf");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(preflight_write(&link).is_err());
+        assert!(preflight_write(&staged.join("absent.pdf")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_log_is_added_to_and_only_for_its_owner() {
         use std::io::Write as _;
         let dir = scratch("append");
@@ -520,6 +855,113 @@ mod tests {
         std::fs::create_dir(&open).unwrap();
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(snapshot(&held, &open, "hero.mp4", 1 << 20).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A download's `.partial` is a new owner-only file at exactly the
+    /// app-minted name: an existing file or link there is never reused.
+    #[test]
+    fn an_exclusive_partial_is_new_and_owner_only() {
+        use std::io::Write as _;
+        let dir = scratch("exclusive");
+        let path = dir.join("staging").join("one.partial");
+        let mut file = create_exclusive(&path).unwrap();
+        file.write_all(b"first").unwrap();
+        drop(file);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&dir.join("staging")), 0o700);
+        // The same name is refused, and its bytes are untouched.
+        assert!(create_exclusive(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        // A link put there first isn't followed.
+        let outside = dir.join("outside");
+        std::fs::write(&outside, b"theirs").unwrap();
+        let linked = dir.join("staging").join("two.partial");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        assert!(create_exclusive(&linked).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"theirs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finished download never replaces a file already at its final name,
+    /// and keeps the owner-only mode of the partial when it does move.
+    #[test]
+    fn a_finalize_never_replaces_and_keeps_the_owner_only_mode() {
+        use std::io::Write as _;
+        let dir = scratch("finalize");
+        let partial = dir.join("staging").join("one.partial");
+        let mut file = create_exclusive(&partial).unwrap();
+        file.write_all(b"verified bytes").unwrap();
+        drop(file);
+        let stamp = FileStamp::of_path(&partial).unwrap();
+        let final_name = dir.join("done").join("one.download");
+        std::fs::create_dir(dir.join("done")).unwrap();
+        std::fs::set_permissions(dir.join("done"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&final_name, b"someone else's").unwrap();
+        assert!(finalize_no_replace(&partial, &final_name).is_err());
+        assert_eq!(std::fs::read(&partial).unwrap(), b"verified bytes");
+        assert_eq!(std::fs::read(&final_name).unwrap(), b"someone else's");
+        // A free name gets the same inode, and the partial's name goes.
+        let free = dir.join("done").join("two.download");
+        finalize_no_replace(&partial, &free).unwrap();
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(&free).unwrap(), b"verified bytes");
+        assert_eq!(mode(&free), 0o600);
+        assert!(FileStamp::of_path(&free).unwrap().same_file(&stamp));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Terminal cleanup removes the file only while the path still names the
+    /// inode the download made; a replacement there is left alone.
+    #[test]
+    fn a_cleanup_removes_only_the_file_it_stamped() {
+        use std::io::Write as _;
+        let dir = scratch("cleanup");
+        let staging = dir.join("staging");
+        let path = staging.join("one.partial");
+        let mut file = create_exclusive(&path).unwrap();
+        file.write_all(b"ours").unwrap();
+        drop(file);
+        let stamp = FileStamp::of_path(&path).unwrap();
+        // Move the stamped file aside while it is still the same inode, then
+        // put a different file at its old name.
+        let aside = staging.join("aside.partial");
+        std::fs::rename(&path, &aside).unwrap();
+        let mut file = create_exclusive(&path).unwrap();
+        file.write_all(b"replacement").unwrap();
+        drop(file);
+        assert!(!remove_if_same(&path, stamp).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert!(remove_if_same(&aside, stamp).unwrap());
+        assert!(!aside.exists());
+        // A link, or nothing there, is also left alone.
+        let missing = staging.join("gone.partial");
+        assert!(!remove_if_same(&missing, stamp).unwrap());
+        let outside = dir.join("outside");
+        std::fs::write(&outside, b"theirs").unwrap();
+        let link = dir.join("link.partial");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(!remove_if_same(&link, stamp).unwrap());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"theirs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The open path used to re-check a download refuses a link and a
+    /// folder; it returns the regular file itself, not the name.
+    #[test]
+    fn a_private_open_refuses_a_link_and_a_folder() {
+        use std::io::Read as _;
+        let dir = scratch("open");
+        let file = dir.join("one.download");
+        std::fs::write(&file, b"bytes").unwrap();
+        let mut opened = open_private(&file).unwrap();
+        let mut bytes = Vec::new();
+        opened.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"bytes");
+        let link = dir.join("link.download");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(open_private(&link).is_err());
+        assert!(open_private(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

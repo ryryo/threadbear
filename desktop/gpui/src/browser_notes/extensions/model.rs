@@ -2,14 +2,15 @@
 //!
 //! The live picker owns the shapes while a person draws. This model is the
 //! compatibility layer used to describe and export what the picker reports,
-//! so a confirmed note never has to grow the shared `PageNote` fields that
-//! drafts and history already persist.
+//! and the bounded, validated record a saved page comment may keep beside
+//! its PNG. The record is draft-only; it is never sent or replayed.
 //!
 //! Shape names, kinds and fields follow Orca's `markup-drawing-model.ts` at
 //! 1d0435cbba5ac4665fe71b2db2e3486fb2920005 (MIT, see ORCA-MIT.txt beside
 //! this file). The picker is the source of truth; this mirrors its wire form.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use threadbear_core::tr;
 
 /// The tools the page picker offers. The first two keep the existing GPUI
@@ -98,6 +99,17 @@ pub(crate) const COLORS: [(&str, &str); 7] = [
 ];
 pub(crate) const WIDTHS: [f32; 3] = [2., 4., 8.];
 pub(crate) const FONT_SIZES: [f32; 5] = [14., 18., 24., 32., 48.];
+
+/// Bounds on a saved drawing. The picker is deliberately more generous than
+/// a note can be: a person may draw for a while, but a draft file must not
+/// grow without limit or accept a shape it cannot render.
+pub(crate) const MAX_MARKUP_SHAPES: usize = 512;
+pub(crate) const MAX_MARKUP_POINTS_PER_SHAPE: usize = 4096;
+pub(crate) const MAX_MARKUP_POINTS: usize = 32_768;
+pub(crate) const MAX_MARKUP_TEXT_CHARS: usize = 2_000;
+pub(crate) const MAX_MARKUP_DOCUMENT_CHARS: usize = 2_048;
+pub(crate) const MAX_MARKUP_BYTES: usize = 512 * 1024;
+const MAX_MARKUP_COORDINATE: f32 = 1_000_000.;
 
 pub(crate) fn color_name(color: &str) -> &'static str {
     match COLORS
@@ -267,6 +279,48 @@ impl Shape {
         }
     }
 
+    /// A shape read from a page or a draft must be finite, one of the fixed
+    /// palette values, and small enough to draw without a surprise. Anything
+    /// else is not rendered or saved; the note and its PNG stay.
+    pub(crate) fn is_bounded(&self) -> bool {
+        if !COLORS.iter().any(|(value, _)| *value == self.color()) {
+            return false;
+        }
+        match self {
+            Self::Pen { width, points, .. } | Self::Highlight { width, points, .. } => {
+                WIDTHS.contains(width) && bounded_points(points)
+            }
+            Self::Arrow {
+                width, from, to, ..
+            }
+            | Self::Rect {
+                width, from, to, ..
+            }
+            | Self::Ellipse {
+                width, from, to, ..
+            } => {
+                WIDTHS.contains(width)
+                    && bounded_point(*from)
+                    && bounded_point(*to)
+                    && (*from != *to)
+            }
+            Self::Text {
+                at,
+                text,
+                font_size,
+                ..
+            } => FONT_SIZES.contains(font_size) && bounded_point(*at) && text_is_bounded(text),
+        }
+    }
+
+    pub(crate) fn point_count(&self) -> usize {
+        match self {
+            Self::Pen { points, .. } | Self::Highlight { points, .. } => points.len(),
+            Self::Arrow { .. } | Self::Rect { .. } | Self::Ellipse { .. } => 2,
+            Self::Text { .. } => 1,
+        }
+    }
+
     /// The ink's box in CSS pixels. Text has no font engine here, so its
     /// width is a bounded estimate; the picker sends the exact box when it
     /// exports, and only that exact value is used for clipping screenshots.
@@ -302,6 +356,44 @@ impl Shape {
             },
         }
     }
+}
+
+fn bounded_point(point: Point) -> bool {
+    point.x.is_finite()
+        && point.y.is_finite()
+        && point.x.abs() <= MAX_MARKUP_COORDINATE
+        && point.y.abs() <= MAX_MARKUP_COORDINATE
+}
+
+fn bounded_points(points: &[Point]) -> bool {
+    !points.is_empty()
+        && points.len() <= MAX_MARKUP_POINTS_PER_SHAPE
+        && points.iter().copied().all(bounded_point)
+}
+
+fn text_is_bounded(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().count() <= MAX_MARKUP_TEXT_CHARS
+        && !text
+            .chars()
+            .any(|character| character.is_control() && character != '\n')
+}
+
+fn shapes_are_bounded(shapes: &[Shape]) -> bool {
+    if shapes.is_empty() || shapes.len() > MAX_MARKUP_SHAPES {
+        return false;
+    }
+    let mut points = 0usize;
+    for shape in shapes {
+        if !shape.is_bounded() {
+            return false;
+        }
+        points = points.saturating_add(shape.point_count());
+        if points > MAX_MARKUP_POINTS {
+            return false;
+        }
+    }
+    true
 }
 
 fn points_bounds(points: &[Point]) -> Rect {
@@ -486,6 +578,101 @@ impl AnnotationExport {
     }
 }
 
+/// The optional drawing a saved page comment keeps beside its PNG. This is
+/// draft-file data only: it never goes to a runner, a model or the picker
+/// again. `document` is the same cleaned URL the note shows; `revision` is
+/// the picker's shape generation at the confirmation that produced it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AnnotationMarkup {
+    #[serde(default = "version_one")]
+    pub(crate) version: u32,
+    #[serde(default)]
+    pub(crate) document: String,
+    #[serde(default)]
+    pub(crate) revision: u32,
+    #[serde(default)]
+    pub(crate) shapes: Vec<Shape>,
+}
+
+impl AnnotationMarkup {
+    /// Keep a confirmed drawing only when every shape is one the picker can
+    /// draw and the document is the note's own. An invalid result is `None`,
+    /// so the surrounding note and image still attach.
+    pub(crate) fn new(document: String, revision: u32, shapes: Vec<Shape>) -> Option<Self> {
+        let markup = Self {
+            version: 1,
+            document,
+            revision,
+            shapes,
+        };
+        markup.is_bounded().then_some(markup)
+    }
+
+    pub(crate) fn is_bounded(&self) -> bool {
+        self.version == 1
+            && !self.document.is_empty()
+            && self.document.chars().count() <= MAX_MARKUP_DOCUMENT_CHARS
+            && !self.document.chars().any(char::is_control)
+            && shapes_are_bounded(&self.shapes)
+            && serde_json::to_vec(&self.shapes).is_ok_and(|bytes| bytes.len() <= MAX_MARKUP_BYTES)
+    }
+
+    /// The saved drawing belongs to this note only while its cleaned URL is
+    /// the same. A draft restored on another page keeps the note and PNG but
+    /// not the vector model.
+    pub(crate) fn valid_for(&self, url: &str) -> bool {
+        let document = super::super::geometry::clean_url(url);
+        !document.is_empty() && self.document == document && self.is_bounded()
+    }
+
+    pub(crate) fn drawing_count(&self) -> usize {
+        self.shapes.len()
+    }
+}
+
+/// A page can be newer than this app: a shape kind this build does not know
+/// is ignored rather than failing the whole selection. `shapeCount` then no
+/// longer matches, so the drawing is not saved; the screenshot still is.
+pub(crate) fn deserialize_live_shapes<'de, D>(deserializer: D) -> Result<Vec<Shape>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<Value>::deserialize(deserializer)?;
+    if values.len() > MAX_MARKUP_SHAPES {
+        return Ok(Vec::new());
+    }
+    let mut points = 0usize;
+    let mut shapes = Vec::new();
+    for value in values {
+        let Ok(shape) = serde_json::from_value::<Shape>(value) else {
+            continue;
+        };
+        if !shape.is_bounded() {
+            continue;
+        }
+        points = points.saturating_add(shape.point_count());
+        if points > MAX_MARKUP_POINTS {
+            return Ok(Vec::new());
+        }
+        shapes.push(shape);
+    }
+    Ok(shapes)
+}
+
+/// A `PageNote`'s markup is optional and fail-closed: an older note has none,
+/// an unknown or oversized one reads as none, and the note still loads.
+pub(crate) fn deserialize_markup<'de, D>(
+    deserializer: D,
+) -> Result<Option<AnnotationMarkup>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value
+        .and_then(|value| serde_json::from_value::<AnnotationMarkup>(value).ok())
+        .filter(AnnotationMarkup::is_bounded))
+}
+
 /// The legacy picker target tokens stay meaningful; the extension tokens are
 /// mapped only at the note boundary, so old drafts and history read the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,5 +827,106 @@ mod tests {
                 height: 26.
             }
         );
+    }
+
+    fn pen() -> Shape {
+        Shape::Pen {
+            color: DEFAULT_COLOR.to_owned(),
+            width: 4.,
+            points: vec![Point { x: 10., y: 10. }, Point { x: 20., y: 20. }],
+        }
+    }
+
+    #[test]
+    fn a_saved_drawing_keeps_its_document_and_revision() {
+        let markup =
+            AnnotationMarkup::new("https://example.test/a".to_owned(), 7, vec![pen()]).unwrap();
+        assert_eq!(markup.version, 1);
+        assert_eq!(markup.revision, 7);
+        assert_eq!(markup.drawing_count(), 1);
+        assert!(markup.valid_for("https://example.test/a?secret=x#y"));
+        assert!(!markup.valid_for("https://example.test/other"));
+        let json = serde_json::to_value(&markup).unwrap();
+        let round_trip: AnnotationMarkup = serde_json::from_value(json).unwrap();
+        assert_eq!(round_trip, markup);
+    }
+
+    #[test]
+    fn a_drawing_outside_the_palette_or_bounds_is_not_saved() {
+        let off_palette = Shape::Pen {
+            color: "url(javascript:alert(1))".to_owned(),
+            width: 4.,
+            points: vec![Point { x: 1., y: 1. }],
+        };
+        assert!(
+            AnnotationMarkup::new("https://example.test".to_owned(), 0, vec![off_palette])
+                .is_none()
+        );
+        let off_width = Shape::Pen {
+            color: DEFAULT_COLOR.to_owned(),
+            width: 7.,
+            points: vec![Point { x: 1., y: 1. }],
+        };
+        assert!(
+            AnnotationMarkup::new("https://example.test".to_owned(), 0, vec![off_width]).is_none()
+        );
+        let unbounded = Shape::Pen {
+            color: DEFAULT_COLOR.to_owned(),
+            width: 4.,
+            points: vec![Point {
+                x: f32::INFINITY,
+                y: 1.,
+            }],
+        };
+        assert!(
+            AnnotationMarkup::new("https://example.test".to_owned(), 0, vec![unbounded]).is_none()
+        );
+        assert!(AnnotationMarkup::new("https://example.test".to_owned(), 0, Vec::new()).is_none());
+    }
+
+    #[test]
+    fn a_page_markup_with_an_unknown_kind_is_ignored_not_whole_note_lost() {
+        #[derive(Deserialize)]
+        struct Saved {
+            #[serde(default, deserialize_with = "deserialize_markup")]
+            markup: Option<AnnotationMarkup>,
+        }
+        let old: Saved = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(old.markup, None);
+        let bad: Saved = serde_json::from_value(json!({
+            "markup": { "version": 1, "document": "https://example.test", "revision": 1,
+                        "shapes": [{ "kind": "future", "color": "#ef4444" }] }
+        }))
+        .unwrap();
+        assert_eq!(bad.markup, None);
+        let good: Saved = serde_json::from_value(json!({
+            "markup": { "version": 1, "document": "https://example.test", "revision": 1,
+                        "shapes": [{ "kind": "pen", "color": "#ef4444", "width": 4.0,
+                                     "points": [{ "x": 1.0, "y": 2.0 }] }] }
+        }))
+        .unwrap();
+        assert_eq!(good.markup.unwrap().drawing_count(), 1);
+    }
+
+    #[test]
+    fn a_live_selection_skips_a_future_shape_without_failing() {
+        #[derive(Deserialize)]
+        struct Live {
+            #[serde(default, deserialize_with = "deserialize_live_shapes")]
+            shapes: Vec<Shape>,
+        }
+        let live: Live = serde_json::from_value(json!({
+            "shapes": [
+                { "kind": "pen", "color": "#ef4444", "width": 4.0,
+                  "points": [{ "x": 1.0, "y": 2.0 }, { "x": 3.0, "y": 4.0 }] },
+                { "kind": "future", "color": "#ef4444" },
+                { "kind": "text", "color": "#111827", "at": { "x": 1.0, "y": 1.0 },
+                  "text": "hello", "fontSize": 18.0 }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(live.shapes.len(), 2);
+        assert_eq!(live.shapes[0].kind(), "pen");
+        assert_eq!(live.shapes[1].kind(), "text");
     }
 }

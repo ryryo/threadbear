@@ -1023,9 +1023,15 @@ impl Client {
                     "dialog",
                     "environment",
                     "inspect_elements",
+                    "highlight",
                     "capture_full_page",
+                    "capture_pdf",
                     "isolated_profile",
-                    "native_pointer"
+                    "native_pointer",
+                    "insert_text",
+                    "named_profiles",
+                    "file_offer",
+                    "download"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

@@ -23,10 +23,12 @@
 //
 // Not handled here, because each needs the parent's trusted transport or an
 // editing model this world must not borrow: click/hover/drag (T3
-// ServerBrowserPage.ts click/clickTarget and hover), type/insertText (T3
-// typeKeys/type), keypress/chords (Orca agent-input-focus-guard), file input,
-// contenteditable, selection/undo and clipboard. Returning null for those
-// keeps this helper narrow and leaves the existing parent routes in charge.
+// ServerBrowserPage.ts click/clickTarget and hover), keydown-driven type
+// (T3 typeKeys/type), keypress/chords (Orca agent-input-focus-guard), file
+// input, selection/undo and clipboard. The exact-ref committed-text action
+// lives in control.js beside the ref registry; it is not native key transport.
+// Returning null for the rest keeps this helper narrow and leaves the existing
+// parent routes in charge.
 
 function makeDirectInput({ actionable, privateField, field, fill, hit }) {
   // The existing page-scroll route bounds a gesture to 3000 pixels. Container

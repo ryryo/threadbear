@@ -1,0 +1,557 @@
+// The Browser pane's new-tab menu and its named profiles (browser-profiles.feature).
+// No real profile files or credentials: the feature uses the demo threads and
+// the synthetic web-runtime fixture.
+import assert from 'node:assert/strict';
+import { Given, Then, When } from '@cucumber/cucumber';
+import { sites } from '../support/web-runtime.ts';
+import type { ThreadbearWorld } from '../support/world.ts';
+import { okValue, sleep, type Dump } from '../support/driver.ts';
+
+type BrowserTab = { id: string; title?: string; url?: string; profile?: string | null; selected?: boolean; loading?: boolean };
+type BrowserDump = Dump & {
+  panels?: { browser?: { tabs?: BrowserTab[]; selectedTab?: string | null; notice?: string } };
+  composer?: { text?: string };
+};
+type ProfileWorld = ThreadbearWorld & {
+  rememberedBrowserTabs?: { id: string; profile?: string | null }[];
+  profileMenu?: string[];
+  profileOpenBefore?: number;
+  directThread?: string;
+  cloneSourceId?: string;
+  cloneSourceUrl?: string;
+  cloneDraft?: string;
+  siteTabs?: Record<string, string>;
+};
+
+const browserTabs = (d: Dump): BrowserTab[] =>
+  (d as BrowserDump).panels?.browser?.tabs ?? [];
+
+const selectedTab = (d: Dump): BrowserTab | undefined =>
+  browserTabs(d).find(tab => tab.selected) ??
+  browserTabs(d).find(tab => tab.id === (d as BrowserDump).panels?.browser?.selectedTab);
+
+async function evalSelected(world: ProfileWorld, js: string): Promise<unknown> {
+  const tab = selectedTab(await world.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has no selected tab');
+  assert.ok(world.directThread, 'the Browser was not opened for a thread');
+  const raw = okValue(await world.app.do({
+    cmd: 'webPanel',
+    do: 'eval',
+    key: `browser:${world.directThread}:${tab.id}`,
+    js,
+  }));
+  return (JSON.parse(raw) as { value?: unknown }).value;
+}
+
+async function ensureBrowser(world: ProfileWorld, title: string): Promise<void> {
+  // A profile menu from the conversation we are leaving is not this one's.
+  await world.app.do({ cmd: 'escape' });
+  const thread = await world.open(title);
+  world.directThread = thread.id;
+  const before = await world.app.dump() as BrowserDump;
+  if (!before.panels?.browser) {
+    await world.app.do({ cmd: 'click', tipPrefix: "This thread's browser" });
+  }
+  await world.until(`the Browser pane for ${title}`, d => (d as BrowserDump).panels?.browser !== undefined);
+}
+
+async function profileMenuLines(world: ProfileWorld): Promise<string[]> {
+  const raw = okValue(await world.app.do({ cmd: 'context-menus' }));
+  return (JSON.parse(raw) as string[][]).flat();
+}
+
+async function openProfileMenu(world: ProfileWorld): Promise<string[]> {
+  let lines = await profileMenuLines(world);
+  if (!lines.includes('Normal tab')) {
+    await world.app.do({ cmd: 'click', title: 'Profiles' });
+    lines = [];
+  }
+  for (let tries = 0; tries < 60 && !lines.includes('Normal tab'); tries += 1) {
+    await sleep(100);
+    lines = await profileMenuLines(world);
+  }
+  assert.ok(lines.includes('Normal tab'), `the profile menu did not open: ${JSON.stringify(lines)}`);
+  world.profileMenu = lines;
+  return lines;
+}
+
+async function rememberTabs(world: ProfileWorld): Promise<void> {
+  world.rememberedBrowserTabs = browserTabs(await world.app.dump() as BrowserDump)
+    .map(tab => ({ id: tab.id, profile: tab.profile }));
+}
+
+Given('I remember the open Browser tabs', async function (this: ProfileWorld) {
+  await rememberTabs(this);
+  assert.ok(this.rememberedBrowserTabs && this.rememberedBrowserTabs.length >= 2);
+});
+
+When('I open the profile menu', async function (this: ProfileWorld) {
+  await openProfileMenu(this);
+});
+
+Then('the profile menu offers {string}', async function (this: ProfileWorld, item: string) {
+  assert.ok(this.profileMenu?.includes(item), `${item} in ${JSON.stringify(this.profileMenu)}`);
+});
+
+Then('the profile menu lists {string}', async function (this: ProfileWorld, item: string) {
+  assert.ok(this.profileMenu?.includes(item), `${item} in ${JSON.stringify(this.profileMenu)}`);
+});
+
+Then('the profile menu does not list {string}', async function (this: ProfileWorld, item: string) {
+  assert.ok(!this.profileMenu?.includes(item), `${item} in ${JSON.stringify(this.profileMenu)}`);
+});
+
+When('I create a named Browser profile {string}', async function (this: ProfileWorld, name: string) {
+  await openProfileMenu(this);
+  await this.app.do({ cmd: 'click', title: 'New named profile…' });
+  let dialogReady = false;
+  for (let tries = 0; tries < 60 && !dialogReady; tries += 1) {
+    const labels = JSON.parse(okValue(await this.app.do({ cmd: 'labels' }))) as { label: string }[];
+    dialogReady = labels.some(label => label.label === 'Create');
+    if (!dialogReady) await sleep(50);
+  }
+  assert.ok(dialogReady, 'the named profile dialog opened');
+  await this.app.do({ cmd: 'type', text: name, here: true });
+  await this.app.do({ cmd: 'click', title: 'Create' });
+  await this.until(`a Browser tab in the new profile ${name}`, d => {
+    const tab = selectedTab(d);
+    return tab?.profile ? d : undefined;
+  });
+});
+
+When('I open a named Browser tab in {string}', async function (this: ProfileWorld, name: string) {
+  await openProfileMenu(this);
+  this.profileOpenBefore = browserTabs(await this.app.dump() as BrowserDump).length;
+  await this.app.do({ cmd: 'click', title: name });
+  await this.until(`a named Browser tab in ${name}`, d => {
+    const tab = selectedTab(d);
+    return tab?.profile && browserTabs(d).length > (this.profileOpenBefore ?? 0) ? d : undefined;
+  });
+});
+
+Then('a new selected Browser tab is bound to a named profile', async function (this: ProfileWorld) {
+  const d = await this.app.dump() as BrowserDump;
+  const tabs = browserTabs(d);
+  const tab = selectedTab(d);
+  assert.ok(tab, 'the named tab is selected');
+  assert.ok(tab.profile, 'the selected tab has a named profile');
+  assert.equal(tabs.length, (this.profileOpenBefore ?? 0) + 1);
+  assert.ok(!this.rememberedBrowserTabs?.some(old => old.id === tab.id));
+});
+
+Then('the selected named tab can load a page', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump());
+  assert.ok(tab?.profile, 'a named tab is selected');
+  await this.app.do({ cmd: 'type', text: sites().home, here: true });
+  await this.app.do({ cmd: 'return' });
+  await this.until('the selected named tab displays the fixture site', d => {
+    const loaded = selectedTab(d);
+    return loaded?.id === tab.id && loaded.profile === tab.profile &&
+      loaded.title === 'Panel home' && loaded.loading === false;
+  }, 25_000);
+});
+
+Then('the remembered Browser tabs are unchanged', async function (this: ProfileWorld) {
+  const now = browserTabs(await this.app.dump() as BrowserDump);
+  for (const old of this.rememberedBrowserTabs ?? []) {
+    const tab = now.find(candidate => candidate.id === old.id);
+    assert.ok(tab, `Browser tab ${old.id} is still open`);
+    assert.equal(tab.profile, old.profile, `Browser tab ${old.id} kept its context`);
+  }
+});
+
+When('I open the conversation {string} in its Browser', async function (this: ProfileWorld, title: string) {
+  await ensureBrowser(this, title);
+});
+
+async function waitForButton(world: ProfileWorld, title: string): Promise<void> {
+  for (let tries = 0; tries < 60; tries += 1) {
+    const labels = JSON.parse(okValue(await world.app.do({ cmd: 'labels' }))) as { label: string }[];
+    if (labels.some(label => label.label === title)) return;
+    await sleep(50);
+  }
+  assert.fail(`the ${title} button appeared`);
+}
+
+async function openManageProfiles(world: ProfileWorld): Promise<void> {
+  await openProfileMenu(world);
+  await world.app.do({ cmd: 'click', title: 'Manage named profiles' });
+  for (let tries = 0; tries < 60; tries += 1) {
+    const lines = await profileMenuLines(world);
+    if (lines.some(line => line.startsWith('Rename "'))) return;
+    await sleep(50);
+  }
+  assert.fail('the manage named profiles menu opened');
+}
+
+async function closeProfileDialog(world: ProfileWorld, action: 'Cancel' | 'Remove' | 'Rename'): Promise<void> {
+  await waitForButton(world, action);
+  await world.app.do({ cmd: 'click', title: action });
+}
+
+When('I close every Browser tab in this thread', async function (this: ProfileWorld) {
+  for (let tries = 0; tries < 40; tries += 1) {
+    if (browserTabs(await this.app.dump() as BrowserDump).length === 0) return;
+    await this.app.do({ cmd: 'click', tipPrefix: 'Close Browser tab' });
+  }
+  assert.fail('every Browser tab closed');
+});
+
+When('I rename the named Browser profile {string} to {string}', async function (this: ProfileWorld, oldName: string, newName: string) {
+  await openManageProfiles(this);
+  await this.app.do({ cmd: 'click', title: `Rename "${oldName}"…` });
+  await waitForButton(this, 'Rename');
+  await this.app.do({ cmd: 'type', text: newName, here: true });
+  await closeProfileDialog(this, 'Rename');
+});
+
+When('I use the named Browser profile {string} for new tabs', async function (this: ProfileWorld, name: string) {
+  await openManageProfiles(this);
+  await this.app.do({ cmd: 'click', title: `Use "${name}" for new tabs` });
+});
+
+When('I stop using the named Browser profile {string} for new tabs', async function (this: ProfileWorld, name: string) {
+  await openManageProfiles(this);
+  await this.app.do({ cmd: 'click', title: `Stop using "${name}" for new tabs` });
+});
+
+When('I open a new Browser tab with the plus button', async function (this: ProfileWorld) {
+  await this.app.do({ cmd: 'escape' });
+  const before = browserTabs(await this.app.dump() as BrowserDump).length;
+  await this.app.do({ cmd: 'click', tip: 'New Browser tab' });
+  await this.until('a new Browser tab', d => browserTabs(d).length > before ? d : undefined);
+});
+
+Then('the selected Browser tab is bound to a named profile', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'a Browser tab is selected');
+  assert.ok(tab.profile, 'the selected tab has a named profile');
+});
+
+Then('the selected Browser tab is not bound to a named profile', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'a Browser tab is selected');
+  assert.equal(tab.profile ?? null, null, 'the selected tab has no named profile');
+});
+
+When('I choose to remove the named Browser profile {string}', async function (this: ProfileWorld, name: string) {
+  await openManageProfiles(this);
+  await this.app.do({ cmd: 'click', title: `Remove "${name}"…` });
+  await waitForButton(this, 'Remove');
+});
+
+When('I cancel removing the Browser profile', async function (this: ProfileWorld) {
+  await closeProfileDialog(this, 'Cancel');
+});
+
+When('I confirm removing the Browser profile', async function (this: ProfileWorld) {
+  await closeProfileDialog(this, 'Remove');
+  for (let tries = 0; tries < 60; tries += 1) {
+    const labels = JSON.parse(okValue(await this.app.do({ cmd: 'labels' }))) as { label: string }[];
+    if (!labels.some(label => label.label === 'Remove')) return;
+    await sleep(50);
+  }
+  const notice = (await this.app.dump() as BrowserDump).panels?.browser?.notice;
+  assert.fail(`the remove dialog closed; Browser notice: ${notice ?? 'none'}`);
+});
+
+function sameUrl(one?: string, other?: string): boolean {
+  if (!one || !other) return false;
+  try {
+    return new URL(one).href === new URL(other).href;
+  } catch {
+    return one === other;
+  }
+}
+
+When('I remember the Browser thread draft', async function (this: ProfileWorld) {
+  this.cloneDraft = (await this.app.dump() as BrowserDump).composer?.text ?? '';
+  assert.ok(this.cloneDraft.length > 0, 'the Browser thread has a draft');
+});
+
+When('the visible Browser page has synthetic site data', async function (this: ProfileWorld) {
+  await evalSelected(this, `
+    localStorage.setItem('tb-clone-fixture', 'source');
+    document.cookie = 'tb-clone-fixture=source; Path=/';
+    true
+  `);
+});
+
+When('I clone this tab into {string}', async function (this: ProfileWorld, name: string) {
+  await openProfileMenu(this);
+  const source = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(source?.url, 'the source Browser tab has an address');
+  this.cloneSourceId = source.id;
+  this.cloneSourceUrl = source.url;
+
+  await this.app.do({ cmd: 'click', title: 'Clone this tab to…' });
+  let lines: string[] = [];
+  for (let tries = 0; tries < 60; tries += 1) {
+    lines = await profileMenuLines(this);
+    if (lines.includes(`Clone to "${name}"`)) break;
+    await sleep(50);
+  }
+  assert.ok(lines.includes(`Clone to "${name}"`), `the clone submenu did not open: ${JSON.stringify(lines)}`);
+  await this.app.do({ cmd: 'click', title: `Clone to "${name}"` });
+
+  await this.until(`a clone of the Browser tab in ${name}`, d => {
+    const tab = selectedTab(d);
+    return tab &&
+      tab.id !== this.cloneSourceId &&
+      Boolean(tab.profile) &&
+      sameUrl(tab.url, this.cloneSourceUrl) &&
+      tab.loading === false
+      ? d
+      : undefined;
+  }, 25_000);
+});
+
+Then('a clone of {string} is selected in a different profile', async function (this: ProfileWorld, title: string) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the cloned Browser tab is selected');
+  assert.equal(tab.title, title);
+  assert.ok(tab.profile, 'the cloned Browser tab has a named profile');
+  assert.notEqual(tab.id, this.cloneSourceId);
+});
+
+Then('the clone shows the same page address as {string}', async function (this: ProfileWorld, title: string) {
+  const tabs = browserTabs(await this.app.dump() as BrowserDump);
+  const clone = selectedTab(await this.app.dump() as BrowserDump);
+  const source = tabs.find(tab => tab.id === this.cloneSourceId) ??
+    tabs.find(tab => tab.title === title && !tab.profile);
+  assert.ok(source, `the original ${title} tab is still open`);
+  assert.ok(clone, 'the cloned Browser tab is selected');
+  assert.ok(sameUrl(clone.url, source.url), `clone ${clone.url} vs source ${source.url}`);
+});
+
+Then('the original {string} tab is still open', async function (this: ProfileWorld, title: string) {
+  const tabs = browserTabs(await this.app.dump() as BrowserDump);
+  const source = tabs.find(tab => tab.id === this.cloneSourceId);
+  assert.ok(source, `the original ${title} tab is still open`);
+  assert.equal(source.title, title);
+  assert.equal(source.profile ?? null, null, 'the original tab did not enter the clone profile');
+  assert.ok(sameUrl(source.url, this.cloneSourceUrl), 'the original tab kept its address');
+});
+
+Then('the Browser thread draft is unchanged', async function (this: ProfileWorld) {
+  assert.equal((await this.app.dump() as BrowserDump).composer?.text ?? '', this.cloneDraft);
+});
+
+Then('the cloned Browser tab has no source site data', async function (this: ProfileWorld) {
+  const data = await evalSelected(this, `({
+    local: localStorage.getItem('tb-clone-fixture'),
+    cookie: document.cookie.split('; ').find(part => part.startsWith('tb-clone-fixture=')) ?? null
+  })`);
+  assert.deepEqual(data, { local: null, cookie: null });
+});
+
+
+type SiteDataRoute = {
+  available?: boolean;
+  busy?: boolean;
+  reason?: string;
+  origin?: string;
+  profile?: string;
+};
+type SiteDataValues = {
+  local: string | null;
+  session: string | null;
+  indexeddb: string | null;
+  cache: string | null;
+  cookie: string | null;
+};
+
+function rememberedTab(world: ProfileWorld, name: string): string {
+  const id = world.siteTabs?.[name];
+  assert.ok(id, `the ${name} Browser tab was remembered`);
+  return id;
+}
+
+async function siteDataRoute(world: ProfileWorld, tabId: string): Promise<SiteDataRoute> {
+  assert.ok(world.directThread, 'the Browser was opened for a thread');
+  const raw = okValue(await world.app.do({
+    cmd: 'webPanel',
+    do: 'site-data-route',
+    key: `browser:${world.directThread}:${tabId}`,
+  }));
+  return JSON.parse(raw) as SiteDataRoute;
+}
+
+async function siteDataValues(world: ProfileWorld): Promise<SiteDataValues> {
+  return await evalSelected(world, `(async () => {
+    const local = localStorage.getItem('tb-site-data-fixture');
+    const session = sessionStorage.getItem('tb-site-data-fixture');
+    const indexeddb = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('tb-site-data-fixture');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('kv')) { db.close(); resolve(null); return; }
+        const get = db.transaction('kv', 'readonly').objectStore('kv').get('value');
+        get.onsuccess = () => { db.close(); resolve(get.result ?? null); };
+        get.onerror = () => reject(get.error);
+      };
+    });
+    const cache = await caches.open('tb-site-data-fixture');
+    const response = await cache.match('/fixture');
+    const cached = response ? await response.text() : null;
+    const cookie = document.cookie.split('; ').find(part => part.startsWith('tb-site-data-fixture='))?.split('=')[1] ?? null;
+    return { local, session, indexeddb, cache: cached, cookie: cookie === null ? null : decodeURIComponent(cookie) };
+  })()`) as SiteDataValues;
+}
+
+async function loadAddress(world: ProfileWorld, url: string, title: string): Promise<void> {
+  await world.app.do({ cmd: 'type', text: url, here: true });
+  await world.app.do({ cmd: 'return' });
+  await world.until(`the selected Browser tab at ${title}`, d => {
+    const tab = selectedTab(d);
+    return tab && sameUrl(tab.url, url) && tab.title === title && tab.loading === false ? d : undefined;
+  }, 25_000);
+}
+
+async function waitForSiteDataNotice(world: ProfileWorld, text: string): Promise<string> {
+  for (let tries = 0; tries < 80; tries += 1) {
+    const notice = (await world.app.dump() as BrowserDump).panels?.browser?.notice ?? '';
+    if (notice.includes(text)) return notice;
+    await sleep(50);
+  }
+  const notice = (await world.app.dump() as BrowserDump).panels?.browser?.notice ?? 'none';
+  assert.fail(`the Browser site-data notice contained ${JSON.stringify(text)}; notice: ${notice}`);
+}
+
+async function waitForDialogGone(world: ProfileWorld): Promise<void> {
+  for (let tries = 0; tries < 60; tries += 1) {
+    const labels = JSON.parse(okValue(await world.app.do({ cmd: 'labels' }))) as { label: string }[];
+    if (!labels.some(label => label.label === 'Reset site data')) return;
+    await sleep(50);
+  }
+  assert.fail('the site-data confirmation closed');
+}
+
+When('I load the second page of the home fixture in the selected Browser tab', async function (this: ProfileWorld) {
+  await loadAddress(this, `${sites().home}second`, 'Second page');
+});
+
+When('I load the docs page of the other fixture in the selected Browser tab', async function (this: ProfileWorld) {
+  await loadAddress(this, `${sites().other}/docs`, 'Docs');
+});
+
+When('I remember the selected Browser tab as {string}', async function (this: ProfileWorld, name: string) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has a selected tab');
+  this.siteTabs ??= {};
+  this.siteTabs[name] = tab.id;
+});
+
+When('I seed synthetic site data in the selected Browser tab as {string}', async function (this: ProfileWorld, value: string) {
+  await evalSelected(this, `(async () => {
+    const value = ${JSON.stringify(value)};
+    localStorage.setItem('tb-site-data-fixture', value);
+    sessionStorage.setItem('tb-site-data-fixture', value);
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.open('tb-site-data-fixture', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put(value, 'value');
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+    const cache = await caches.open('tb-site-data-fixture');
+    await cache.put('/fixture', new Response(value));
+    document.cookie = 'tb-site-data-fixture=' + encodeURIComponent(value) + '; Path=/';
+    return true;
+  })()`);
+});
+
+Then('the selected Browser tab has synthetic site data {string}', async function (this: ProfileWorld, value: string) {
+  assert.deepEqual(await siteDataValues(this), {
+    local: value,
+    session: value,
+    indexeddb: value,
+    cache: value,
+    cookie: value,
+  });
+});
+
+Then('the selected Browser tab cleared synthetic site data {string} but keeps its cookie', async function (this: ProfileWorld, value: string) {
+  let values = await siteDataValues(this);
+  for (let tries = 0; tries < 40; tries += 1) {
+    if (values.local === null && values.session === null && values.indexeddb === null && values.cache === null) break;
+    await sleep(50);
+    values = await siteDataValues(this);
+  }
+  assert.deepEqual(values, {
+    local: null,
+    session: null,
+    indexeddb: null,
+    cache: null,
+    cookie: value,
+  });
+});
+
+Then('the site-data route for the remembered {string} tab is unavailable as {string}', async function (this: ProfileWorld, name: string, reason: string) {
+  const route = await siteDataRoute(this, rememberedTab(this, name));
+  assert.equal(route.available, false, `the ${name} route is unavailable`);
+  assert.equal(route.reason, reason);
+});
+
+Then('the site-data route for the selected Browser tab is busy', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has a selected tab');
+  const route = await siteDataRoute(this, tab.id);
+  assert.equal(route.available, true);
+  assert.equal(route.busy, true);
+});
+
+Then('the site-data route for the selected Browser tab is not busy', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has a selected tab');
+  const route = await siteDataRoute(this, tab.id);
+  assert.equal(route.available, true);
+  assert.equal(route.busy, false);
+});
+
+When('I open the Browser site-data confirmation', async function (this: ProfileWorld) {
+  await this.app.do({ cmd: 'click', tip: "Reset this page's Browser site data" });
+  await waitForButton(this, 'Reset site data');
+});
+
+When('I cancel the Browser site-data confirmation', async function (this: ProfileWorld) {
+  await this.app.do({ cmd: 'click', title: 'Cancel' });
+  await waitForDialogGone(this);
+});
+
+When('I confirm the Browser site-data reset', async function (this: ProfileWorld) {
+  await this.app.do({ cmd: 'click', title: 'Reset site data' });
+  await waitForDialogGone(this);
+});
+
+When('the selected Browser page navigates behind the confirmation to the other fixture site', async function (this: ProfileWorld) {
+  await evalSelected(this, `location.href = ${JSON.stringify(`${sites().other}/video`)}; true`);
+  await this.until('the selected Browser page reached the other fixture site', d => {
+    const tab = selectedTab(d);
+    return tab && sameUrl(tab.url, `${sites().other}/video`) && tab.loading === false ? d : undefined;
+  }, 25_000);
+});
+
+When('I load the home fixture site in the selected Browser tab', async function (this: ProfileWorld) {
+  await loadAddress(this, sites().home, 'Panel home');
+});
+
+Then('the Browser says the page or profile changed', async function (this: ProfileWorld) {
+  await waitForSiteDataNotice(this, 'The Browser page or profile changed');
+});
+
+Then('the Browser reset notice names the selected origin', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab?.url, 'the selected Browser tab has an origin');
+  const origin = new URL(tab.url).origin;
+  await waitForSiteDataNotice(this, `Reset site data for ${origin}`);
+});

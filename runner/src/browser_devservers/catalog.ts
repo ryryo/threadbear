@@ -2,8 +2,8 @@
 // local execution host. It never discovers a process or a port by itself.
 // Callers observe only the owners they already have (the thread's agent, a
 // terminal/pty, or a process that terminal reported), then this class adds a
-// live start-identity recheck before opening or handing a stop to the
-// existing launcher.
+// live start-identity recheck before opening. There is no stop: the Runner has
+// no exclusive launch handle for a dev server (README.md, "Stop").
 
 import type { BrowserCommand } from '../browser-direct.ts';
 import { buildDevServerDiscovery, devServerScopeState, sameProcessStart } from './discovery.ts';
@@ -22,10 +22,7 @@ import {
   type DiscoveredDevServersOptions,
   type OpenDiscoveredServerResult,
   type OwnedDevServerObservation,
-  type OwnedStopTarget,
   type ProcessStart,
-  type StopDiscoveredServerLauncher,
-  type StopDiscoveredServerResult,
 } from './types.ts';
 
 function validInspection(value: ProcessStart | null): value is ProcessStart {
@@ -155,76 +152,5 @@ export class DiscoveredDevServers {
     } catch {
       return refusedOpen('browser-failed');
     }
-  }
-
-  /**
-   * Rechecks before handing one owned process to the existing launcher. The
-   * launcher must call `target.verify()` immediately before signaling; that
-   * second check is what closes the gap between this catalog's check and the
-   * launch. No group, shell or arbitrary PID is passed.
-   */
-  async stop(
-    id: string,
-    launcher: StopDiscoveredServerLauncher,
-  ): Promise<StopDiscoveredServerResult> {
-    const check = await this.check(id);
-    if (check.status !== 'ok') return { status: 'refused', code: check.status, reason: check.reason };
-
-    const record = this.records.get(id);
-    if (!record || record.view !== check.server) {
-      return { status: 'refused', code: 'unknown', reason: refusalReason('unknown') };
-    }
-
-    const verify = async (): Promise<boolean> => {
-      if (this.records.get(id) !== record) return false;
-      if (devServerScopeState(this.scope) !== 'ready') return false;
-      if (this.currentTime() > record.expiresAt) return false;
-      let inspected: ProcessStart | null;
-      try {
-        inspected = await this.inspectProcess(record.pid);
-      } catch {
-        return false;
-      }
-      if (!validInspection(inspected) || !sameProcessStart(record.start, inspected)) return false;
-      return this.records.get(id) === record && this.currentTime() <= record.expiresAt;
-    };
-
-    const target: OwnedStopTarget = Object.freeze({
-      pid: record.pid,
-      start: Object.freeze({ ...record.start }),
-      port: record.port,
-      protocol: record.protocol,
-      runnerId: this.scope.runner.id,
-      worktreeKey: this.scope.worktree.key,
-      threadId: record.view.threadId,
-      terminalId: record.view.terminalId,
-      owner: record.view.owner,
-      verify,
-    });
-
-    let outcome;
-    try {
-      outcome = await launcher.stop(target);
-    } catch {
-      return { status: 'failed', server: record.view, code: 'failed', reason: refusalReason('failed') };
-    }
-
-    if (outcome.status === 'stopped') {
-      this.records.delete(id);
-      return { status: 'stopped', server: record.view };
-    }
-    if (outcome.status === 'not-found') {
-      this.records.delete(id);
-      return { status: 'refused', code: 'gone', reason: refusalReason('gone') };
-    }
-    if (outcome.status === 'refused') {
-      return {
-        status: 'launcher-refused',
-        server: record.view,
-        code: 'launcher-refused',
-        reason: refusalReason('launcher-refused'),
-      };
-    }
-    return { status: 'failed', server: record.view, code: 'failed', reason: refusalReason('failed') };
   }
 }

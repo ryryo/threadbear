@@ -130,3 +130,39 @@ Feature: Page annotation extensions
     Then my draft has no page comment
     When I undo removing the page comment chip
     Then my draft contains a page comment about "Multiple targets" with a picture
+
+  @panel.web @web-runtime @swift-pending @browser.comment
+  Scenario: Drawing undo and redo stay in the page
+    Given the web runtime is installed
+    When I open the thread "Morning brief"
+    And a reply linking "the page" to the page server streams in
+    And I choose "Open in Panel" from the menu of the link "the page"
+    Then the Browser panel shows the page "Panel home"
+    When I press the browser control "Mark an element for this thread"
+    And I switch the live page annotation to draw
+    And I draw a line across the live browser page
+    And I undo the last page drawing
+    Then the live page annotation has no drawings
+    When I redo the last page drawing
+    Then the live page annotation has 1 drawing
+
+  @panel.web @web-runtime @swift-pending @browser.comment
+  Scenario: A saved drawing survives its draft and is never replayed
+    Given the web runtime is installed
+    When I open the thread "Morning brief"
+    And a reply linking "the page" to the page server streams in
+    And I choose "Open in Panel" from the menu of the link "the page"
+    Then the Browser panel shows the page "Panel home"
+    When I press the browser control "Mark an element for this thread"
+    And I switch the live page annotation to draw
+    And I draw a line across the live browser page
+    When I click the comment field through AppKit
+    And I enter the page comment "線を残す"
+    And I confirm the page comment with Enter
+    Then my draft contains a page comment about "Drawing" with a picture
+    And the saved page comment has 1 drawing
+    When the app is quit and opened again
+    And I open the thread "Morning brief"
+    Then my draft contains a page comment about "Drawing" with a picture
+    And the saved page comment has 1 drawing
+    And no page selection is in progress

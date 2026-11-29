@@ -7,6 +7,7 @@ pub mod app_update;
 pub mod archive_flight;
 pub mod archive_search;
 pub mod browser_data;
+pub mod browser_profile_catalog_file;
 pub mod browserbear;
 pub mod chips;
 pub mod completion_sound;

@@ -786,6 +786,8 @@ pub fn helper_plist(name: &str, bundle_id: &str) -> String {
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><string>1</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSCameraUsageDescription</key><string>Threadbear uses the camera only for a page you allow in the Browser.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Threadbear uses the microphone only for a page you allow in the Browser.</string>
 </dict>
 </plist>
 "#

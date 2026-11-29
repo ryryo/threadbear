@@ -251,7 +251,7 @@ When('I put the chat cursor between {string} and {string}', async function (this
   for (const _ of after) await this.app.do({ cmd: 'menu-key', key: 'left' });
 });
 
-type DraftPageComment = { comment: string; target: string; title: string; image: boolean; offset: number; bounds?: XYWH };
+type DraftPageComment = { comment: string; target: string; title: string; image: boolean; offset: number; drawings?: number; bounds?: XYWH };
 type CommentDetail = DraftPageComment & { crop?: { width: number; height: number; pixel: number[] } | null };
 const pageComments = (d: Dump) => (d.composer as { pageComments?: DraftPageComment[] }).pageComments ?? [];
 const commentDetail = (d: Dump) => (d.composer as { pageCommentDetail?: CommentDetail }).pageCommentDetail;

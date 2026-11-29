@@ -20,11 +20,14 @@ use crate::style::{self, px};
 use crate::web_panels::tab_lifetime::{self, SavedTab};
 use futures::channel::oneshot;
 use futures::StreamExt as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -829,6 +832,8 @@ impl AgentBrowser {
 struct ClosedTab {
     url: String,
     title: String,
+    #[cfg(target_os = "macos")]
+    binding: Option<crate::web_panels::named_profiles::NamedBinding>,
 }
 
 /// A page this thread's Browser has been to, for the History view.
@@ -876,11 +881,16 @@ struct BrowserFind {
 /// check: its tabs and selected index, without the timestamp.
 type SavedShape = Option<(Vec<SavedTab>, usize)>;
 
+type ProfileMenuChoices = Rc<RefCell<Option<Result<crate::web_panels::NamedProfileMenu, ()>>>>;
+
 /// The address bar and the Browser's own views, made the first time the pane
 /// draws.
 #[derive(Default)]
 pub(crate) struct BrowserPaneState {
     address: Option<Entity<InputState>>,
+    profile_name: Option<Entity<InputState>>,
+    /// The last profile list loaded for each conversation's new-tab menu.
+    profile_menu_choices: HashMap<String, ProfileMenuChoices>,
     urls: HashMap<String, String>,
     agent_tabs: HashSet<String>,
     /// The list of pages' scroll, for its scroll bar.
@@ -1006,6 +1016,8 @@ impl BrowserPaneState {
                 .filter(|url| !url.is_empty())
                 .unwrap_or_else(|| tab.url.clone()),
             title,
+            #[cfg(target_os = "macos")]
+            binding: tab.binding.clone(),
         });
         if closed.len() > CLOSED_LIMIT {
             let extra = closed.len() - CLOSED_LIMIT;
@@ -1099,12 +1111,16 @@ impl SidePane {
             self.browser.lifetime_saved.insert(thread.to_owned(), None);
             return;
         };
-        // W07 owns named profiles. This build can't open any of them, so a
-        // tab saved with one is skipped rather than opened under a default.
+        // Named profiles restore against the current controller. A saved tab
+        // with a missing or foreign profile is skipped, never opened under the
+        // default context.
+        #[cfg(target_os = "macos")]
+        let restored = crate::web_panels::restore_browser_lifetime_named(&record, cx);
+        #[cfg(not(target_os = "macos"))]
         let restored = crate::web_panels::restore_browser_lifetime(&record, |_| false, cx);
         if restored.ids.is_empty() {
-            // Nothing here can be opened in this build; leave the record for
-            // W07 rather than rewriting it as empty.
+            // No saved tab could be opened; leave the record rather than
+            // rewriting it as empty.
             self.browser.lifetime_held.insert(thread.to_owned());
             return;
         }
@@ -1114,9 +1130,15 @@ impl SidePane {
         // restored. A later change still goes through.
         let tabs = self.browser_tabs_for_lifetime(thread, cx);
         let selected = crate::web_panels::browser_selected(thread, cx);
-        let shape =
-            tab_lifetime::record_tabs(thread, &tabs, selected.as_deref(), &self.browser.pinned, 0)
-                .map(|record| (record.tabs, record.selected));
+        let shape = tab_lifetime::record_tabs_with(
+            thread,
+            &tabs,
+            selected.as_deref(),
+            &self.browser.pinned,
+            0,
+            |tab| tab.profile_id().map(|profile| profile.as_str().to_owned()),
+        )
+        .map(|record| (record.tabs, record.selected));
         self.browser.lifetime_saved.insert(thread.to_owned(), shape);
     }
 
@@ -1141,12 +1163,13 @@ impl SidePane {
             return;
         }
         let selected = crate::web_panels::browser_selected(thread, cx);
-        let record = tab_lifetime::record_tabs(
+        let record = tab_lifetime::record_tabs_with(
             thread,
             &tabs,
             selected.as_deref(),
             &self.browser.pinned,
             crate::pane_store::now(),
+            |tab| tab.profile_id().map(|profile| profile.as_str().to_owned()),
         );
         let shape = record
             .as_ref()
@@ -1219,8 +1242,923 @@ impl SidePane {
         cx.notify();
     }
 
-    /// A new empty tab, its address bar ready to type in.
+    /// The named profiles this conversation may open, or an inline error if
+    /// the named catalog is refused or corrupt. Normal and temporary opens do
+    /// not depend on this result.
+    fn browser_profile_choices(
+        &mut self,
+        thread: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<crate::web_panels::NamedProfileMenu, ()> {
+        match crate::web_panels::named_profile_menu(thread, cx) {
+            Ok(menu) => {
+                cx.notify();
+                Ok(menu)
+            }
+            Err(_) => {
+                self.browser.notice = Some(tr!("Named Browser profiles are unavailable").into());
+                cx.notify();
+                Err(())
+            }
+        }
+    }
+
+    fn browser_profile_name(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(input) = &self.browser.profile_name {
+            return input.clone();
+        }
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |state, cx| {
+            state.set_placeholder(tr!("Profile name").to_owned(), window, cx);
+        });
+        self.browser.profile_name = Some(input.clone());
+        input
+    }
+
+    /// The small menu opening a tab in the default, the temporary context, or
+    /// one of this conversation's named profiles. The + button beside it keeps
+    /// opening a normal tab directly, as before. It follows T3's
+    /// `ServerBrowserContexts.contextFor(profileId, isolationKey)` split and
+    /// Orca's owner-scoped profile list; no source is copied.
+    fn browser_new_tab_menu(
+        &mut self,
+        thread: &ThreadSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let side = cx.entity().downgrade();
+        let thread_id = thread.id.clone();
+        let owner_handle = window.window_handle();
+        let tip = tr!("New tab in a profile");
+        let full = crate::web_panels::browser_at_capacity(cx);
+        let menu_choices = self
+            .browser
+            .profile_menu_choices
+            .entry(thread.id.clone())
+            .or_default()
+            .clone();
+        let menu_build_choices = menu_choices.clone();
+        let menu_side = side.clone();
+        let menu_thread = thread_id.clone();
+        let menu_id = SharedString::from(format!("browser-new-tab-profile-{}", thread.id));
+        Button::new(menu_id)
+            .label(tr!("Profiles"))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .tooltip(tip)
+            .disabled(full)
+            .dropdown_menu(move |menu: PopupMenu, window, cx| {
+                let data: Result<crate::web_panels::NamedProfileMenu, ()> = (*menu_build_choices
+                    .borrow())
+                .clone()
+                .unwrap_or(Ok(crate::web_panels::NamedProfileMenu::default()));
+                let normal = menu_side.clone();
+                let mut menu = menu.item(
+                    PopupMenuItem::new(tr!("Normal tab"))
+                        .icon(crate::icons::symbol("plus"))
+                        .on_click(move |_, _, cx| {
+                            let normal = normal.clone();
+                            cx.defer(move |cx| {
+                                let _ = owner_handle.update(cx, |_, window, cx| {
+                                    normal
+                                        .update(cx, |this, cx| {
+                                            this.browser_new_normal_tab(window, cx)
+                                        })
+                                        .ok();
+                                });
+                            });
+                        }),
+                );
+                #[cfg(target_os = "macos")]
+                {
+                    let temporary = menu_side.clone();
+                    let temporary_thread = menu_thread.clone();
+                    let owner = owner_handle;
+                    menu = menu.item(
+                        PopupMenuItem::new(tr!("Temporary tab"))
+                            .icon(crate::icons::symbol("rectangle.dashed"))
+                            .on_click(move |_, _, cx| {
+                                let temporary = temporary.clone();
+                                let temporary_thread = temporary_thread.clone();
+                                cx.defer(move |cx| {
+                                    let _ = owner.update(cx, |_, window, cx| {
+                                        let _ = temporary.update(cx, |this, cx| {
+                                            this.browser_new_temporary_tab(
+                                                &temporary_thread,
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    });
+                                });
+                            }),
+                    );
+                }
+                match data {
+                    Ok(data) if data.profiles.is_empty() => {
+                        menu = menu
+                            .item(PopupMenuItem::new(tr!("No named profiles yet")).disabled(true));
+                        if data.has_default {
+                            let side = menu_side.clone();
+                            let thread = menu_thread.clone();
+                            let owner = owner_handle;
+                            menu = menu.separator().item(
+                                PopupMenuItem::new(tr!("Stop using a default for new tabs"))
+                                    .on_click(move |_, _, cx| {
+                                        let side = side.clone();
+                                        let thread = thread.clone();
+                                        cx.defer(move |cx| {
+                                            let _ = owner.update(cx, |_, _, cx| {
+                                                let _ = side.update(cx, |this, cx| {
+                                                    this.browser_clear_default_named_profile(
+                                                        &thread, cx,
+                                                    )
+                                                });
+                                            });
+                                        });
+                                    }),
+                            );
+                        }
+                    }
+                    Ok(data) => {
+                        let stale_default =
+                            data.has_default && !data.profiles.iter().any(|entry| entry.is_default);
+                        for choice in data.profiles.clone() {
+                            let profile = choice.id.clone();
+                            let label = choice.label.clone();
+                            let title = if choice.is_default {
+                                threadbear_core::trf!("★ {label}", label = label.clone())
+                            } else {
+                                label.clone()
+                            };
+                            let side = menu_side.clone();
+                            let thread = menu_thread.clone();
+                            let owner = owner_handle;
+                            menu = menu.item(
+                                PopupMenuItem::new(title)
+                                    .icon(crate::icons::symbol("person.crop.circle"))
+                                    .on_click(move |_, _, cx| {
+                                        let side = side.clone();
+                                        let thread = thread.clone();
+                                        let profile = profile.clone();
+                                        cx.defer(move |cx| {
+                                            let _ = owner.update(cx, |_, window, cx| {
+                                                let _ = side.update(cx, |this, cx| {
+                                                    this.browser_new_named_tab(
+                                                        &thread, &profile, window, cx,
+                                                    )
+                                                });
+                                            });
+                                        });
+                                    }),
+                            );
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Some(source) =
+                            crate::web_panels::browser_clone_witness(&menu_thread, cx)
+                        {
+                            menu = Self::browser_clone_submenu(
+                                menu,
+                                menu_side.clone(),
+                                Rc::new(source),
+                                &data.profiles,
+                                window,
+                                cx,
+                            );
+                        }
+                        let entries = data.profiles;
+                        let manage_side = menu_side.clone();
+                        let manage_thread = menu_thread.clone();
+                        menu = menu.submenu_with_icon(
+                            Some(crate::icons::symbol("gearshape")),
+                            tr!("Manage named profiles"),
+                            window,
+                            cx,
+                            move |mut sub, _window, _cx| {
+                                for choice in entries.clone() {
+                                    let rename_side = manage_side.clone();
+                                    let rename_thread = manage_thread.clone();
+                                    let rename_id = choice.id.clone();
+                                    let rename_label = choice.label.clone();
+                                    let owner = owner_handle;
+                                    sub = sub.item(
+                                        PopupMenuItem::new(threadbear_core::trf!(
+                                            "Rename \"{label}\"…",
+                                            label = choice.label.clone()
+                                        ))
+                                        .on_click(move |_, _, cx| {
+                                            let side = rename_side.clone();
+                                            let thread = rename_thread.clone();
+                                            let id = rename_id.clone();
+                                            let label = rename_label.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = owner.update(cx, |_, window, cx| {
+                                                    let _ = side.update(cx, |this, cx| {
+                                                        this.browser_rename_profile_dialog(
+                                                            &thread, &id, &label, window, cx,
+                                                        )
+                                                    });
+                                                });
+                                            });
+                                        }),
+                                    );
+
+                                    let default_side = manage_side.clone();
+                                    let default_thread = manage_thread.clone();
+                                    let default_id = choice.id.clone();
+                                    let default_label = choice.label.clone();
+                                    let default_title = if choice.is_default {
+                                        threadbear_core::trf!(
+                                            "Stop using \"{label}\" for new tabs",
+                                            label = choice.label.clone()
+                                        )
+                                    } else {
+                                        threadbear_core::trf!(
+                                            "Use \"{label}\" for new tabs",
+                                            label = choice.label.clone()
+                                        )
+                                    };
+                                    let was_default = choice.is_default;
+                                    let owner = owner_handle;
+                                    sub = sub.item(
+                                        PopupMenuItem::new(default_title)
+                                            .checked(was_default)
+                                            .on_click(move |_, _, cx| {
+                                                let side = default_side.clone();
+                                                let thread = default_thread.clone();
+                                                let id = default_id.clone();
+                                                let label = default_label.clone();
+                                                cx.defer(move |cx| {
+                                                    let _ = owner.update(cx, |_, _, cx| {
+                                                        let _ = side.update(cx, |this, cx| {
+                                                            if was_default {
+                                                                this.browser_clear_default_named_profile(
+                                                                    &thread, cx,
+                                                                )
+                                                            } else {
+                                                                this.browser_set_default_named_profile(
+                                                                    &thread, &id, &label, cx,
+                                                                )
+                                                            }
+                                                        });
+                                                    });
+                                                });
+                                            }),
+                                    );
+
+                                    let remove_side = manage_side.clone();
+                                    let remove_thread = manage_thread.clone();
+                                    let remove_id = choice.id.clone();
+                                    let remove_label = choice.label.clone();
+                                    let can_remove = choice.can_remove;
+                                    let owner = owner_handle;
+                                    sub = sub.item(
+                                        PopupMenuItem::new(threadbear_core::trf!(
+                                            "Remove \"{label}\"…",
+                                            label = choice.label.clone()
+                                        ))
+                                        .disabled(!can_remove)
+                                        .on_click(move |_, _, cx| {
+                                            let side = remove_side.clone();
+                                            let thread = remove_thread.clone();
+                                            let id = remove_id.clone();
+                                            let label = remove_label.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = owner.update(cx, |_, window, cx| {
+                                                    let _ = side.update(cx, |this, cx| {
+                                                        this.browser_remove_profile_dialog(
+                                                            &thread, &id, &label, window, cx,
+                                                        )
+                                                    });
+                                                });
+                                            });
+                                        }),
+                                    );
+                                }
+                                if stale_default {
+                                    let side = manage_side.clone();
+                                    let thread = manage_thread.clone();
+                                    let owner = owner_handle;
+                                    sub = sub.separator().item(
+                                        PopupMenuItem::new(tr!(
+                                            "Stop using a default for new tabs"
+                                        ))
+                                        .on_click(move |_, _, cx| {
+                                            let side = side.clone();
+                                            let thread = thread.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = owner.update(cx, |_, _, cx| {
+                                                    let _ = side.update(cx, |this, cx| {
+                                                        this.browser_clear_default_named_profile(
+                                                            &thread, cx,
+                                                        )
+                                                    });
+                                                });
+                                            });
+                                        }),
+                                    );
+                                }
+                                sub
+                            },
+                        );
+                    }
+                    Err(()) => {
+                        menu = menu.item(
+                            PopupMenuItem::new(tr!("Named profiles are unavailable"))
+                                .disabled(true),
+                        );
+                    }
+                }
+                let create = menu_side.clone();
+                let create_thread = menu_thread.clone();
+                let owner = owner_handle;
+                menu.separator().item(
+                    PopupMenuItem::new(tr!("New named profile…"))
+                        .icon(crate::icons::symbol("plus.circle"))
+                        .on_click(move |_, _, cx| {
+                            let create = create.clone();
+                            let create_thread = create_thread.clone();
+                            cx.defer(move |cx| {
+                                let _ = owner.update(cx, |_, window, cx| {
+                                    let _ = create.update(cx, |this, cx| {
+                                        this.browser_new_profile_dialog(&create_thread, window, cx)
+                                    });
+                                });
+                            });
+                        }),
+                )
+            })
+            .on_open_change(move |open, _window, cx| {
+                if !*open {
+                    return;
+                }
+                let loaded = side
+                    .update(cx, |this, cx| this.browser_profile_choices(&thread_id, cx))
+                    .ok()
+                    .unwrap_or(Err(()));
+                *menu_choices.borrow_mut() = Some(loaded);
+                let _ = side.update(cx, |_, cx| cx.notify());
+            })
+            .into_any_element()
+    }
+
+    /// The one Profiles-menu submenu that clones the selected tab into another
+    /// named profile. Kept out of the long menu renderer; the source witness
+    /// was captured when the menu opened and is rechecked in the click.
+    #[cfg(target_os = "macos")]
+    fn browser_clone_submenu(
+        menu: PopupMenu,
+        side: WeakEntity<Self>,
+        source: Rc<crate::web_panels::BrowserCloneWitness>,
+        profiles: &[crate::web_panels::NamedProfileChoice],
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let source_profile = source.profile.as_deref();
+        let targets: Vec<_> = profiles
+            .iter()
+            .filter(|choice| source_profile != Some(choice.id.as_str()))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return menu;
+        }
+        let thread = source.thread.clone();
+        let owner = window.window_handle();
+        menu.submenu_with_icon(
+            Some(crate::icons::symbol("doc.on.doc")),
+            tr!("Clone this tab to…"),
+            window,
+            cx,
+            move |mut sub, _window, _cx| {
+                for choice in &targets {
+                    let side = side.clone();
+                    let thread = thread.clone();
+                    let source = Rc::clone(&source);
+                    let profile = choice.id.clone();
+                    sub = sub.item(
+                        PopupMenuItem::new(threadbear_core::trf!(
+                            "Clone to \"{label}\"",
+                            label = choice.label.clone()
+                        ))
+                        .on_click(move |_, _, cx| {
+                            let side = side.clone();
+                            let thread = thread.clone();
+                            let source = Rc::clone(&source);
+                            let profile = profile.clone();
+                            cx.defer(move |cx| {
+                                let _ = owner.update(cx, |_, window, cx| {
+                                    let _ = side.update(cx, |this, cx| {
+                                        this.browser_clone_tab_to_profile(
+                                            &thread,
+                                            source.as_ref(),
+                                            &profile,
+                                            window,
+                                            cx,
+                                        )
+                                    });
+                                });
+                            });
+                        }),
+                    );
+                }
+                sub
+            },
+        )
+    }
+
+    fn browser_new_profile_dialog(
+        &mut self,
+        thread: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::dialog::DialogButtonProps;
+        use gpui_kit::component::WindowExt as _;
+        let field = self.browser_profile_name(window, cx);
+        field.update(cx, |state, cx| state.set_value("", window, cx));
+        let side = cx.entity().downgrade();
+        let thread = thread.to_owned();
+        let dialog_field = field.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let field = dialog_field.clone();
+            let side = side.clone();
+            let thread = thread.clone();
+            dialog
+                .title(tr!("New named Browser profile"))
+                .description(tr!("A short name. It belongs to this conversation."))
+                .width(px(360.))
+                .child(Input::new(&field))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr!("Create"))
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, window, cx| {
+                    let name = field.read(cx).value();
+                    side.update(cx, |this, cx| {
+                        this.browser_create_named_profile(&thread, &name, window, cx)
+                    })
+                    .unwrap_or(false)
+                })
+        });
+        let handle = field.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        crate::web_panels::keyboard_to_app(window);
+    }
+
+    fn browser_rename_profile_dialog(
+        &mut self,
+        thread: &str,
+        profile: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::dialog::DialogButtonProps;
+        use gpui_kit::component::WindowExt as _;
+        let field = self.browser_profile_name(window, cx);
+        field.update(cx, |state, cx| {
+            state.set_value(label, window, cx);
+            state.select_all(window, cx);
+        });
+        let side = cx.entity().downgrade();
+        let thread = thread.to_owned();
+        let profile = profile.to_owned();
+        let dialog_field = field.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let field = dialog_field.clone();
+            let side = side.clone();
+            let thread = thread.clone();
+            let profile = profile.clone();
+            dialog
+                .title(tr!("Rename named Browser profile"))
+                .description(tr!(
+                    "A short name. The profile and its site data stay the same."
+                ))
+                .width(px(360.))
+                .child(Input::new(&field))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr!("Rename"))
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, window, cx| {
+                    let name = field.read(cx).value();
+                    side.update(cx, |this, cx| {
+                        this.browser_rename_named_profile(&thread, &profile, &name, window, cx)
+                    })
+                    .unwrap_or(false)
+                })
+        });
+        let handle = field.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        crate::web_panels::keyboard_to_app(window);
+    }
+
+    fn browser_remove_profile_dialog(
+        &mut self,
+        thread: &str,
+        profile: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::dialog::DialogButtonProps;
+        use gpui_kit::component::WindowExt as _;
+        let side = cx.entity().downgrade();
+        let thread = thread.to_owned();
+        let profile = profile.to_owned();
+        let label = label.to_owned();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let side = side.clone();
+            let thread = thread.clone();
+            let profile = profile.clone();
+            let label = label.clone();
+            dialog
+                .title(tr!("Remove named Browser profile"))
+                .description(threadbear_core::trf!(
+                    "This removes {label} from your profiles and keeps its site data on disk. Close its tabs first.",
+                    label = label
+                ))
+                .width(px(420.))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr!("Remove"))
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, window, cx| {
+                    side.update(cx, |this, cx| {
+                        this.browser_remove_named_profile(&thread, &profile, window, cx)
+                    })
+                    .unwrap_or(false)
+                })
+        });
+        crate::web_panels::keyboard_to_app(window);
+    }
+
+    /// A separate confirmation for one exact origin/profile site-data reset.
+    /// The plan captured here is rechecked again inside the command; the
+    /// dialog never sends anything if the click or the page changes.
+    #[cfg(target_os = "macos")]
+    fn browser_site_data_dialog(
+        &mut self,
+        thread: &str,
+        tab: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::dialog::DialogButtonProps;
+        use gpui_kit::component::WindowExt as _;
+        let plan = match crate::web_panels::site_data_plan_for(thread, tab, cx) {
+            Ok(plan) => plan,
+            Err(refusal) => {
+                self.browser.notice = Some(site_data_refusal(refusal));
+                cx.notify();
+                return;
+            }
+        };
+        let thread = plan.thread.clone();
+        let tab = plan.tab.clone();
+        let Some(token) = crate::web_panels::begin_site_data(&thread, &tab, cx) else {
+            self.browser.notice = Some(site_data_refusal(
+                crate::web_panels::site_data::Refusal::Busy,
+            ));
+            cx.notify();
+            return;
+        };
+        let origin = plan.origin().as_str();
+        let profile = plan.profile_label().to_owned();
+        let side = cx.entity().downgrade();
+        let cancel_thread = thread.clone();
+        let cancel_tab = tab.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let plan = plan.clone();
+            let ok_side = side.clone();
+            let cancel_side = side.clone();
+            let close_side = side.clone();
+            let origin = origin.clone();
+            let profile = profile.clone();
+            let cancel_thread = cancel_thread.clone();
+            let cancel_tab = cancel_tab.clone();
+            let close_thread = cancel_thread.clone();
+            let close_tab = cancel_tab.clone();
+            dialog
+                .title(tr!("Reset this page's site data?"))
+                .description(threadbear_core::trf!(
+                    "This clears local and session storage, IndexedDB, Cache Storage and service workers for {origin} in \"{profile}\". Cookies, passwords and the HTTP cache stay. Other profiles and sites are not changed.",
+                    origin = origin,
+                    profile = profile
+                ))
+                .width(px(440.))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr!("Reset site data"))
+                        .show_cancel(true),
+                )
+                .on_cancel(move |_, _, cx| {
+                    let _ = cancel_side.update(cx, |this, cx| {
+                        this.browser_site_data_cancel(&cancel_thread, &cancel_tab, token, cx);
+                    });
+                    true
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = close_side.update(cx, |this, cx| {
+                        this.browser_site_data_closed(&close_thread, &close_tab, token, cx);
+                    });
+                })
+                .on_ok(move |_, _, cx| {
+                    let plan = plan.clone();
+                    ok_side
+                        .update(cx, |this, cx| {
+                            this.browser_site_data_reset(plan, token, cx);
+                            true
+                        })
+                        .unwrap_or(false)
+                })
+        });
+        crate::web_panels::keyboard_to_app(window);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn browser_site_data_cancel(
+        &mut self,
+        thread: &str,
+        tab: &str,
+        token: u64,
+        cx: &mut Context<Self>,
+    ) {
+        crate::web_panels::end_site_data(thread, tab, token, cx);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn browser_site_data_closed(
+        &mut self,
+        thread: &str,
+        tab: &str,
+        token: u64,
+        cx: &mut Context<Self>,
+    ) {
+        crate::web_panels::end_site_data_if_idle(thread, tab, token, cx);
+        cx.notify();
+    }
+
+    /// Sends the fixed reset and reports only after its reply and a second
+    /// exact witness check. The task is detached so the dialog closes at once.
+    #[cfg(target_os = "macos")]
+    fn browser_site_data_reset(
+        &mut self,
+        plan: crate::web_panels::site_data::Plan,
+        token: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = plan.thread.clone();
+        let tab = plan.tab.clone();
+        if !crate::web_panels::mark_site_data_sending(&thread, &tab, token, cx) {
+            self.browser.notice = Some(site_data_refusal(
+                crate::web_panels::site_data::Refusal::Busy,
+            ));
+            cx.notify();
+            return;
+        }
+        let origin = plan.origin().as_str();
+        let profile = plan.profile_label().to_owned();
+        cx.spawn(async move |this, cx| {
+            let outcome = crate::web_panels::site_data::reset(plan, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                crate::web_panels::end_site_data(&thread, &tab, token, cx);
+                this.browser.notice = Some(site_data_outcome(outcome, &origin, &profile));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn browser_create_named_profile(
+        &mut self,
+        thread: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match crate::web_panels::create_named_profile(thread, name, cx) {
+            Ok((profile, _)) => {
+                self.browser.notice = None;
+                self.browser.profile_menu_choices.remove(thread);
+                self.browser_new_named_tab(thread, &profile, window, cx);
+                true
+            }
+            Err(_) => {
+                self.browser.notice = Some(tr!("The Browser profile couldn't be created.").into());
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn browser_rename_named_profile(
+        &mut self,
+        thread: &str,
+        profile: &str,
+        name: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match crate::web_panels::rename_named_profile(thread, profile, name, cx) {
+            Ok((_, label)) => {
+                self.browser.notice = Some(
+                    threadbear_core::trf!("Renamed the profile to {label}.", label = label).into(),
+                );
+                self.browser.profile_menu_choices.remove(thread);
+                cx.notify();
+                true
+            }
+            Err(reason) => {
+                self.browser.notice = Some(reason.into());
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn browser_remove_named_profile(
+        &mut self,
+        thread: &str,
+        profile: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match crate::web_panels::remove_named_profile(thread, profile, cx) {
+            Ok(()) => {
+                self.browser.notice = Some(
+                    tr!("Removed the profile from your profiles. Its site data is still on disk.")
+                        .into(),
+                );
+                self.browser.profile_menu_choices.remove(thread);
+                cx.notify();
+                true
+            }
+            Err(reason) => {
+                self.browser.notice = Some(reason.into());
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn browser_set_default_named_profile(
+        &mut self,
+        thread: &str,
+        profile: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::web_panels::set_default_named_profile(thread, profile, cx) {
+            Ok(()) => {
+                self.browser.notice =
+                    Some(threadbear_core::trf!("New tabs now use {label}.", label = label).into());
+                self.browser.profile_menu_choices.remove(thread);
+                cx.notify();
+            }
+            Err(reason) => {
+                self.browser.notice = Some(reason.into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn browser_clear_default_named_profile(&mut self, thread: &str, cx: &mut Context<Self>) {
+        match crate::web_panels::clear_default_named_profile(thread, cx) {
+            Ok(()) => {
+                self.browser.notice = Some(tr!("New tabs use the normal Browser context.").into());
+                self.browser.profile_menu_choices.remove(thread);
+                cx.notify();
+            }
+            Err(reason) => {
+                self.browser.notice = Some(reason.into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn browser_new_named_tab(
+        &mut self,
+        thread: &str,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::web_panels::add_named_browser_tab(thread, profile, cx) {
+            Ok(tab) => self.browser_after_new_tab(thread, &tab.id, window, cx),
+            Err(_) => {
+                self.browser.notice = Some(tr!("The Browser profile couldn't be opened.").into());
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn browser_clone_tab_to_profile(
+        &mut self,
+        thread: &str,
+        source: &crate::web_panels::BrowserCloneWitness,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.thread(cx).is_none_or(|current| current.id != thread) {
+            self.browser.notice = Some(
+                tr!("The Browser moved to another conversation. Reopen this menu from that tab.")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        match crate::web_panels::clone_browser_tab_to_profile(thread, source, profile, cx) {
+            Ok(tab) => self.browser_after_new_tab(thread, &tab.id, window, cx),
+            Err(reason) => {
+                self.browser.notice = Some(reason.into());
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn browser_new_temporary_tab(
+        &mut self,
+        thread: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = crate::web_panels::browser_add_mode(thread, "", true, cx) else {
+            self.browser.notice = Some(tr!("The Browser tab limit has been reached").into());
+            cx.notify();
+            return;
+        };
+        self.browser_after_new_tab(thread, &tab.id, window, cx);
+    }
+
+    fn browser_after_new_tab(
+        &mut self,
+        thread: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::web_panels::browser_select(thread, id, cx);
+        self.browser_close_find_with(false, cx);
+        let tabs = self.browser.ordered_tabs(thread, cx);
+        self.browser.set_order(thread, &tabs);
+        self.save_browser_lifetime(thread, cx);
+        self.browser.notice = None;
+        let input = self.browser_address(window, cx);
+        input.update(cx, |state, cx| state.focus(window, cx));
+        crate::web_panels::keyboard_to_app(window);
+        cx.notify();
+    }
+
+    /// A new empty tab, its address bar ready to type in. A conversation's
+    /// explicit default profile is used when it has one; otherwise this is the
+    /// existing normal tab. No existing tab changes context.
     fn browser_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(thread) = self.thread(cx) else {
+                return;
+            };
+            match crate::web_panels::default_browser_binding(&thread.id, cx) {
+                Ok(Some(binding)) => {
+                    let Some(tab) =
+                        crate::web_panels::browser_add_named(&thread.id, "", binding, cx)
+                    else {
+                        self.browser.notice =
+                            Some(tr!("The Browser tab limit has been reached").into());
+                        cx.notify();
+                        return;
+                    };
+                    self.browser_after_new_tab(&thread.id, &tab.id, window, cx);
+                    return;
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    self.browser.notice = Some(reason.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.browser_new_normal_tab(window, cx);
+    }
+
+    /// The explicit Normal tab entry always uses the existing normal context,
+    /// whatever the conversation's named default is.
+    fn browser_new_normal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.thread(cx) else {
             return;
         };
@@ -1229,17 +2167,7 @@ impl SidePane {
             cx.notify();
             return;
         };
-        crate::web_panels::browser_select(&thread.id, &tab.id, cx);
-        self.browser_close_find_with(false, cx);
-        let tabs = self.browser.ordered_tabs(&thread.id, cx);
-        self.browser.set_order(&thread.id, &tabs);
-        self.save_browser_lifetime(&thread.id, cx);
-        self.browser.notice = None;
-        self.browser_close_find_with(false, cx);
-        let input = self.browser_address(window, cx);
-        input.update(cx, |s, cx| s.focus(window, cx));
-        crate::web_panels::keyboard_to_app(window);
-        cx.notify();
+        self.browser_after_new_tab(&thread.id, &tab.id, window, cx);
     }
 
     /// A second tab on the page showing, as Chrome's Duplicate Tab does.
@@ -1257,8 +2185,14 @@ impl SidePane {
             .map(|page| page.address())
             .filter(|url| !url.is_empty())
             .unwrap_or(tab.url);
-        let Some(copy) = crate::web_panels::browser_add_mode(&thread.id, &url, tab.isolated, cx)
-        else {
+        #[cfg(target_os = "macos")]
+        let opened = match tab.binding.clone() {
+            Some(binding) => crate::web_panels::browser_add_named(&thread.id, &url, binding, cx),
+            None => crate::web_panels::browser_add_mode(&thread.id, &url, tab.isolated, cx),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let opened = crate::web_panels::browser_add_mode(&thread.id, &url, tab.isolated, cx);
+        let Some(copy) = opened else {
             self.browser.notice = Some(tr!("The Browser tab limit has been reached").into());
             cx.notify();
             return;
@@ -1283,7 +2217,16 @@ impl SidePane {
         let Some(closed) = self.browser.last_closed(&thread.id) else {
             return;
         };
-        let Some(tab) = crate::web_panels::browser_add(&thread.id, &closed.url, cx) else {
+        #[cfg(target_os = "macos")]
+        let opened = match closed.binding.clone() {
+            Some(binding) => {
+                crate::web_panels::browser_add_named(&thread.id, &closed.url, binding, cx)
+            }
+            None => crate::web_panels::browser_add(&thread.id, &closed.url, cx),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let opened = crate::web_panels::browser_add(&thread.id, &closed.url, cx);
+        let Some(tab) = opened else {
             self.browser.notice = Some(tr!("The Browser tab limit has been reached").into());
             cx.notify();
             return;
@@ -1297,6 +2240,66 @@ impl SidePane {
         self.browser.set_order(&thread.id, &tabs);
         self.save_browser_lifetime(&thread.id, cx);
         self.browser.notice = None;
+        cx.notify();
+    }
+
+    /// The human inspector button: open or close CEF's window for exactly the
+    /// selected page. Only this menu reaches it; no Runner or page script can.
+    fn browser_toggle_inspector(&mut self, thread: &str, id: &str, cx: &mut Context<Self>) {
+        // The strip's disabled state is from the last frame. Recheck both the
+        // comment picker and the exact selected page at the click itself.
+        if self.browser_pick.is_some() {
+            self.browser.notice =
+                Some(tr!("Finish the page comment before inspecting this page").into());
+            cx.notify();
+            return;
+        }
+        if crate::web_panels::browser_selected(thread, cx).as_deref() != Some(id) {
+            self.browser.notice = Some(inspector_refusal(
+                crate::web_panels::browser_inspector::Refusal::NotSelected,
+            ));
+            cx.notify();
+            return;
+        }
+        self.browser.notice = match crate::web_panels::browser_toggle_inspector(thread, id, cx) {
+            Ok(_) => None,
+            Err(reason) => Some(inspector_refusal(reason)),
+        };
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn browser_open_picture_in_picture(&mut self, thread: &str, id: &str, cx: &mut Context<Self>) {
+        if self.browser_pick.is_some() {
+            self.browser.notice =
+                Some(tr!("Finish the page comment before opening picture in picture").into());
+            cx.notify();
+            return;
+        }
+        self.browser.notice = None;
+        let Some(witness) = crate::web_panels::browser_picture_in_picture_witness(thread, id, cx)
+        else {
+            self.browser.notice = Some(picture_in_picture_refusal(
+                crate::browser_direct::picture_in_picture::StartRefusal::NotReady,
+            ));
+            cx.notify();
+            return;
+        };
+        let thread = thread.to_owned();
+        let id = id.to_owned();
+        let side = cx.entity().downgrade();
+        // Opening a window draws its first frame, so it happens after this
+        // click's update, as the review and settings windows do.
+        cx.defer(move |cx| {
+            if let Err(reason) =
+                crate::web_panels::browser_open_picture_in_picture(&thread, &id, witness, cx)
+            {
+                let _ = side.update(cx, |this, cx| {
+                    this.browser.notice = Some(picture_in_picture_refusal(reason));
+                    cx.notify();
+                });
+            }
+        });
         cx.notify();
     }
 
@@ -1903,7 +2906,7 @@ impl SidePane {
         thread: &ThreadSummary,
         tabs: &[crate::web_panels::BrowserTab],
         selected: Option<&str>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let focus = self.browser.focus(cx);
@@ -1926,12 +2929,14 @@ impl SidePane {
             this.cancel_browser_note();
             this.browser_new_tab(window, cx);
         });
-        row = row.child(
-            PushButton::new("browser-new-tab", "+", new_tip)
-                .small()
-                .disabled(full)
-                .render(cx, new),
-        );
+        row = row
+            .child(
+                PushButton::new("browser-new-tab", "+", new_tip)
+                    .small()
+                    .disabled(full)
+                    .render(cx, new),
+            )
+            .child(self.browser_new_tab_menu(thread, window, cx));
         let last_closed = self.browser.last_closed(&thread.id);
         let reopen_tip = match &last_closed {
             Some(closed) if !closed.title.is_empty() => threadbear_core::trf!(
@@ -2018,18 +3023,37 @@ impl SidePane {
                 .disabled(index.is_none_or(|at| at + 1 >= tabs.len()))
                 .render(cx, right),
             );
+        for action in self.browser_tab_actions(thread, tabs, selected, &focus, cx) {
+            row = row.child(action);
+        }
+        row
+    }
+
+    /// The tab bar's tail controls, kept out of `render_embedded_tabs` so the
+    /// toolbar stays below Clippy's function-length limit. Each control is
+    /// still in the same wrapping row and keeps its previous order.
+    fn browser_tab_actions(
+        &mut self,
+        thread: &ThreadSummary,
+        tabs: &[crate::web_panels::BrowserTab],
+        selected: Option<&str>,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut actions = Vec::new();
         let pinned = selected.is_some_and(|id| self.browser.pinned.contains(id));
         let pin_thread = thread.id.clone();
         let pin_id = selected.map(str::to_owned);
+        let pin_focus = focus.clone();
         let pin = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&focus, cx);
+            window.focus(&pin_focus, cx);
             crate::web_panels::keyboard_to_app(window);
             if let Some(id) = &pin_id {
                 this.browser.toggle_pin(&pin_thread, id, cx);
                 this.save_browser_lifetime(&pin_thread, cx);
             }
         });
-        row = row.child(
+        actions.push(
             PushButton::new(
                 "browser-pin-tab",
                 if pinned { tr!("Unpin") } else { tr!("Pin") },
@@ -2041,8 +3065,97 @@ impl SidePane {
             )
             .small()
             .disabled(selected.is_none())
-            .render(cx, pin),
+            .render(cx, pin)
+            .into_any_element(),
         );
+
+        if let Some(selected) = selected {
+            let state = crate::web_panels::browser_inspector_state(&thread.id, cx);
+            let picking = self.browser_pick.is_some();
+            let (label, tip) = if picking {
+                (
+                    tr!("Inspect").to_owned(),
+                    tr!("Finish the page comment before inspecting this page").to_owned(),
+                )
+            } else {
+                match &state {
+                    Ok(true) => (
+                        tr!("Close inspector").to_owned(),
+                        tr!("Close the inspector for this Browser page").to_owned(),
+                    ),
+                    Ok(false) => (
+                        tr!("Inspect").to_owned(),
+                        tr!("Open the inspector for this Browser page in its own window")
+                            .to_owned(),
+                    ),
+                    Err(reason) => (tr!("Inspect").to_owned(), inspector_refusal(*reason)),
+                }
+            };
+            let open = matches!(&state, Ok(true));
+            let inspect_id = selected.to_owned();
+            let inspect_thread = thread.id.clone();
+            let inspect_focus = focus.clone();
+            let inspect = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                window.focus(&inspect_focus, cx);
+                crate::web_panels::keyboard_to_app(window);
+                this.browser_toggle_inspector(&inspect_thread, &inspect_id, cx);
+                window.refresh();
+            });
+            actions.push(
+                Button::new("browser-inspect")
+                    .icon(crate::icons::symbol("ladybug"))
+                    .small()
+                    .outline()
+                    .selected(open)
+                    .tooltip(tip)
+                    .accessibility_label(label)
+                    .disabled(state.is_err() || picking)
+                    .on_click(inspect)
+                    .into_any_element(),
+            );
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(selected) = selected {
+            actions.push(self.browser_site_data_button(&thread.id, selected, focus, cx));
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(selected) = selected {
+            let pip_state =
+                crate::web_panels::browser_picture_in_picture_state(&thread.id, selected, cx);
+            let (label, tip) = match &pip_state {
+                Ok(()) => (
+                    tr!("Picture in picture").to_owned(),
+                    tr!("Show a sampled picture of this Browser page in a small floating window")
+                        .to_owned(),
+                ),
+                Err(reason) => (
+                    tr!("Picture in picture").to_owned(),
+                    picture_in_picture_refusal(*reason),
+                ),
+            };
+            let picture_id = selected.to_owned();
+            let picture_thread = thread.id.clone();
+            // This is a person's explicit button action. Starting PiP must not
+            // ask GPUI/AppKit for focus or reclaim the source page's keyboard;
+            // an already focused button still activates from the keyboard.
+            let picture = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.browser_open_picture_in_picture(&picture_thread, &picture_id, cx);
+            });
+            actions.push(
+                Button::new("browser-picture-in-picture")
+                    .icon(crate::icons::symbol("picture.in.picture"))
+                    .small()
+                    .outline()
+                    .tooltip(tip)
+                    .accessibility_label(label)
+                    .disabled(pip_state.is_err())
+                    .on_click(picture)
+                    .into_any_element(),
+            );
+        }
+
         if let Some(selected) = selected {
             if let Some(tab) = tabs
                 .iter()
@@ -2061,18 +3174,60 @@ impl SidePane {
                         tr!("Pause agent actions on this Browser tab"),
                     )
                 };
-                row = row.child(
+                actions.push(
                     PushButton::new("browser-tab-control", label, tip)
                         .small()
                         .disabled(human && control.mutating())
                         .render(cx, move |_, window, _| {
                             control.set_human(!human);
                             window.refresh();
-                        }),
+                        })
+                        .into_any_element(),
                 );
             }
         }
-        row
+        actions
+    }
+
+    /// The one site-data button. Its state is the same exact plan the dialog
+    /// and command recheck; a confirmation or command already in flight
+    /// disables it.
+    #[cfg(target_os = "macos")]
+    fn browser_site_data_button(
+        &mut self,
+        thread: &str,
+        selected: &str,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = crate::web_panels::site_data_button_plan(thread, selected, cx);
+        let (label, tip) = match &state {
+            Ok(_) => (
+                tr!("Reset site data for this page"),
+                tr!("Reset this page's Browser site data"),
+            ),
+            Err(reason) => (
+                tr!("Reset site data for this page"),
+                site_data_refusal(*reason),
+            ),
+        };
+        let reset_id = selected.to_owned();
+        let reset_thread = thread.to_owned();
+        let reset_focus = focus.clone();
+        let reset = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            window.focus(&reset_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
+            this.browser_site_data_dialog(&reset_thread, &reset_id, window, cx);
+        });
+        Button::new("browser-reset-site-data")
+            .icon(crate::icons::symbol("trash"))
+            .small()
+            .outline()
+            .tooltip(tip)
+            .accessibility_label(label)
+            .disabled(state.is_err())
+            .on_click(reset)
+            .into_any_element()
     }
 
     fn render_embedded_tab(
@@ -2923,6 +4078,7 @@ impl SidePane {
                         "loading": page.as_ref().map_or(true, |p| p.loading()),
                         "selected": selected.as_deref() == Some(tab.id.as_str()),
                         "pinned": self.browser.pinned.contains(&tab.id),
+                        "profile": tab.profile_id().map(|profile| profile.as_str()),
                     })
                 })
                 .collect();
@@ -2965,6 +4121,18 @@ impl SidePane {
                     .and_then(|id| crate::web_panels::browser_tab(&thread.id, &id, cx))
                     .map(|tab| tab.url)),
             );
+            // What the human inspector menu shows. This reads CEF's open
+            // state only; it never opens the window, so the specs can ask
+            // without taking the screen.
+            let inspector = crate::web_panels::browser_inspector_state(&thread.id, cx);
+            pane.insert("inspectable".into(), json!(inspector.is_ok()));
+            pane.insert(
+                "inspectorOpen".into(),
+                json!(matches!(&inspector, Ok(true))),
+            );
+            if let Err(reason) = &inspector {
+                pane.insert("inspectRefusal".into(), json!(reason.name()));
+            }
             pane.insert("pick".into(), self.browser_note_dump(&thread.id, cx));
             return;
         }
@@ -3009,6 +4177,118 @@ fn still_tip(at: Option<f64>) -> String {
         s => threadbear_core::trf!("{hours} hours ago", hours = s / 3600),
     };
     threadbear_core::trf!("As the page looked {when}", when = when)
+}
+
+/// Why picture in picture is closed or disabled, in words the pane shows.
+#[cfg(target_os = "macos")]
+fn picture_in_picture_refusal(
+    reason: crate::browser_direct::picture_in_picture::StartRefusal,
+) -> String {
+    use crate::browser_direct::picture_in_picture::StartRefusal;
+    match reason {
+        StartRefusal::Closed => tr!("This Browser tab is closed.").into(),
+        StartRefusal::Protected => {
+            tr!("Wait until this Browser page is free before showing it in picture in picture.")
+                .into()
+        }
+        StartRefusal::Loading => tr!("Wait for this Browser page to finish loading.").into(),
+        StartRefusal::NotWeb => {
+            tr!("Only a web page in a Browser tab can be shown in picture in picture.").into()
+        }
+        StartRefusal::Busy => tr!("Wait for the Browser to finish its current action.").into(),
+        StartRefusal::InvalidOwner => tr!("This Browser page is unavailable.").into(),
+        StartRefusal::NotSelected => tr!("This Browser tab isn't the one on show.").into(),
+        StartRefusal::NotReady => {
+            tr!("Wait for this Browser page to open before showing it in picture in picture.")
+                .into()
+        }
+        StartRefusal::Changed => {
+            tr!("That Browser page changed before picture in picture could open.").into()
+        }
+        StartRefusal::DocumentUnavailable => {
+            tr!("This Browser page can't be shown in picture in picture.").into()
+        }
+        StartRefusal::Unavailable => {
+            tr!("This Browser page couldn't be shown in picture in picture.").into()
+        }
+        StartRefusal::WindowOpen => tr!("The picture-in-picture window could not open.").into(),
+    }
+}
+
+/// Why a site-data reset is closed or disabled, in words the pane shows.
+#[cfg(target_os = "macos")]
+fn site_data_refusal(reason: crate::web_panels::site_data::Refusal) -> String {
+    use crate::web_panels::site_data::Refusal;
+    match reason {
+        Refusal::RuntimeUnavailable => tr!("The web runtime isn't available.").into(),
+        Refusal::NoSuchTab => tr!("Choose a Browser tab first.").into(),
+        Refusal::NotSelected => tr!("This Browser tab isn't the one on show.").into(),
+        Refusal::Closed => tr!("This Browser tab is closed.").into(),
+        Refusal::NotReady => tr!("Wait for this Browser page to finish loading.").into(),
+        Refusal::NotWeb => {
+            tr!("Only a finished web page in a Browser tab can reset site data.").into()
+        }
+        Refusal::NotBrowserPage => {
+            tr!("Only a page in a Browser tab can reset site data.").into()
+        }
+        Refusal::AgentBusy => {
+            tr!("Wait for the agent to finish using this page, then reset its site data.").into()
+        }
+        Refusal::InspectorOpen => {
+            tr!("Close the inspector before resetting this page's site data.").into()
+        }
+        Refusal::SharedProfile | Refusal::NotExclusive => tr!(
+            "This page's Browser profile is shared. Use a temporary tab or a profile with only this tab open."
+        )
+        .into(),
+        Refusal::NotClearable => tr!("This kind of site data can't be reset here.").into(),
+        Refusal::Changed => {
+            tr!("The Browser page or profile changed. Try the reset again.").into()
+        }
+        Refusal::Busy => tr!(
+            "A site-data reset for this Browser tab is already waiting for confirmation or running."
+        )
+        .into(),
+    }
+}
+
+/// The pane's sentence after the fixed command. Only `Reset` claims success.
+#[cfg(target_os = "macos")]
+fn site_data_outcome(
+    outcome: crate::web_panels::site_data::Outcome,
+    origin: &str,
+    profile: &str,
+) -> String {
+    use crate::web_panels::site_data::Outcome;
+    match outcome {
+        Outcome::Reset => threadbear_core::trf!(
+            "Reset site data for {origin} in \"{profile}\". Reload the page to see it. Cookies, passwords and the HTTP cache were not changed.",
+            origin = origin,
+            profile = profile
+        ),
+        Outcome::Refused(refusal) => site_data_refusal(refusal),
+        Outcome::Unconfirmed => threadbear_core::trf!(
+            "The reset for {origin} was sent but couldn't be confirmed. Reload the page to check; don't assume it was cleared.",
+            origin = origin
+        ),
+    }
+}
+
+/// Why the human inspector is closed or disabled, in words the pane shows.
+fn inspector_refusal(reason: crate::web_panels::browser_inspector::Refusal) -> String {
+    use crate::web_panels::browser_inspector::Refusal;
+    match reason {
+        Refusal::RuntimeUnavailable => tr!("The web runtime isn't available.").into(),
+        Refusal::NoSuchTab => tr!("Choose a Browser tab first.").into(),
+        Refusal::NotSelected => tr!("This Browser tab isn't the one on show.").into(),
+        Refusal::Closed => tr!("This Browser tab is closed.").into(),
+        Refusal::NotReady => tr!("Wait for this Browser page to open before inspecting it.").into(),
+        Refusal::NotWeb => tr!("Only a web page in a Browser tab can be inspected.").into(),
+        Refusal::NotBrowserPage => tr!("Only a page in a Browser tab can be inspected.").into(),
+        Refusal::AgentChanging => {
+            tr!("Wait for the agent to finish using this page, then inspect it.").into()
+        }
+    }
 }
 
 /// A page's host, for History rows whose title hasn't arrived yet.
