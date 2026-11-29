@@ -93,8 +93,7 @@ Feature: The Browser pane
     And I move the selected Browser tab left
     And I remember the Browser tab ids
     And the app is quit and opened again
-    And I open the thread "Morning brief"
-    And I click the right rail's Browser button
+    And I show the restored embedded Browser pane
     Then the Browser tab strip shows 3 tabs
     And the Browser tab strip lists "Panel home", "Docs" and "Video" in order
     And the Browser tab strip has "Docs" selected

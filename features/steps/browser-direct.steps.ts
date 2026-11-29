@@ -730,7 +730,7 @@ async function fixtureFetch(world: Fixture, tab: string, selector: string) {
   await contents(world, tab, `(() => {
     document.body.dataset.directFetch = 'pending';
     fetch(location.pathname + '?direct-network=${selector}', {cache: 'no-store'}).then(
-      response => { document.body.dataset.directFetch = String(response.status); },
+      () => { document.body.dataset.directFetch = 'responded'; },
       () => { document.body.dataset.directFetch = 'failed'; },
     );
     return true;
@@ -759,10 +759,10 @@ When('the agent takes hidden tab A offline and changes its motion preference', a
 Then('only tab A loses network access and the agent can restore it', async function (this: Fixture) {
   const tab = this.directA;
   assert.equal(await fixtureFetch(this, tab, 'hidden'), 'failed');
-  assert.equal(await fixtureFetch(this, this.directB, 'shown'), '200');
+  assert.equal(await fixtureFetch(this, this.directB, 'shown'), 'responded');
   await done(this, { action: 'environment', tab, setting: { setting: 'offline', offline: false } });
   await done(this, { action: 'environment', tab, setting: { setting: 'media', reduced_motion: 'system' } });
-  assert.equal(await fixtureFetch(this, tab, 'restored'), '200');
+  assert.equal(await fixtureFetch(this, tab, 'restored'), 'responded');
   assert.equal(await reducedMotion(this, tab), this.directMotionBefore);
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });

@@ -164,6 +164,10 @@ Given('the Browser has three pages open in this thread', async function (this: T
   await openEmbeddedPage(this, pageUrl('Docs'), 'Docs');
 });
 
+When('I show the restored embedded Browser pane', async function (this: ThreadbearWorld) {
+  await ensureEmbeddedBrowser(this);
+});
+
 When('I remember the Browser tab ids', async function (this: RestartWorld) {
   const shown = embedded(await this.app.dump());
   const ids: Record<string, string> = {};
