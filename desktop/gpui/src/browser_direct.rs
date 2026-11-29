@@ -119,6 +119,9 @@ enum Command {
     },
     Snapshot,
     Observe,
+    InspectElements {
+        options: Value,
+    },
     Diagnostics,
     #[cfg(target_os = "macos")]
     Environment {
@@ -890,6 +893,7 @@ async fn page_command(
         request.command,
         Command::Snapshot
             | Command::Observe
+            | Command::InspectElements { .. }
             | Command::Wait {
                 condition: WaitCondition::Text | WaitCondition::Element,
                 ..
@@ -911,6 +915,9 @@ async fn page_command(
     let args = match &request.command {
         Command::Snapshot => json!({"action":"snapshot","id":request.id,"epoch":epoch}),
         Command::Observe => json!({"action":"observe","id":request.id,"epoch":epoch}),
+        Command::InspectElements { options } => {
+            json!({"action":"inspect_elements","options":options,"epoch":epoch})
+        }
         Command::Wait {
             condition, query, ..
         } => {

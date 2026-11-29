@@ -413,6 +413,14 @@ mutations. Emulation dimensions describe the page. The app's panel retains
 its own resize behavior. Screenshots discard a frame if the panel layout
 or the emulated page changes before capture completes.
 
+The `inspect_elements` extension reads a bounded semantic view of the same
+embedded document. An unscoped `tree` can be read directly. Scoped trees and
+element reads use refs from the latest successful snapshot on that tab.
+`locate` returns a unique existing ref or the number of ambiguous matches.
+`get` and `is` accept only named properties and states. The read neither
+focuses nor scrolls the page. Arbitrary DOM selectors, raw HTML, and hidden
+frame contents are outside this operation.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

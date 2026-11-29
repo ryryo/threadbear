@@ -128,3 +128,10 @@ Feature: Direct control of embedded Browser tabs
     Given the Browser has two live tabs in this thread
     When the agent emulates a viewport and dark preference in tab A
     Then the emulation persists when the pane resizes and can be cleared
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Scoped element inspection preserves hidden tab references
+    Given the Browser has two live tabs in this thread
+    When the agent reads semantic elements and a fresh reference in hidden tab A
+    Then the original reference still works
+    And tab B is still visible and its page is unchanged

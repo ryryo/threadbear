@@ -647,3 +647,23 @@ Then('the emulation persists when the pane resizes and can be cleared', async fu
   assert.notDeepEqual(await emulation(this, tab), { width: 400, height: 500, scale: 2, dark: true });
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });
+
+When('the agent reads semantic elements and a fresh reference in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const tab = this.directA;
+  const observation = await done(this, { action: 'observe', tab }) as Snapshot;
+  const button = observation.elements.find(element => element.label === 'Count one click');
+  assert.ok(button);
+  this.directRef = button.ref;
+  const inspect = (options: Extract<BrowserCommand, { action: 'inspect_elements' }>['options']) =>
+    done(this, { action: 'inspect_elements', tab, options });
+  const tree = await inspect({ operation: 'tree', scopeRef: button.ref, depth: 1 });
+  assert.match(String(tree.text), /Count one click/);
+  assert.doesNotMatch(JSON.stringify(tree), /masked-split-needle/);
+  assert.equal((await inspect({ operation: 'locate', role: 'button', name: 'Count one click' })).ref, button.ref);
+  assert.equal((await inspect({ operation: 'get', ref: button.ref, what: 'name' })).value, 'Count one click');
+  assert.equal((await inspect({ operation: 'is', ref: button.ref, what: 'enabled' })).matched, true);
+  const wrongTab = await call(this, { action: 'inspect_elements', tab: this.directB,
+    options: { operation: 'get', ref: button.ref, what: 'name' } });
+  assert.equal(wrongTab.status, 'not_executed');
+});

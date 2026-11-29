@@ -1021,7 +1021,8 @@ impl Client {
                     "capture",
                     "diagnostics",
                     "dialog",
-                    "environment"
+                    "environment",
+                    "inspect_elements"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics', 'dialog', 'environment'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics', 'dialog', 'environment', 'inspect_elements'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -25,6 +25,22 @@ const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
 const dialogId = z.string().regex(/^dialog-[0-9]+-[0-9]+-[0-9]+$/).max(80);
 const devServerId = z.string().regex(/^srv_[a-f0-9]{24}$/);
 const scrollDistance = z.number().int().min(-3000).max(3000);
+const elementDepth = z.number().int().min(0).max(12).optional();
+const openShadow = z.boolean().optional();
+export const browserElementInspection = z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('tree'), scopeRef: ref.optional(), depth: elementDepth, openShadow }),
+  z.strictObject({ operation: z.literal('locate'), scopeRef: ref.optional(), depth: elementDepth, openShadow,
+    role: z.string().trim().min(1).max(64).optional(), name: z.string().trim().min(1).max(200).optional() })
+    .refine(query => query.role !== undefined || query.name !== undefined, 'Specify a role or name.'),
+  z.strictObject({ operation: z.literal('get'), ref, openShadow,
+    what: z.enum(['role', 'name', 'text', 'value', 'tag', 'type', 'box', 'attr', 'checked', 'selected',
+      'expanded', 'enabled', 'visible', 'editable', 'readonly', 'focused', 'inviewport']),
+    attribute: z.string().max(40).optional() })
+    .refine(query => (query.what === 'attr') === (query.attribute !== undefined), 'Only attribute reads take an attribute.'),
+  z.strictObject({ operation: z.literal('is'), ref, openShadow,
+    what: z.enum(['attached', 'detached', 'visible', 'hidden', 'enabled', 'disabled', 'checked', 'unchecked',
+      'selected', 'expanded', 'collapsed', 'editable', 'readonly', 'focused', 'inviewport', 'empty', 'private', 'open-shadow']) }),
+]);
 export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
 export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
 const emulatedDimension = z.number().int().min(240).max(3840);
@@ -59,6 +75,7 @@ export const browserRead = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('dev_servers') }),
   z.strictObject({ action: z.literal('snapshot'), tab }),
   z.strictObject({ action: z.literal('observe'), tab }),
+  z.strictObject({ action: z.literal('inspect_elements'), tab, options: browserElementInspection }),
   z.strictObject({ action: z.literal('diagnostics'), tab }),
   z.strictObject({ action: z.literal('dialog'), tab }),
   z.strictObject({
@@ -106,7 +123,7 @@ export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Prom
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
     case 'dev_servers': case 'open_dev_server': return false;
-    case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics': case 'environment':
+    case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics': case 'environment': case 'inspect_elements':
       return operations?.has(command.action) === true;
     case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
@@ -174,6 +191,15 @@ const success = {
       selected: z.boolean().optional(), expanded: z.boolean().optional(), scrollable: z.boolean().optional(),
     })).max(120),
   }),
+  inspect_elements: z.union([
+    z.strictObject({ ...snapshot }),
+    z.strictObject({ status: finished, ref }),
+    z.strictObject({ status: finished, ambiguous: z.number().int().min(2).max(4000) }),
+    z.strictObject({ status: finished, what: diagnosticClass, matched: z.boolean() }),
+    z.strictObject({ status: finished, what: diagnosticClass, attribute: z.string().max(40).optional(),
+      value: z.union([z.string().max(8000), z.boolean(), z.null(),
+        z.strictObject({ x: z.number(), y: z.number(), width: z.number().min(0), height: z.number().min(0) })]) }),
+  ]),
   wait: z.strictObject({ status: finished, matched: z.boolean() }),
   screenshot: z.strictObject({
     status: finished,
@@ -211,7 +237,7 @@ export class DesktopBrowserBroker<T> {
     const id = randomUUID();
     const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
-    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot', 'capture', 'diagnostics', 'dialog'].includes(cmd.action);
+    const mutation = !['list', 'snapshot', 'observe', 'inspect_elements', 'wait', 'screenshot', 'capture', 'diagnostics', 'dialog'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);

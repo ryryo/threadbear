@@ -208,11 +208,6 @@
   // entire registry on the next one; never resolve a previous ref to a selector.
   function snapshot(id, nextEpoch, structured = false, remember = true) {
     const candidates = new Map();
-    if (remember) {
-      address = location.href;
-      epoch = nextEpoch;
-      refs = candidates;
-    }
     const inspection = inspectPrivate();
     if (!inspection) return { status: 'not_executed', reason: 'This page could not be safely scanned for protected values.' };
     const secrets = inspection.values;
@@ -268,11 +263,51 @@
       }
     }
     const combined = redact(text.join(' '), secrets, MAX_TEXT);
-    return { status: 'done', text: combined, elements: rows,
+    const result = { status: 'done', text: combined, elements: rows,
       truncated: visited > MAX_NODES || candidates.size === MAX_ELEMENTS || length >= MAX_TEXT };
+    if (remember && observe.commitSnapshot(null, result).committed) {
+      address = location.href;
+      epoch = nextEpoch;
+      refs = candidates;
+    }
+    return result;
+  }
+
+  function inspectElements(request) {
+    const inspection = inspectPrivate();
+    if (!inspection || !document.body) {
+      return { status: 'not_executed', reason: 'The page could not be inspected safely.' };
+    }
+    const options = request.options;
+    const activeRefs = location.href === address && request.epoch === epoch ? refs : new Map();
+    const context = {
+      refs: activeRefs, root: document.body, document, secrets: inspection.values,
+      openShadow: options.openShadow === true,
+    };
+    if (options.operation === 'tree') {
+      const result = observe.tree(document.body, {
+        ...context, shadow: context.openShadow ? 'open' : 'none',
+        depth: options.depth, scopeRef: options.scopeRef, maxNodes: 120, maxName: 120,
+      });
+      if (result.status !== 'done') return result;
+      const text = result.lines.join('\n');
+      return { status: 'done', text: text.slice(0, MAX_TEXT).toWellFormed(),
+        truncated: result.truncated || text.length > MAX_TEXT };
+    }
+    const target = observe.locate({ ...options }, context);
+    if (target.status === 'ambiguous') return { status: 'done', ambiguous: target.count };
+    if (target.status !== 'done') return target;
+    if (options.operation === 'locate') {
+      if (!target.ref) return { status: 'not_executed', reason: 'Take a fresh snapshot to create an element reference.' };
+      return { status: 'done', ref: target.ref };
+    }
+    if (options.operation === 'get') return observe.get(target.node, options, inspection.values);
+    if (options.operation === 'is') return observe.is(target.node, options, inspection.values);
+    return { status: 'not_executed', reason: 'The inspection is unsupported.' };
   }
 
   globalThis.threadbearDirect = (request) => {
+    if (request.action === 'inspect_elements') return inspectElements(request);
     if (request.action === 'snapshot' || request.action === 'observe') {
       return snapshot(request.id, request.epoch, request.action === 'observe');
     }
