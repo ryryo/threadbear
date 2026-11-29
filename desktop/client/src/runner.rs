@@ -1012,6 +1012,7 @@ impl Client {
             if cfg!(target_os = "macos") {
                 params["browserPanel"] = json!(true);
                 params["browserDirect"] = json!(1);
+                params["browserDirectOps"] = json!(["open_wait"]);
             }
             if let Some(build) = HELLO_BUILD.get() {
                 params["build"] = build.clone();

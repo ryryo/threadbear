@@ -1,6 +1,7 @@
 // The local app side of the typed embedded Browser transport.
 use crate::app::Threadbear;
 use crate::web_panels;
+use crate::web_runtime;
 use gpui_kit::{AnyWindowHandle, AsyncApp, Context};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,24 +15,39 @@ use threadbear_web::PanelPage;
 
 const SCRIPT: &str = include_str!("browser_direct/control.js");
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+const OPEN_MAX_MS: u64 = 70_000;
+const OPEN_REPLY_MARGIN_MS: u64 = 1_000;
+
+struct PendingRequest {
+    thread: String,
+    cancelled: Rc<Cell<bool>>,
+}
 
 thread_local! {
-    static PENDING: RefCell<HashMap<String, Rc<Cell<bool>>>> = RefCell::default();
+    static PENDING: RefCell<HashMap<String, PendingRequest>> = RefCell::default();
     static SEEN: RefCell<HashMap<String, u64>> = RefCell::default();
 }
 
 pub(crate) fn cancel(id: &str) {
     PENDING.with(|requests| {
-        if let Some(cancelled) = requests.borrow().get(id) {
-            cancelled.set(true);
+        if let Some(request) = requests.borrow().get(id) {
+            request.cancelled.set(true);
+        }
+    });
+}
+
+pub(crate) fn cancel_thread(thread: &str) {
+    PENDING.with(|requests| {
+        for request in requests.borrow().values().filter(|r| r.thread == thread) {
+            request.cancelled.set(true);
         }
     });
 }
 
 pub(crate) fn disconnect() {
     PENDING.with(|requests| {
-        for cancelled in requests.borrow().values() {
-            cancelled.set(true);
+        for request in requests.borrow().values() {
+            request.cancelled.set(true);
         }
     });
 }
@@ -145,7 +161,12 @@ impl Request {
 
     fn first_delivery(&self) -> bool {
         let now = millis();
-        if self.deadline <= now || self.deadline.saturating_sub(now) > 15_000 || self.id.len() != 36
+        let budget = if matches!(self.command, Command::Open { .. }) {
+            OPEN_MAX_MS
+        } else {
+            15_000
+        };
+        if self.deadline <= now || self.deadline.saturating_sub(now) > budget || self.id.len() != 36
         {
             return false;
         }
@@ -187,7 +208,13 @@ pub(crate) fn receive(app: &Threadbear, params: Value, cx: &mut Context<Threadbe
         if requests.len() >= 24 || requests.contains_key(&request.id) {
             return false;
         }
-        requests.insert(request.id.clone(), request.cancelled.clone());
+        requests.insert(
+            request.id.clone(),
+            PendingRequest {
+                thread: request.thread.clone(),
+                cancelled: request.cancelled.clone(),
+            },
+        );
         true
     });
     if !accepted {
@@ -202,6 +229,11 @@ pub(crate) fn receive(app: &Threadbear, params: Value, cx: &mut Context<Threadbe
             requests.borrow_mut().remove(&request.id);
         });
         if request.expired() {
+            // Nothing was reported to the caller. Keep an abandoned open from
+            // occupying capacity if its connection or request went away.
+            if let (Command::Open { .. }, Some(tab)) = (&request.command, result["tab"].as_str()) {
+                cx.update(|cx| web_panels::browser_close(&request.thread, tab, cx));
+            }
             return;
         }
         let _ = crate::RT
@@ -241,16 +273,7 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
             });
         }
         Command::Open { url } => {
-            if !web_url(url) {
-                return denied("Use an HTTP or HTTPS URL without credentials.");
-            }
-            return window
-                .update(cx, |_, window, cx| {
-                    web_panels::open_background_browser(&request.thread, url, window, cx)
-                        .map(|tab| json!({"status":"done","tab":tab.id}))
-                        .unwrap_or_else(denied)
-                })
-                .unwrap_or_else(|_| denied("The Browser's window is unavailable."));
+            return open_browser(request, url, window, cx).await;
         }
         _ => {}
     }
@@ -316,6 +339,46 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
         };
     }
     page_command(request, &page, control, cx).await
+}
+
+async fn open_browser(
+    request: &Request,
+    url: &str,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Value {
+    if !web_url(url) {
+        return denied("Use an HTTP or HTTPS URL without credentials.");
+    }
+    if cx.update(|cx| web_panels::browser_at_capacity(cx)) {
+        return denied("The open Browser tab limit has been reached.");
+    }
+    // The Engine owns one start per app. Concurrent requests wait on that
+    // same state and only allocate their own tabs once it reports ready.
+    loop {
+        if request.expired() || millis().saturating_add(OPEN_REPLY_MARGIN_MS) >= request.deadline {
+            return denied("Chromium was not ready in time. No tab was created.");
+        }
+        match cx.update(web_runtime::ensure_browser_engine) {
+            Ok(true) => break,
+            Ok(false) => {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            Err(reason) => return denied(reason),
+        }
+    }
+    window
+        .update(cx, |_, window, cx| {
+            if request.expired() {
+                return denied("The open was cancelled before creating a tab.");
+            }
+            web_panels::open_background_browser(&request.thread, url, window, cx)
+                .map(|tab| json!({"status":"done","tab":tab.id}))
+                .unwrap_or_else(denied)
+        })
+        .unwrap_or_else(|_| denied("The Browser's window is unavailable."))
 }
 
 fn blocked(control: &TabControl, page: &PanelPage) -> bool {

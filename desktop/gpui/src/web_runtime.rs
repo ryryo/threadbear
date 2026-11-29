@@ -90,6 +90,23 @@ pub(crate) fn runtime(cx: &App) -> Option<Entity<WebRuntime>> {
     cx.try_global::<Shared>().map(|s| s.0.clone())
 }
 
+/// Begins the shared start when needed. A caller may wait on the engine
+/// without rendering an install prompt or selecting the Browser panel.
+pub(crate) fn ensure_browser_engine(cx: &mut App) -> Result<bool, &'static str> {
+    let runtime = runtime(cx).ok_or("The web runtime is unavailable.")?;
+    if runtime.read(cx).state != State::Ready {
+        return Err("The Chromium runtime isn't installed and ready.");
+    }
+    if runtime.update(cx, |r, cx| r.ensure_engine(cx)) {
+        return Ok(true);
+    }
+    match &runtime.read(cx).engine {
+        Engine::Waiting(_) | Engine::Starting => Ok(false),
+        Engine::Failed(_) => Err("The Chromium runtime couldn't start."),
+        Engine::Off | Engine::Running => Err("The web runtime is unavailable."),
+    }
+}
+
 /// The actual Mac application, which must carry its own sandboxed runtime.
 /// Cargo binaries live outside an application and use the development install.
 fn application_bundle() -> Option<std::path::PathBuf> {

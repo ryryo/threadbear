@@ -22,7 +22,7 @@ import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
-import { DesktopBrowserBroker, notExecuted, type BrowserCommand, type BrowserResult } from './browser-direct.ts';
+import { DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserResult } from './browser-direct.ts';
 import { threadEventForClient } from './runner/messages.ts';
 
 type Conn = {
@@ -39,6 +39,7 @@ type Conn = {
   since: number;
   browserPanel?: boolean;
   browserDirect?: boolean;
+  browserDirectOps?: ReadonlySet<BrowserDirectOperation>;
   browserAttestation?: Promise<boolean>;
   authTimer?: AwakeTimer;
   // This connection's auth.challenge nonce (docs/protocol/connection.md, "Auth").
@@ -358,7 +359,7 @@ export class RpcServer {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
     }, (id) => {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCancel', params: { id } });
-    });
+    }, app.browserDirectOps);
   }
 
   // Whether the Mac app itself is connected (hello's client), for presence.ts.
@@ -904,6 +905,7 @@ export class RpcServer {
         }
         conn.browserPanel = conn.caller === undefined && p.browserPanel === true;
         conn.browserDirect = conn.owner === true && conn.client === 'threadbear-desktop' && p.browserDirect === 1;
+        conn.browserDirectOps = conn.browserDirect ? readBrowserDirectOperations(p.browserDirectOps) : undefined;
         // Only the Mac apps' own builds, the Swift app's and the GPUI app's,
         // each followed on its own: a dev build has none.
         const build = p.build as Record<string, unknown> | undefined;

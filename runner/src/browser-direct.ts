@@ -4,6 +4,20 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
+const OPEN_REQUEST_MS = 70_000;
+export const browserDirectOperations = ['open_wait'] as const;
+export type BrowserDirectOperation = typeof browserDirectOperations[number];
+
+export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
+  const known = new Set<BrowserDirectOperation>();
+  if (Array.isArray(value)) {
+    for (const operation of browserDirectOperations) {
+      if (value.includes(operation)) known.add(operation);
+    }
+  }
+  return known;
+}
+
 const IMAGE_LIMIT = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT = 24;
 const tab = z.string().regex(/^tab-[a-f0-9]+-[0-9]+$/).max(80);
@@ -78,11 +92,13 @@ export class DesktopBrowserBroker<T> {
   private pending = new Map<string, Pending<T>>();
 
   run(desktop: T, thread: string, cmd: BrowserCommand, signal: AbortSignal | undefined,
-    send: (request: BrowserRequest) => void, cancel?: (id: string) => void): Promise<BrowserResult> {
+    send: (request: BrowserRequest) => void, cancel?: (id: string) => void,
+    operations?: ReadonlySet<BrowserDirectOperation>): Promise<BrowserResult> {
     if (signal?.aborted) return Promise.resolve(notExecuted('The tool call was cancelled.'));
     if (this.pending.size >= MAX_IN_FLIGHT) return Promise.resolve(notExecuted('The app has too many pending browser commands.'));
     const id = randomUUID();
-    const deadline = Date.now() + REQUEST_MS;
+    const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
+    const deadline = Date.now() + budget;
     const mutation = !['list', 'snapshot', 'screenshot'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
@@ -98,7 +114,7 @@ export class DesktopBrowserBroker<T> {
       const timer = setTimeout(() => {
         cancel?.(id);
         finish(mutation ? unknownOutcome('The app did not confirm the result.') : notExecuted('The app did not reply.'));
-      }, REQUEST_MS);
+      }, budget);
       this.pending.set(id, { desktop, mutation, action: cmd.action, finish });
       signal?.addEventListener('abort', aborted, { once: true });
       try {

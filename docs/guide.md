@@ -459,6 +459,9 @@ turn and a Done button, even if the panel was closed; your selected thread
 stays yours. The agent waits for Done or for the page to settle after your step.
 Normal browsing by the agent doesn't open the panel.
 
+An agent opening an embedded tab directly waits for Chromium to start.
+The new tab opens in the background and the page you're using stays selected.
+
 An agent can also use a separate Chrome with `--profile agent`. Its pages show in
 the same panel, with its own sign-ins. When that Chrome asks for a passkey or a
 permission, its window comes to the middle of your screen and the panel says so,

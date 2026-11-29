@@ -1227,6 +1227,7 @@ pub(crate) fn browser_add(thread: &str, url: &str, cx: &mut App) -> Option<Brows
 }
 
 pub(crate) fn browser_forget_thread(thread: &str, cx: &mut App) {
+    crate::browser_direct::cancel_thread(thread);
     for tab in browser_tabs(thread, cx) {
         browser_close(thread, &tab.id, cx);
     }
@@ -1335,8 +1336,7 @@ pub(crate) fn open_background_browser(
     if browser_at_capacity(cx) {
         return Err("The open Browser tab limit has been reached.");
     }
-    let parent = running("browser-direct", "this page", true, None, window, cx)
-        .map_err(|_| "The web runtime is unavailable.")?;
+    let parent = native_view(window).ok_or("The Browser's window has no native view.")?;
     let panels = panels(cx).ok_or("The web runtime is unavailable.")?;
     let tab = browser_add(thread, url, cx).ok_or("Could not allocate a Browser tab.")?;
     let key = browser_key(thread, &tab.id);

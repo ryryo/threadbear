@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DesktopBrowserBroker, type BrowserCommand } from '../../src/browser-direct.ts';
+import { DesktopBrowserBroker, readBrowserDirectOperations, type BrowserCommand } from '../../src/browser-direct.ts';
 import { identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
@@ -31,6 +31,32 @@ test('desktop replacement does not replay a possibly dispatched mutation', async
   broker.disconnected(desktop);
   assert.equal((await outcome).status, 'outcome_unknown');
   assert.equal(sent, 1);
+});
+
+test('only an open on a desktop with the startup extension has the longer deadline', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const extensions = readBrowserDirectOperations(['open_wait', 'unknown', 'open_wait']);
+  assert.deepEqual([...extensions], ['open_wait']);
+  assert.deepEqual([...readBrowserDirectOperations('open_wait')], []);
+  const open = { action: 'open', url: 'https://example.com/' } as const;
+  const cases = [
+    { command: open, limit: 12_000, operations: undefined },
+    { command: open, limit: 70_000, operations: extensions },
+    { command: { action: 'list' } as const, limit: 12_000, operations: extensions },
+  ];
+  for (const { command, limit, operations } of cases) {
+    const before = Date.now();
+    const result = await broker.run(desktop, 'thread-a', command, undefined, request => {
+      assert.ok(request.deadline >= before + limit);
+      assert.ok(request.deadline <= Date.now() + limit);
+      const response = command.action === 'open'
+        ? { status: 'done', tab: 'tab-abc-1' }
+        : { status: 'done', tabs: [], visibleTab: null };
+      assert.equal(broker.complete(desktop, request.id, response), true);
+    }, undefined, operations);
+    assert.equal(result.status, 'done');
+  }
 });
 
 test('OS process-generation and bundle checks reject moved sockets and replaced apps', async () => {

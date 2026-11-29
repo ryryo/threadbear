@@ -7,7 +7,7 @@ import { sites } from '../support/web-runtime.ts';
 import { pane } from '../support/pane.ts';
 
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
-type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] } };
+type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
 type Snapshot = { elements: { ref: string; label: string }[] } & BrowserResult;
 type Fixture = ThreadbearWorld & {
   directThread: string;
@@ -48,6 +48,36 @@ async function openVisibleTab(world: Fixture, address: string) {
     pages(d).find(p => p.key.startsWith(`browser:${world.directThread}:`) &&
       p.address === url && !p.hidden && !p.loading), 25000);
 }
+
+Given('this thread has no embedded Browser tabs', async function (this: Fixture) {
+  this.directThread = (await this.open('Morning brief')).id;
+  const listed = await done(this, { action: 'list' });
+  assert.deepEqual(listed.tabs, []);
+  assert.equal(listed.visibleTab, null);
+  this.directBefore = await this.app.dump() as BrowserDump;
+  assert.equal(pages(this.directBefore).length, 0);
+  assert.equal(this.directBefore.webRuntime?.engine, 'off');
+});
+
+When('the agent opens an embedded Browser tab once', async function (this: Fixture) {
+  const address = new URL(sites().home).href;
+  const opened = await done(this, { action: 'open', url: address });
+  assert.equal(typeof opened.tab, 'string');
+  this.directA = String(opened.tab);
+});
+
+Then('the new page loads in the background without changing the selected pane', async function (this: Fixture) {
+  const address = new URL(sites().home).href;
+  const ready = await this.until('new background page loaded', d => {
+    const opened = page(this, d, this.directA);
+    return opened?.address === address && opened.hidden && !opened.loading ? d : undefined;
+  });
+  const listed = await done(this, { action: 'list' });
+  assert.deepEqual((listed.tabs as { id: string }[]).map(tab => tab.id), [this.directA]);
+  assert.equal(listed.visibleTab, null);
+  assert.ok(this.directBefore);
+  assert.deepEqual(pane(ready), pane(this.directBefore));
+});
 
 Given('the Browser has two live tabs in this thread', async function (this: Fixture) {
   this.directThread = (await this.open('Morning brief')).id;

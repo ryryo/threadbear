@@ -1192,7 +1192,7 @@ async function dispatch(client, method, p) {
       return { available: true, url: null, visibility: null, changed: true };
     }
     case 'mock.browserDirect': {
-      const { browserAct, browserRead, DesktopBrowserBroker } = await import('../runner/src/browser-direct.ts');
+      const { browserAct, browserRead, DesktopBrowserBroker, readBrowserDirectOperations } = await import('../runner/src/browser-direct.ts');
       const { attestDesktop } = await import('../runner/src/browser-desktop-peer.ts');
       directBrowser ??= new DesktopBrowserBroker();
       const desktop = [...clients].filter(c => c.directPid && c.ws.readyState === 1);
@@ -1208,7 +1208,7 @@ async function dispatch(client, method, p) {
       const pending = directBrowser.run(target, p.threadId, cmd, undefined, (request) => {
         sent = wsJson({ jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
         target.ws.send(sent);
-      });
+      }, undefined, readBrowserDirectOperations(target.directOps));
       if (p.defer === true) {
         directResults.set(client, pending);
         return { pending: true };
@@ -1227,7 +1227,10 @@ async function dispatch(client, method, p) {
       if (!directBrowser?.complete(client, p.id, p.result)) throw rpcError(-32602, 'No matching fixture Browser request.');
       return {};
     case 'hello':
-      if (p.client === 'threadbear-desktop' && p.browserDirect === 1) client.directPid = p.pid;
+      if (p.client === 'threadbear-desktop' && p.browserDirect === 1) {
+        client.directPid = p.pid;
+        client.directOps = p.browserDirectOps;
+      }
       // The Mac mini has two logins of its own and no pools, as the real one does,
       // so the pickers on its threads plainly aren't this Mac's.
       if (client.as) {

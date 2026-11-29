@@ -312,8 +312,12 @@ not expose generic evaluation, arbitrary DevTools methods, profile data or
 browser credentials. Only HTTP(S) pages are eligible. An agent action never
 opens a native file chooser, download, external application or surprise window.
 When the user is using a tab or marking the page for a comment, agent
-mutations wait for a handoff or fail before dispatch. A handoff affects only
-its target tab, closes its existing mutation queue and never raises its window.
+mutations fail before dispatch. A handoff only affects its target tab. It
+invalidates earlier requests and waits for a dispatched mutation to settle
+without raising the window. New capabilities can queue up to four mutations
+per tab, in arrival order. A queued mutation must still refer to the same
+page, document, input count and ownership generation at dispatch. An
+observation can fail with a busy reason if a consistent read is unavailable.
 
 Read and mutation tools keep the thread's existing provider permission
 policy. The same runner maps its Claude MCP and Codex tools to one typed
@@ -328,6 +332,24 @@ The app checks the active document, element and ownership again at dispatch.
 Disconnect, app replacement and ambiguous mutations never cause a replay.
 A failure before dispatch is distinguished from an unknown result after
 possible execution.
+
+The owner desktop can also advertise `browserDirectOps` in hello. This is an
+optional list of supported extensions on that connection. The runner sends
+an extension's commands only to an attested app which advertised it, and
+otherwise returns `not_executed` without dispatch. Older peers still use
+`browserDirect: 1` and the original operations and response shapes.
+
+An `open` starts an installed Chromium runtime on demand and waits within
+the original request's deadline. With the `open_wait` capability the runner
+gives that request up to 70 seconds and the desktop stops waiting at least a
+second before the deadline. Other commands retain their own original
+budget. Until the runtime is ready, a request has no tab. The desktop
+checks cancellation, thread lifetime, connection, and deadline before
+allocating the tab. Distinct opens may each create a tab. A repeated delivery
+of the same request cannot create another tab.
+A missing or failed runtime returns a reason and does not open an external
+browser. The successful result retains the existing `{status:"done",tab}`
+shape and the resulting tab remains in the background.
 
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
