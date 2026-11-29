@@ -1943,6 +1943,7 @@ impl SidePane {
         let reopen_focus = focus.clone();
         let reopen = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&reopen_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser_reopen_tab(cx)
         });
         row = row.child(
@@ -1954,6 +1955,7 @@ impl SidePane {
         let duplicate_focus = focus.clone();
         let duplicate = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&duplicate_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser_duplicate_tab(cx)
         });
         row = row.child(
@@ -1969,6 +1971,7 @@ impl SidePane {
         let close_focus = focus.clone();
         let close_others = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&close_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser_close_other_tabs(window, cx)
         });
         row = row.child(
@@ -1985,11 +1988,13 @@ impl SidePane {
         let left_focus = focus.clone();
         let left = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&left_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser_move_tab(-1, cx)
         });
         let right_focus = focus.clone();
         let right = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&right_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser_move_tab(1, cx)
         });
         row = row
@@ -2018,6 +2023,7 @@ impl SidePane {
         let pin_id = selected.map(str::to_owned);
         let pin = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             if let Some(id) = &pin_id {
                 this.browser.toggle_pin(&pin_thread, id, cx);
                 this.save_browser_lifetime(&pin_thread, cx);
@@ -2086,6 +2092,7 @@ impl SidePane {
         let select_focus = focus.clone();
         let select = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&select_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.cancel_browser_note();
             crate::web_panels::browser_select(&thread_id, &id, cx);
             this.browser_note_shown(&thread_id, cx);
@@ -2138,10 +2145,12 @@ impl SidePane {
         let history_focus = focus.clone();
         let history = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&history_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser_open_history(&history_thread, cx)
         });
         let edit = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&focus, cx);
+            crate::web_panels::keyboard_to_app(window);
             this.browser.edit_open = !this.browser.edit_open;
             cx.notify();
         });
