@@ -586,3 +586,41 @@ Then('Browser diagnostics include only the safe event metadata from that tab', a
   const other = (await done(this, { action: 'diagnostics', tab: this.directB })).diagnostics as Diagnostics;
   assert.ok(!other.actions.some(entry => entry.kind === 'click'));
 });
+
+When('the agent clicks a button that opens a prompt in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  await contents(this, this.directA, `(() => {
+    const button = document.createElement('button');
+    button.textContent = 'Open the fixture prompt';
+    button.onclick = () => { document.body.dataset.dialogAnswer = prompt('private-dialog-marker', 'private-default-marker'); };
+    document.body.prepend(button);
+    return true;
+  })()`);
+  const snapshot = await done(this, { action: 'observe', tab: this.directA }) as Snapshot;
+  const button = snapshot.elements.find(element => element.label === 'Open the fixture prompt');
+  assert.ok(button);
+  await deferred(this, { action: 'click', tab: this.directA, ref: button.ref }, 'waiting-dialog-click');
+});
+
+Then('only that prompt can be answered while the click waits', async function (this: Fixture) {
+  const read = async () => {
+    const result = await done(this, { action: 'dialog', tab: this.directA });
+    assert.doesNotMatch(JSON.stringify(result), /private-dialog-marker|private-default-marker/);
+    return result.dialog as { id: string; kind: string } | null;
+  };
+  const deadline = Date.now() + 5000;
+  let dialog = await read();
+  while (!dialog && Date.now() < deadline) {
+    await sleep(70);
+    dialog = await read();
+  }
+  assert.ok(dialog, 'The embedded page did not offer its prompt');
+  assert.equal(dialog.kind, 'prompt');
+  const answer = { action: 'answer_dialog', dialogId: dialog.id, accepted: true, text: 'fixture reply' } as const;
+  assert.equal((await call(this, { ...answer, tab: this.directB })).status, 'not_executed');
+  await done(this, { ...answer, tab: this.directA });
+  assert.equal((await resolved(this, 'waiting-dialog-click')).status, 'done');
+  assert.equal((await call(this, { ...answer, tab: this.directA })).status, 'not_executed');
+  assert.equal(await contents(this, this.directA, 'document.body.dataset.dialogAnswer'), 'fixture reply');
+  assert.equal(await read(), null);
+});

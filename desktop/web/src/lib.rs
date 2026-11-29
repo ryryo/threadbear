@@ -261,6 +261,13 @@ mod elsewhere {
         pub fn diagnostics(&self) -> Option<serde_json::Value> {
             None
         }
+        pub fn pending_dialog(&self) -> Option<serde_json::Value> {
+            None
+        }
+        pub fn answer_dialog(&self, _id: &str, _accepted: bool, _text: Option<String>) -> bool {
+            false
+        }
+        pub fn dismiss_dialog(&self) {}
         pub fn record_diagnostic_action(
             &self,
             _generation: u32,

@@ -45,6 +45,8 @@ use std::sync::{Arc, Mutex};
 
 mod diagnostics;
 mod live_diagnostics;
+mod live_prompts;
+mod prompts;
 
 type DevToolsReply = oneshot::Sender<Result<Json, String>>;
 
@@ -86,6 +88,7 @@ pub(crate) struct Shared {
     /// The search whose reports the app is listening for, once it asks.
     find: Mutex<Option<FindWatch>>,
     diagnostics: Mutex<Option<live_diagnostics::LiveDiagnostics>>,
+    prompts: Mutex<Option<live_prompts::LivePrompts>>,
     /// A page to load once DevTools has answered this message: the Convex
     /// dashboard, once its credentials script is sure to run in it.
     load_after: Mutex<Option<(i32, String)>>,
@@ -150,6 +153,11 @@ impl Shared {
 
     pub(crate) fn fail_calls(&self, why: &str) {
         self.gone.store(true, Ordering::Release);
+        if let Ok(mut state) = self.prompts.lock() {
+            if let Some(state) = state.as_mut() {
+                let _ = state.close();
+            }
+        }
         if let Ok(mut diagnostics) = self.diagnostics.lock() {
             if let Some(diagnostics) = diagnostics.as_mut() {
                 diagnostics.close();
@@ -265,6 +273,7 @@ impl PanelPage {
             diagnostics: Mutex::new(
                 matches!(kind, Kind::Browser).then(live_diagnostics::LiveDiagnostics::new),
             ),
+            prompts: Mutex::new(matches!(kind, Kind::Browser).then(live_prompts::LivePrompts::new)),
             load_after: Mutex::new(None),
             required: Mutex::new(Vec::new()),
             gone: AtomicBool::new(false),
@@ -583,6 +592,37 @@ impl PanelPage {
     /// material never leave the native observer.
     pub fn diagnostics(&self) -> Option<Json> {
         self.shared.diagnostics.lock().ok()?.as_ref()?.snapshot()
+    }
+
+    pub fn pending_dialog(&self) -> Option<Json> {
+        self.shared.prompts.lock().ok()?.as_ref()?.pending()
+    }
+
+    pub fn answer_dialog(&self, id: &str, accepted: bool, text: Option<String>) -> bool {
+        let answer = self
+            .shared
+            .prompts
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut()?.answer(id, accepted, text));
+        if let Some((callback, applied)) = answer {
+            callback.deliver();
+            applied
+        } else {
+            false
+        }
+    }
+
+    pub fn dismiss_dialog(&self) {
+        let callback = self
+            .shared
+            .prompts
+            .lock()
+            .ok()
+            .and_then(|mut state| state.as_mut()?.dismiss());
+        if let Some(callback) = callback {
+            callback.deliver();
+        }
     }
 
     pub fn record_diagnostic_action(
@@ -1126,22 +1166,75 @@ wrap_jsdialog_handler! {
         fn on_jsdialog(
             &self,
             _browser: Option<&mut Browser>,
-            _origin: Option<&CefString>,
-            _kind: JsdialogType,
+            origin: Option<&CefString>,
+            kind: JsdialogType,
             _message: Option<&CefString>,
             _prompt: Option<&CefString>,
-            _callback: Option<&mut JsdialogCallback>,
+            callback: Option<&mut JsdialogCallback>,
             suppress: Option<&mut c_int>,
         ) -> c_int {
-            if self.shared.unattended() {
-                if let Some(suppress) = suppress { *suppress = 1; }
+            if !self.shared.unattended() { return 0; }
+            let kind = match kind {
+                JsdialogType::ALERT => Some(prompts::PromptKind::Alert),
+                JsdialogType::CONFIRM => Some(prompts::PromptKind::Confirm),
+                JsdialogType::PROMPT => Some(prompts::PromptKind::Prompt),
+                _ => None,
+            };
+            let origin = origin.filter(|s| s.as_slice().is_some_and(|s| s.len() <= 2048)).map(|s| s.to_string());
+            if let (Some(kind), Some(callback)) = (kind, callback) {
+                if open_agent_dialog(&self.shared, kind, origin.as_deref(), callback) { return 1; }
             }
+            if let Some(suppress) = suppress { *suppress = 1; }
             0
         }
         fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message: Option<&CefString>, _reload: c_int, callback: Option<&mut JsdialogCallback>) -> c_int {
             if !self.shared.unattended() { return 0; }
-            if let Some(callback) = callback { callback.cont(1, None); }
+            if let Some(callback) = callback {
+                if !open_agent_dialog(&self.shared, prompts::PromptKind::BeforeUnload, None, callback) {
+                    callback.cont(1, None);
+                }
+            }
             1
+        }
+
+        fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
+            if let Ok(mut state) = self.shared.prompts.lock() {
+                if let Some(state) = state.as_mut() { state.reset(prompts::CancelCause::Interrupted); }
+            }
+        }
+    }
+}
+
+fn open_agent_dialog(
+    shared: &Arc<Shared>,
+    kind: prompts::PromptKind,
+    origin: Option<&str>,
+    callback: &JsdialogCallback,
+) -> bool {
+    let opened = shared.prompts.lock().ok().is_some_and(|mut state| {
+        state
+            .as_mut()
+            .is_some_and(|state| state.open(kind, origin, callback.clone()))
+    });
+    if opened {
+        let mut timer = ExpireAgentDialog::new(Arc::downgrade(shared));
+        post_delayed_task(
+            ThreadId::UI,
+            Some(&mut timer),
+            live_prompts::TIMEOUT.as_millis() as i64 + 1,
+        );
+    }
+    opened
+}
+
+wrap_task! {
+    struct ExpireAgentDialog { shared: std::sync::Weak<Shared> }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(shared) = self.shared.upgrade() else { return };
+            let callback = shared.prompts.lock().ok().and_then(|mut state| state.as_mut()?.expire());
+            if let Some(callback) = callback { callback.deliver(); }
         }
     }
 }
@@ -1185,6 +1278,9 @@ wrap_load_handler! {
             if frame.is_some_and(|f| f.is_main() == 1) {
                 self.shared.apply_zoom(browser.as_deref());
                 let count = self.shared.loads.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                if let Ok(mut state) = self.shared.prompts.lock() {
+                    if let Some(state) = state.as_mut() { let _ = state.changed(); }
+                }
                 if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
                     if let Some(diagnostics) = diagnostics.as_mut() { diagnostics.loaded(count); }
                 }

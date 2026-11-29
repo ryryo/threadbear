@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics', 'dialog'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -22,6 +22,7 @@ const IMAGE_LIMIT = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT = 24;
 const tab = z.string().regex(/^tab-[a-f0-9]+-[0-9]+$/).max(80);
 const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
+const dialogId = z.string().regex(/^dialog-[0-9]+-[0-9]+-[0-9]+$/).max(80);
 const scrollDistance = z.number().int().min(-3000).max(3000);
 export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
 export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
@@ -44,6 +45,7 @@ export const browserRead = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('snapshot'), tab }),
   z.strictObject({ action: z.literal('observe'), tab }),
   z.strictObject({ action: z.literal('diagnostics'), tab }),
+  z.strictObject({ action: z.literal('dialog'), tab }),
   z.strictObject({
     action: z.literal('wait'), tab, condition: browserWaitCondition,
     query: z.string().trim().min(1).max(200).optional(),
@@ -65,6 +67,8 @@ export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('clear'), tab, ref }),
   z.strictObject({ action: z.literal('scroll_into_view'), tab, ref }),
   z.strictObject({ action: z.literal('scroll_container'), tab, ref, x: scrollDistance, y: scrollDistance }),
+  z.strictObject({ action: z.literal('answer_dialog'), tab, dialogId, accepted: z.boolean(), text: z.string().max(4000).optional() })
+    .refine(command => command.text === undefined || command.accepted, 'A dismissed dialog cannot take text.'),
   z.strictObject({ action: z.literal('handoff'), tab }),
 ]);
 export type BrowserCommand = z.infer<typeof browserRead> | z.infer<typeof browserAct>;
@@ -86,6 +90,7 @@ export function browserDirectSupports(command: BrowserCommand, operations?: Read
   switch (command.action) {
     case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics':
       return operations?.has(command.action) === true;
+    case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
       return operations?.has('form_input') === true;
     default: return true;
@@ -158,6 +163,12 @@ const success = {
   }),
   capture: z.strictObject({ status: finished, image: captureImage }),
   diagnostics: z.strictObject({ status: finished, diagnostics }),
+  dialog: z.strictObject({ status: finished, dialog: z.strictObject({
+    id: dialogId,
+    kind: z.enum(['alert', 'confirm', 'prompt', 'before_unload']),
+    origin: z.string().max(2048).nullable(),
+  }).nullable() }),
+  answer_dialog: changedElement,
 } satisfies Record<BrowserCommand['action'], z.ZodType>;
 
 type Pending<T> = {
@@ -179,7 +190,7 @@ export class DesktopBrowserBroker<T> {
     const id = randomUUID();
     const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
-    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot', 'capture', 'diagnostics'].includes(cmd.action);
+    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot', 'capture', 'diagnostics', 'dialog'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);

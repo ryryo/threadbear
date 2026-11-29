@@ -118,6 +118,13 @@ enum Command {
     Snapshot,
     Observe,
     Diagnostics,
+    Dialog,
+    AnswerDialog {
+        #[serde(rename = "dialogId")]
+        dialog_id: String,
+        accepted: bool,
+        text: Option<String>,
+    },
     Wait {
         condition: WaitCondition,
         query: Option<String>,
@@ -478,6 +485,26 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
 
     let control = &tab.control;
     control.observed_load(page.loads());
+    if matches!(request.command, Command::Dialog) {
+        return json!({"status":"done","dialog":page.pending_dialog()});
+    }
+    if let Command::AnswerDialog {
+        dialog_id,
+        accepted,
+        text,
+    } = &request.command
+    {
+        return answer_dialog(
+            request,
+            &page,
+            control,
+            dialog_id,
+            *accepted,
+            text.clone(),
+            cx,
+        )
+        .await;
+    }
     if matches!(request.command, Command::Diagnostics) {
         if request.expired() || control.closed.get() || page.loading() || !web_url(&page.address())
         {
@@ -493,6 +520,7 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
     }
     if matches!(request.command, Command::Handoff) {
         control.set_human(true);
+        page.dismiss_dialog();
         window.update(cx, |_, window, _| window.refresh()).ok();
         while control.mutating() && !control.closed.get() && !request.expired() {
             cx.background_executor()
@@ -558,6 +586,38 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
         );
     }
     result
+}
+
+async fn answer_dialog(
+    request: &Request,
+    page: &PanelPage,
+    control: &TabControl,
+    id: &str,
+    accepted: bool,
+    text: Option<String>,
+    cx: &AsyncApp,
+) -> Value {
+    if request.expired() || control.closed.get() || blocked(control, page) {
+        return denied("The Browser no longer owns this dialog.");
+    }
+    let loads = page.loads();
+    if !page.answer_dialog(id, accepted, text) {
+        return denied("That dialog is no longer pending or does not accept that answer.");
+    }
+    if control.uncertain.get() == Some(loads)
+        && devtools(
+            page,
+            "Runtime.evaluate",
+            json!({"expression":"true","returnByValue":true}),
+            cx,
+        )
+        .await
+        .is_some()
+        && page.loads() == loads
+    {
+        control.uncertain.set(None);
+    }
+    json!({"status":"done"})
 }
 
 fn browser_history(operation: History, tab: &str, control: &TabControl, page: &PanelPage) -> Value {
@@ -841,6 +901,10 @@ async fn page_command(
     else {
         control.world.set(None);
         return if request.command.changes_page() {
+            if page.pending_dialog().is_some() {
+                control.uncertain.set(Some(loads));
+                return json!({"status":"outcome_unknown","reason":"The page opened a dialog. Inspect it before retrying the action."});
+            }
             // This follows the earlier evaluation in the same execution
             // context. It proves the renderer can respond before another
             // mutation starts; otherwise a new document is needed.

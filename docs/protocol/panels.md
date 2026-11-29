@@ -393,6 +393,13 @@ the count of older entries it dropped. Console text, full request paths,
 query strings, headers and bodies stay inside the browser. The observer
 clears its retained metadata and request correlation on navigation.
 
+The `dialog` extension reads a pending dialog's ID, kind and origin for
+one tab. Page-provided dialog text and input defaults stay inside the browser.
+`answer_dialog` settles that exact dialog once, out of the input queue so
+it can release the original action. A tab handoff, an expired offer, close
+or navigation retires the offer. This is separate from native authentication
+and file pickers.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

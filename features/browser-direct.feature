@@ -115,3 +115,10 @@ Feature: Direct control of embedded Browser tabs
     When the hidden Browser tab logs a message and makes a request
     Then Browser diagnostics include only the safe event metadata from that tab
     And tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: A tab's dialog can be answered while its click waits
+    Given the Browser has two live tabs in this thread
+    When the agent clicks a button that opens a prompt in hidden tab A
+    Then only that prompt can be answered while the click waits
+    And tab B is still visible and its page is unchanged
