@@ -111,7 +111,6 @@ struct Kept {
     /// The frame it was last placed in, and where.
     drawn: Rc<Cell<(u64, Bounds<Pixels>)>>,
     _events: Task<()>,
-    #[cfg(feature = "automation")]
     focus_events: u64,
 }
 
@@ -621,7 +620,6 @@ impl WebPanels {
                     page: Rc::new(page),
                     drawn: Rc::new(Cell::new((0, Bounds::default()))),
                     _events: task,
-                    #[cfg(feature = "automation")]
                     focus_events: 0,
                 });
                 let ephemeral = |page: &Kept| !page.key.starts_with("browser:");
@@ -668,7 +666,6 @@ impl WebPanels {
                 }
             }
             PanelEvent::Focused => {
-                #[cfg(feature = "automation")]
                 if let Some(page) = self.pages.iter_mut().find(|page| page.key == key) {
                     page.focus_events += 1;
                 }
@@ -2801,6 +2798,9 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
         // unfocused, as a page in a window behind others is, and leave
         // Select All and the like undone: it's told to act as a page in the
         // front window does.
+        "native-focus" => {
+            return Ok(json!({"accepted": page.try_native_focus()}));
+        }
         "focus" => {
             page.focus();
             page.devtools(

@@ -265,6 +265,9 @@ mod elsewhere {
             false
         }
         pub fn block_browser_input(&self, _blocked: bool) {}
+        pub fn try_native_focus(&self) -> bool {
+            false
+        }
         pub fn browser_input_blocked(&self) -> bool {
             false
         }

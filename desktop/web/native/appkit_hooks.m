@@ -201,9 +201,37 @@ bool tb_view_picture_size(void *nativeView, double *width, double *height) {
 @implementation TBCommentWebView
 - (NSView *)hitTest:(NSPoint)point {
   NSPoint local = [self convertPoint:point fromView:self.superview];
-  return self.browserInputBlocked || NSPointInRect(local, self.commentRect) ? nil : [super hitTest:point];
+  if (self.browserInputBlocked && NSPointInRect(local, self.bounds)) {
+    return self;
+  }
+  return NSPointInRect(local, self.commentRect) ? nil : [super hitTest:point];
+}
+- (void)mouseDown:(NSEvent *)event {
+  if (!self.browserInputBlocked) { [super mouseDown:event]; }
+}
+- (void)mouseUp:(NSEvent *)event {
+  if (!self.browserInputBlocked) { [super mouseUp:event]; }
+}
+- (void)rightMouseDown:(NSEvent *)event {
+  if (!self.browserInputBlocked) { [super rightMouseDown:event]; }
+}
+- (void)otherMouseDown:(NSEvent *)event {
+  if (!self.browserInputBlocked) { [super otherMouseDown:event]; }
+}
+- (void)scrollWheel:(NSEvent *)event {
+  if (!self.browserInputBlocked) { [super scrollWheel:event]; }
 }
 @end
+
+static bool tb_browser_responder_blocked(NSResponder *responder) {
+  if (![responder isKindOfClass:[NSView class]]) { return false; }
+  for (NSView *at = (NSView *)responder; at; at = at.superview) {
+    if ([at isKindOfClass:[TBCommentWebView class]]) {
+      return ((TBCommentWebView *)at).browserInputBlocked;
+    }
+  }
+  return false;
+}
 
 void *tb_view_wrap_browser(void *nativeView) {
   NSView *view = (__bridge NSView *)nativeView;
@@ -340,15 +368,16 @@ void tb_view_watch_input(void *nativeView) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     g_inputs = [NSMapTable weakToStrongObjectsMapTable];
-    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskKeyDown;
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown |
+        NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
       NSWindow *window = event.window;
-      if (event.type == NSEventTypeKeyDown) {
-        if (event.isARepeat) {
-          return event;
-        }
+      if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp || event.type == NSEventTypeFlagsChanged) {
         NSResponder *responder = window.firstResponder;
-        tb_note_input([responder isKindOfClass:[NSView class]] ? (NSView *)responder : nil);
+        if (tb_browser_responder_blocked(responder)) { return nil; }
+        if (event.type == NSEventTypeKeyDown && !event.isARepeat) {
+          tb_note_input([responder isKindOfClass:[NSView class]] ? (NSView *)responder : nil);
+        }
       } else if (window.contentView) {
         // hitTest takes a point in the view's superview's coordinates.
         NSView *content = window.contentView;
@@ -407,6 +436,7 @@ static void tb_page_focus_changed(NSWindow *window) {
 - (BOOL)threadbearPageFirstResponder:(NSResponder *)responder {
   // Swizzled, as NSApplication's CEF sendEvent hook above is: preserve
   // AppKit's result, then notify only the watched preview views in this app.
+  if (tb_browser_responder_blocked(responder)) { return NO; }
   BOOL accepted = [self threadbearPageFirstResponder:responder];
   if (accepted) { tb_page_focus_changed(self); }
   return accepted;

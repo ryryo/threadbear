@@ -719,6 +719,13 @@ impl PanelPage {
 
     /// How many clicks and keys a person has given the page's view so far:
     /// one changing says it's being used (an update's restart waits for it).
+    /// For the automation harness: attempt AppKit focus through the same
+    /// first-responder route as native keyboard traversal.
+    pub fn try_native_focus(&self) -> bool {
+        // SAFETY: self.view is the live CEF view and this runs on the UI thread.
+        unsafe { super::host::take_keyboard(self.view) }
+    }
+
     pub fn browser_input_blocked(&self) -> bool {
         self.browser_input_blocked.get()
     }

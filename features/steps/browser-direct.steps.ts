@@ -298,6 +298,8 @@ When('I display tab A while the agent is clicking a slow button', async function
     document.body.prepend(button);
     return true;
   })()`);
+  await this.app.do({ cmd: 'type', text: 'Typing stays in the chat ' });
+  assert.equal((await this.app.dump() as BrowserDump).keyboard, 'app');
   const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
   const slow = snapshot.elements.find(el => el.label === 'A slow click');
   assert.ok(slow);
@@ -311,7 +313,15 @@ Then('AppKit holds native input on tab A until the agent action ends', async fun
   }, 6000);
   const [x, y, w, h] = blocked.frame;
   const hit = await this.app.do({ cmd: 'native-click', x: x + w / 2, y: y + h / 2 });
-  assert.match(hit.split('\n')[0]!, /hit .*GPUI|hit .*Gpu/i, hit);
+  assert.match(hit.split('\n')[0]!, /hit .*TBCommentWebView/, hit);
+  const attempted = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'native-focus', key: key(this, this.directA),
+  }))) as { accepted: boolean };
+  assert.equal(attempted.accepted, false);
+  await this.app.do({ cmd: 'native-keys', text: 'z' });
+  const typed = await this.app.dump() as BrowserDump;
+  assert.equal(typed.keyboard, 'app');
+  assert.match(typed.composer.text, /Typing stays in the chat z/);
   assert.equal((await this.directPending)?.status, 'done');
   await this.until('the native page accepts input again after the click', d => page(this, d, this.directA)?.inputBlocked === false);
 });
