@@ -21,7 +21,8 @@ import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ProfileMemoryRequest } from './bots/profile-panel.ts';
-import { attestDesktop, DesktopBrowserBroker, notExecuted, type BrowserCommand, type BrowserResult } from './browser-direct.ts';
+import { attestDesktop } from './browser-desktop-peer.ts';
+import { DesktopBrowserBroker, notExecuted, type BrowserCommand, type BrowserResult } from './browser-direct.ts';
 
 type Conn = {
   id: number;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DesktopBrowserBroker, identifyDesktopPeer, type BrowserCommand } from '../../src/browser-direct.ts';
+import { DesktopBrowserBroker, type BrowserCommand } from '../../src/browser-direct.ts';
+import { identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { makeHarness } from '../helpers/fakes.ts';

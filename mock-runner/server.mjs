@@ -30,6 +30,7 @@ import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
 import { coordinatorDemo } from './coordinators.mjs';
 let directBrowser;
+const directResults = new WeakMap();
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -1191,7 +1192,8 @@ async function dispatch(client, method, p) {
       return { available: true, url: null, visibility: null, changed: true };
     }
     case 'mock.browserDirect': {
-      const { attestDesktop, browserAct, browserRead, DesktopBrowserBroker } = await import('../runner/src/browser-direct.ts');
+      const { browserAct, browserRead, DesktopBrowserBroker } = await import('../runner/src/browser-direct.ts');
+      const { attestDesktop } = await import('../runner/src/browser-desktop-peer.ts');
       directBrowser ??= new DesktopBrowserBroker();
       const desktop = [...clients].filter(c => c.directPid && c.ws.readyState === 1);
       if (desktop.length !== 1 || !threads.has(p.threadId)) throw rpcError(-32602, 'No fixture thread or a single desktop.');
@@ -1203,11 +1205,22 @@ async function dispatch(client, method, p) {
       const read = browserRead.safeParse(p.command);
       const cmd = read.success ? read.data : browserAct.parse(p.command);
       let sent;
-      const result = await directBrowser.run(target, p.threadId, cmd, undefined, (request) => {
+      const pending = directBrowser.run(target, p.threadId, cmd, undefined, (request) => {
         sent = wsJson({ jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
         target.ws.send(sent);
       });
+      if (p.defer === true) {
+        directResults.set(client, pending);
+        return { pending: true };
+      }
+      const result = await pending;
       if (p.repeat === true && sent && result.status === 'done') target.ws.send(sent);
+      return result;
+    }
+    case 'mock.browserDirectResult': {
+      const result = directResults.get(client);
+      if (!result) throw rpcError(-32602, 'No pending fixture Browser command.');
+      directResults.delete(client);
       return result;
     }
     case 'desktop.browserComplete':

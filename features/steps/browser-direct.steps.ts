@@ -16,7 +16,6 @@ type Fixture = ThreadbearWorld & {
   directRef: string;
   directBefore?: BrowserDump;
   directNext?: string;
-  directPending?: Promise<BrowserResult>;
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
@@ -292,7 +291,7 @@ When('I display tab A while the agent is clicking a slow button', async function
     const button = document.createElement('button');
     button.textContent = 'A slow click';
     button.addEventListener('click', () => {
-      const end = performance.now() + 1800;
+      const end = performance.now() + 2600;
       while (performance.now() < end) { /* fixture blocks this renderer briefly */ }
     });
     document.body.prepend(button);
@@ -303,7 +302,12 @@ When('I display tab A while the agent is clicking a slow button', async function
   const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
   const slow = snapshot.elements.find(el => el.label === 'A slow click');
   assert.ok(slow);
-  this.directPending = call(this, { action: 'click', tab: this.directA, ref: slow.ref });
+  const queued = JSON.parse(okValue(await this.app.do({
+    cmd: 'mock', method: 'browserDirect', params: {
+      threadId: this.directThread, command: { action: 'click', tab: this.directA, ref: slow.ref }, defer: true,
+    },
+  }))) as { pending: boolean };
+  assert.equal(queued.pending, true);
 });
 
 Then('AppKit holds native input on tab A until the agent action ends', async function (this: Fixture) {
@@ -322,7 +326,10 @@ Then('AppKit holds native input on tab A until the agent action ends', async fun
   const typed = await this.app.dump() as BrowserDump;
   assert.equal(typed.keyboard, 'app');
   assert.match(typed.composer.text, /Typing stays in the chat z/);
-  assert.equal((await this.directPending)?.status, 'done');
+  const finished = JSON.parse(okValue(await this.app.do({
+    cmd: 'mock', method: 'browserDirectResult', params: {},
+  }))) as BrowserResult;
+  assert.equal(finished.status, 'done', JSON.stringify(finished));
   await this.until('the native page accepts input again after the click', d => page(this, d, this.directA)?.inputBlocked === false);
   const released = JSON.parse(okValue(await this.app.do({
     cmd: 'webPanel', do: 'native-focus', key: key(this, this.directA),
