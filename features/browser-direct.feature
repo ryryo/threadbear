@@ -29,6 +29,9 @@ Feature: Direct control of embedded Browser tabs
     Then the agent can still inspect embedded tab A
     But the agent cannot change embedded tab A until control is released
     And embedded tab B remains available to the agent
+    When I select embedded tab A and return it to the agent
+    Then its pre-handoff element reference is still invalid
+    And a fresh snapshot works on embedded tab A
 
   @browser.direct @panel.web @web-runtime @swift-pending
   Scenario: A new agent tab starts muted without replacing a visible tab

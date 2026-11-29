@@ -80,11 +80,12 @@ Given('the Browser has two live tabs in this thread', async function (this: Fixt
     return true;
   })()`);
   await this.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
-  await this.app.do({ cmd: 'type', text: fixture.other, here: true });
+  const secondUrl = new URL(fixture.other).href;
+  await this.app.do({ cmd: 'type', text: secondUrl, here: true });
   await this.app.do({ cmd: 'return' });
   const b = await this.until('new tab B with the address entered in the Browser bar', d =>
     pages(d).find(p => p.key.startsWith(`browser:${this.directThread}:`) &&
-      p.address === fixture.other && !p.hidden && !p.loading), 25000);
+      p.address === secondUrl && !p.hidden && !p.loading), 25000);
   this.directB = b.key.split(':').at(-1)!;
   assert.notEqual(this.directA, this.directB);
   await contents(this, this.directB, "document.body.dataset.identity = 'B'");
@@ -171,6 +172,10 @@ Then('using the reference on tab B fails before dispatch', async function (this:
 });
 
 When('the agent hands embedded tab A to the user', async function (this: Fixture) {
+  const read = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const target = read.elements.find(el => el.label === 'Count one click');
+  assert.ok(target);
+  this.directRef = target.ref;
   await done(this, { action: 'handoff', tab: this.directA });
 });
 
@@ -204,4 +209,23 @@ When('the agent opens a third embedded page in the background', async function (
 Then('a safe Browser screenshot is returned as a PNG', async function (this: Fixture) {
   const result = await done(this, { action: 'screenshot', tab: this.directB });
   assert.equal(Buffer.from(String(result.png), 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+});
+
+When('I select embedded tab A and return it to the agent', async function (this: Fixture) {
+  await this.app.do({ cmd: 'click', title: 'Panel home' });
+  await this.until('handed-off tab A is visible', d => page(this, d, this.directA)?.hidden === false);
+  await this.app.do({ cmd: 'click', title: 'Return to agent' });
+  const list = await done(this, { action: 'list' });
+  assert.equal((list.tabs as { id: string; human: boolean }[]).find(t => t.id === this.directA)?.human, false);
+});
+
+Then('its pre-handoff element reference is still invalid', async function (this: Fixture) {
+  assert.equal((await call(this, { action: 'click', tab: this.directA, ref: this.directRef })).status, 'not_executed');
+});
+
+Then('a fresh snapshot works on embedded tab A', async function (this: Fixture) {
+  const read = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const target = read.elements.find(el => el.label === 'Count one click');
+  assert.ok(target);
+  await done(this, { action: 'click', tab: this.directA, ref: target.ref });
 });
