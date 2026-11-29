@@ -1411,7 +1411,7 @@ impl SidePane {
             cx.notify();
             return;
         }
-        self.browser_find_request(true, cx);
+        self.browser_find_request(true, false, cx);
         cx.notify();
     }
 
@@ -1422,13 +1422,12 @@ impl SidePane {
         if find.query.is_empty() || find.pending {
             return;
         }
-        self.browser_find_request(!back, cx);
+        self.browser_find_request(!back, true, cx);
     }
 
-    /// Start or advance the current page's native search. Chromium treats a
-    /// repeated query without `find_next` as a no-op and assigns a new ID to
-    /// each actual find request, including next and previous.
-    fn browser_find_request(&mut self, forward: bool, cx: &mut Context<Self>) {
+    /// Ask Chromium to count a new query, then select its first match. For
+    /// an existing query, next and previous request a native selection move.
+    fn browser_find_request(&mut self, forward: bool, find_match: bool, cx: &mut Context<Self>) {
         let Some(find) = self.browser.find.as_mut() else {
             return;
         };
@@ -1446,7 +1445,7 @@ impl SidePane {
             find.pending = false;
             return;
         };
-        let results = page.find(&query, forward, false, true);
+        let results = page.find(&query, forward, false, find_match);
         let task = cx.spawn(async move |this, cx| {
             let mut results = results;
             while let Some(result) = results.next().await {
@@ -1500,7 +1499,7 @@ impl SidePane {
             && find.total > 0
             && find.active.is_none()
         {
-            self.browser_find_request(true, cx);
+            self.browser_find_request(true, true, cx);
         }
         cx.notify();
     }
