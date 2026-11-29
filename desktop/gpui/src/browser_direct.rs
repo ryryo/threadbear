@@ -686,37 +686,33 @@ pub(crate) fn receive(app: &Threadbear, params: Value, cx: &mut Context<Threadbe
     .detach();
 }
 
-async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) -> Value {
-    if request.expired() {
-        return denied("The command expired before it reached the app.");
-    }
-    if let Command::InsertText { reference, text } = &request.command {
-        if let Err(reason) = validate_insert_text(reference, text) {
-            return denied(&reason);
-        }
-    }
+async fn execute_without_tab(
+    request: &Request,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Option<Value> {
     match &request.command {
         Command::Profiles => {
-            return cx.update(|cx| match web_panels::named_profile_list(&request.thread, cx) {
+            Some(cx.update(|cx| match web_panels::named_profile_list(&request.thread, cx) {
                 Ok(profiles) => json!({
                     "status": "done",
                     "profiles": profiles.into_iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
                 }),
                 Err(_) => denied("Named Browser profiles are unavailable."),
-            });
+            }))
         }
         Command::CreateProfile { label } => {
-            return cx.update(|cx| {
+            Some(cx.update(|cx| {
                 match web_panels::create_named_profile(&request.thread, label, cx) {
                     Ok((id, label)) => {
                         json!({"status":"done", "profile": {"id": id, "label": label}})
                     }
                     Err(reason) => denied(&reason),
                 }
-            });
+            }))
         }
         Command::List => {
-            return cx.update(|cx| {
+            Some(cx.update(|cx| {
                 let tabs: Vec<_> = web_panels::browser_tabs(&request.thread, cx)
                     .iter().map(|tab| {
                         let page = web_panels::browser_tab_page(&request.thread, &tab.id, cx);
@@ -729,18 +725,31 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
                 let visible = web_panels::browser_selected(&request.thread, cx)
                     .filter(|id| web_panels::browser_tab_page(&request.thread, id, cx).is_some_and(|page| !page.hidden()));
                 json!({"status":"done", "visibleTab": visible, "tabs": tabs})
-            });
+            }))
         }
         Command::Open {
             url,
             isolated,
             profile_id,
         } => {
-            return open_browser(request, url, *isolated, profile_id.as_deref(), window, cx).await;
+            Some(open_browser(request, url, *isolated, profile_id.as_deref(), window, cx).await)
         }
-        _ => {}
+        _ => None,
     }
+}
 
+async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) -> Value {
+    if request.expired() {
+        return denied("The command expired before it reached the app.");
+    }
+    if let Command::InsertText { reference, text } = &request.command {
+        if let Err(reason) = validate_insert_text(reference, text) {
+            return denied(&reason);
+        }
+    }
+    if let Some(result) = execute_without_tab(request, window, cx).await {
+        return result;
+    }
     let Some(tab_id) = request.tab.as_deref() else {
         return denied("Specify an embedded tab ID.");
     };
@@ -1186,7 +1195,7 @@ async fn open_browser(
             }
             web_panels::open_background_browser(&request.thread, url, isolated, window, cx)
                 .map(|tab| json!({"status":"done","tab":tab.id}))
-                .unwrap_or_else(|reason| denied(reason))
+                .unwrap_or_else(denied)
         })
         .unwrap_or_else(|_| denied("The Browser's window is unavailable."))
 }
@@ -1339,107 +1348,8 @@ pub(crate) async fn clear_direct_highlights(page: &PanelPage, control: &TabContr
     }
 }
 
-async fn page_command(
-    request: &Request,
-    page: &PanelPage,
-    control: &TabControl,
-    cx: &AsyncApp,
-) -> Value {
-    if page.loading() || !web_url(&page.address()) {
-        return denied("Wait for the HTTP(S) page to finish loading.");
-    }
-    let epoch = control.generation.get();
-    let inputs = page.input_count();
-    let loads = page.loads();
-    let address = page.address();
-    let current = || {
-        !request.expired()
-            && !control.closed.get()
-            && page.loads() == loads
-            && page.address() == address
-    };
-    let reference_bound = matches!(request.command, Command::Highlight { .. });
-    let safe_to_dispatch = || {
-        current()
-            && (!(reference_bound || request.command.changes_page())
-                || (epoch == control.generation.get()
-                    && inputs == page.input_count()
-                    && !blocked(control, page)))
-    };
-
-    let existing = control
-        .world
-        .get()
-        .filter(|(generation, _)| *generation == loads);
-    let world = if let Some((_, id)) = existing {
-        id
-    } else {
-        let Some(id) = create_world(page, cx).await else {
-            return denied("The page's execution context is unavailable.");
-        };
-        if !safe_to_dispatch() {
-            return denied("The tab changed before dispatch.");
-        }
-        if eval(page, id, SCRIPT, cx).await.is_none() {
-            return denied("The page's execution context closed.");
-        }
-        control.world.set(Some((loads, id)));
-        id
-    };
-    if !safe_to_dispatch() {
-        return denied("The tab changed or the user took control before dispatch.");
-    }
-
-    let reads_document = matches!(
-        request.command,
-        Command::Snapshot
-            | Command::Observe
-            | Command::InspectElements { .. }
-            | Command::Highlight { .. }
-            | Command::Wait {
-                condition: WaitCondition::Text | WaitCondition::Element,
-                ..
-            }
-    );
-    #[cfg(target_os = "macos")]
-    let takes_picture = matches!(
-        request.command,
-        Command::Screenshot
-            | Command::Capture { .. }
-            | Command::CaptureFullPage
-            | Command::CapturePdf
-    );
-    #[cfg(not(target_os = "macos"))]
-    let takes_picture = matches!(
-        request.command,
-        Command::Screenshot | Command::Capture { .. } | Command::CaptureFullPage
-    );
-    let checks_dom = reads_document || takes_picture;
-    if checks_dom {
-        // A direct read or capture must not inherit the agent's own transient
-        // closed root. Remove only our mark, then use the strict walk.
-        clear_direct_highlights(page, control, cx).await;
-        if !known_document(page, cx).await {
-            return denied(
-                "The page has a closed component or its document could not be safely inspected.",
-            );
-        }
-    }
-    if !safe_to_dispatch() {
-        return denied("The tab changed before dispatch.");
-    }
-    if let Command::InspectElements { options } = &request.command {
-        if options["operation"].as_str() == Some("frames") {
-            return observe_child_frames(request, page, control, cx, epoch, loads, &address).await;
-        }
-        if let Some(frame_ref) = options["frameRef"].as_str() {
-            return inspect_child_frame(
-                request, page, control, cx, epoch, loads, &address, frame_ref, options,
-            )
-            .await;
-        }
-    }
-    let args = match &request.command {
+fn page_command_args(request: &Request, epoch: u64, address: &str) -> Option<Value> {
+    Some(match &request.command {
         Command::Snapshot => json!({"action":"snapshot","id":request.id,"epoch":epoch}),
         Command::Observe => json!({
             "action":"observe","id":request.id,"epoch":epoch,"includeShadow":true,
@@ -1484,12 +1394,142 @@ async fn page_command(
         }
         #[cfg(target_os = "macos")]
         Command::CapturePdf => json!({"action":"screenshot"}),
-        _ => return denied("Unsupported command."),
+        _ => return None,
+    })
+}
+
+fn page_command_read_kind(request: &Request) -> (bool, bool) {
+    let reads_document = matches!(
+        request.command,
+        Command::Snapshot
+            | Command::Observe
+            | Command::InspectElements { .. }
+            | Command::Highlight { .. }
+            | Command::Wait {
+                condition: WaitCondition::Text | WaitCondition::Element,
+                ..
+            }
+    );
+    #[cfg(target_os = "macos")]
+    let takes_picture = matches!(
+        request.command,
+        Command::Screenshot
+            | Command::Capture { .. }
+            | Command::CaptureFullPage
+            | Command::CapturePdf
+    );
+    #[cfg(not(target_os = "macos"))]
+    let takes_picture = matches!(
+        request.command,
+        Command::Screenshot | Command::Capture { .. } | Command::CaptureFullPage
+    );
+    (reads_document, takes_picture)
+}
+
+/// The exact page/document/input generation a page command was dispatched
+/// against. The capture paths already use the same shape.
+struct PageReadScope<'a> {
+    request: &'a Request,
+    page: &'a PanelPage,
+    control: &'a TabControl,
+    epoch: u64,
+    loads: u32,
+    address: &'a str,
+    inputs: u64,
+}
+
+impl PageReadScope<'_> {
+    fn current(&self) -> bool {
+        !self.request.expired()
+            && !self.control.closed.get()
+            && self.page.loads() == self.loads
+            && self.page.address().as_str() == self.address
+    }
+}
+
+async fn page_command(
+    request: &Request,
+    page: &PanelPage,
+    control: &TabControl,
+    cx: &AsyncApp,
+) -> Value {
+    if page.loading() || !web_url(&page.address()) {
+        return denied("Wait for the HTTP(S) page to finish loading.");
+    }
+    let epoch = control.generation.get();
+    let inputs = page.input_count();
+    let loads = page.loads();
+    let address = page.address();
+    let scope = PageReadScope {
+        request,
+        page,
+        control,
+        epoch,
+        loads,
+        address: &address,
+        inputs,
+    };
+    let reference_bound = matches!(request.command, Command::Highlight { .. });
+    let safe_to_dispatch = || {
+        scope.current()
+            && (!(reference_bound || request.command.changes_page())
+                || (epoch == control.generation.get()
+                    && inputs == page.input_count()
+                    && !blocked(control, page)))
+    };
+
+    let existing = control
+        .world
+        .get()
+        .filter(|(generation, _)| *generation == loads);
+    let world = if let Some((_, id)) = existing {
+        id
+    } else {
+        let Some(id) = create_world(page, cx).await else {
+            return denied("The page's execution context is unavailable.");
+        };
+        if !safe_to_dispatch() {
+            return denied("The tab changed before dispatch.");
+        }
+        if eval(page, id, SCRIPT, cx).await.is_none() {
+            return denied("The page's execution context closed.");
+        }
+        control.world.set(Some((loads, id)));
+        id
+    };
+    if !safe_to_dispatch() {
+        return denied("The tab changed or the user took control before dispatch.");
+    }
+
+    let (reads_document, takes_picture) = page_command_read_kind(request);
+    let checks_dom = reads_document || takes_picture;
+    if checks_dom {
+        // A direct read or capture must not inherit the agent's own transient
+        // closed root. Remove only our mark, then use the strict walk.
+        clear_direct_highlights(page, control, cx).await;
+        if !known_document(page, cx).await {
+            return denied(
+                "The page has a closed component or its document could not be safely inspected.",
+            );
+        }
+    }
+    if !safe_to_dispatch() {
+        return denied("The tab changed before dispatch.");
+    }
+    if let Command::InspectElements { options } = &request.command {
+        if options["operation"].as_str() == Some("frames") {
+            return observe_child_frames(request, page, control, cx, epoch, loads, &address).await;
+        }
+        if let Some(frame_ref) = options["frameRef"].as_str() {
+            return inspect_child_frame(&scope, cx, frame_ref, options).await;
+        }
+    }
+    let Some(mut args) = page_command_args(request, epoch, &address) else {
+        return denied("Unsupported command.");
     };
     if request.command.changes_page() {
         page.begin_direct_action();
     }
-    let mut args = args;
     if request.command.changes_page() || matches!(request.command, Command::Highlight { .. }) {
         args["deadline"] = request.deadline.min(millis().saturating_add(3500)).into();
     }
@@ -1524,10 +1564,7 @@ async fn page_command(
         control.highlight.set(true);
     }
     let document_ok = if matches!(request.command, Command::Highlight { .. }) {
-        highlight_known_document(
-            request, page, control, cx, epoch, loads, &address, inputs, world,
-        )
-        .await
+        highlight_known_document(&scope, cx, world).await
     } else {
         known_document(page, cx).await
     };
@@ -1537,7 +1574,7 @@ async fn page_command(
         }
         return denied("The page changed or could not be safely inspected.");
     }
-    if !current() {
+    if !scope.current() {
         if matches!(request.command, Command::Highlight { .. }) {
             clear_direct_highlights(page, control, cx).await;
         }
@@ -1596,65 +1633,76 @@ async fn page_command(
         }
         _ => result,
     };
+    finish_capture(&scope, cx, world, takes_picture, result).await
+}
+
+async fn finish_capture(
+    scope: &PageReadScope<'_>,
+    cx: &AsyncApp,
+    world: i64,
+    takes_picture: bool,
+    result: Value,
+) -> Value {
     if takes_picture && result["status"] == "done" {
         #[cfg(target_os = "macos")]
-        if matches!(request.command, Command::CapturePdf) {
+        if matches!(scope.request.command, Command::CapturePdf) {
             let capture = pdf_capture::CapturePdf {
-                request,
-                page,
-                control,
-                epoch,
-                inputs,
-                loads,
-                address: &address,
-                hidden: page.hidden(),
-                muted: page.muted(),
+                request: scope.request,
+                page: scope.page,
+                control: scope.control,
+                epoch: scope.epoch,
+                inputs: scope.inputs,
+                loads: scope.loads,
+                address: scope.address,
+                hidden: scope.page.hidden(),
+                muted: scope.page.muted(),
             };
             return capture.run(cx).await;
         }
         #[cfg(target_os = "macos")]
-        if matches!(request.command, Command::CaptureFullPage) {
+        if matches!(scope.request.command, Command::CaptureFullPage) {
             let capture = full_page::CapturePage {
-                request,
-                page,
-                control,
+                request: scope.request,
+                page: scope.page,
+                control: scope.control,
                 world,
-                epoch,
-                inputs,
-                loads,
-                address: &address,
+                epoch: scope.epoch,
+                inputs: scope.inputs,
+                loads: scope.loads,
+                address: scope.address,
             };
             return capture.run(result, cx).await;
         }
-        let Some((format, params)) = capture_parameters(&request.command, &result) else {
+        let Some((format, params)) = capture_parameters(&scope.request.command, &result) else {
             return denied("The requested image region is outside the viewport.");
         };
         #[cfg(target_os = "macos")]
-        let Ok(lease) =
-            environment::CaptureLease::begin_at(page.environment(), page.environment_layout())
-        else {
+        let Ok(lease) = environment::CaptureLease::begin_at(
+            scope.page.environment(),
+            scope.page.environment_layout(),
+        ) else {
             return denied("The page's viewport is changing.");
         };
-        let photo = devtools(page, "Page.captureScreenshot", params, cx).await;
-        if !known_document(page, cx).await {
+        let photo = devtools(scope.page, "Page.captureScreenshot", params, cx).await;
+        if !known_document(scope.page, cx).await {
             return denied("The page changed or could not be safely inspected.");
         }
-        let check = eval(page, world, SCREENSHOT_GATE, cx).await;
-        if !current()
-            || epoch != control.generation.get()
-            || inputs != page.input_count()
+        let check = eval(scope.page, world, SCREENSHOT_GATE, cx).await;
+        if !scope.current()
+            || scope.epoch != scope.control.generation.get()
+            || scope.inputs != scope.page.input_count()
             || check.as_ref() != Some(&result)
         {
             return denied("The page changed during capture.");
         }
         #[cfg(target_os = "macos")]
         if !lease
-            .finish_at(page.environment_layout())
+            .finish_at(scope.page.environment_layout())
             .is_ok_and(|capture| capture.valid)
         {
             return denied("The Browser pane changed during capture.");
         }
-        return captured_image(&request.command, format, photo)
+        return captured_image(&scope.request.command, format, photo)
             .unwrap_or_else(|| denied("The image was unavailable or too large."));
     }
     result
@@ -2056,29 +2104,24 @@ async fn observe_child_frames(
 }
 
 async fn inspect_child_frame(
-    request: &Request,
-    page: &PanelPage,
-    control: &TabControl,
+    scope: &PageReadScope<'_>,
     cx: &AsyncApp,
-    epoch: u64,
-    loads: u32,
-    address: &str,
     frame_ref: &str,
     options: &Value,
 ) -> Value {
-    let Some(tab) = request.tab.as_deref() else {
+    let Some(tab) = scope.request.tab.as_deref() else {
         return denied("Specify an embedded tab ID.");
     };
-    let Some(handle) = control.frame_handle(frame_ref, tab) else {
+    let Some(handle) = scope.control.frame_handle(frame_ref, tab) else {
         return denied("That child frame reference is stale or belongs to another tab.");
     };
-    if handle.epoch != epoch || epoch != control.generation.get() {
+    if handle.epoch != scope.epoch || scope.epoch != scope.control.generation.get() {
         return denied("That child frame reference is stale.");
     }
     if options["operation"].as_str() != Some("tree") || options.get("scopeRef").is_some() {
         return denied("A child frame reference only supports an unscoped semantic tree.");
     }
-    let Some(before) = read_frame_tree(page, cx).await else {
+    let Some(before) = read_frame_tree(scope.page, cx).await else {
         return denied("The child frame tree is unavailable.");
     };
     let Some(node) = before.children.iter().find(|node| node.id == handle.frame) else {
@@ -2092,26 +2135,29 @@ async fn inspect_child_frame(
     {
         return denied("That child frame document changed.");
     }
-    let world = if let Some(world) = control.frame_world(&node.id, &node.document) {
+    let world = if let Some(world) = scope.control.frame_world(&node.id, &node.document) {
         world
     } else {
-        let Some(world) = create_world_for_frame(page, &node.id, &node.document, cx).await else {
+        let Some(world) = create_world_for_frame(scope.page, &node.id, &node.document, cx).await
+        else {
             return denied("The child frame's execution context is unavailable.");
         };
-        if !install_frame_script(page, world, cx).await {
+        if !install_frame_script(scope.page, world, cx).await {
             return denied("The child frame's execution context closed.");
         }
-        control.remember_frame_world(&node.id, &node.document, world);
+        scope
+            .control
+            .remember_frame_world(&node.id, &node.document, world);
         world
     };
     let mut scoped = options.clone();
     if let Some(object) = scoped.as_object_mut() {
         object.remove("frameRef");
     }
-    let args = json!({"action":"inspect_elements","options":scoped,"epoch":epoch});
+    let args = json!({"action":"inspect_elements","options":scoped,"epoch":scope.epoch});
     let call = format!("globalThis.threadbearDirect?.({args}) ?? null");
     let Some(result) = eval_timeout(
-        page,
+        scope.page,
         world,
         &call,
         cx,
@@ -2121,7 +2167,7 @@ async fn inspect_child_frame(
     .filter(|value| value.is_object()) else {
         return denied("The child frame stopped responding.");
     };
-    let Some(after) = read_frame_tree(page, cx).await else {
+    let Some(after) = read_frame_tree(scope.page, cx).await else {
         return denied("The child frame tree changed while it was being read.");
     };
     let unchanged = after.children.iter().any(|later| {
@@ -2134,15 +2180,15 @@ async fn inspect_child_frame(
     });
     if !unchanged
         || after.refused != before.refused
-        || epoch != control.generation.get()
-        || page.loads() != loads
-        || page.address() != address
-        || request.expired()
-        || control.closed.get()
+        || scope.epoch != scope.control.generation.get()
+        || scope.page.loads() != scope.loads
+        || scope.page.address().as_str() != scope.address
+        || scope.request.expired()
+        || scope.control.closed.get()
     {
         return denied("The child frame document changed while it was being read.");
     }
-    if !known_document(page, cx).await {
+    if !known_document(scope.page, cx).await {
         return denied("The child frame document could not be safely inspected.");
     }
     result
@@ -2247,38 +2293,28 @@ async fn highlight_root_backend(page: &PanelPage, world: i64, cx: &AsyncApp) -> 
     node["backendNodeId"].as_u64()
 }
 
-async fn highlight_known_document(
-    request: &Request,
-    page: &PanelPage,
-    control: &TabControl,
-    cx: &AsyncApp,
-    epoch: u64,
-    loads: u32,
-    address: &str,
-    inputs: u64,
-    world: i64,
-) -> bool {
+async fn highlight_known_document(scope: &PageReadScope<'_>, cx: &AsyncApp, world: i64) -> bool {
     let current = || {
-        !request.expired()
-            && !control.closed.get()
-            && control.generation.get() == epoch
-            && page.loads() == loads
-            && page.address() == address
-            && page.input_count() == inputs
+        !scope.request.expired()
+            && !scope.control.closed.get()
+            && scope.control.generation.get() == scope.epoch
+            && scope.page.loads() == scope.loads
+            && scope.page.address().as_str() == scope.address
+            && scope.page.input_count() == scope.inputs
     };
     if !current() {
         return false;
     }
-    if !control.highlight.get() {
-        return known_document_with_root(page, None, cx).await && current();
+    if !scope.control.highlight.get() {
+        return known_document_with_root(scope.page, None, cx).await && current();
     }
-    let Some(trusted_root) = highlight_root_backend(page, world, cx).await else {
+    let Some(trusted_root) = highlight_root_backend(scope.page, world, cx).await else {
         return false;
     };
     if !current() {
         return false;
     }
-    known_document_with_root(page, Some(trusted_root), cx).await && current()
+    known_document_with_root(scope.page, Some(trusted_root), cx).await && current()
 }
 
 async fn create_world(page: &PanelPage, cx: &AsyncApp) -> Option<i64> {

@@ -1437,19 +1437,28 @@ fn page_key(key: String, pinned: bool) -> String {
     }
 }
 
-/// The pane's slot for a page: a page kept from before, placed here this
-/// frame, or (the first time) one made just after it. `parent` is the
-/// window's view.
-fn slot(
-    panels: &Entity<WebPanels>,
-    key: &str,
-    url: &str,
-    kind: impl FnOnce() -> PanelKind,
+/// The common placement context for a page slot.
+struct Slot<'a> {
+    panels: &'a Entity<WebPanels>,
+    key: &'a str,
+    url: &'a str,
     parent: *mut c_void,
     window: gpui_kit::AnyWindowHandle,
     open: Option<Opener>,
-    cx: &mut App,
-) -> AnyElement {
+}
+
+/// The pane's slot for a page: a page kept from before, placed here this
+/// frame, or (the first time) one made just after it. `parent` is the
+/// window's view.
+fn slot(scope: Slot<'_>, kind: impl FnOnce() -> PanelKind, cx: &mut App) -> AnyElement {
+    let Slot {
+        panels,
+        key,
+        url,
+        parent,
+        window,
+        open,
+    } = scope;
     if let Some(drawn) = panels.update(cx, |p, _| p.touch(key)) {
         return canvas(
             move |bounds, _, _| drawn.set((frame_now(), bounds)),
@@ -1463,7 +1472,6 @@ fn slot(
     }
     if panels.update(cx, |p, _| p.making.insert(key.to_owned())) {
         let (panels, key, url, kind) = (panels.clone(), key.to_owned(), url.to_owned(), kind());
-        let window = window;
         // After this frame: Chromium makes its view as it's asked, which
         // shouldn't happen in the middle of the app's drawing.
         cx.defer(move |cx| panels.update(cx, |p, cx| p.make(key, url, kind, parent, window, cx)));
@@ -3438,13 +3446,15 @@ pub(crate) fn browser_view(
     let window_handle = window.window_handle();
     let body = match running(&key, "this page", main, open.clone(), window, cx) {
         Ok(parent) => slot(
-            &panels,
-            &key,
-            &url,
+            Slot {
+                panels: &panels,
+                key: &key,
+                url: &url,
+                parent,
+                window: window_handle,
+                open,
+            },
             || PanelKind::Browser,
-            parent,
-            window_handle,
-            open,
             cx,
         ),
         Err(instead) => instead,
@@ -3501,13 +3511,15 @@ fn public_page(
         cx,
     ) {
         Ok(parent) => slot(
-            panels,
-            key,
-            url,
+            Slot {
+                panels,
+                key,
+                url,
+                parent,
+                window: window_handle,
+                open,
+            },
             || PanelKind::Patch,
-            parent,
-            window_handle,
-            open,
             cx,
         ),
         Err(instead) => instead,
@@ -4132,13 +4144,15 @@ fn convex_view(
     let body = match parent {
         Err(instead) => instead,
         Ok(parent) => convex_body(
-            panels,
-            &state_key,
-            &selected,
-            pinned,
-            parent,
-            window_handle,
-            open,
+            ConvexBody {
+                panels,
+                state_key: &state_key,
+                selected: &selected,
+                pinned,
+                parent,
+                window: window_handle,
+                open,
+            },
             cx,
         ),
     };
@@ -4322,18 +4336,29 @@ fn open_deployment_menu(
     .detach();
 }
 
-/// The dashboard once there's a key, the sign-in under way, why there's no
-/// key with what to do about it, or a note while it's asked for.
-fn convex_body(
-    panels: &Entity<WebPanels>,
-    state_key: &str,
-    selected: &str,
+/// The common placement context for a Convex dashboard body.
+struct ConvexBody<'a> {
+    panels: &'a Entity<WebPanels>,
+    state_key: &'a str,
+    selected: &'a str,
     pinned: bool,
     parent: *mut c_void,
     window: gpui_kit::AnyWindowHandle,
     open: Option<Opener>,
-    cx: &mut App,
-) -> AnyElement {
+}
+
+/// The dashboard once there's a key, the sign-in under way, why there's no
+/// key with what to do about it, or a note while it's asked for.
+fn convex_body(scope: ConvexBody<'_>, cx: &mut App) -> AnyElement {
+    let ConvexBody {
+        panels,
+        state_key,
+        selected,
+        pinned,
+        parent,
+        window,
+        open,
+    } = scope;
     let p = palette(cx);
     let (key, sign_in, failure, sign_in_failure, loading) = {
         let s = panels.read(cx).convex.get(state_key);
@@ -4351,14 +4376,17 @@ fn convex_body(
         let script = move || PanelKind::Convex {
             credentials_script: convex::credentials_script(&key, &origin),
         };
+        let key = page_key(format!("convex:{selected}"), pinned);
         return slot(
-            panels,
-            &page_key(format!("convex:{selected}"), pinned),
-            &url,
+            Slot {
+                panels,
+                key: &key,
+                url: &url,
+                parent,
+                window,
+                open,
+            },
             script,
-            parent,
-            window,
-            open,
             cx,
         );
     }

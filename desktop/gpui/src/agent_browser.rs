@@ -1317,23 +1317,8 @@ impl SidePane {
                     .borrow())
                 .clone()
                 .unwrap_or(Ok(crate::web_panels::NamedProfileMenu::default()));
-                let normal = menu_side.clone();
-                let mut menu = menu.item(
-                    PopupMenuItem::new(tr!("Normal tab"))
-                        .icon(crate::icons::symbol("plus"))
-                        .on_click(move |_, _, cx| {
-                            let normal = normal.clone();
-                            cx.defer(move |cx| {
-                                let _ = owner_handle.update(cx, |_, window, cx| {
-                                    normal
-                                        .update(cx, |this, cx| {
-                                            this.browser_new_normal_tab(window, cx)
-                                        })
-                                        .ok();
-                                });
-                            });
-                        }),
-                );
+                let mut menu =
+                    Self::browser_new_tab_normal_item(menu, menu_side.clone(), owner_handle);
                 #[cfg(target_os = "macos")]
                 {
                     let temporary = menu_side.clone();
@@ -1439,131 +1424,15 @@ impl SidePane {
                             tr!("Manage named profiles"),
                             window,
                             cx,
-                            move |mut sub, _window, _cx| {
-                                for choice in entries.clone() {
-                                    let rename_side = manage_side.clone();
-                                    let rename_thread = manage_thread.clone();
-                                    let rename_id = choice.id.clone();
-                                    let rename_label = choice.label.clone();
-                                    let owner = owner_handle;
-                                    sub = sub.item(
-                                        PopupMenuItem::new(threadbear_core::trf!(
-                                            "Rename \"{label}\"…",
-                                            label = choice.label.clone()
-                                        ))
-                                        .on_click(move |_, _, cx| {
-                                            let side = rename_side.clone();
-                                            let thread = rename_thread.clone();
-                                            let id = rename_id.clone();
-                                            let label = rename_label.clone();
-                                            cx.defer(move |cx| {
-                                                let _ = owner.update(cx, |_, window, cx| {
-                                                    let _ = side.update(cx, |this, cx| {
-                                                        this.browser_rename_profile_dialog(
-                                                            &thread, &id, &label, window, cx,
-                                                        )
-                                                    });
-                                                });
-                                            });
-                                        }),
-                                    );
-
-                                    let default_side = manage_side.clone();
-                                    let default_thread = manage_thread.clone();
-                                    let default_id = choice.id.clone();
-                                    let default_label = choice.label.clone();
-                                    let default_title = if choice.is_default {
-                                        threadbear_core::trf!(
-                                            "Stop using \"{label}\" for new tabs",
-                                            label = choice.label.clone()
-                                        )
-                                    } else {
-                                        threadbear_core::trf!(
-                                            "Use \"{label}\" for new tabs",
-                                            label = choice.label.clone()
-                                        )
-                                    };
-                                    let was_default = choice.is_default;
-                                    let owner = owner_handle;
-                                    sub = sub.item(
-                                        PopupMenuItem::new(default_title)
-                                            .checked(was_default)
-                                            .on_click(move |_, _, cx| {
-                                                let side = default_side.clone();
-                                                let thread = default_thread.clone();
-                                                let id = default_id.clone();
-                                                let label = default_label.clone();
-                                                cx.defer(move |cx| {
-                                                    let _ = owner.update(cx, |_, _, cx| {
-                                                        let _ = side.update(cx, |this, cx| {
-                                                            if was_default {
-                                                                this.browser_clear_default_named_profile(
-                                                                    &thread, cx,
-                                                                )
-                                                            } else {
-                                                                this.browser_set_default_named_profile(
-                                                                    &thread, &id, &label, cx,
-                                                                )
-                                                            }
-                                                        });
-                                                    });
-                                                });
-                                            }),
-                                    );
-
-                                    let remove_side = manage_side.clone();
-                                    let remove_thread = manage_thread.clone();
-                                    let remove_id = choice.id.clone();
-                                    let remove_label = choice.label.clone();
-                                    let can_remove = choice.can_remove;
-                                    let owner = owner_handle;
-                                    sub = sub.item(
-                                        PopupMenuItem::new(threadbear_core::trf!(
-                                            "Remove \"{label}\"…",
-                                            label = choice.label.clone()
-                                        ))
-                                        .disabled(!can_remove)
-                                        .on_click(move |_, _, cx| {
-                                            let side = remove_side.clone();
-                                            let thread = remove_thread.clone();
-                                            let id = remove_id.clone();
-                                            let label = remove_label.clone();
-                                            cx.defer(move |cx| {
-                                                let _ = owner.update(cx, |_, window, cx| {
-                                                    let _ = side.update(cx, |this, cx| {
-                                                        this.browser_remove_profile_dialog(
-                                                            &thread, &id, &label, window, cx,
-                                                        )
-                                                    });
-                                                });
-                                            });
-                                        }),
-                                    );
-                                }
-                                if stale_default {
-                                    let side = manage_side.clone();
-                                    let thread = manage_thread.clone();
-                                    let owner = owner_handle;
-                                    sub = sub.separator().item(
-                                        PopupMenuItem::new(tr!(
-                                            "Stop using a default for new tabs"
-                                        ))
-                                        .on_click(move |_, _, cx| {
-                                            let side = side.clone();
-                                            let thread = thread.clone();
-                                            cx.defer(move |cx| {
-                                                let _ = owner.update(cx, |_, _, cx| {
-                                                    let _ = side.update(cx, |this, cx| {
-                                                        this.browser_clear_default_named_profile(
-                                                            &thread, cx,
-                                                        )
-                                                    });
-                                                });
-                                            });
-                                        }),
-                                    );
-                                }
-                                sub
+                            move |sub, _, _| {
+                                Self::browser_manage_profiles_submenu(
+                                    sub,
+                                    entries,
+                                    manage_side,
+                                    manage_thread,
+                                    owner_handle,
+                                    stale_default,
+                                )
                             },
                         );
                     }
@@ -1605,6 +1474,154 @@ impl SidePane {
                 let _ = side.update(cx, |_, cx| cx.notify());
             })
             .into_any_element()
+    }
+
+    /// The normal choice at the top of the new-tab menu.
+    fn browser_new_tab_normal_item(
+        mut menu: PopupMenu,
+        menu_side: WeakEntity<Self>,
+        owner_handle: AnyWindowHandle,
+    ) -> PopupMenu {
+        let normal = menu_side;
+        menu = menu.item(
+            PopupMenuItem::new(tr!("Normal tab"))
+                .icon(crate::icons::symbol("plus"))
+                .on_click(move |_, _, cx| {
+                    let normal = normal.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner_handle.update(cx, |_, window, cx| {
+                            normal
+                                .update(cx, |this, cx| this.browser_new_normal_tab(window, cx))
+                                .ok();
+                        });
+                    });
+                }),
+        );
+        menu
+    }
+
+    /// The management submenu for named profiles, kept separate from the
+    /// new-tab menu so each renderer stays focused.
+    fn browser_manage_profiles_submenu(
+        mut sub: PopupMenu,
+        entries: Vec<crate::web_panels::NamedProfileChoice>,
+        manage_side: WeakEntity<Self>,
+        manage_thread: String,
+        owner_handle: AnyWindowHandle,
+        stale_default: bool,
+    ) -> PopupMenu {
+        for choice in entries {
+            let rename_side = manage_side.clone();
+            let rename_thread = manage_thread.clone();
+            let rename_id = choice.id.clone();
+            let rename_label = choice.label.clone();
+            let owner = owner_handle;
+            sub = sub.item(
+                PopupMenuItem::new(threadbear_core::trf!(
+                    "Rename \"{label}\"…",
+                    label = choice.label.clone()
+                ))
+                .on_click(move |_, _, cx| {
+                    let side = rename_side.clone();
+                    let thread = rename_thread.clone();
+                    let id = rename_id.clone();
+                    let label = rename_label.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |_, window, cx| {
+                            let _ = side.update(cx, |this, cx| {
+                                this.browser_rename_profile_dialog(&thread, &id, &label, window, cx)
+                            });
+                        });
+                    });
+                }),
+            );
+
+            let default_side = manage_side.clone();
+            let default_thread = manage_thread.clone();
+            let default_id = choice.id.clone();
+            let default_label = choice.label.clone();
+            let default_title = if choice.is_default {
+                threadbear_core::trf!(
+                    "Stop using \"{label}\" for new tabs",
+                    label = choice.label.clone()
+                )
+            } else {
+                threadbear_core::trf!("Use \"{label}\" for new tabs", label = choice.label.clone())
+            };
+            let was_default = choice.is_default;
+            let owner = owner_handle;
+            sub = sub.item(
+                PopupMenuItem::new(default_title)
+                    .checked(was_default)
+                    .on_click(move |_, _, cx| {
+                        let side = default_side.clone();
+                        let thread = default_thread.clone();
+                        let id = default_id.clone();
+                        let label = default_label.clone();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |_, _, cx| {
+                                let _ = side.update(cx, |this, cx| {
+                                    if was_default {
+                                        this.browser_clear_default_named_profile(&thread, cx)
+                                    } else {
+                                        this.browser_set_default_named_profile(
+                                            &thread, &id, &label, cx,
+                                        )
+                                    }
+                                });
+                            });
+                        });
+                    }),
+            );
+
+            let remove_side = manage_side.clone();
+            let remove_thread = manage_thread.clone();
+            let remove_id = choice.id.clone();
+            let remove_label = choice.label.clone();
+            let can_remove = choice.can_remove;
+            let owner = owner_handle;
+            sub = sub.item(
+                PopupMenuItem::new(threadbear_core::trf!(
+                    "Remove \"{label}\"…",
+                    label = choice.label.clone()
+                ))
+                .disabled(!can_remove)
+                .on_click(move |_, _, cx| {
+                    let side = remove_side.clone();
+                    let thread = remove_thread.clone();
+                    let id = remove_id.clone();
+                    let label = remove_label.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |_, window, cx| {
+                            let _ = side.update(cx, |this, cx| {
+                                this.browser_remove_profile_dialog(&thread, &id, &label, window, cx)
+                            });
+                        });
+                    });
+                }),
+            );
+        }
+        if stale_default {
+            let side = manage_side.clone();
+            let thread = manage_thread.clone();
+            let owner = owner_handle;
+            sub = sub.separator().item(
+                PopupMenuItem::new(tr!("Stop using a default for new tabs")).on_click(
+                    move |_, _, cx| {
+                        let side = side.clone();
+                        let thread = thread.clone();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |_, _, cx| {
+                                let _ = side.update(cx, |this, cx| {
+                                    this.browser_clear_default_named_profile(&thread, cx)
+                                });
+                            });
+                        });
+                    },
+                ),
+            );
+        }
+        sub
     }
 
     /// The one Profiles-menu submenu that clones the selected tab into another
@@ -1972,15 +1989,16 @@ impl SidePane {
     ) -> bool {
         match crate::web_panels::rename_named_profile(thread, profile, name, cx) {
             Ok((_, label)) => {
-                self.browser.notice = Some(
-                    threadbear_core::trf!("Renamed the profile to {label}.", label = label).into(),
-                );
+                self.browser.notice = Some(threadbear_core::trf!(
+                    "Renamed the profile to {label}.",
+                    label = label
+                ));
                 self.browser.profile_menu_choices.remove(thread);
                 cx.notify();
                 true
             }
             Err(reason) => {
-                self.browser.notice = Some(reason.into());
+                self.browser.notice = Some(reason);
                 cx.notify();
                 false
             }
@@ -2005,7 +2023,7 @@ impl SidePane {
                 true
             }
             Err(reason) => {
-                self.browser.notice = Some(reason.into());
+                self.browser.notice = Some(reason);
                 cx.notify();
                 false
             }
@@ -2021,13 +2039,15 @@ impl SidePane {
     ) {
         match crate::web_panels::set_default_named_profile(thread, profile, cx) {
             Ok(()) => {
-                self.browser.notice =
-                    Some(threadbear_core::trf!("New tabs now use {label}.", label = label).into());
+                self.browser.notice = Some(threadbear_core::trf!(
+                    "New tabs now use {label}.",
+                    label = label
+                ));
                 self.browser.profile_menu_choices.remove(thread);
                 cx.notify();
             }
             Err(reason) => {
-                self.browser.notice = Some(reason.into());
+                self.browser.notice = Some(reason);
                 cx.notify();
             }
         }
@@ -2041,7 +2061,7 @@ impl SidePane {
                 cx.notify();
             }
             Err(reason) => {
-                self.browser.notice = Some(reason.into());
+                self.browser.notice = Some(reason);
                 cx.notify();
             }
         }
