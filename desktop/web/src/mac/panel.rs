@@ -28,9 +28,9 @@
     reason = "cef's wrap_client! makes PreviewClient::new take every handler, nine of them"
 )]
 use super::host::{
-    tb_view_comment_rect, tb_view_has_keyboard, tb_view_input_count, tb_view_note_input,
-    tb_view_picture_size, tb_view_remove, tb_view_set_frame, tb_view_set_hidden,
-    tb_view_set_parent, tb_view_watch_input, tb_view_wrap_browser,
+    tb_view_block_browser_input, tb_view_comment_rect, tb_view_has_keyboard, tb_view_input_count,
+    tb_view_note_input, tb_view_picture_size, tb_view_remove, tb_view_set_frame,
+    tb_view_set_hidden, tb_view_set_parent, tb_view_watch_input, tb_view_wrap_browser,
 };
 use crate::panel_rules::{browse, popup, site, Browse, Event, Kind, LeaveGate, Popup};
 use cef::*;
@@ -42,6 +42,8 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+type DevToolsReply = oneshot::Sender<Result<Json, String>>;
 
 /// What the page's handlers share with it. They run on Chromium's UI
 /// thread, which is the app's main thread here, but CEF wants them Send.
@@ -70,7 +72,7 @@ pub(crate) struct Shared {
     title: Mutex<String>,
     address: Mutex<String>,
     events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
-    calls: Mutex<HashMap<i32, oneshot::Sender<Result<Json, String>>>>,
+    calls: Mutex<HashMap<i32, (DevToolsReply, usize)>>,
     /// A page to load once DevTools has answered this message: the Convex
     /// dashboard, once its credentials script is sure to run in it.
     load_after: Mutex<Option<(i32, String)>>,
@@ -138,7 +140,7 @@ impl Shared {
         let calls: Vec<_> = self
             .calls
             .lock()
-            .map(|mut c| c.drain().map(|(_, tx)| tx).collect())
+            .map(|mut c| c.drain().map(|(_, (tx, _))| tx).collect())
             .unwrap_or_default();
         for tx in calls {
             let _ = tx.send(Err(why.to_owned()));
@@ -192,6 +194,7 @@ pub struct PanelPage {
     /// which the flip to AppKit's coordinates depends on.
     frame: Cell<(f32, f32, f32, f32, f32)>,
     hidden: Cell<bool>,
+    browser_input_blocked: Cell<bool>,
     /// The panel's own page, which Reload goes back to.
     url: RefCell<String>,
     shared: Arc<Shared>,
@@ -382,6 +385,7 @@ impl PanelPage {
             parent: Cell::new(parent),
             frame: Cell::new((0., 0., 0., 0., 0.)),
             hidden: Cell::new(true),
+            browser_input_blocked: Cell::new(false),
             url: RefCell::new(url.to_owned()),
             shared,
             next: AtomicI32::new(1),
@@ -438,6 +442,15 @@ impl PanelPage {
     /// A DevTools method on the page (chromedevtools.github.io/devtools-protocol),
     /// its result when it comes. In-process, as the offscreen pages ask theirs.
     pub fn devtools(&self, method: &str, params: Json) -> oneshot::Receiver<Result<Json, String>> {
+        self.devtools_bounded(method, params, usize::MAX)
+    }
+
+    pub fn devtools_bounded(
+        &self,
+        method: &str,
+        params: Json,
+        max_bytes: usize,
+    ) -> oneshot::Receiver<Result<Json, String>> {
         let (tx, rx) = oneshot::channel();
         if self.shared.gone.load(Ordering::Acquire) {
             let _ = tx.send(Err("its page closed".into()));
@@ -445,7 +458,7 @@ impl PanelPage {
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut calls) = self.shared.calls.lock() {
-            calls.insert(id, tx);
+            calls.insert(id, (tx, max_bytes));
         }
         let message = json!({ "id": id, "method": method, "params": params }).to_string();
         let sent = self
@@ -454,7 +467,7 @@ impl PanelPage {
             .map(|h| h.send_dev_tools_message(Some(message.as_bytes())))
             .unwrap_or(0);
         if sent != 1 {
-            if let Some(tx) = self
+            if let Some((tx, _)) = self
                 .shared
                 .calls
                 .lock()
@@ -706,6 +719,18 @@ impl PanelPage {
 
     /// How many clicks and keys a person has given the page's view so far:
     /// one changing says it's being used (an update's restart waits for it).
+    pub fn browser_input_blocked(&self) -> bool {
+        self.browser_input_blocked.get()
+    }
+
+    pub fn block_browser_input(&self, blocked: bool) {
+        if self.display_view != self.view && self.browser_input_blocked.replace(blocked) != blocked
+        {
+            // SAFETY: this is the live TBCommentWebView wrapper on the main thread.
+            unsafe { tb_view_block_browser_input(self.display_view, blocked) };
+        }
+    }
+
     /// Browser tool calls have no transient permission to ask AppKit to open a
     /// dialog. Fresh native input on this specific view clears this guard.
     pub fn begin_direct_action(&self) {
@@ -1092,7 +1117,11 @@ wrap_dev_tools_message_observer! {
                 let mut task = LoadLater::new(browser.clone(), url);
                 post_task(ThreadId::UI, Some(&mut task));
             }
-            let Some(tx) = self.shared.calls.lock().ok().and_then(|mut c| c.remove(&message_id)) else { return };
+            let Some((tx, max_bytes)) = self.shared.calls.lock().ok().and_then(|mut c| c.remove(&message_id)) else { return };
+            if result.is_some_and(|bytes| bytes.len() > max_bytes) {
+                let _ = tx.send(Err("The DevTools reply exceeded its size limit".into()));
+                return;
+            }
             let parsed = result.and_then(|bytes| serde_json::from_slice::<Json>(bytes).ok()).unwrap_or(Json::Null);
             let answer = if success == 1 { Ok(parsed) } else { Err(parsed["message"].as_str().unwrap_or("DevTools said no").to_owned()) };
             let _ = tx.send(answer);

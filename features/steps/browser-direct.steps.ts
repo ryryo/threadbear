@@ -4,8 +4,9 @@ import type { BrowserCommand, BrowserResult } from '../../runner/src/browser-dir
 import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
+import { pane } from '../support/pane.ts';
 
-type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number };
+type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
 type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] } };
 type Snapshot = { elements: { ref: string; label: string }[] } & BrowserResult;
 type Fixture = ThreadbearWorld & {
@@ -15,6 +16,7 @@ type Fixture = ThreadbearWorld & {
   directRef: string;
   directBefore?: BrowserDump;
   directNext?: string;
+  directPending?: Promise<BrowserResult>;
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
@@ -51,7 +53,10 @@ async function openVisibleTab(world: Fixture, address: string) {
 Given('the Browser has two live tabs in this thread', async function (this: Fixture) {
   this.directThread = (await this.open('Morning brief')).id;
   const fixture = sites();
-  await this.app.do({ cmd: 'click', tipPrefix: "This thread's browser" });
+  const existing = pane(await this.app.dump()) as { section?: string } | undefined;
+  if (existing?.section !== 'threadbear.browser') {
+    await this.app.do({ cmd: 'click', tipPrefix: "This thread's browser" });
+  }
   const a = await openVisibleTab(this, fixture.home);
   this.directA = a.key.split(':').at(-1)!;
   await contents(this, this.directA, `(() => {
@@ -75,7 +80,14 @@ Given('the Browser has two live tabs in this thread', async function (this: Fixt
     shadow.append(concealed);
     const mirror = document.createElement('span');
     mirror.textContent = 'echo shadow protected marker data:text/plain;base64,UElJ';
-    document.body.prepend(field, sensitive, button, shadowHost, mirror);
+    const secret = document.createElement('input');
+    secret.type = 'hidden';
+    secret.value = 'masked-split-needle-secret';
+    const one = document.createElement('span');
+    const two = document.createElement('span');
+    one.textContent = 'masked-split-needle-';
+    two.textContent = 'secret';
+    document.body.prepend(field, sensitive, button, shadowHost, mirror, secret, one, two);
     return true;
   })()`);
   const b = await openVisibleTab(this, fixture.other);
@@ -103,7 +115,7 @@ When('the agent snapshots and fills the form in embedded tab A', async function 
   assert.ok(field);
   assert.ok(button);
   assert.equal(snapshot.elements.some(el => el.label === 'Private test field'), false);
-  assert.doesNotMatch(JSON.stringify(snapshot), /private fixture value|shadow protected marker|UElJ/);
+  assert.doesNotMatch(JSON.stringify(snapshot), /private fixture value|shadow protected marker|masked-split-needle|UElJ/);
   assert.match(String(snapshot.text), /\[protected\]/);
   assert.equal((await call(this, { action: 'screenshot', tab: this.directA })).status, 'not_executed');
   this.directRef = button.ref;
@@ -133,7 +145,9 @@ Then('embedded tab B, the chat draft and the native focus do not change', async 
   const after = await this.app.dump() as BrowserDump;
   assert.equal(after.keyboard, this.directBefore?.keyboard);
   assert.ok(this.directBefore);
-  assert.equal(page(this, after, this.directA)?.focusEvents, page(this, this.directBefore, this.directA)?.focusEvents);
+  const beforeA = page(this, this.directBefore, this.directA)?.focusEvents;
+  assert.equal(typeof beforeA, 'number');
+  assert.equal(page(this, after, this.directA)?.focusEvents, beforeA);
   assert.deepEqual(after.composer, this.directBefore?.composer);
   assert.equal(page(this, after, this.directB)?.hidden, false);
   assert.equal(await contents(this, this.directB, 'document.body.dataset.identity'), 'B');
@@ -205,9 +219,9 @@ Then('a safe Browser screenshot is returned as a PNG', async function (this: Fix
 });
 
 When('I select embedded tab A and return it to the agent', async function (this: Fixture) {
-  await this.app.do({ cmd: 'click', title: 'Panel home' });
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show this Browser tab' });
   await this.until('handed-off tab A is visible', d => page(this, d, this.directA)?.hidden === false);
-  await this.app.do({ cmd: 'click', title: 'Return to agent' });
+  await this.app.do({ cmd: 'click', tipPrefix: 'Let the agent resume this Browser tab' });
   const list = await done(this, { action: 'list' });
   assert.equal((list.tabs as { id: string; human: boolean }[]).find(t => t.id === this.directA)?.human, false);
 });
@@ -221,4 +235,83 @@ Then('a fresh snapshot works on embedded tab A', async function (this: Fixture) 
   const target = read.elements.find(el => el.label === 'Count one click');
   assert.ok(target);
   await done(this, { action: 'click', tab: this.directA, ref: target.ref });
+});
+
+When('an overlay covers the button in embedded tab A', async function (this: Fixture) {
+  const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const target = snapshot.elements.find(el => el.label === 'Count one click');
+  assert.ok(target);
+  this.directRef = target.ref;
+  await contents(this, this.directA, `(() => {
+    const overlay = document.createElement('div');
+    overlay.style = 'position:fixed;inset:0;z-index:2147483647;background:#fff';
+    document.body.append(overlay);
+    return true;
+  })()`);
+});
+
+Then('the agent cannot click through the overlay', async function (this: Fixture) {
+  assert.equal((await call(this, { action: 'click', tab: this.directA, ref: this.directRef })).status, 'not_executed');
+  assert.equal(await contents(this, this.directA, 'document.body.dataset.clicks ?? null'), null);
+});
+
+When('the agent snapshots a button and the page changes history twice', async function (this: Fixture) {
+  const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const target = snapshot.elements.find(el => el.label === 'Count one click');
+  assert.ok(target);
+  this.directRef = target.ref;
+  await contents(this, this.directA, `(() => {
+    const current = location.href;
+    history.pushState({}, '', '?temporary=1');
+    history.pushState({}, '', current);
+    return location.href;
+  })()`);
+});
+
+When('a page adds a private closed shadow tree', async function (this: Fixture) {
+  await contents(this, this.directB, `(() => {
+    const component = document.createElement('div');
+    const root = component.attachShadow({ mode: 'closed' });
+    const masked = document.createElement('input');
+    masked.type = 'password';
+    root.append(masked);
+    document.body.append(component);
+    return true;
+  })()`);
+});
+
+Then('neither a snapshot nor an image exposes that closed tree', async function (this: Fixture) {
+  assert.equal((await call(this, { action: 'snapshot', tab: this.directB })).status, 'not_executed');
+  assert.equal((await call(this, { action: 'screenshot', tab: this.directB })).status, 'not_executed');
+});
+
+When('I display tab A while the agent is clicking a slow button', async function (this: Fixture) {
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show this Browser tab' });
+  await this.until('tab A visible before the click', d => page(this, d, this.directA)?.hidden === false);
+  await contents(this, this.directA, `(() => {
+    const button = document.createElement('button');
+    button.textContent = 'A slow click';
+    button.addEventListener('click', () => {
+      const end = performance.now() + 1800;
+      while (performance.now() < end) { /* fixture blocks this renderer briefly */ }
+    });
+    document.body.prepend(button);
+    return true;
+  })()`);
+  const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const slow = snapshot.elements.find(el => el.label === 'A slow click');
+  assert.ok(slow);
+  this.directPending = call(this, { action: 'click', tab: this.directA, ref: slow.ref });
+});
+
+Then('AppKit holds native input on tab A until the agent action ends', async function (this: Fixture) {
+  const blocked = await this.until('the native page is blocked during the click', d => {
+    const a = page(this, d, this.directA);
+    return a?.inputBlocked && a;
+  }, 6000);
+  const [x, y, w, h] = blocked.frame;
+  const hit = await this.app.do({ cmd: 'native-click', x: x + w / 2, y: y + h / 2 });
+  assert.match(hit.split('\n')[0]!, /hit .*GPUI|hit .*Gpu/i, hit);
+  assert.equal((await this.directPending)?.status, 'done');
+  await this.until('the native page accepts input again after the click', d => page(this, d, this.directA)?.inputBlocked === false);
 });

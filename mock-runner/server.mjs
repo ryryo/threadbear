@@ -29,9 +29,7 @@ import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
 import { coordinatorDemo } from './coordinators.mjs';
-import { attestDesktop, browserAct, browserRead, DesktopBrowserBroker } from '../runner/src/browser-direct.ts';
-
-const directBrowser = new DesktopBrowserBroker();
+let directBrowser;
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -933,7 +931,7 @@ function onConnection(ws, request) {
   clients.add(client);
   ws.on('close', () => {
     clients.delete(client);
-    directBrowser.disconnected(client);
+    directBrowser?.disconnected(client);
   });
   // The real runner's auth challenge (docs/protocol/connection.md, "Auth"), for a
   // client that didn't send the old bearer header.
@@ -1193,6 +1191,8 @@ async function dispatch(client, method, p) {
       return { available: true, url: null, visibility: null, changed: true };
     }
     case 'mock.browserDirect': {
+      const { attestDesktop, browserAct, browserRead, DesktopBrowserBroker } = await import('../runner/src/browser-direct.ts');
+      directBrowser ??= new DesktopBrowserBroker();
       const desktop = [...clients].filter(c => c.directPid && c.ws.readyState === 1);
       if (desktop.length !== 1 || !threads.has(p.threadId)) throw rpcError(-32602, 'No fixture thread or a single desktop.');
       const [target] = desktop;
@@ -1211,7 +1211,7 @@ async function dispatch(client, method, p) {
       return result;
     }
     case 'desktop.browserComplete':
-      if (!directBrowser.complete(client, p.id, p.result)) throw rpcError(-32602, 'No matching fixture Browser request.');
+      if (!directBrowser?.complete(client, p.id, p.result)) throw rpcError(-32602, 'No matching fixture Browser request.');
       return {};
     case 'hello':
       if (p.client === 'threadbear-desktop' && p.browserDirect === 1) client.directPid = p.pid;

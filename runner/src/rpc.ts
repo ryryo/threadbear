@@ -340,6 +340,10 @@ export class RpcServer {
       if (conn.browserAttestation === task) conn.browserAttestation = undefined;
       return accepted && this.conns.has(conn) && eligible(conn) ? conn : undefined;
     }));
+    const current = [...this.conns].filter(eligible);
+    if (current.length !== candidates.length || current.some(conn => !candidates.includes(conn))) {
+      return notExecuted('The desktop connections changed during verification.');
+    }
     const apps = checked.filter((conn): conn is Conn => conn !== undefined);
     if (apps.length !== 1) return notExecuted('A single verified GPUI app on this Mac is required.');
     const app = apps[0]!;

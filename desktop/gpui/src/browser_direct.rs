@@ -161,11 +161,16 @@ impl Request {
     }
 }
 
-struct Busy(Rc<TabControl>);
+struct Busy {
+    control: Rc<TabControl>,
+    page: Rc<PanelPage>,
+}
+
 impl Drop for Busy {
     fn drop(&mut self) {
-        self.0.busy.set(false);
-        self.0.mutation.set(false);
+        self.control.busy.set(false);
+        self.control.mutation.set(false);
+        self.page.block_browser_input(self.control.mutating());
     }
 }
 
@@ -292,7 +297,11 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
         return denied("This tab already has a command in progress.");
     }
     control.mutation.set(request.command.changes_page());
-    let _busy = Busy(control.clone());
+    page.block_browser_input(control.mutating());
+    let _busy = Busy {
+        control: control.clone(),
+        page: page.clone(),
+    };
     if let Command::Navigate { url } = &request.command {
         if !web_url(url) {
             return denied("Use an HTTP or HTTPS URL without credentials.");
@@ -363,6 +372,15 @@ async fn page_command(
         return denied("The tab changed or the user took control before dispatch.");
     }
 
+    let checks_dom = matches!(request.command, Command::Snapshot | Command::Screenshot);
+    if checks_dom && !known_document(page, cx).await {
+        return denied(
+            "The page has a closed component or its document could not be safely inspected.",
+        );
+    }
+    if !safe_to_dispatch() {
+        return denied("The tab changed before dispatch.");
+    }
     let args = match &request.command {
         Command::Snapshot => json!({"action":"snapshot","id":request.id,"epoch":epoch}),
         Command::Click { reference } => json!({"action":"click","ref":reference,"epoch":epoch}),
@@ -401,6 +419,9 @@ async fn page_command(
             denied("The renderer stopped responding.")
         };
     };
+    if matches!(request.command, Command::Snapshot) && !known_document(page, cx).await {
+        return denied("The page changed or could not be safely inspected.");
+    }
     if !current() && !request.command.changes_page() {
         return denied("The page changed while it was being read.");
     }
@@ -414,6 +435,9 @@ async fn page_command(
             cx,
         )
         .await;
+        if !known_document(page, cx).await {
+            return denied("The page changed or could not be safely inspected.");
+        }
         let check = eval(
             page,
             world,
@@ -431,6 +455,36 @@ async fn page_command(
         };
     }
     result
+}
+
+async fn known_document(page: &PanelPage, cx: &AsyncApp) -> bool {
+    let Some(document) = devtools(
+        page,
+        "DOM.getDocument",
+        json!({"depth":-1,"pierce":true}),
+        cx,
+    )
+    .await
+    else {
+        return false;
+    };
+    let Some(root) = document.get("root") else {
+        return false;
+    };
+    let mut stack = vec![root];
+    let mut count = 0;
+    while let Some(node) = stack.pop() {
+        count += 1;
+        if count > 6000 || node["shadowRootType"] == "closed" {
+            return false;
+        }
+        for section in ["children", "shadowRoots", "pseudoElements"] {
+            if let Some(children) = node[section].as_array() {
+                stack.extend(children);
+            }
+        }
+    }
+    true
 }
 
 async fn create_world(page: &PanelPage, cx: &AsyncApp) -> Option<i64> {
@@ -468,7 +522,12 @@ async fn eval(page: &PanelPage, world: i64, expression: &str, cx: &AsyncApp) -> 
 
 async fn devtools(page: &PanelPage, method: &str, params: Value, cx: &AsyncApp) -> Option<Value> {
     use futures::{pin_mut, FutureExt};
-    let reply = page.devtools(method, params).fuse();
+    let byte_limit = if method == "DOM.getDocument" {
+        6 * 1024 * 1024
+    } else {
+        3 * 1024 * 1024
+    };
+    let reply = page.devtools_bounded(method, params, byte_limit).fuse();
     let timer = cx
         .background_executor()
         .timer(Duration::from_secs(4))

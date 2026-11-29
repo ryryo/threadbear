@@ -657,6 +657,7 @@ impl WebPanels {
                         {
                             if let Some(tab) = self.browser_tabs.get(thread, id) {
                                 tab.control.observed_load(p.loads());
+                                p.block_browser_input(tab.control.mutating());
                             }
                         }
                         p.address()
@@ -2450,6 +2451,7 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "muted": k.page.muted(),
                 "hasKeyboard": k.page.has_keyboard(),
                 "focusEvents": k.focus_events,
+                "inputBlocked": k.page.browser_input_blocked(),
                 "placedThisFrame": stamp == frame,
                 "slot": [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
                 "frame": [x, y, w, h],

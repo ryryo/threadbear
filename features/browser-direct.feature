@@ -38,3 +38,27 @@ Feature: Direct control of embedded Browser tabs
     Given the Browser has two live tabs in this thread
     When the agent opens a third embedded page in the background
     Then a safe Browser screenshot is returned as a PNG
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: DOM clicking respects the page's hit target
+    Given the Browser has two live tabs in this thread
+    When an overlay covers the button in embedded tab A
+    Then the agent cannot click through the overlay
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Returning to the same address does not revive old references
+    Given the Browser has two live tabs in this thread
+    When the agent snapshots a button and the page changes history twice
+    Then activating the old element reference fails before dispatch
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: An unknown closed component suppresses page capture
+    Given the Browser has two live tabs in this thread
+    When a page adds a private closed shadow tree
+    Then neither a snapshot nor an image exposes that closed tree
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Pending direct clicks do not overlap user input on the same native page
+    Given the Browser has two live tabs in this thread
+    When I display tab A while the agent is clicking a slow button
+    Then AppKit holds native input on tab A until the agent action ends

@@ -22,6 +22,12 @@
     subtree: true, attributes: true, characterData: true, childList: true,
   });
   watch(document);
+  function invalidate() {
+    refs = new Map();
+    version++;
+  }
+  window.navigation?.addEventListener('navigate', invalidate);
+  for (const type of ['popstate', 'hashchange', 'pagehide']) window.addEventListener(type, invalidate);
   let lastHumanInput = -10000;
 
   for (const type of ['pointerdown', 'keydown', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend']) {
@@ -81,6 +87,8 @@
   function redact(value, secrets, limit) {
     let text = brief(value, 16000);
     for (const secret of secrets) text = text.replaceAll(secret, '[protected]');
+    const compact = text.replace(/\s+/g, '');
+    if (secrets.some(secret => compact.includes(secret.replace(/\s+/g, '')))) return '[protected]';
     return text.slice(0, limit).toWellFormed();
   }
 
@@ -114,8 +122,22 @@
     return safeDestination(destination) && (!target || target.toLowerCase() === '_self');
   }
 
+  function hit(el) {
+    const rects = Array.from(el.getClientRects());
+    return rects.some(rect => {
+      const left = Math.max(0, rect.left);
+      const right = Math.min(innerWidth, rect.right);
+      const top = Math.max(0, rect.top);
+      const bottom = Math.min(innerHeight, rect.bottom);
+      if (left >= right || top >= bottom) return false;
+      const target = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return target === el || (target && el.contains(target));
+    });
+  }
+
   function click(el) {
     if (!el.matches(clickable) || !actionable(el)) return 'Element is unavailable or unsupported.';
+    if (!hit(el)) return 'The element is outside the viewport or covered. Scroll or take a fresh snapshot.';
     if (el.localName === 'a') {
       const target = el.getAttribute('target') ?? document.querySelector('base[target]')?.target;
       if (!safeDestination(el.href) || el.hasAttribute('download') || (target && target.toLowerCase() !== '_self')) {
@@ -154,6 +176,8 @@
     const rows = [];
     const text = [];
     let length = 0;
+    const lookAhead = secrets.reduce((max, secret) => Math.max(max, secret.length), 0);
+    const textBudget = MAX_TEXT + lookAhead;
     const root = document.body;
     if (!root) return { status: 'not_executed', reason: 'The page has no loaded body.' };
     const nodes = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
@@ -171,8 +195,9 @@
     let node;
     let visited = 0;
     while (visited++ < MAX_NODES && (node = nodes.nextNode())) {
-      if (node.nodeType === Node.TEXT_NODE && length < MAX_TEXT) {
-        const value = redact(node.nodeValue, secrets, Math.min(400, MAX_TEXT - length));
+      if (node.nodeType === Node.TEXT_NODE && length <= textBudget) {
+        // Join first so a protected value split between DOM nodes cannot leak.
+        const value = brief(node.nodeValue, textBudget + 1);
         if (value) {
           text.push(value);
           length += value.length;
@@ -186,14 +211,16 @@
         rows.push({ ref, label, click: node.matches(clickable), fill: field(node) && !node.readOnly });
       }
     }
-    return { status: 'done', text: text.join(' ').slice(0, MAX_TEXT).toWellFormed(), elements: rows,
-      truncated: visited > MAX_NODES || refs.size === MAX_ELEMENTS || length === MAX_TEXT };
+    const combined = redact(text.join(' '), secrets, MAX_TEXT);
+    return { status: 'done', text: combined, elements: rows,
+      truncated: visited > MAX_NODES || refs.size === MAX_ELEMENTS || length >= MAX_TEXT };
   }
 
   globalThis.threadbearDirect = (request) => {
     if (request.action === 'snapshot') return snapshot(request.id, request.epoch);
     if (request.action === 'screenshot') {
-      if (!inspectPrivate()?.captureAllowed) {
+      const inspection = inspectPrivate();
+      if (!inspection?.captureAllowed || inspection.values.length) {
         return { status: 'not_executed', reason: 'This page may show sensitive or embedded input.' };
       }
       if (mutations.takeRecords().length) version++;

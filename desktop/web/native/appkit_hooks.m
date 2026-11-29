@@ -195,12 +195,13 @@ bool tb_view_picture_size(void *nativeView, double *width, double *height) {
 // clicks in the same hole. Patch and other panel views do not use a wrapper.
 @interface TBCommentWebView : NSView
 @property(nonatomic) NSRect commentRect;
+@property(nonatomic) BOOL browserInputBlocked;
 @end
 
 @implementation TBCommentWebView
 - (NSView *)hitTest:(NSPoint)point {
   NSPoint local = [self convertPoint:point fromView:self.superview];
-  return NSPointInRect(local, self.commentRect) ? nil : [super hitTest:point];
+  return self.browserInputBlocked || NSPointInRect(local, self.commentRect) ? nil : [super hitTest:point];
 }
 @end
 
@@ -216,6 +217,11 @@ void *tb_view_wrap_browser(void *nativeView) {
   [view removeFromSuperview];
   [wrapper addSubview:view];
   return (__bridge void *)wrapper;
+}
+
+void tb_view_block_browser_input(void *nativeView, bool blocked) {
+  TBCommentWebView *view = (__bridge TBCommentWebView *)nativeView;
+  view.browserInputBlocked = blocked;
 }
 
 void tb_view_comment_rect(void *nativeView, double x, double y, double width, double height) {

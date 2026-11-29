@@ -264,6 +264,18 @@ mod elsewhere {
         pub fn has_keyboard(&self) -> bool {
             false
         }
+        pub fn block_browser_input(&self, _blocked: bool) {}
+        pub fn browser_input_blocked(&self) -> bool {
+            false
+        }
+        pub fn devtools_bounded(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+            _max_bytes: usize,
+        ) -> futures::channel::oneshot::Receiver<Result<serde_json::Value, String>> {
+            self.devtools(method, params)
+        }
         pub fn input_count(&self) -> u64 {
             0
         }
