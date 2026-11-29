@@ -153,17 +153,66 @@
     return safeDestination(destination) && (!target || target.toLowerCase() === '_self');
   }
 
-  function hit(el) {
+  function hitPoint(el) {
     const rects = Array.from(el.getClientRects());
-    return rects.some(rect => {
+    for (const rect of rects) {
       const left = Math.max(0, rect.left);
       const right = Math.min(innerWidth, rect.right);
       const top = Math.max(0, rect.top);
       const bottom = Math.min(innerHeight, rect.bottom);
-      if (left >= right || top >= bottom) return false;
-      const target = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-      return target === el || (target && el.contains(target));
-    });
+      if (left >= right || top >= bottom) continue;
+      const x = (left + right) / 2;
+      const y = (top + bottom) / 2;
+      const target = document.elementFromPoint(x, y);
+      if (target === el || (target && el.contains(target))) {
+        return { x, y, width: right - left, height: bottom - top, target };
+      }
+    }
+    return null;
+  }
+
+  function hit(el) {
+    return Boolean(hitPoint(el));
+  }
+
+  function nativeTargetBlocked(el) {
+    if (el.closest('iframe, frame, object, embed, select, [inert], [aria-hidden="true"]')) return true;
+    const input = el.closest('input, textarea');
+    const control = el.closest('label')?.control;
+    if ((input && privateField(input)) || (control && privateField(control))) return true;
+    const link = el.closest('a[href]');
+    if (link) {
+      const target = link.getAttribute('target') ?? document.querySelector('base[target]')?.target;
+      if (!safeDestination(link.href) || link.hasAttribute('download') || (target && target.toLowerCase() !== '_self')) {
+        return true;
+      }
+    }
+    const submit = el.closest('button, input');
+    return Boolean(submit?.form && submit.type === 'submit' && !safeSubmit(submit.form, submit));
+  }
+
+  function nativePointerTarget(request) {
+    const refused = { status: 'not_executed', reason: 'The native pointer target is stale, unavailable, or outside this view.' };
+    if (Date.now() >= request.deadline || performance.now() - lastHumanInput < 1500 ||
+        !['click', 'hover', 'wheel'].includes(request.kind)) return refused;
+    const view = window.visualViewport;
+    if (view && (view.scale !== 1 || view.offsetLeft !== 0 || view.offsetTop !== 0)) return refused;
+    let point;
+    if (request.ref !== undefined) {
+      const el = location.href === address && request.epoch === epoch && refs.get(request.ref);
+      if (!el || !actionable(el)) return refused;
+      point = hitPoint(el);
+    } else {
+      const { x, y } = request;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return refused;
+      const target = document.elementFromPoint(x, y);
+      if (target) point = { x, y, target };
+    }
+    if (!point || nativeTargetBlocked(point.target)) return refused;
+    if (mutations.takeRecords().length) version++;
+    return { status: 'done', x: point.x, y: point.y, width: point.width, height: point.height,
+      viewportWidth: innerWidth, viewportHeight: innerHeight, devicePixelRatio,
+      scrollX, scrollY, hit: true, protected: false, version };
   }
 
   function click(el) {
@@ -308,6 +357,7 @@
 
   globalThis.threadbearDirect = (request) => {
     if (request.action === 'inspect_elements') return inspectElements(request);
+    if (request.action === 'native_pointer_target') return nativePointerTarget(request);
     if (request.action === 'snapshot' || request.action === 'observe') {
       return snapshot(request.id, request.epoch, request.action === 'observe');
     }
