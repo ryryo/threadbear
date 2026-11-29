@@ -815,6 +815,7 @@ When('the agent uses the native pointer on a control in hidden tab A', async fun
     Object.assign(button.style, {position: 'absolute', top: '40px', left: '50px', zIndex: '4'});
     button.addEventListener('pointerenter', e => { document.body.dataset.nativeHover = String(e.isTrusted); });
     button.addEventListener('click', e => { document.body.dataset.nativeClick = String(e.isTrusted); });
+    button.addEventListener('wheel', e => { document.body.dataset.nativeWheel = String(e.isTrusted); }, {passive: true});
     document.body.prepend(button);
     document.body.style.minHeight = '2000px';
     return true;
@@ -842,6 +843,7 @@ When('the agent uses the native pointer on a control in hidden tab A', async fun
     await sleep(35);
   }
   assert.ok(Number(await contents(this, tab, 'scrollY')) > 0);
+  assert.equal(await contents(this, tab, 'document.body.dataset.nativeWheel'), 'true');
   const outside = await call(this, { action: 'native_pointer', kind: 'click', tab, x: 12000, y: 100 });
   const foreign = await call(this, { action: 'native_pointer', kind: 'click', tab: this.directB, ref: target.ref });
   assert.equal(outside.status, 'not_executed');

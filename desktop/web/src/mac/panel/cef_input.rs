@@ -1,7 +1,7 @@
 //! The concrete CEF transport for the accepted direct-input planner.
 //!
-//! This module deliberately exposes only three narrow page actions: a click,
-//! a hover, and a wheel step. They plan through `super::direct_input` and send
+//! This module exposes two narrow page actions, click and hover. They plan
+//! through `super::direct_input` and send
 //! through the exact `BrowserHost` of one `PanelPage`. Nothing here moves the
 //! desktop pointer, activates or focuses a control on its own, reads the
 //! clipboard, runs page JavaScript, starts media, or stages a file. The
@@ -23,7 +23,7 @@
 //!    gates. It captures the main frame's CEF identifier, `page.loads()`, the
 //!    address and the AppKit input count. Every event checks them again before
 //!    sending; a changed page returns an error before the event.
-//! 4. Call `click`, `hover` or `wheel` while the existing `Busy` guard is
+//! 4. Call `click` or `hover` while the existing `Busy` guard is
 //!    alive. There is no `end_direct_action`: the existing `Busy::drop` clears
 //!    `busy`, `mutation` and `block_browser_input`. Do not call
 //!    `page.note_input()` for this path; that is the DevTools/scripted-input
@@ -32,7 +32,7 @@
 //!    calls `state.release_all(&input)` for the same document; on handoff,
 //!    navigation or a replaced document it calls `state.document_lost(&input)`
 //!    and keeps the existing `control.invalidate()` /
-//!    `control.world.set(None)` calls. The narrow click/hover/wheel methods
+//!    `control.world.set(None)` calls. The narrow click/hover methods
 //!    own and clean up their temporary state.
 //! 6. `Handoff` keeps its existing order: `control.set_human(true)`,
 //!    `page.dismiss_dialog()`, then wait for `control.mutating()` to become
@@ -47,9 +47,7 @@
 //! `ime_commit_text` and the other `ime_*` methods are documented for
 //! windowless rendering only, and this Browser is a native child view.
 
-use super::direct_input::{
-    self, Click, Gate, Hover, InputState, Receipt, Transport, Viewport, Wheel,
-};
+use super::direct_input::{self, Click, Gate, Hover, InputState, Receipt, Transport, Viewport};
 use super::PanelPage;
 use cef::{
     BrowserHost, CefString, Frame, ImplBrowser, ImplBrowserHost, ImplFrame, KeyEvent, MouseEvent,
@@ -135,7 +133,7 @@ impl<'a> CefInput<'a> {
 
     /// Re-run the same-page check without sending anything. This is for a
     /// caller that plans a higher-risk action and wants to report a changed
-    /// page before it starts; the narrow click/hover/wheel methods already do
+    /// page before it starts; the narrow click/hover methods already do
     /// this on every event.
     pub fn ensure_current(&self) -> Result<(), String> {
         self.current()
@@ -158,13 +156,6 @@ impl<'a> CefInput<'a> {
         let state = InputState::default();
         let input = direct_input::Input::new(self, gate, self.generation, self.viewport);
         direct_input::hover(&state, &input, spec)
-    }
-
-    /// A wheel step in page pixels at a page point.
-    pub fn wheel<G: Gate + ?Sized>(&self, gate: &G, spec: Wheel) -> Receipt {
-        let state = InputState::default();
-        let input = direct_input::Input::new(self, gate, self.generation, self.viewport);
-        direct_input::wheel(&state, &input, spec)
     }
 
     fn cleanup(&self, state: &mut InputState) {
@@ -243,11 +234,9 @@ impl Transport for CefInput<'_> {
         Ok(())
     }
 
-    fn mouse_wheel(&self, event: &MouseEvent, delta_x: i32, delta_y: i32) -> Result<(), String> {
-        self.current()?;
-        self.host
-            .send_mouse_wheel_event(Some(event), delta_x, delta_y);
-        Ok(())
+    fn mouse_wheel(&self, _event: &MouseEvent, _delta_x: i32, _delta_y: i32) -> Result<(), String> {
+        // The macOS native CEF path routes a wheel as a regular mouse event.
+        Err("the native macOS CEF host cannot dispatch a wheel step".to_owned())
     }
 
     fn key(&self, event: &KeyEvent) -> Result<(), String> {

@@ -2,7 +2,7 @@
 //
 // This module is deliberately only click, hover and wheel. It reuses the
 // existing browser_direct ownership, current-page, expiry, viewport and busy
-// gate, then sends actual CEF host input to the exact PanelPage. It never
+// gate, then sends Chromium input to the exact PanelPage. It never
 // moves the desktop pointer, changes AppKit focus, opens a context menu, sends
 // a key, starts a drag or file drop, or reads the clipboard.
 //
@@ -430,11 +430,19 @@ pub(crate) async fn dispatch(
         Ok(world) => world,
         Err(reason) => return denied(&reason),
     };
-    let (host_x, host_y) = match run.target_geometry(&spec, world).await {
+    let target = match run.target_geometry(&spec, world).await {
         Ok(point) => point,
         Err(reason) => return denied(&reason),
     };
-    run.dispatch_input(&spec, host_x, host_y)
+    match spec.kind {
+        Kind::Click | Kind::Hover => run.dispatch_input(&spec, target.host),
+        Kind::Wheel => run.dispatch_wheel(&spec, target.css).await,
+    }
+}
+
+struct Geometry {
+    css: (f64, f64),
+    host: (f64, f64),
 }
 
 fn prepare<'a>(
@@ -571,7 +579,7 @@ impl Run<'_> {
         }
     }
 
-    async fn target_geometry(&self, spec: &Validated, world: i64) -> Result<(f64, f64), String> {
+    async fn target_geometry(&self, spec: &Validated, world: i64) -> Result<Geometry, String> {
         let control = self.control;
         let state = &self.state;
         let first = self.query_target(spec, world, false).await?;
@@ -596,11 +604,6 @@ impl Run<'_> {
         {
             return Err("The tab changed before native pointer dispatch.".to_owned());
         }
-        if super::blocked(control, self.page)
-            || !state.stable(self.request, self.page, control, &self.input, self.cx)
-        {
-            return Err("The tab changed before native pointer dispatch.".to_owned());
-        }
         let settings = self.page.environment().settings();
         let Some((host_x, host_y)) = state.map_point(css_x, css_y, settings.viewport) else {
             return Err(
@@ -616,10 +619,13 @@ impl Run<'_> {
         {
             return Err("The tab changed before native pointer dispatch.".to_owned());
         }
-        Ok((host_x, host_y))
+        Ok(Geometry {
+            css: (css_x, css_y),
+            host: (host_x, host_y),
+        })
     }
 
-    fn dispatch_input(&self, spec: &Validated, host_x: f64, host_y: f64) -> Value {
+    fn dispatch_input(&self, spec: &Validated, (host_x, host_y): (f64, f64)) -> Value {
         let point = match direct_input::CssPoint::new(host_x, host_y) {
             Ok(point) => point,
             Err(reason) => return denied(&reason),
@@ -649,18 +655,7 @@ impl Run<'_> {
                     modifiers: spec.modifiers,
                 },
             ),
-            Kind::Wheel => {
-                let wheel = match direct_input::Wheel::new(
-                    point,
-                    spec.delta_x,
-                    spec.delta_y,
-                    spec.modifiers,
-                ) {
-                    Ok(wheel) => wheel,
-                    Err(reason) => return denied(&reason),
-                };
-                self.input.wheel(&gate, wheel)
-            }
+            Kind::Wheel => return denied("The wheel requires the page's Chromium input route."),
         };
         let stable_after =
             self.state
@@ -686,6 +681,49 @@ impl Run<'_> {
             }
         }
     }
+
+    async fn dispatch_wheel(&self, spec: &Validated, (x, y): (f64, f64)) -> Value {
+        // CEF e603d97 routes a wheel through RouteOrProcessMouseEvent on
+        // macOS. Chromium aborts when that path receives a wheel. Use the
+        // attached page's existing DevTools channel for this one fixed input.
+        self.page.begin_direct_action();
+        let reply = super::devtools(
+            self.page,
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseWheel",
+                "x": x,
+                "y": y,
+                "deltaX": spec.delta_x.round(),
+                "deltaY": spec.delta_y.round(),
+                "modifiers": devtools_modifiers(spec.modifiers),
+            }),
+            self.cx,
+        )
+        .await;
+        if reply.is_some()
+            && self
+                .state
+                .after(self.request, self.page, self.control, &self.input, self.cx)
+        {
+            return json!({"status":"done"});
+        }
+        mark_uncertain(self.control, &self.state, self.page);
+        unknown("The Chromium wheel event did not confirm on the same page.")
+    }
+}
+
+fn devtools_modifiers(flags: u32) -> u32 {
+    [
+        (direct_input::MODIFIER_ALT, 1),
+        (direct_input::MODIFIER_CONTROL, 2),
+        (direct_input::MODIFIER_META, 4),
+        (direct_input::MODIFIER_SHIFT, 8),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| flags & flag != 0)
+    .map(|(_, bit)| bit)
+    .sum()
 }
 
 fn mark_uncertain(control: &TabControl, state: &PageState, page: &PanelPage) {
