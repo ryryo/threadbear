@@ -112,6 +112,15 @@ pub fn fixture_identity() -> Option<FixtureIdentity> {
     None
 }
 
+/// The origin information CEF provides for one authentication challenge.
+pub(crate) struct ChallengeFields<'a> {
+    pub origin_url: Option<&'a CefString>,
+    pub is_proxy: c_int,
+    pub host: Option<&'a CefString>,
+    pub port: c_int,
+    pub scheme: Option<&'a CefString>,
+}
+
 /// The `RequestHandler::auth_credentials` body. It runs on CEF's IO thread
 /// and touches only the page's mutexes/atomics. A held callback is settled
 /// later from the app's UI thread; CEF's `AuthCallbackImpl` posts a
@@ -122,12 +131,7 @@ pub fn fixture_identity() -> Option<FixtureIdentity> {
 pub(crate) fn handle(
     shared: &Arc<Shared>,
     browser: Option<&mut Browser>,
-    origin_url: Option<&CefString>,
-    is_proxy: c_int,
-    host: Option<&CefString>,
-    port: c_int,
-    realm: Option<&CefString>,
-    scheme: Option<&CefString>,
+    fields: ChallengeFields<'_>,
     callback: Option<&mut AuthCallback>,
 ) -> c_int {
     if !shared.browsing {
@@ -142,21 +146,19 @@ pub(crate) fn handle(
         callback.cancel();
         return 1;
     }
-    let (Some(browser), Some(origin_url), Some(host)) = (browser, origin_url, host) else {
+    let (Some(browser), Some(origin_url), Some(host)) = (browser, fields.origin_url, fields.host)
+    else {
         callback.cancel();
         return 1;
     };
-    // `realm` is page-supplied text. It is deliberately not read, stored or
-    // shown; the challenge facts the person needs are the exact origin.
-    let _ = realm;
     let origin_url = origin_url.to_string();
     let host = host.to_string();
-    let scheme = scheme.map(|scheme| scheme.to_string());
+    let scheme = fields.scheme.map(|scheme| scheme.to_string());
     let challenge = Challenge {
         origin_url: &origin_url,
-        is_proxy: is_proxy != 0,
+        is_proxy: fields.is_proxy != 0,
         host: &host,
-        port,
+        port: fields.port,
         scheme: scheme.as_deref(),
     };
 

@@ -3221,15 +3221,10 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = crate::web_panels::site_data_button_plan(thread, selected, cx);
-        let (label, tip) = match &state {
-            Ok(_) => (
-                tr!("Reset site data for this page"),
-                tr!("Reset this page's Browser site data"),
-            ),
-            Err(reason) => (
-                tr!("Reset site data for this page"),
-                site_data_refusal(*reason),
-            ),
+        let label = tr!("Reset site data for this page");
+        let tip = match &state {
+            Ok(_) => tr!("Reset this page's Browser site data").to_owned(),
+            Err(reason) => site_data_refusal(*reason),
         };
         let reset_id = selected.to_owned();
         let reset_thread = thread.to_owned();

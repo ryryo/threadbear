@@ -4842,6 +4842,7 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
     // this exact page key, and whether one confirmation/command is already in
     // flight. It only reads the same plan; it never opens a dialog, claims a
     // token or sends a clear.
+    #[cfg(target_os = "macos")]
     if cmd["do"] == "site-data-route" {
         let key = cmd["key"]
             .as_str()

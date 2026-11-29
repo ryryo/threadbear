@@ -1365,7 +1365,7 @@ fn page_command_args(request: &Request, epoch: u64, address: &str) -> Option<Val
             condition, query, ..
         } => {
             json!({"action":"probe_wait","id":request.id,"epoch":epoch,
-                "condition":condition,"query":query,"url":display_url(&address)})
+                "condition":condition,"query":query,"url":display_url(address)})
         }
         Command::Click { reference } => json!({"action":"click","ref":reference,"epoch":epoch}),
         Command::Fill { reference, text } => {

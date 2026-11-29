@@ -234,6 +234,12 @@ enum PermissionCallback {
     Test,
 }
 
+struct RequestEvidence {
+    frame: FrameEvidence,
+    prompt_id: Option<u64>,
+    handle: PermissionCallback,
+}
+
 impl PermissionCallback {
     fn deny(self) {
         match self {
@@ -424,10 +430,12 @@ impl LivePermission {
         self.begin(
             origin,
             Callback::Media(bits),
-            FrameEvidence::Main { frame: MAIN_FRAME },
             browser,
-            None,
-            PermissionCallback::Media(callback),
+            RequestEvidence {
+                frame: FrameEvidence::Main { frame: MAIN_FRAME },
+                prompt_id: None,
+                handle: PermissionCallback::Media(callback),
+            },
             now,
         )
     }
@@ -448,10 +456,12 @@ impl LivePermission {
         self.begin(
             origin,
             Callback::Prompt(bits),
-            FrameEvidence::BrowserOnly,
             browser,
-            Some(prompt_id),
-            PermissionCallback::Prompt(callback),
+            RequestEvidence {
+                frame: FrameEvidence::BrowserOnly,
+                prompt_id: Some(prompt_id),
+                handle: PermissionCallback::Prompt(callback),
+            },
             now,
         )
     }
@@ -460,10 +470,8 @@ impl LivePermission {
         &mut self,
         origin: &str,
         callback: Callback,
-        evidence: FrameEvidence,
         browser: u64,
-        prompt_id: Option<u64>,
-        handle: PermissionCallback,
+        evidence: RequestEvidence,
         now: Instant,
     ) -> bool {
         if self.closed || self.pending.is_some() {
@@ -484,17 +492,17 @@ impl LivePermission {
             id,
             page: self.page,
             document: self.document,
-            generation: self.document.get(),
+            generation: self.generation,
             origin: origin.as_str().to_owned(),
             callback,
-            evidence,
+            evidence: evidence.frame,
             browser,
             profile_instance: self.profile_instance,
-            prompt_id,
+            prompt_id: evidence.prompt_id,
             expires_at,
             requesting_os: false,
             os_request: None,
-            handle,
+            handle: evidence.handle,
         });
         true
     }
@@ -1036,6 +1044,41 @@ mod tests {
             camera: OsAuthorization::Authorized,
             microphone: OsAuthorization::NotRequired,
         }
+    }
+
+    #[test]
+    fn a_new_permission_after_reselection_uses_the_current_generation() {
+        let now = Instant::now();
+        let mut state = LivePermission::new(PageId::new(7), 11);
+        let before = selected(&state);
+        assert!(state.dismiss().is_none());
+        let current = selected(&state);
+        assert_eq!(current.document, before.document);
+        assert_ne!(current.generation, before.generation);
+        assert!(state.begin(
+            "https://example.test",
+            Callback::Prompt(PermissionTypes::NOTIFICATIONS.bits()),
+            1,
+            RequestEvidence {
+                frame: FrameEvidence::BrowserOnly,
+                prompt_id: Some(7),
+                handle: PermissionCallback::Test,
+            },
+            now,
+        ));
+        let pending = state.pending.as_ref().expect("the new request");
+        assert!(!state.selected_matches(pending, &before));
+        assert!(state.selected_matches(pending, &current));
+        let id = pending.id;
+        assert!(state
+            .answer(
+                id,
+                PermissionChoice::Allow,
+                &current,
+                OsMedia::not_required(),
+                now,
+            )
+            .is_some());
     }
 
     #[test]

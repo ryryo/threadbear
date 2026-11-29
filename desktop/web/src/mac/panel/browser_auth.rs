@@ -499,10 +499,9 @@ impl<H: AuthHandle> LiveAuth<H> {
                 return AnswerOutcome::Refused(AnswerRefusal::InvalidCredential);
             }
         }
-        let pending = self
-            .pending
-            .take()
-            .expect("the pending request was checked");
+        let Some(pending) = self.pending.take() else {
+            return AnswerOutcome::Refused(AnswerRefusal::NoRequest);
+        };
         match answer {
             AuthAnswer::Cancel => {
                 self.record(&pending, "cancelled", false);

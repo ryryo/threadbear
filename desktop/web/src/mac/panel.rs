@@ -2409,19 +2409,20 @@ wrap_request_handler! {
             is_proxy: c_int,
             host: Option<&CefString>,
             port: c_int,
-            realm: Option<&CefString>,
+            _realm: Option<&CefString>,
             scheme: Option<&CefString>,
             callback: Option<&mut AuthCallback>,
         ) -> c_int {
             browser_auth_cef::handle(
                 &self.shared,
                 browser,
-                origin_url,
-                is_proxy,
-                host,
-                port,
-                realm,
-                scheme,
+                browser_auth_cef::ChallengeFields {
+                    origin_url,
+                    is_proxy,
+                    host,
+                    port,
+                    scheme,
+                },
                 callback,
             )
         }

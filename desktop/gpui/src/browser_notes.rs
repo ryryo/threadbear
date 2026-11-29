@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(note.drawing_count(), 1);
         let round_trip = parse_note(serde_json::to_value(&note).unwrap());
         assert_eq!(round_trip.drawing_count(), 1);
-        let mut other = round_trip.clone();
+        let mut other = round_trip;
         other.url = "https://example.test/other".to_owned();
         assert_eq!(other.drawing_count(), 0);
     }
