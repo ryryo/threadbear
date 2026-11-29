@@ -218,6 +218,30 @@ fn browser_context() -> Option<RequestContext> {
     })
 }
 
+/// The CEF context `kind` selects, plus the checks that keep a local page's
+/// scripts off the network and refuse a missing sealed-page context.
+fn context_for(
+    kind: &Kind,
+    profile: Option<&ProfileContext>,
+) -> Result<Option<RequestContext>, String> {
+    let context = match kind {
+        Kind::Patch => request_context_get_global_context(),
+        Kind::Browser => match profile {
+            Some(profile) => Some(profile.context()),
+            None => browser_context(),
+        },
+        Kind::Convex { .. } => convex_context(),
+        Kind::Preview(_) => super::sealed::context(),
+    };
+    if context.is_none() && matches!(kind, Kind::Browser | Kind::Preview(_)) {
+        return Err("the sealed pages' context isn't there".into());
+    }
+    if matches!(kind, Kind::Preview(p) if p.scripts) && !super::sealed::all_rules() {
+        return Err("the web runtime couldn't keep a page with scripts off the network here, so it isn't run".into());
+    }
+    Ok(context)
+}
+
 pub(crate) fn release_contexts() {
     BROWSER_CONTEXT.take();
     CONVEX_CONTEXT.take();
@@ -385,21 +409,7 @@ impl PanelPage {
             Kind::Preview(preview) if !preview.scripts => preview.page_url(),
             Kind::Convex { .. } | Kind::Preview(_) => "about:blank".to_owned(),
         };
-        let mut context = match &kind {
-            Kind::Patch => request_context_get_global_context(),
-            Kind::Browser => match profile.as_ref() {
-                Some(profile) => Some(profile.context()),
-                None => browser_context(),
-            },
-            Kind::Convex { .. } => convex_context(),
-            Kind::Preview(_) => super::sealed::context(),
-        };
-        if context.is_none() && matches!(&kind, Kind::Browser | Kind::Preview(_)) {
-            return Err("the sealed pages' context isn't there".into());
-        }
-        if matches!(&kind, Kind::Preview(p) if p.scripts) && !super::sealed::all_rules() {
-            return Err("the web runtime couldn't keep a page with scripts off the network here, so it isn't run".into());
-        }
+        let mut context = context_for(&kind, profile.as_ref())?;
         let browser = browser_host_create_browser_sync(
             Some(&window_info),
             Some(&mut client),

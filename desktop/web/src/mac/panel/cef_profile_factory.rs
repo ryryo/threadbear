@@ -170,15 +170,15 @@ impl ContextFactory for CefProfileFactory {
     fn create_named(&mut self, cache_path: &Path) -> Option<Self::Handle> {
         let cache_path = self.checked_named_path(cache_path)?;
         let cache = cache_path.to_str()?;
-        let mut settings = RequestContextSettings::default();
-        settings.cache_path = CefString::from(cache);
+        let settings = RequestContextSettings {
+            cache_path: CefString::from(cache),
+            persist_session_cookies: 1,
+            ..Default::default()
+        };
         // A failed CefString conversion leaves an empty path, which would
         // silently create an incognito context. Refuse that, then check the
         // created context's reported path again below.
-        if settings.cache_path.as_slice().is_none() {
-            return None;
-        }
-        settings.persist_session_cookies = 1;
+        settings.cache_path.as_slice()?;
         let context = cef::request_context_create_context(Some(&settings), None)?;
         verify_named_context(&context, &cache_path).then_some(context)
     }

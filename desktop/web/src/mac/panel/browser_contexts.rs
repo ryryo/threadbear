@@ -246,6 +246,7 @@ impl<F: ContextFactory> BrowserContexts<F> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn default_shared(&self, existing: &F::Handle) -> F::Handle {
         existing.clone()
     }
@@ -392,20 +393,19 @@ impl<F: ContextFactory> BrowserContexts<F> {
         released
     }
 
+    #[cfg(test)]
     pub(crate) fn named_len(&self) -> usize {
         self.named.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn temporary_len(&self) -> usize {
         self.temporary.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.named.is_empty() && self.temporary.is_empty()
-    }
-
-    pub(crate) fn root(&self) -> &ContextRoot {
-        &self.root
     }
 }
 
@@ -510,10 +510,6 @@ mod tests {
                 fail_temporary: false,
                 live: Rc::new(Cell::new(0)),
             }
-        }
-
-        fn live(&self) -> usize {
-            self.live.get()
         }
     }
 
