@@ -49,6 +49,10 @@ pub(crate) fn context() -> Option<RequestContext> {
     CONTEXT.with(|c| c.borrow().clone())
 }
 
+pub(crate) fn release_context() {
+    CONTEXT.take();
+}
+
 /// Whether a sealed page may load `url` at all, as a subresource or a frame:
 /// only what's written into the page itself.
 pub fn may_load(url: &str) -> bool {

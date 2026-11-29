@@ -13,7 +13,7 @@ use super::sealed;
 use super::status::set_status;
 pub use super::status::{status, Status};
 use cef::{args::Args, *};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -288,6 +288,10 @@ pub fn bundle_identifier() -> Option<String> {
 }
 
 thread_local! {
+    static LOOP_RETURNED: Cell<bool> = const { Cell::new(false) };
+    static SHUTTING_DOWN: Cell<bool> = const { Cell::new(false) };
+    static AFTER_SHUTDOWN: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+
     /// The start, waiting for the run-loop timer the shim sets.
     static PENDING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
@@ -389,8 +393,7 @@ pub fn start(launch: Launch) -> Result<(), String> {
                 return;
             }
             run_message_loop();
-            // Nothing quits this loop while the app runs.
-            eprintln!("threadbear-web: Chromium's message loop returned");
+            LOOP_RETURNED.set(true);
         }))
     });
     // SAFETY: the shim takes no arguments and only schedules a main run-loop
@@ -404,6 +407,42 @@ pub fn start(launch: Launch) -> Result<(), String> {
 pub extern "C" fn tb_cef_run_message_loop() {
     if let Some(start) = PENDING.with(|p| p.borrow_mut().take()) {
         start();
+    }
+}
+
+pub fn shutting_down() -> bool {
+    SHUTTING_DOWN.get()
+}
+
+/// Leave the current bundle in place until Chromium has launched its cleanup
+/// helper. If Chromium never started, there is nothing to wait for.
+pub fn after_shutdown(action: impl FnOnce() + 'static) {
+    if LOOP_RETURNED.get() {
+        AFTER_SHUTDOWN.with(|actions| actions.borrow_mut().push(Box::new(action)));
+    } else {
+        action();
+    }
+}
+
+#[no_mangle]
+extern "C" fn tb_cef_request_shutdown() {
+    if !SHUTTING_DOWN.replace(true) {
+        quit_message_loop();
+    }
+}
+
+#[no_mangle]
+extern "C" fn tb_cef_finish_shutdown() {
+    if !LOOP_RETURNED.replace(false) {
+        return;
+    }
+    super::rich::reset();
+    super::panel::release_contexts();
+    sealed::release_context();
+    shutdown();
+    eprintln!("threadbear-web: Chromium shut down");
+    for action in AFTER_SHUTDOWN.take() {
+        action();
     }
 }
 

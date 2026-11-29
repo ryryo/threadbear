@@ -201,6 +201,13 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn close_at_quit(cx: &mut App) {
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |panels, _| panels.pages.clear());
+    }
+}
+
 fn panels(cx: &App) -> Option<Entity<WebPanels>> {
     cx.try_global::<Shared>().map(|s| s.0.clone())
 }

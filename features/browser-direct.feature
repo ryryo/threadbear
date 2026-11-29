@@ -7,6 +7,12 @@ Feature: Direct control of embedded Browser tabs
     And the web runtime is installed
 
   @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Quitting with live browser tabs shuts down Chromium
+    Given the Browser has two live tabs in this thread
+    When the app quits
+    Then Chromium shuts down before the app exits
+
+  @browser.direct @panel.web @web-runtime @swift-pending
   Scenario: An agent can inspect, fill, click and navigate the hidden tab
     Given the Browser has two live tabs in this thread
     And tab B is visible with an unfinished chat draft

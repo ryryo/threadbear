@@ -14,7 +14,10 @@ pub mod preview_rules;
 pub use download::Progress;
 
 #[cfg(target_os = "macos")]
-pub use mac::host::{bundle_identifier, initialize_called, retry, start, status, Launch, Status};
+pub use mac::host::{
+    after_shutdown, bundle_identifier, initialize_called, retry, shutting_down, start, status,
+    Launch, Status,
+};
 /// A web panel's page: a patch's site or the Convex dashboard (mac/panel.rs),
 /// and the native menu for controls over one.
 #[cfg(target_os = "macos")]

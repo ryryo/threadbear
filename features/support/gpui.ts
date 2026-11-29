@@ -234,11 +234,13 @@ export class GpuiDriver implements Driver {
   /** Quits the app and opens it again on the same runner; `between` runs
    * while it's closed (a spec changing what it remembers, say). */
   async relaunch(between?: () => void): Promise<void> {
+    const old = this.appProcess;
+    if (process.platform === 'darwin') await this.requestQuit(old);
     this.socket?.destroy();
     this.socket = undefined;
-    const old = this.appProcess;
     if (old) {
-      const gone = new Promise<void>((done) => old.once('exit', () => done()));
+      const gone = old.exitCode !== null || old.signalCode !== null ? Promise.resolve()
+        : new Promise<void>((done) => old.once('exit', () => done()));
       await this.killChild(old);
       await Promise.race([gone, sleep(4000)]);
       this.children = this.children.filter((c) => c !== old);
@@ -475,13 +477,18 @@ export class GpuiDriver implements Driver {
     await this.do({ cmd: 'screenshot', path: file });
   }
 
+  private async requestQuit(app: ChildProcess | undefined): Promise<void> {
+    if (!app || app.exitCode !== null || app.signalCode !== null || !this.socket || this.socket.destroyed) return;
+    const gone = new Promise<void>((resolve) => app.once('exit', () => resolve()));
+    // Let Chromium clean up its signed bundle on Mac and the app close
+    // its ConPTY readers on Windows before forcing the process group down.
+    await this.do({ cmd: 'quit' }, 5).catch(() => {});
+    await Promise.race([gone, sleep(7000)]);
+  }
+
   async stop(): Promise<void> {
-    if (process.platform === 'win32' && this.socket && !this.socket.destroyed && this.appProcess?.exitCode === null && this.appProcess?.signalCode === null) {
-      const gone = new Promise<void>((resolve) => this.appProcess!.once('exit', () => resolve()));
-      // Let the app close and wait for its ConPTY readers before forcing its
-      // tree down. Also covers scenarios that quit the app before teardown.
-      await this.do({ cmd: 'quit' }, 5).catch(() => {});
-      await Promise.race([gone, sleep(7000)]);
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      await this.requestQuit(this.appProcess);
     }
     this.socket?.destroy();
     for (const c of this.children.splice(0).reverse()) {
