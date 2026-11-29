@@ -15,6 +15,49 @@ import { install as installAvatarLibrary } from '../../../src/bots/ported/avatar
 
 const tinyPhoto = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJhsAAAAASUVORK5CYII=';
 
+test('execution settings only accept the current selected Bot lease and its narrow command', async t => {
+  let connected = true;
+  let current = { id: 'one', name: 'Editor', role: '', instructions: '', revision: 1 };
+  const generation = 'a'.repeat(64);
+  const writes: string[] = [];
+  const view = () => ({ bot: { id: current.id, name: current.name, revision: current.revision },
+    roster: { generation, models: [], agents: [] } });
+  const panel = new ProfilePanelServer({ read: () => current, countMemory: () => 0, update: () => current });
+  t.after(() => panel.dispose());
+  const lease = await panel.open('one', () => connected, () => {}, {
+    view,
+    save: input => {
+      writes.push(input.operationId);
+      if (input.expectedRevision !== current.revision) throw new Error('The Bot changed.');
+      current = { ...current, revision: current.revision + 1 };
+      return { ...view(), operationId: input.operationId };
+    },
+  });
+  const url = new URL('/api/execution-settings', lease.url);
+  const request = (args?: object, origin = url.origin, path = url) => fetch(path, {
+    method: args ? 'PATCH' : 'GET',
+    headers: { 'X-Threadbear-Profile': lease.id, ...(args ? { 'Content-Type': 'application/json', Origin: origin } : {}) },
+    ...(args ? { body: JSON.stringify(args) } : {}),
+  });
+  const input = { operationId: randomUUID(), expectedRevision: 1, generation, expectedModel: 'opaque-ref', effort: null };
+  assert.deepEqual(await (await request()).json(), view());
+  assert.equal((await request(input, 'https://elsewhere.test')).status, 403);
+  assert.equal((await request(input, url.origin, new URL(url + '?botId=another'))).status, 404);
+  for (const invalid of [{ ...input, botId: 'two' }, { ...input, owner: 'owner' }, { ...input, model: 'different' },
+    { ...input, expectedModel: undefined }, { ...input, operationId: 'not-a-uuid' }]) {
+    assert.equal((await request(invalid)).status, 400);
+  }
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await (await request(input)).json(), { ...view(), operationId: input.operationId });
+  assert.equal((await request({ ...input, operationId: randomUUID() })).status, 409);
+  connected = false;
+  assert.equal((await request()).status, 403);
+  connected = true;
+  await panel.open('one', () => true, () => {});
+  assert.equal((await request(input)).status, 403);
+  assert.equal(writes.length, 2);
+});
+
 test('the profile panel can edit only its selected live Bot and only one profile field', async t => {
   let available = true;
   let connected = true;

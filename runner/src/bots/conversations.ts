@@ -1,5 +1,7 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { Runner } from '../runner.ts';
+import type { ThreadSummary } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import type { PersonalMemory, MemoryNote } from './ported/personal-memory.js';
 import type { Bot, BotCreationSettings, BotRepository, Conversation, InitialModelReceipt, InitialModelRequest, InitialModelTarget, ReservedBotCreation } from './repository.ts';
@@ -8,23 +10,33 @@ import { lowerMode, raises } from '../access.ts';
 import { copyAppearance, rosterCopy } from './ported/roster-copy.js';
 import { ownerKickoff } from './ported/roster-kickoff.js';
 
+type NavigationTarget = { conversationId: string; threadId: string };
+type NavigationIntent = { kind: 'resolve' } | { kind: 'confirm'; stamp: string };
+type NavigationResult = { selectionRequired: true; thread?: never } |
+  { conversation: Conversation; thread: ThreadSummary; navigationStamp?: string };
+
 export class BotConversations {
   private readonly runner: Runner;
   private readonly repo: BotRepository;
   private readonly mayAttach?: (threadId: string) => boolean;
+  private readonly mayNavigate?: (threadId: string) => boolean;
   private readonly canModify?: () => boolean;
   private readonly protectRoster?: () => void;
   private readonly protectCreation?: () => void;
+  private readonly navigationKey = randomBytes(32);
+  private readonly navigationGenerations = new Map<string, string>();
   readonly scopedMemory: ScopedMemory;
 
   constructor(runner: Runner, repo: BotRepository, root: string, redact?: (text: string) => string,
-    options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectErasure'> & {
-      mayAttach?: (threadId: string) => boolean; canModify?: () => boolean; protectRoster?: () => void; protectCreation?: () => void;
+    options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectErasure' | 'assertMoveSettled'> & {
+      mayAttach?: (threadId: string) => boolean; mayNavigate?: (threadId: string) => boolean;
+      canModify?: () => boolean; protectRoster?: () => void; protectCreation?: () => void;
     }) {
     this.runner = runner;
     this.repo = repo;
-    const { mayAttach, canModify, protectRoster, protectCreation, ...groupScope } = options ?? {};
+    const { mayAttach, mayNavigate, canModify, protectRoster, protectCreation, ...groupScope } = options ?? {};
     this.mayAttach = mayAttach;
+    this.mayNavigate = mayNavigate;
     this.canModify = canModify;
     this.protectRoster = protectRoster;
     this.protectCreation = protectCreation;
@@ -53,6 +65,51 @@ export class BotConversations {
     const state = this.runner.threads.get(link.threadId);
     if (state) this.runner.markDirty(state);
     return link;
+  }
+
+  navigate(botId: string, chosen?: NavigationTarget, intent?: NavigationIntent): NavigationResult {
+    if (intent?.kind === 'confirm' && !chosen) throw new Error('Confirm an exact Bot conversation.');
+    const target = this.resolveNavigation(botId, chosen);
+    if ('selectionRequired' in target) return target;
+    if (intent?.kind === 'resolve') return { ...target, navigationStamp: this.navigationStamp(target.conversation, Boolean(chosen)) };
+    if (intent?.kind === 'confirm' && intent.stamp !== this.navigationStamp(target.conversation, true)) {
+      const implicit = intent.stamp === this.navigationStamp(target.conversation, false) && this.resolveNavigation(botId);
+      if (!implicit || 'selectionRequired' in implicit || implicit.thread.id !== target.thread.id) {
+        throw new Error('Bot navigation changed. Choose the conversation again.');
+      }
+    }
+    this.repo.rememberConversation(target.conversation);
+    this.navigationGenerations.set(botId, randomUUID());
+    return target;
+  }
+
+  private navigationStamp({ botId, id, threadId }: Conversation, explicit: boolean): string {
+    const { workspaceId, ownerRunnerId, epoch } = this.repo.workspaceIdentity();
+    return createHmac('sha256', this.navigationKey)
+      .update(JSON.stringify([workspaceId, ownerRunnerId, epoch, botId, id, threadId, explicit, this.navigationGenerations.get(botId) ?? '']))
+      .digest('hex');
+  }
+
+  private resolveNavigation(botId: string, chosen?: NavigationTarget): NavigationResult {
+    if (this.canModify?.() === false) throw new Error('Open this Bot on the owning Runner.');
+    const bot = this.repo.get(botId);
+    const available = this.repo.conversations(botId).flatMap(conversation => {
+      const state = this.runner.threads.get(conversation.threadId);
+      const link = state?.rec.botLink;
+      if (!state || state.rt.deleted || state.rt.moving || state.rec.copied || this.mayNavigate?.(conversation.threadId) === false ||
+          link?.botId !== botId || link.conversationId !== conversation.id || link.groupId || link.taskId ||
+          state.rec.privateBotId !== (bot.privacy ? bot.id : undefined)) return [];
+      return [{ conversation, thread: this.runner.summary(state) }];
+    });
+    if (chosen) {
+      const target = available.find(({ conversation }) => conversation.id === chosen.conversationId && conversation.threadId === chosen.threadId);
+      if (!target) throw new Error('This Bot conversation is no longer available.');
+      return target;
+    }
+    const live = available.filter(({ thread }) => !thread.archivedAt);
+    const target = bot.archivedAt ? undefined : live.find(({ conversation }) => conversation.id === bot.currentConversationId) ??
+      (live.length === 1 ? live[0] : undefined);
+    return target ?? { selectionRequired: true };
   }
 
   createWithConversation(operationId: string, fingerprint: string, settings: () => BotCreationSettings) {
@@ -109,6 +166,7 @@ export class BotConversations {
           st.rec.queue.some(entry => !entry.botInput?.kickoff)) {
         throw new Error('Choose a model when this Bot’s conversation is idle.');
       }
+      this.assertNoWaitingExecution(input.botId);
       this.protectCreation?.();
       return binding();
     });
@@ -307,12 +365,33 @@ export class BotConversations {
   }
 
   conversationModel(botId: string, expectedRevision: number, threadId: string | null) {
+    this.assertNoWaitingExecution(botId);
     if (threadId === null) return this.repo.setModelBinding(botId, expectedRevision, undefined);
     const rec = this.conversationRecord(botId, threadId);
     const account = this.runner.accounts.get(rec.accountId);
     const model = rec.model ?? account?.defaultModel;
     if (!model || !account || account.provider !== rec.provider) throw new Error('Choose a login and model on the conversation first');
     return this.repo.setModelBinding(botId, expectedRevision, { accountId: rec.accountId, provider: rec.provider, model, effort: rec.effort });
+  }
+
+  private assertNoWaitingExecution(botId: string): void {
+    for (const { id, threadId, attached } of this.repo.conversations(botId)) {
+      if (attached) continue;
+      const live = this.runner.threads.get(threadId)?.rec;
+      const saved = this.runner.store.load(threadId);
+      for (const rec of [live, saved]) {
+        const link = rec?.botLink;
+        if (rec?.id === threadId && !rec.copied && !rec.botWorker && link?.botId === botId && link.conversationId === id &&
+            !link.groupId && !link.taskId && rec.queue.some(input => input.botExecution)) {
+          throw new Error('Finish or cancel queued Bot messages before changing its defaults.');
+        }
+      }
+      // An outgoing peer may admit input after our disk read. Also refuse the
+      // gap after its socket closes but before this Runner adopts the Thread.
+      if (this.mayNavigate?.(threadId) === false || (!live && saved)) {
+        throw new Error('Wait for the Bot conversation to finish handing over before changing its defaults.');
+      }
+    }
   }
 
   private memoryFor(botId: string, threadId: string, access: 'read' | 'write' = 'read'): PersonalMemory {
@@ -371,13 +450,19 @@ export class BotConversations {
   }
 
   botContext(bot: Bot): string {
-    const memory = this.scopedMemory.open({ kind: 'bot', id: bot.id }, { kind: 'bot', id: bot.id, private: Boolean(bot.privacy), grants: [] }, 'read');
-    const notes = memory.list(this.runner.isoNow().slice(0, 10)).filter(note => !note.topic);
+    const today = this.runner.isoNow().slice(0, 10);
+    const teamId = bot.privacy ? undefined : this.repo.teamIdForBot(bot.id);
+    const actor = { kind: 'bot' as const, id: bot.id, private: Boolean(bot.privacy), teamId, grants: [] };
+    const memory = this.scopedMemory.open({ kind: 'bot', id: bot.id }, actor, 'read');
+    const notes = memory.list(today).filter(note => !note.topic);
+    const teamNotes = teamId === undefined ? [] :
+      this.scopedMemory.open({ kind: 'team', id: teamId }, actor, 'read').residentNotes(today);
     return [
       `Bot name: ${bot.name}`,
       bot.role ? `Role: ${bot.role}` : '',
       bot.instructions ? `Bot instructions:\n${bot.instructions}` : '',
       notes.length ? `Notes saved by the user for this Bot:\n${notes.map(note => `- ${note.text}`).join('\n')}` : '',
+      teamNotes.length ? `Team notes for every conversation:\n${teamNotes.map(note => `- ${note.text}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
   }
 }

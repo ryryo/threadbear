@@ -18,12 +18,99 @@ use crate::style::px;
 use crate::tips::Tip as _;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
+use threadbear_client::runner::Client;
 use threadbear_core::reducer::{
     ApprovalDecision, ApprovalItem, ApprovalOption, ApprovalRequest, ApprovalText, DesignReview,
-    DiffBuilder, PathDisplay, PlanCard, PlanCardState, PlanCardText, PlanSummary, Question,
-    QuestionItem, QuestionRequest, Row, SecretItem, StartRequest, ToolCall, ToolKind,
+    DiffBuilder, Field, PathDisplay, PlanCard, PlanCardState, PlanCardText, PlanSummary, Question,
+    QuestionItem, QuestionRequest, Row, RowContent, SecretItem, StartRequest, ToolCall, ToolKind,
     ToolPresentation,
 };
+
+const GROUP_TASK_FOLDER: &str = "group_task_work_folder";
+const GROUP_TASK_FOLDER_RPC: &str = "bots.groups.taskFolderApproval";
+
+pub(super) fn is_group_task_folder_request(request: &ApprovalRequest) -> bool {
+    request.name == GROUP_TASK_FOLDER
+}
+
+pub(crate) fn requires_group_task_folder_review(item: &ApprovalItem) -> bool {
+    is_group_task_folder_request(&item.request)
+        || item.queued().iter().any(is_group_task_folder_request)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderApprovalSite {
+    Main,
+    ThreadPanel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FolderApprovalBinding {
+    seq: i64,
+    session: u64,
+    site: FolderApprovalSite,
+    serial: u64,
+}
+
+// Never in the reducer or a panel model: the only renderer of Ready is the
+// native card in the same entity that requested it.
+pub(super) struct FolderApproval {
+    approval_id: String,
+    binding: FolderApprovalBinding,
+    phase: FolderApprovalPhase,
+}
+
+enum FolderApprovalPhase {
+    Reading,
+    Ready { receipt: String, input: Value },
+    ReadFailed,
+    Responding,
+    Submitted,
+    AnswerFailed,
+}
+
+impl FolderApprovalPhase {
+    fn read(reply: Option<Value>) -> Self {
+        let Some((receipt, input)) = reply.and_then(|mut reply| {
+            let receipt = reply.get("receipt")?.as_str()?.to_owned();
+            let input = reply.get_mut("input")?.take();
+            (!receipt.is_empty() && input.as_object().is_some_and(|fields| !fields.is_empty()))
+                .then_some((receipt, input))
+        }) else {
+            return Self::ReadFailed;
+        };
+        Self::Ready { receipt, input }
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self, Self::Reading | Self::Responding | Self::Submitted)
+    }
+
+    fn begin_response(&mut self) -> Option<String> {
+        let Self::Ready { receipt, .. } = self else {
+            return None;
+        };
+        let receipt = std::mem::take(receipt);
+        *self = Self::Responding;
+        Some(receipt)
+    }
+}
+
+async fn call_group_task_folder(client: Arc<Client>, session: u64, params: Value) -> Option<Value> {
+    // No restart retry. The runner also binds the receipt to the exact
+    // connection, including if the socket goes away as this call is sent.
+    crate::RT
+        .spawn(async move {
+            if client.connected_session() != Some(session) {
+                return None;
+            }
+            client.call(GROUP_TASK_FOLDER_RPC, params).await.ok()
+        })
+        .await
+        .ok()
+        .flatten()
+}
 
 /// `PillButton` in the shape all the cards' buttons share: a capsule, the
 /// prominent one filled with the accent colour, the others a hairline outline.
@@ -131,6 +218,30 @@ fn card_row(row: &Row, card: impl IntoElement) -> AnyElement {
     )
 }
 
+fn boxed_approval_card(
+    row: &Row,
+    title: Div,
+    payload: AnyElement,
+    buttons: Div,
+    cx: &App,
+) -> AnyElement {
+    let content = v_flex()
+        .child(title)
+        .child(
+            div()
+                .mt(px(10.))
+                .p(px(BOX_PAD))
+                .rounded(px(8.))
+                .bg(style::code_background(cx))
+                .child(payload),
+        )
+        .child(buttons);
+    card_row(
+        row,
+        card_frame(content, Some(style::control_accent(cx)), cx),
+    )
+}
+
 /// `mono`: the code font in the card's code box.
 fn mono(
     id: impl Into<ElementId>,
@@ -204,6 +315,23 @@ fn approval_title(item: &ApprovalItem, cx: &App) -> Div {
         })
 }
 
+fn group_task_folder_fields(input: &Value) -> Vec<Field> {
+    let exact = |text: &str| ApprovalText::shown_exactly(text).replace('\n', "↵\n");
+    input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| Field {
+            key: exact(key),
+            value: match value {
+                Value::String(text) => exact(text),
+                // Keep nulls and arbitrary new fields, and don't round JSON numbers.
+                value => exact(&value.to_string()),
+            },
+        })
+        .collect()
+}
+
 /// `approvalPayload`: the command, what would be written to a file, the
 /// page, or the tool's input, whole, as Allow allows all of it.
 pub(crate) fn approval_payload(
@@ -215,6 +343,10 @@ pub(crate) fn approval_payload(
 ) -> AnyElement {
     let label = style::label_text(cx);
     let input = &request.input;
+    if is_group_task_folder_request(request) {
+        return parts::fields_text(ix * 100 + n, &group_task_folder_fields(input), cx)
+            .into_any_element();
+    }
     if let Some(command) = input.get("command").and_then(Value::as_str) {
         let mut col = v_flex().child(mono(
             ("cmd", ix * 100 + n),
@@ -313,7 +445,7 @@ fn start_request_payload(ix: usize, info: Option<&StartRequest>, cx: &App) -> An
             let note = if info.is_some() {
                 ""
             } else {
-                "Reading the request…"
+                tr!("Reading the request…")
             };
             return div()
                 .text_size(px(size::DETAIL))
@@ -478,6 +610,434 @@ fn card_spinner(pane: &ThreadPane, busy: bool, cx: &App) -> Option<AnyElement> {
 }
 
 impl ThreadPane {
+    fn group_task_folder_site(&self, cx: &Context<Self>) -> Option<(FolderApprovalSite, u64)> {
+        if self.subagent_id.is_some()
+            || self.summary.runner_id.is_some()
+            || self.summary.moving.is_some()
+        {
+            return None;
+        }
+        let app = self.app.upgrade()?;
+        let app = app.read(cx);
+        let client = self.client_handle();
+        if !Arc::ptr_eq(&client, &app.client) {
+            return None;
+        }
+        let session = client.connected_session()?;
+        let pane = cx.entity_id();
+        let dock = app.dock.read(cx);
+        if app.pane.as_ref().is_some_and(|p| p.entity_id() == pane)
+            && app.home_page().is_none()
+            && app.open_project().is_none()
+            && app.subagent_pane.is_none()
+            && dock.is_showing(crate::shell::MAIN)
+        {
+            Some((FolderApprovalSite::Main, session))
+        } else if app
+            .thread_panel_pane(&self.summary.id)
+            .is_some_and(|p| p.entity_id() == pane)
+            && dock.is_showing(&crate::thread_panels::thread_panel(&self.summary.id))
+        {
+            Some((FolderApprovalSite::ThreadPanel, session))
+        } else {
+            None
+        }
+    }
+
+    fn group_task_folder_waiting(row: &Row, seq: i64) -> bool {
+        row.seq == seq
+            && matches!(&row.content, RowContent::Approval(item)
+            if item.resolution.is_none() && is_group_task_folder_request(&item.request)
+                && item.request.options == [ApprovalOption::Deny]
+                && item.request.input.as_object().is_some_and(serde_json::Map::is_empty))
+    }
+
+    pub(crate) fn prune_group_task_folder_rows(&mut self) {
+        let model = self.feed.model();
+        self.rows.folder_approvals.retain(|row, state| {
+            model
+                .row(row)
+                .is_some_and(|row| Self::group_task_folder_waiting(row, state.binding.seq))
+        });
+    }
+
+    pub(crate) fn clear_group_task_folder_approvals(&mut self, cx: &mut Context<Self>) {
+        if !self.rows.folder_approvals.is_empty() {
+            let rows = std::mem::take(&mut self.rows.folder_approvals);
+            let thread = self.summary.id.clone();
+            let client = self.client_handle();
+            for (row, state) in rows {
+                self.group_task_folder_changed(&row, cx);
+                if let FolderApprovalPhase::Ready { receipt, .. } = state.phase {
+                    let (client, thread) = (client.clone(), thread.clone());
+                    cx.spawn(async move |_, _| {
+                        let _ = call_group_task_folder(
+                            client,
+                            state.binding.session,
+                            json!({
+                                "action": "close", "threadId": thread,
+                                "approvalId": state.approval_id, "receipt": receipt,
+                            }),
+                        )
+                        .await;
+                    })
+                    .detach();
+                }
+            }
+        }
+    }
+
+    fn group_task_folder_changed(&self, row: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.feed.model().index_of(row) {
+            self.scroller
+                .update(cx, |s, cx| s.remeasure_items(i..i + 1, cx));
+        }
+        cx.notify();
+    }
+
+    fn watch_group_task_folder_site(&mut self, cx: &mut Context<Self>) {
+        if self.rows.folder_approval_watch.is_some() {
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            let dock = app.read(cx).dock.clone();
+            self.rows.folder_approval_watch = Some([
+                cx.observe(&app, |this, _, cx| this.check_group_task_folder_site(cx)),
+                cx.observe(&dock, |this, _, cx| this.check_group_task_folder_site(cx)),
+            ]);
+        }
+    }
+
+    fn check_group_task_folder_site(&mut self, cx: &mut Context<Self>) {
+        if self.rows.folder_approvals.is_empty() {
+            return;
+        }
+        let now = self.group_task_folder_site(cx);
+        if self
+            .rows
+            .folder_approvals
+            .values()
+            .any(|state| now != Some((state.binding.site, state.binding.session)))
+        {
+            self.clear_group_task_folder_approvals(cx);
+        }
+    }
+
+    fn group_task_folder_matches(
+        &self,
+        row: &str,
+        thread: &str,
+        binding: FolderApprovalBinding,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.summary.id == thread
+            && self.group_task_folder_site(cx) == Some((binding.site, binding.session))
+            && self
+                .feed
+                .model()
+                .row(row)
+                .is_some_and(|row| Self::group_task_folder_waiting(row, binding.seq))
+            && self
+                .rows
+                .folder_approvals
+                .get(row)
+                .is_some_and(|state| state.binding == binding)
+    }
+
+    fn load_group_task_folder(&mut self, row: String, seq: i64, cx: &mut Context<Self>) {
+        self.check_group_task_folder_site(cx);
+        let Some((site, session)) = self.group_task_folder_site(cx) else {
+            return;
+        };
+        let Some(item) = self
+            .feed
+            .model()
+            .row(&row)
+            .filter(|row| Self::group_task_folder_waiting(row, seq))
+        else {
+            return;
+        };
+        let RowContent::Approval(item) = &item.content else {
+            return;
+        };
+        let id = item.request.approval_id.clone();
+        if self.rows.answering.contains(&id)
+            || self.rows.folder_approvals.get(&row).is_some_and(|state| {
+                !matches!(
+                    &state.phase,
+                    FolderApprovalPhase::ReadFailed | FolderApprovalPhase::AnswerFailed
+                )
+            })
+        {
+            return;
+        }
+
+        self.rows.folder_approval_serial += 1;
+        let binding = FolderApprovalBinding {
+            seq,
+            session,
+            site,
+            serial: self.rows.folder_approval_serial,
+        };
+        self.rows.folder_approvals.insert(
+            row.clone(),
+            FolderApproval {
+                approval_id: id.clone(),
+                binding,
+                phase: FolderApprovalPhase::Reading,
+            },
+        );
+        self.watch_group_task_folder_site(cx);
+        self.group_task_folder_changed(&row, cx);
+        let (client, thread) = (self.client_handle(), self.summary.id.clone());
+        cx.spawn(async move |this, cx| {
+            let reply = call_group_task_folder(
+                client.clone(),
+                session,
+                json!({ "action": "read", "threadId": thread, "approvalId": id }),
+            )
+            .await;
+            let receipt = reply
+                .as_ref()
+                .and_then(|value| value["receipt"].as_str())
+                .map(str::to_owned);
+            let shown = this
+                .update(cx, |this, cx| {
+                    if !this.group_task_folder_matches(&row, &thread, binding, cx) {
+                        return false;
+                    }
+                    if let Some(state) = this.rows.folder_approvals.get_mut(&row) {
+                        state.phase = FolderApprovalPhase::read(reply);
+                        this.group_task_folder_changed(&row, cx);
+                        return true;
+                    }
+                    false
+                })
+                .unwrap_or(false);
+            if let Some(receipt) = receipt.filter(|_| !shown) {
+                let _ = call_group_task_folder(
+                    client,
+                    session,
+                    json!({
+                        "action": "close", "threadId": thread, "approvalId": id, "receipt": receipt,
+                    }),
+                )
+                .await;
+            }
+        })
+        .detach();
+    }
+
+    fn answer_group_task_folder(
+        &mut self,
+        row: String,
+        id: String,
+        seq: i64,
+        serial: Option<u64>,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rows.answering.contains(&id)
+            || !self
+                .feed
+                .model()
+                .row(&row)
+                .is_some_and(|row| Self::group_task_folder_waiting(row, seq))
+        {
+            return;
+        }
+        let thread = self.summary.id.clone();
+        if self
+            .rows
+            .folder_approvals
+            .get(&row)
+            .is_some_and(|state| state.phase.busy())
+        {
+            return;
+        }
+        let binding = self
+            .rows
+            .folder_approvals
+            .get(&row)
+            .map(|state| state.binding);
+        if let Some(binding) = binding.filter(|b| serial == Some(b.serial)) {
+            if !self.group_task_folder_matches(&row, &thread, binding, cx) {
+                return;
+            }
+            let Some(state) = self.rows.folder_approvals.get_mut(&row) else {
+                return;
+            };
+            let Some(receipt) = state.phase.begin_response() else {
+                return;
+            };
+            let client = self.client_handle();
+            let decision = if allow { "allow" } else { "deny" };
+            crate::activity::answered(&thread, decision);
+            self.group_task_folder_changed(&row, cx);
+            cx.spawn(async move |this, cx| {
+                let reply = call_group_task_folder(
+                    client,
+                    binding.session,
+                    json!({
+                        "action": "respond", "threadId": thread, "approvalId": id,
+                        "receipt": receipt, "decision": decision,
+                    }),
+                )
+                .await;
+                this.update(cx, |this, cx| {
+                    if this.group_task_folder_matches(&row, &thread, binding, cx) {
+                        if let Some(state) = this.rows.folder_approvals.get_mut(&row) {
+                            state.phase = if reply.is_some() {
+                                FolderApprovalPhase::Submitted
+                            } else {
+                                FolderApprovalPhase::AnswerFailed
+                            };
+                        }
+                        this.group_task_folder_changed(&row, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        } else if !allow
+            && serial.is_none()
+            && !self
+                .rows
+                .folder_approvals
+                .get(&row)
+                .is_some_and(|state| matches!(&state.phase, FolderApprovalPhase::Ready { .. }))
+        {
+            // The persisted card always supports refusing without a read.
+            self.respond_approval(&id, "deny", None, None, cx);
+        }
+    }
+
+    pub(super) fn group_task_folder_card(
+        &mut self,
+        ix: usize,
+        row: &Row,
+        item: &ApprovalItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let seq = row.seq;
+        let site = self.group_task_folder_site(cx);
+        if site.is_some()
+            && Self::group_task_folder_waiting(row, seq)
+            && !self.rows.folder_approvals.contains_key(&row.id)
+        {
+            let pane = cx.entity().downgrade();
+            let row = row.id.clone();
+            // Remeasuring the approval row must happen after the list has
+            // finished rendering it.
+            cx.defer(move |cx| {
+                pane.update(cx, |this, cx| this.load_group_task_folder(row, seq, cx))
+                    .ok();
+            });
+        }
+        let request = &item.request;
+        let state = self.rows.folder_approvals.get(&row.id).filter(|state| {
+            seq == state.binding.seq
+                && site == Some((state.binding.site, state.binding.session))
+                && Self::group_task_folder_waiting(row, seq)
+        });
+        let phase = state.map(|state| &state.phase);
+        let busy = self.rows.answering.contains(&request.approval_id)
+            || phase.is_some_and(FolderApprovalPhase::busy);
+        let note = match phase {
+            Some(FolderApprovalPhase::Reading) => tr!("Reading the request…"),
+            Some(FolderApprovalPhase::ReadFailed) => {
+                tr!("Couldn't read this request on this desktop.")
+            }
+            Some(FolderApprovalPhase::Responding | FolderApprovalPhase::Submitted) => {
+                tr!("Sending the answer…")
+            }
+            Some(FolderApprovalPhase::AnswerFailed) => {
+                tr!("Couldn't answer this request. Read it again to allow it.")
+            }
+            _ => tr!("Read the details on the owning desktop before allowing this request."),
+        };
+        let ready = state.filter(|state| matches!(&state.phase, FolderApprovalPhase::Ready { .. }));
+        let payload = if let Some(FolderApprovalPhase::Ready { input, .. }) = phase {
+            let shown = ApprovalRequest {
+                input: input.clone(),
+                ..request.clone()
+            };
+            approval_payload(ix, 0, &shown, None, cx)
+        } else {
+            div()
+                .text_size(px(size::DETAIL))
+                .line_height(px(19.))
+                .text_color(style::quiet_text(cx))
+                .child(note)
+                .into_any_element()
+        };
+        let serial = ready.map(|state| state.binding.serial);
+        let mut buttons = h_flex().mt(px(12.)).gap(px(8.)).items_center();
+        if ready.is_some()
+            || matches!(
+                phase,
+                Some(FolderApprovalPhase::Responding | FolderApprovalPhase::Submitted)
+            )
+        {
+            let mut allow = pill(
+                ("folder-allow", ix),
+                tr!("Allow"),
+                true,
+                ready.is_some() && !busy,
+                None,
+                cx,
+            )
+            .tip(tr!("Start this Group Task once, with the details shown"));
+            if ready.is_some() && !busy {
+                let (row, id) = (row.id.clone(), request.approval_id.clone());
+                allow = allow.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.answer_group_task_folder(row.clone(), id.clone(), seq, serial, true, cx);
+                }));
+            }
+            buttons = buttons.child(allow.test_support());
+        } else if site.is_some() && Self::group_task_folder_waiting(row, seq) {
+            let mut read = pill(
+                ("folder-read", ix),
+                tr!("Read details"),
+                true,
+                !busy,
+                None,
+                cx,
+            )
+            .tip(tr!("Read the folder and full request on this desktop"));
+            if !busy {
+                let row = row.id.clone();
+                read = read.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.load_group_task_folder(row.clone(), seq, cx);
+                }));
+            }
+            buttons = buttons.child(read.test_support());
+        }
+        let mut deny = pill(("folder-deny", ix), tr!("Deny"), false, !busy, None, cx)
+            .tip(tr!("Don't let it do this; the agent is told no"));
+        if !busy {
+            let (row, id) = (row.id.clone(), request.approval_id.clone());
+            deny = deny.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.answer_group_task_folder(row.clone(), id.clone(), seq, serial, false, cx);
+            }));
+        }
+        let title = div()
+            .text_size(px(size::CARD_TITLE))
+            .line_height(px(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::label_text(cx))
+            .child(tr!("Start this Group Task?"));
+        boxed_approval_card(
+            row,
+            title,
+            payload,
+            buttons
+                .child(deny.test_support())
+                .children(card_spinner(self, busy, cx)),
+            cx,
+        )
+    }
+
     fn approval_buttons(
         &mut self,
         ix: usize,
@@ -600,21 +1160,8 @@ impl ThreadPane {
         } else {
             approval_payload(ix, 0, &item.request, item.root.as_deref(), cx)
         };
-        let content = v_flex()
-            .child(title)
-            .child(
-                div()
-                    .mt(px(10.))
-                    .p(px(BOX_PAD))
-                    .rounded(px(8.))
-                    .bg(style::code_background(cx))
-                    .child(payload),
-            )
-            .child(self.approval_buttons(ix, item, busy, cx));
-        card_row(
-            row,
-            card_frame(content, Some(style::control_accent(cx)), cx),
-        )
+        let buttons = self.approval_buttons(ix, item, busy, cx);
+        boxed_approval_card(row, title, payload, buttons, cx)
     }
 
     /// A card with calls queued on it: its own call and each queued one, each
@@ -631,6 +1178,7 @@ impl ThreadPane {
     ) -> AnyElement {
         let approval_id = item.request.approval_id.clone();
         let busy = self.rows.answering.contains(&approval_id);
+        let folder_review = requires_group_task_folder_review(item);
         let calls: Vec<&ApprovalRequest> = std::iter::once(&item.request)
             .chain(item.queued().iter())
             .collect();
@@ -667,23 +1215,37 @@ impl ThreadPane {
         let (hairline, code_bg) = (style::hairline(cx), style::code_background(cx));
         for (i, call) in calls.iter().enumerate() {
             let call_item = ApprovalItem::new((*call).clone(), item.root.clone(), false, None);
-            let ticked = !unticked.contains(&ids[i]);
+            let ticked = !is_group_task_folder_request(call) && !unticked.contains(&ids[i]);
             let step = if ticked { 1. } else { 0.45 };
             let (tick_id, cross_id, aid) = (ids[i].clone(), ids[i].clone(), approval_id.clone());
             let aid2 = aid.clone();
-            let mut tick = pill(("tick", ix * 100 + i), "✓", ticked, !busy, None, cx)
-                .min_w(px(stacked::TOGGLE_WIDTH))
-                .w(px(stacked::TOGGLE_WIDTH))
-                .h(px(stacked::TOGGLE_HEIGHT))
-                .px(px(0.))
-                .tip(tr!("Allow this one"));
-            let mut cross = pill(("cross", ix * 100 + i), "✕", !ticked, !busy, None, cx)
-                .min_w(px(stacked::TOGGLE_WIDTH))
-                .w(px(stacked::TOGGLE_WIDTH))
-                .h(px(stacked::TOGGLE_HEIGHT))
-                .px(px(0.))
-                .tip(tr!("Don't allow this one; the agent is told no"));
-            if !busy {
+            let mut tick = pill(
+                ("tick", ix * 100 + i),
+                "✓",
+                ticked,
+                !busy && !folder_review,
+                None,
+                cx,
+            )
+            .min_w(px(stacked::TOGGLE_WIDTH))
+            .w(px(stacked::TOGGLE_WIDTH))
+            .h(px(stacked::TOGGLE_HEIGHT))
+            .px(px(0.))
+            .tip(tr!("Allow this one"));
+            let mut cross = pill(
+                ("cross", ix * 100 + i),
+                "✕",
+                !ticked,
+                !busy && !folder_review,
+                None,
+                cx,
+            )
+            .min_w(px(stacked::TOGGLE_WIDTH))
+            .w(px(stacked::TOGGLE_WIDTH))
+            .h(px(stacked::TOGGLE_HEIGHT))
+            .px(px(0.))
+            .tip(tr!("Don't allow this one; the agent is told no"));
+            if !busy && !folder_review {
                 tick = tick.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.set_ticked(&aid, &tick_id, true, cx)
                 }));
@@ -729,7 +1291,9 @@ impl ThreadPane {
                 .child(body);
         }
         let allow_words = trf!("Allow {count}", count = count);
-        let allow_tip = if count == ids.len() {
+        let allow_tip = if folder_review {
+            "A Group Task folder request must be reviewed on its own card"
+        } else if count == ids.len() {
             tr!("Let it do all of these (Return)")
         } else {
             tr!("Let it do the ticked ones; the rest are refused (Return)")
@@ -739,12 +1303,12 @@ impl ThreadPane {
             ("stack-allow", ix),
             &allow_words,
             true,
-            !busy && count > 0,
-            Some("⏎"),
+            !busy && !folder_review && count > 0,
+            (!folder_review).then_some("⏎"),
             cx,
         )
         .tip(allow_tip);
-        if !busy && count > 0 {
+        if !busy && !folder_review && count > 0 {
             allow = allow.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.respond_queued(&id_for_allow, "allow", cx)
             }));
@@ -821,6 +1385,9 @@ impl ThreadPane {
             .cloned()
             .unwrap_or_default();
         let allow = decision != "deny";
+        if allow && requires_group_task_folder_review(&item) {
+            return;
+        }
         let mut queued = serde_json::Map::new();
         for call in item.queued() {
             queued.insert(
@@ -859,6 +1426,14 @@ impl ThreadPane {
         queued: Option<Value>,
         cx: &mut Context<Self>,
     ) {
+        // A generic shortcut, stale button or stack never carries a read receipt.
+        if self.feed.model().item(&format!("ap:{approval_id}")).is_some_and(|row| {
+            matches!(&row.content, RowContent::Approval(item) if requires_group_task_folder_review(item)
+                && (decision != "deny" || queued.as_ref().and_then(Value::as_object)
+                    .is_some_and(|decisions| decisions.values().any(|d| d.as_str() != Some("deny")))))
+        }) {
+            return;
+        }
         if self.rows.answering.contains(approval_id) {
             return;
         }

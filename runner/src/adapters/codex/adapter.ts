@@ -112,6 +112,7 @@ export type MainHomeFacts = { credentialsStore?: string; hooks?: MainHook[]; par
 
 export class CodexAdapter implements AgentAdapter {
   readonly provider = 'codex';
+  readonly supportsExactSessionCwd = true;
   readonly movesFolders = true;
   readonly settingsApplyNextTurn = true;
   readonly wakesAfterTasks = false;
@@ -565,10 +566,24 @@ type SessionHooks = {
   readyHome(account: Account): Promise<Record<string, unknown>>;
 };
 
+type SteerReceipt = { turnId: string; echoed: boolean; confirmed: boolean };
+
+function echoedClientId(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const item = value as { type?: unknown; id?: unknown; clientId?: unknown };
+  if (item.type === 'userMessage' && typeof item.id === 'string' && item.id && typeof item.clientId === 'string') return item.clientId;
+  return undefined;
+}
+
 // A Codex turn the session is in. ids are the runner messages it answers:
 // the one that started it, then the ones steered into it.
 type ActiveTurn = {
   codexTurnId?: string;
+  // Receipt evidence is separate from the provisional turn used to route UI
+  // events and steers before the turn/start reply.
+  receiptTurnId?: string;
+  startReceipt?: { inputId: string; earlyTurns: Set<string> };
+  steerReceipts: Map<string, SteerReceipt>;
   ids: string[];
   own: boolean; // Codex started it by itself
   startedAt: number;
@@ -619,8 +634,9 @@ export class CodexSession implements AgentSession {
   private effort?: EffortLevel;
   private effortChanged = false;
   private mode: PermissionMode;
+  private startupConfirmed = false;
   private cwd: string;
-  private sentCwd: string;
+  private acknowledgedCwd: string;
   // The model Codex said it runs, and whether the thread is in Codex's plan
   // mode: it keeps a collaboration mode for the turns after, so leaving
   // "Plan first" has to send default once.
@@ -638,7 +654,7 @@ export class CodexSession implements AgentSession {
     this.effort = opts.effort;
     this.mode = opts.permissionMode;
     this.cwd = opts.cwd;
-    this.sentCwd = opts.cwd;
+    this.acknowledgedCwd = opts.cwd;
     this.rules = new Set(opts.allowRules ?? []);
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
     const base = fileContext(opts.cwd, opts.mediaDir, opts.blobsDir);
@@ -646,13 +662,14 @@ export class CodexSession implements AgentSession {
     // read against the current one.
     const ctx: NormalizerContext = { ...base, readFile: (p) => base.readFile(path.isAbsolute(p) ? p : path.join(ctx.cwd, p)) };
     this.ctx = ctx;
-    this.normalizer = deps.normalizer ? deps.normalizer(ctx, { threadId: opts.threadId }) : new CodexNormalizer(ctx, { log: deps.log });
+    this.normalizer = deps.normalizer ? deps.normalizer(ctx, { threadId: opts.threadId }) : new CodexNormalizer(ctx, { log: deps.log, groupTaskTool: opts.groupTaskTool });
     this.tools = new CodexTools(deps.toolsFor?.(opts.threadId) ?? [], {
       requestApproval: (req) => this.sink.requestApproval(req),
       cwd: () => this.cwd,
       mode: () => this.mode,
       rules: () => this.rules,
       addRules: (rules) => this.addRules(rules),
+      groupTaskTool: opts.groupTaskTool,
       ...(opts.coordinator
         ? {
             checkCoordinator: (fullName: string, args: Record<string, unknown>) =>
@@ -665,7 +682,12 @@ export class CodexSession implements AgentSession {
       args: opts.coordinator?.role === 'coordinator' ? [...(deps.codexArgs ?? []), ...COORDINATOR_CODEX_ARGS] : deps.codexArgs,
       account: opts.account,
       env: opts.env,
-      cwd: opts.cwd,
+      // AppServerProcess reads this at each spawn, including after a retry
+      // wait. Checking only before proc.start() would miss those retries.
+      get cwd() {
+        opts.assertWorkingDirectory?.();
+        return opts.cwd;
+      },
       registry: deps.registry,
       log: deps.log,
       label: opts.threadId,
@@ -731,6 +753,7 @@ export class CodexSession implements AgentSession {
     }
     const coordinator = opts.coordinator?.role === 'coordinator';
     const supplied = mcpServerConfig(this.deps.mcpServers?.());
+    if (coordinator) opts.assertWorkingDirectory?.();
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;
     if (this.state !== 'starting') return;
@@ -758,21 +781,34 @@ export class CodexSession implements AgentSession {
       const developer = [!isHelper && tools.length ? toolGuidance(defs) : '', !isHelper && tools.length ? (this.deps.extraGuidance?.() ?? '') : '', opts.instructions ?? ''].filter(Boolean).join('\n\n');
       const config = { ...common.config, ...(developer ? { developer_instructions: developer } : {}) };
       const params: ThreadStartParams = { ...common, config, ...(tools.length ? { dynamicTools: tools } : {}) };
+      opts.assertWorkingDirectory?.();
       res = await this.proc.request<ThreadStartResponse>('thread/start', params);
     }
     if (this.state !== 'starting') return;
     const thread = res?.thread;
     if (!thread || typeof thread.id !== 'string') throw new Error('Codex started a thread without an id');
+    if (opts.assertWorkingDirectory) {
+      opts.assertWorkingDirectory();
+      // The top-level cwd comes from the running session's config, not the
+      // thread's recorded metadata. Do not make this failure a missing thread:
+      // the runner must retain the released native ID for another resume.
+      if (typeof res.cwd !== 'string' || !path.isAbsolute(res.cwd) || (res.cwd !== opts.cwd && res.cwd !== realOrSelf(opts.cwd))) {
+        throw new Error('Codex did not confirm the selected working directory for this session. No prompt was sent.');
+      }
+      if (opts.resume && thread.id !== opts.sessionId) throw new Error('Codex did not reopen the requested session. No prompt was sent.');
+    }
     this.threadId = thread.id;
     if (coordinator) {
       const leaks = coordinatorMcpLeaks(await this.mcpStatuses(thread.id), keepArchive);
       if (leaks.length) throw new Error(`This project coordinator didn't start: on Codex it would still have tools from ${leaks.join(', ')}, which can make changes outside its read-only boundary.`);
       if (this.state !== 'starting') return;
+      opts.assertWorkingDirectory?.();
     }
-    this.sentCwd = opts.cwd;
+    this.acknowledgedCwd = opts.cwd;
     this.normalizer.setThread?.(thread.id, typeof res.model === 'string' ? res.model : undefined);
     if (typeof res.model === 'string') this.liveModel = res.model;
     this.inPlan = res.collaborationMode?.mode === 'plan';
+    this.startupConfirmed = true;
     this.sink.output({ kind: 'session', nativeSessionId: thread.id, ...(typeof res.model === 'string' ? { model: res.model } : {}) });
     if (this.proc.version) this.sink.output({ kind: 'cliVersion', version: this.proc.version });
     if (isEffortLevel(res.reasoningEffort)) this.sink.output({ kind: 'effort', level: res.reasoningEffort });
@@ -816,6 +852,8 @@ export class CodexSession implements AgentSession {
     const deadline = this.now() + this.t.closingRetryForMs;
     try {
       for (;;) {
+        // Keep local refusals out of the CLI error/recovery classifier.
+        this.opts.assertWorkingDirectory?.();
         try {
           return await this.proc.request<ThreadStartResponse>('thread/resume', params);
         } catch (e) {
@@ -828,6 +866,7 @@ export class CodexSession implements AgentSession {
           }
           if (/archived/i.test(msg) && !unarchived) {
             unarchived = true;
+            this.opts.assertWorkingDirectory?.();
             await this.proc.request('thread/unarchive', { threadId: params.threadId });
             continue;
           }
@@ -893,7 +932,17 @@ export class CodexSession implements AgentSession {
     let tid = typeof p.threadId === 'string' ? p.threadId : undefined;
     if (method === 'thread/started') tid = (p.thread as { id?: string } | undefined)?.id;
     if (!tid) return this.threadless(method, p);
-    if (!this.threadId) {
+    // Even with a known resume ID, early traffic must not announce a
+    // session or let a CLI-owned turn open the gate for waiting input.
+    const awaitingCwd = this.opts.assertWorkingDirectory && !this.startupConfirmed;
+    if (awaitingCwd) {
+      if (this.state !== 'starting') return;
+      // These transient unload markers are ignored during resume, not
+      // replayed later as a loss of the now-open session.
+      if (this.resumePending && tid === this.threadId && (method === 'thread/closed' ||
+        (method === 'thread/status/changed' && (p.status as { type?: string } | undefined)?.type === 'notLoaded'))) return;
+    }
+    if (!this.threadId || awaitingCwd) {
       this.early.push([method, params]);
       return;
     }
@@ -929,6 +978,7 @@ export class CodexSession implements AgentSession {
         if ((p.status as { type?: string } | undefined)?.type === 'notLoaded' && !this.resumePending) return this.lost('notLoaded');
         break;
     }
+    this.noteInputEcho(method, p);
     this.toNormalizer(method, p);
   }
 
@@ -1033,7 +1083,58 @@ export class CodexSession implements AgentSession {
   // ---- Turns
 
   private newTurn(o: { ids: string[]; own: boolean; codexTurnId?: string }): ActiveTurn {
-    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set() };
+    return { ...o, receiptTurnId: o.own ? o.codexTurnId : undefined, steerReceipts: new Map(), startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set() };
+  }
+
+  private canAcceptInput(turn: ActiveTurn): boolean {
+    return this.proc.alive && this.turn === turn && !turn.interruptRequested && (this.state === 'turnPending' || this.state === 'turnActive');
+  }
+
+  private noteInputEcho(method: string, p: Record<string, unknown>): void {
+    if (method !== 'item/started' && method !== 'item/completed') return;
+    const turn = this.turn;
+    if (!turn || !this.canAcceptInput(turn) || typeof p.turnId !== 'string' || !p.turnId) return;
+    const inputId = echoedClientId(p.item);
+    if (!inputId) return;
+    const start = turn.startReceipt;
+    if (start?.inputId === inputId) {
+      if (p.turnId === turn.receiptTurnId) this.acceptStart(turn, inputId);
+      // turn/started may provisionally bind our turn before the RPC reply.
+      // Buffer only exact IDs; the actual reply must confirm the turn.
+      else if (!turn.receiptTurnId && start.earlyTurns.size < 32) start.earlyTurns.add(p.turnId);
+    }
+    const steer = turn.steerReceipts.get(inputId);
+    if (steer?.turnId === p.turnId) {
+      steer.echoed = true;
+      this.acceptSteer(turn, inputId, steer);
+    }
+  }
+
+  private turnStartReceipt(turn: ActiveTurn, value: unknown): void {
+    if (!this.canAcceptInput(turn)) return;
+    const reply = (value as { turn?: { id?: unknown; status?: unknown; error?: unknown; items?: unknown } } | null)?.turn;
+    if (!reply) return;
+    const id = reply.id;
+    if (typeof id !== 'string' || !id || (turn.codexTurnId !== undefined && turn.codexTurnId !== id) ||
+        (reply.status !== 'inProgress' && reply.status !== 'completed') || reply.error != null) return;
+    turn.receiptTurnId = id;
+    const start = turn.startReceipt;
+    if (start && (start.earlyTurns.has(id) || (Array.isArray(reply.items) && reply.items.some((item) => echoedClientId(item) === start.inputId)))) {
+      this.acceptStart(turn, start.inputId);
+    }
+    start?.earlyTurns.clear();
+    for (const [inputId, steer] of turn.steerReceipts) this.acceptSteer(turn, inputId, steer);
+  }
+
+  private acceptStart(turn: ActiveTurn, inputId: string): void {
+    turn.startReceipt = undefined;
+    this.sink.output({ kind: 'inputAccepted', inputId });
+  }
+
+  private acceptSteer(turn: ActiveTurn, inputId: string, steer: SteerReceipt): void {
+    if (!this.canAcceptInput(turn) || turn.receiptTurnId !== steer.turnId || !steer.confirmed || !steer.echoed || turn.steerReceipts.get(inputId) !== steer) return;
+    turn.steerReceipts.delete(inputId);
+    this.sink.output({ kind: 'inputAccepted', inputId });
   }
 
   // Messages waiting for a turn/start, kept in the order they were sent:
@@ -1098,7 +1199,7 @@ export class CodexSession implements AgentSession {
     if (input.id) params.clientUserMessageId = input.id;
     // Codex keeps the folder, model and effort set on a turn for the turns
     // after it, so each is sent when it's set (the folder only when it moved).
-    if (realOrSelf(this.cwd) !== realOrSelf(this.sentCwd)) params.cwd = this.cwd;
+    if (realOrSelf(this.cwd) !== realOrSelf(this.acknowledgedCwd)) params.cwd = this.cwd;
     const model = this.model ?? (this.modelChanged ? this.opts.account.defaultModel : undefined);
     if (model) params.model = model;
     const effort = this.effort ?? (this.effortChanged ? this.ownEffort(model) : undefined);
@@ -1129,10 +1230,8 @@ export class CodexSession implements AgentSession {
     this.turn = turn;
     this.state = 'turnPending';
     const params = this.turnParams(input);
-    const sentBefore = this.sentCwd;
-    if (params.cwd) this.sentCwd = params.cwd;
     this.normalizer.startingTurn?.(input.id);
-    this.commandOrTurn(input, params, sentBefore)
+    this.commandOrTurn(input, params, turn)
       .then((res) => this.enqueue(() => this.turnStartAnswered(turn, res)))
       .catch((e: unknown) => this.enqueue(() => this.turnStartFailed(turn, e)));
   }
@@ -1141,14 +1240,12 @@ export class CodexSession implements AgentSession {
   // that does it (docs/protocol/threads.md, "Slash commands"). Each still runs as a
   // turn: Codex sends turn/started and turn/completed for it. Anything else
   // is a turn/start, with the skill a /<skill> names added to it.
-  // sentBefore: a folder move this turn would have carried isn't carried
-  // by a compaction or review, so the next turn/start sends it.
-  private async commandOrTurn(input: UserInput, params: TurnStartParams, sentBefore: string): Promise<TurnStartResponse> {
+  private async commandOrTurn(input: UserInput, params: TurnStartParams, turn: ActiveTurn): Promise<TurnStartResponse> {
     const cmd = parseCommand(input.text);
-    if (!cmd || !this.threadId) return this.turnStart(params);
+    if (!cmd || !this.threadId) return this.turnStart(turn, params, input.beforeDispatch);
     const name = cmd.name.toLowerCase();
-    if (name === 'compact' && params.cwd) this.sentCwd = sentBefore;
     if (name === 'compact') {
+      input.beforeDispatch?.();
       await this.proc.request('thread/compact/start', { threadId: this.threadId });
       // No turn in the answer; turn/started brings its id (turnStarted).
       return {} as TurnStartResponse;
@@ -1158,12 +1255,13 @@ export class CodexSession implements AgentSession {
     // as asked in words.
     if (name === 'review' && !params.cwd) {
       const target = cmd.args ? { type: 'custom', instructions: cmd.args } : { type: 'uncommittedChanges' };
+      input.beforeDispatch?.();
       return this.proc.request<TurnStartResponse>('review/start', { threadId: this.threadId, target, delivery: 'inline' });
     }
-    if (name === 'review') return this.turnStart(params);
+    if (name === 'review') return this.turnStart(turn, params, input.beforeDispatch);
     const skill = (await this.skillPaths()).get(cmd.name);
     if (skill) params.input = [{ type: 'skill', name: cmd.name, path: skill }, ...params.input];
-    return this.turnStart(params);
+    return this.turnStart(turn, params, input.beforeDispatch);
   }
 
   // The folder's skills by name, asked for once per folder.
@@ -1190,13 +1288,25 @@ export class CodexSession implements AgentSession {
   }
 
   // turn/start, retried on "is closing" (defensive, as for resume).
-  private async turnStart(params: TurnStartParams): Promise<TurnStartResponse> {
+  private async turnStart(turn: ActiveTurn, params: TurnStartParams, beforeDispatch?: () => void): Promise<TurnStartResponse> {
+    const cwd = params.cwd;
     let wait = this.t.closingRetryStartMs;
     const deadline = this.now() + this.t.closingRetryForMs;
     for (;;) {
+      beforeDispatch?.();
+      turn.startReceipt = params.clientUserMessageId ? { inputId: params.clientUserMessageId, earlyTurns: new Set() } : undefined;
       try {
-        return await this.proc.request<TurnStartResponse>('turn/start', params);
+        return await this.proc.request<TurnStartResponse>('turn/start', params, undefined, (reply) => {
+          // Record this request's folder, not the latest setCwd. Do it before
+          // a following turn/completed can start the next held message.
+          const started = (reply as TurnStartResponse | null)?.turn;
+          if (cwd && typeof started?.id === 'string' && started.id && (started.status === 'inProgress' || started.status === 'completed') && started.error == null) {
+            this.acknowledgedCwd = cwd;
+          }
+          this.enqueue(() => this.turnStartReceipt(turn, reply));
+        });
       } catch (e) {
+        turn.startReceipt = undefined;
         if (!(e instanceof CodexExitedError) && CLOSING_TURN.test(errText(e)) && this.now() + wait <= deadline) {
           await sleep(wait);
           wait *= 2;
@@ -1274,20 +1384,30 @@ export class CodexSession implements AgentSession {
   // starts the next turn as soon as this one completes, which is what
   // Claude does with a message that arrives as it finishes.
   private steer(turn: ActiveTurn, input: UserInput): void {
+    const expectedTurnId = turn.codexTurnId!;
+    const inputId = input.id;
+    const receipt: SteerReceipt = { turnId: expectedTurnId, echoed: false, confirmed: false };
+    if (inputId) turn.steerReceipts.set(inputId, receipt);
     const done = this.proc
       .request<TurnSteerResponse>('turn/steer', {
         threadId: this.threadId!,
-        expectedTurnId: turn.codexTurnId!,
-        ...(input.id ? { clientUserMessageId: input.id } : {}),
+        expectedTurnId,
+        ...(inputId ? { clientUserMessageId: inputId } : {}),
         input: inputItems(input),
+      }, undefined, (reply) => {
+        receipt.confirmed = (reply as Partial<TurnSteerResponse> | null)?.turnId === expectedTurnId;
       })
       .then(() => {
-        if (input.id) {
-          turn.ids.push(input.id);
-          this.normalizer.steered?.(input.id);
+        if (inputId) {
+          turn.ids.push(inputId);
+          this.normalizer.steered?.(inputId);
+          // Do not let the separate receipt change regular steer accounting.
+          if (receipt.confirmed) this.acceptSteer(turn, inputId, receipt);
+          else if (turn.steerReceipts.get(inputId) === receipt) turn.steerReceipts.delete(inputId);
         }
       })
       .catch((e: unknown) => {
+        if (inputId && turn.steerReceipts.get(inputId) === receipt) turn.steerReceipts.delete(inputId);
         this.deps.log.info('codex refused a steer; holding the message for the next turn', { threadId: this.opts.threadId, error: errText(e) });
         if (turn.interruptRequested) {
           if (input.id) turn.dropped.push(input.id);
@@ -1315,6 +1435,7 @@ export class CodexSession implements AgentSession {
     // A steer still in flight is either in this turn or refused and held;
     // the result has to say which. No new steer starts from here on.
     turn.ending = true;
+    if (p.turn.status !== 'completed' || p.turn.error != null) turn.receiptTurnId = undefined;
     await Promise.all(turn.steers);
     // turn/interrupt doesn't stop a running command (spike 10). Stop the
     // ones this turn left open, or end the process, which does.

@@ -31,6 +31,10 @@ test('Full access and explicit IDs do not reveal private Bot events, summaries o
 
   const observed: unknown[] = [];
   full.onNotification((_method, params) => observed.push(params));
+  const ownerReviewNotices: unknown[] = [];
+  const threadReviewNotices: unknown[] = [];
+  owner.onNotification((method, params) => { if (method === 'bots.reviews.updated') ownerReviewNotices.push(params); });
+  own.onNotification((method, params) => { if (method === 'bots.reviews.updated') threadReviewNotices.push(params); });
   const callerList = await full.call<{ threads: { id: string }[] }>('threads.list', { ids: [linked, outsider] });
   assert.deepEqual(callerList.threads.map(thread => thread.id), [outsider]);
   const matches = await full.call<{ threads: { id: string }[] }>('threads.search', { query: 'matching', limit: 1 });
@@ -47,7 +51,14 @@ test('Full access and explicit IDs do not reveal private Bot events, summaries o
   await assert.doesNotReject(owner.call('threads.events', { threadId: linked }));
   await assert.doesNotReject(own.call('threads.events', { threadId: linked }));
   await owner.call('threads.update', { threadId: linked, title: 'Sensitive updated' });
+  const notice = { botId: privateBotId, threadId: linked };
+  h.runner.publish({ method: 'bots.reviews.updated', params: notice });
+  await owner.call('threads.list');
+  await own.call('threads.list');
   await full.call('threads.list');
+  assert.deepEqual(ownerReviewNotices, [notice]);
+  assert.deepEqual(threadReviewNotices, []);
+  assert.ok(!observed.some(params => typeof params === 'object' && params !== null && 'botId' in params && params.botId === privateBotId));
   assert.doesNotMatch(JSON.stringify(observed), /Sensitive/);
 });
 

@@ -28,6 +28,13 @@ import type {
 export type StartSessionOptions = {
   threadId: string;
   cwd: string;
+  // Requires the native session itself to use cwd, not just its process.
+  // Throw if the selected directory is no longer valid. Adapters call this
+  // at startup boundaries, including after waits, before opening a session.
+  assertWorkingDirectory?: () => void;
+  // This exact Group tool obtains consent in the Runner after resolving its
+  // directory. The SDK must not publish or batch its unresolved arguments.
+  groupTaskTool?: string;
   account: Account;
   model?: string;
   effort?: EffortLevel; // undefined: the model's own level
@@ -116,6 +123,9 @@ export type AdapterOutput =
   // The CLI's receipt for an input, before it asks the model. Cancelled
   // without started means the message never became the agent's to read.
   | { kind: 'messageState'; id: string; state: 'queued' | 'started' | 'cancelled' }
+  // Positive CLI evidence for this session's UserInput.id. Not a transcript
+  // event, local dispatch, turn result, or acknowledgement from the model.
+  | { kind: 'inputAccepted'; inputId: string }
   | { kind: 'event'; event: EventBody }
   | { kind: 'delta'; delta: DeltaBody }
   | { kind: 'session'; nativeSessionId: string; model?: string }
@@ -252,7 +262,11 @@ export interface SessionSink {
 
 // id is the runner's turnId; the CLI echoes it so its turns can be told
 // apart from ones it starts by itself.
-export type UserInput = { id?: string; text: string; images: ImageRef[] };
+export type UserInput = {
+  id?: string; text: string; images: ImageRef[];
+  // Local check at adapter egress, after any wait for a CLI or its settings.
+  beforeDispatch?: () => void;
+};
 
 // Passed to SessionSink.exited when the session to resume doesn't
 // exist (never started, deleted in the CLI's own app, a moved home): the
@@ -344,6 +358,9 @@ export const MODEL_LIST_TIMEOUT_MS = 25_000;
 
 export interface AgentAdapter {
   readonly provider: Provider;
+  // False when the native session cannot use the supplied cwd (even if
+  // the process can). Such adapters must refuse guarded starts.
+  readonly supportsExactSessionCwd?: boolean;
   start(opts: StartSessionOptions, sink: SessionSink): AgentSession;
   // What the account's CLI offers as models, without starting a turn.
   // Optional: a provider without a picker leaves it out.

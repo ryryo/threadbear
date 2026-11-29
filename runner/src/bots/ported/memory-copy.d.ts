@@ -1,4 +1,9 @@
 export const REVIEW_CHANGES_MAX: number;
+export const SUMMARY_SYSTEM: string;
+export function summaryRequest(options: { name: string; own: string[]; team: string[]; language: string }): string;
+export function groupSummaryRequest(options: { name: string; lines: string[]; language: string }): string;
+export function askSystem(group: boolean): string;
+export function askRequest(options: { name: string; group: boolean; numbered: { scope: string; text: string; file: { topic?: string } }[]; language: string; text: string }): string;
 export function reviewSystem(options?: { teamWrites?: boolean; group?: boolean; routes?: boolean; rooms?: string[] }): string;
 export function writtenIn(texts: string[], fallback: string): string;
 export function tidySystem(options: { who: string; max: number }): string;
@@ -6,7 +11,9 @@ export function tidyRequest(options: { entries: { text: string; file: { topic?: 
 export function reviewRequest(options: {
   who: string;
   tag?: 'own' | 'group';
-  numbered: { scope: 'own' | 'group'; file: { topic?: string }; meta?: { pinned?: boolean }; text: string }[];
+  numbered: { scope: 'own' | 'group' | 'team'; file: { topic?: string }; meta?: { pinned?: boolean }; text: string }[];
+  left?: number;
+  sizes?: { home: number; homeLimit: number; team: number; teamLimit: number };
   where: string;
   earlier: string[];
   fresh: string[];

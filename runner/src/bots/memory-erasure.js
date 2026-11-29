@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 import { entryId, parseMemory } from './ported/memory-entries.js';
+import { groupReviewCheckpointName, inspectArchivedGroupReview, scrubArchivedGroupReviewErasure } from './review-checkpoints.ts';
+
+export function memoryScopeFolder({ kind, id }) {
+  return kind === 'bot' ? id : `${kind}-${id}`;
+}
 
 function scrub(body, id) {
   if (body == null) return { body, count: 0 };
@@ -88,7 +93,10 @@ function assertErasedReviews(history, reviews, id) {
     for (const report of reports) {
       for (const [index, change] of report.changes.entries()) {
         const receipt = receipts.find(row => row.conversationId === conversationId && row.reportId === report.id && row.index === index);
-        if ((change.op === 'edit' || change.op === 'remove') && change.id === id ||
+        const namesErasedNote = change.op === 'add'
+          ? change.matchedEntryId === id || change.retainedEntryId === id
+          : (change.op === 'edit' || change.op === 'remove') && change.id === id;
+        if (namesErasedNote ||
             receipt && (change.op !== 'erased' || change.operationId !== receipt.operationId)) {
           throw new Error('The workspace still contains a copy of an erased memory review.');
         }
@@ -107,7 +115,7 @@ export function assertWorkspaceMemoryErased(entries, requirements) {
   const links = state ? JSON.parse(state.toString('utf8')).conversations : [];
   const scopes = new Map();
   for (const { scope, entryId: id } of requirements) {
-    const prefix = 'bots/memory/' + (scope.kind === 'bot' ? scope.id : 'group-' + scope.id) + '/';
+    const prefix = `bots/memory/${memoryScopeFolder(scope)}/`;
     let saved = scopes.get(prefix);
     if (!saved) {
       const content = entries.filter(file => file.path.startsWith(prefix));
@@ -133,7 +141,12 @@ export function assertWorkspaceMemoryErased(entries, requirements) {
         }
         return [saved];
       }) : [];
-      saved = { files, history, reviews };
+      const groupBody = scope.kind === 'group' ? paths.get('bots/reviews/' + groupReviewCheckpointName(scope.id)) : undefined;
+      const groupReview = groupBody?.toString('utf8');
+      if (groupReview !== undefined) {
+        inspectArchivedGroupReview(scope.id, groupReview, paths.get(`bots/groups/${scope.id}.jsonl`)?.toString('utf8'));
+      }
+      saved = { files, history, reviews, groupReview };
       scopes.set(prefix, saved);
     }
     const hash = createHash('sha256').update(JSON.stringify({ op: 'erase', id })).digest('hex');
@@ -145,5 +158,8 @@ export function assertWorkspaceMemoryErased(entries, requirements) {
       throw new Error('The workspace still contains a copy of an erased memory note.');
     }
     assertErasedReviews(saved.history, saved.reviews, id);
+    if (saved.groupReview !== undefined && scrubArchivedGroupReviewErasure(saved.groupReview, scope.id, saved.history, id) !== saved.groupReview) {
+      throw new Error('The workspace still contains a copy of an erased memory review.');
+    }
   }
 }

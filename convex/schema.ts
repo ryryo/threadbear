@@ -5,8 +5,9 @@
 // are what an agent showed Mike on purpose or he pasted (replyImages), or a shared thread's.
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
-import { botScheduleRevision, botScheduleTarget } from './botScheduleValues';
+import { botExactTiming, botParkedSchedule, botScheduleRevision, botScheduleTarget } from './botScheduleValues';
 import { botNoteReceipt, botWorkspaceProjection } from './botWorkspaceValues';
+import { historyCursor, historyLocator, historyPage } from './pairedGroupHistoryValues';
 import { botWorkerGrant, botWorkerResult } from './botWorkerValues';
 import { machineTimers } from '@convex-dev/state-machines';
 import { commandStateV } from './commandStates';
@@ -870,6 +871,26 @@ export const appSchema = defineSchema({
     workspace: botWorkspaceProjection,
   }).index('by_runnerId', ['runnerId']),
 
+  pairedGroupHistoryLeases: defineTable({
+    workspaceId: v.string(), runnerId: v.string(), epoch: v.number(), startedAt: v.string(), generation: v.string(), expiresAt: v.number(),
+  }).index('by_workspace', ['workspaceId']).index('by_runner', ['runnerId']),
+
+  pairedGroupHistoryRevocations: defineTable({
+    workspaceId: v.string(), epoch: v.number(), runnerId: v.string(), startedAt: v.string(),
+    generation: v.string(), expiresAt: v.number(),
+  }).index('by_grant', ['workspaceId', 'epoch', 'runnerId', 'startedAt', 'generation']).index('by_expiry', ['expiresAt']),
+
+  pairedGroupHistoryTickets: defineTable({
+    runnerId: v.string(), pairing: v.id('tokens'), requestId: v.string(), locator: historyLocator,
+    process: v.object({ runnerId: v.string(), startedAt: v.string(), generation: v.string() }),
+    active: v.boolean(), expiresAt: v.number(), attempt: v.optional(v.string()),
+    from: v.optional(v.id('pairedGroupHistoryTickets')), boundary: v.optional(historyCursor),
+    result: v.optional(v.union(v.literal('ready'), v.literal('consumed'), v.literal('cancelled'), v.literal('unavailable'),
+      v.literal('invalid-cursor'), v.literal('try-again'))),
+    page: v.optional(historyPage), next: v.optional(historyCursor),
+  }).index('by_request', ['pairing', 'requestId']).index('by_pairing_expiry', ['pairing', 'expiresAt'])
+    .index('by_runner_active', ['runnerId', 'active', 'expiresAt']).index('by_expiry', ['expiresAt']),
+
   // A note ID is local to its scope. Keep the erasure after a Runner move
   // and after its corresponding command receipts have aged out.
   botWorkspaceErasedNotes: defineTable({
@@ -917,6 +938,8 @@ export const appSchema = defineSchema({
     botNote: v.optional(botNoteReceipt),
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- The receipt format is fixed on admission and indexed after the command arguments have been discarded.
     botDeviceReceiptVersion: v.optional(v.literal(1)),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Group receipts need their immutable kind after command cleanup removes the text.
+    botGroupPost: v.optional(v.literal(true)),
     result: v.optional(v.string()), // a call's answer as JSON text (API 44), from an allow-listed method (relay.ts CALLS); a slashCommands list (API 62); a design review for the phone (API 86)
     // What it wakes of a sleeping box (boxHooks.ts wakeLevelOf): 1 an asleep
     // one, 2 an archived one too. None for a box's own save.
@@ -1275,7 +1298,7 @@ export const appSchema = defineSchema({
     nextRunAt: v.optional(v.string()),
     finishedAt: v.optional(v.string()),
     runs: v.number(),
-    lastRun: v.optional(v.object({ at: v.string(), outcome: v.string(), threadId: v.optional(v.string()), note: v.optional(v.string()), botSettingsRevision: v.optional(v.number()) })),
+    lastRun: v.optional(v.object({ at: v.string(), outcome: v.string(), threadId: v.optional(v.string()), note: v.optional(v.string()), botSettingsRevision: v.optional(v.number()), runId: v.optional(v.string()), occurrenceAt: v.optional(v.string()) })),
     // Since API 9 a row can be the schedule itself rather than a runner's
     // mirror of its own file (docs/protocol/projects.md, Schedules, "Runners"):
     // `owned` marks those, which only the sync:*Schedule functions write
@@ -1284,6 +1307,14 @@ export const appSchema = defineSchema({
     // schedules.run made on another runner (`runRequestedAt`).
     botTarget: v.optional(botScheduleTarget),
     botCeiling: v.optional(v.string()),
+    botTiming: v.optional(botExactTiming),
+    botGeneration: v.optional(v.number()),
+    botExactWorkspace: v.optional(v.string()),
+    pendingBotRun: v.optional(v.object({
+      kind: v.union(v.literal('due'), v.literal('manual')), occurrenceAt: v.string(), nextRunAt: v.optional(v.string()),
+      runId: v.string(), botGeneration: v.number(), epoch: v.number(),
+    })),
+    botExactReceipt: v.optional(v.object({ holder: v.string(), startedAt: v.string(), epoch: v.number(), expectUpdatedAt: v.string() })),
     owned: v.optional(v.boolean()),
     effort: v.optional(v.string()),
     permissionMode: v.optional(v.string()),
@@ -1301,7 +1332,7 @@ export const appSchema = defineSchema({
     provider: v.optional(v.string()),
     // Since API 100: each thread it starts begins starred.
     starThreads: v.optional(v.boolean()),
-    claim: v.optional(v.object({ holder: v.string(), until: v.number() })),
+    claim: v.optional(v.object({ holder: v.string(), until: v.number(), startedAt: v.optional(v.string()) })),
     runRequestedAt: v.optional(v.string()),
     // When what a runner reads last changed (API 48), for sync:schedulesSince.
     // A claim doesn't move it: runners aren't told about claims, so a claim
@@ -1318,11 +1349,26 @@ export const appSchema = defineSchema({
   // A schedule gone or moved off a runner in the last day, so a runner
   // following sync:schedulesSince hears of it. One away for longer reads the
   // whole table when it's back anyway.
-  scheduleGone: defineTable({ id: v.string(), runnerId: v.string(), at: v.number() })
+  scheduleGone: defineTable({ id: v.string(), runnerId: v.string(), at: v.number(), botExactWorkspace: v.optional(v.string()) })
     .index('by_at', ['at'])
     // A gone id stays its runner's while this lasts (scheduleIdTaken).
     .index('by_scheduleId', ['id'])
     .index('by_runner_at', ['runnerId', 'at']),
+
+  // Configuration mutation proof, not the target's delivery/lease receipt.
+  // The schedule ID stays reserved even after the configuration is deleted.
+  botScheduleMutationReceipts: defineTable({
+    workspaceId: v.string(), epoch: v.number(), runnerId: v.string(), operationId: v.string(), scheduleId: v.string(),
+    action: v.union(v.literal('create'), v.literal('edit'), v.literal('pause'), v.literal('delete')),
+    digest: v.string(), result: v.object({ updatedAt: v.string(), botGeneration: v.number() }),
+  })
+    .index('by_operation', ['workspaceId', 'epoch', 'operationId'])
+    .index('by_schedule', ['scheduleId']),
+
+  // Never insert parked configuration in schedules: even hidden rows there
+  // are seen by phone commands, workspace moves and API 113 delta limits.
+  botParkedSchedules: defineTable({ workspaceId: v.string(), epoch: v.number(), schedule: botParkedSchedule, botGeneration: v.number() })
+    .index('by_schedule', ['schedule.id']),
 
   // Pools shared by every runner (API 38, docs/protocol/settings.md, "Pools"): one
   // row per pool, in `order`. Members are logins by provider and email, as

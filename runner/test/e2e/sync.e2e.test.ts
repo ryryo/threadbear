@@ -301,8 +301,8 @@ describe('convex mirror e2e', { skip: LOCAL ? false : 'no local Convex deploymen
     // Its own each run: the local deployment keeps its rows between runs.
     const runnerId = 'e2e-accounts-' + crypto.randomBytes(4).toString('hex');
     const beat = (r: string) => api('mutation', 'sync:heartbeat', { key, runner: { runnerId: r, name: r, version: 'x', startedAt: 'x', draining: false, threadCount: 0 } });
-    assert.deepEqual(await beat(runnerId), { apiVersion: BACKEND_API_VERSION, firstSeen: true });
-    assert.deepEqual(await beat(runnerId), { apiVersion: BACKEND_API_VERSION });
+    assert.deepEqual(await beat(runnerId), { apiVersion: BACKEND_API_VERSION, exactBotSchedules: 1, firstSeen: true });
+    assert.deepEqual(await beat(runnerId), { apiVersion: BACKEND_API_VERSION, exactBotSchedules: 1 });
 
     const acct = (id: string, title: string) => ({ id, provider: 'claude', title, usage: { windows: [{ kind: 'week', title: 'Week', remainingPercent: 40 }], readAt: '2026-11-05T00:00:00Z', source: 'x' } });
     const { token } = await browserToken('e2e-37');

@@ -16,8 +16,14 @@ const timing = {
   at: z.string().trim().min(1).optional(),
   cron: z.string().trim().min(1).optional(),
   timezone: z.string().trim().min(1).optional(),
+  // The Scheduler uses the same strict rule decoder for RPC and internal callers.
+  botTiming: z.unknown().optional(),
 };
 const identity = z.object({ scheduleId: id });
+const runInput = z.union([
+  identity.extend({ operationId: id, expectedUpdatedAt: z.iso.datetime() }),
+  identity.extend({ operationId: z.undefined().optional(), expectedUpdatedAt: z.undefined().optional() }),
+]);
 const text = z.string().trim().min(1).max(30_000);
 const title = z.string().trim().min(1).max(120);
 
@@ -43,7 +49,9 @@ export function botScheduleMethods(scheduler: Scheduler, available: () => boolea
       schedule: await get().update({ ...input, botEdit: { expectedUpdatedAt } }),
     })),
     'bots.schedules.delete': method(identity, ({ scheduleId }) => get().delete(ownerRow(scheduleId).id, true)),
-    'bots.schedules.run': method(identity, ({ scheduleId }) => get().runNow(ownerRow(scheduleId).id, 'full', true)),
+    'bots.schedules.run': method(runInput, ({ scheduleId, operationId, expectedUpdatedAt }) => operationId === undefined
+      ? get().runNow(ownerRow(scheduleId).id, 'full', true)
+      : get().runNow(scheduleId, 'full', true, { operationId, expectedUpdatedAt })),
   };
 }
 

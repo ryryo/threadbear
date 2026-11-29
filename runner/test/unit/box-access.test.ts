@@ -13,9 +13,14 @@ const relay = load('relay');
 const moves = load('moves');
 const workspaceMoves = load('botWorkspaceMoves');
 const workerGrants = load('botWorkerGrants');
+const pairedGroupHistory = load('pairedGroupHistory');
 // The Bot API has short exports in its own Convex modules. Pair the auth
 // table's longer keys with those actual handlers so the same box test runs.
 const botHandlers: ReturnType<typeof load> = {
+  pendingPairedGroupHistory: pairedGroupHistory.pending,
+  takePairedGroupHistory: pairedGroupHistory.take,
+  finishPairedGroupHistory: pairedGroupHistory.finish,
+  revokePairedGroupHistory: pairedGroupHistory.revoke,
   previewBotWorkspaceMove: workspaceMoves.destinationProjects,
   verifyBotWorkspaceNoteErasures: workspaceMoves.verifyBotWorkspaceNoteErasures,
   retiredNoteErasure: workspaceMoves.retiredNoteErasure,

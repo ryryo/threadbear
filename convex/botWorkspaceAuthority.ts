@@ -111,6 +111,24 @@ export async function withoutErasedBotNotes<Row extends { id: string }>(
 type NoteReceipt = NonNullable<Doc<'commands'>['botNote']>;
 type CommandWithNote = Pick<Doc<'commands'>, 'kind' | 'args' | 'botNote'>;
 
+export function isBotGroupPost(command: Pick<Doc<'commands'>, 'kind' | 'args' | 'botGroupPost'>): boolean {
+  const action = (command.args as { action?: { kind?: unknown } } | undefined)?.action;
+  return command.kind === 'botDeviceAction' && (command.botGroupPost === true || action?.kind === 'group.post');
+}
+
+export function groupPostReceipt(result: string): { outcome: 'saved'; eventId: string } | undefined {
+  try {
+    const parsed = JSON.parse(result) as { outcome?: unknown; eventId?: unknown } | null;
+    if (parsed?.outcome === 'saved' && typeof parsed.eventId === 'string' &&
+        parsed.eventId.length > 0 && parsed.eventId.length <= 128 && parsed.eventId.trim() === parsed.eventId) {
+      return { outcome: 'saved', eventId: parsed.eventId };
+    }
+  } catch {
+    // A failed decode is not a confirmed post.
+  }
+  return undefined;
+}
+
 export function botNoteCommand(args: unknown): NoteReceipt | undefined {
   const input = args as { workspaceId?: unknown; action?: { kind?: unknown; entryId?: unknown; scope?: { kind?: unknown; id?: unknown } } } | undefined;
   const action = input?.action;

@@ -5,14 +5,15 @@ import { test } from 'node:test';
 import { BotConversations } from '../../../src/bots/conversations.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotTeams } from '../../../src/bots/teams.ts';
+import { GroupHistoryWriteFence } from '../../../src/bots/group-history-write-fence.ts';
 import { makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
 
-async function fixture() {
+async function fixture(historyWrites?: GroupHistoryWriteFence) {
   const home = tmpDir();
   const root = join(home, 'bots');
   let conversations: BotConversations;
   const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
-  const repo = new BotRepository(root, 'owner');
+  const repo = new BotRepository(root, 'owner', undefined, historyWrites);
   conversations = new BotConversations(h.runner, repo, root);
   const chief = repo.create({ name: 'Chief' });
   const writer = repo.create({ name: 'Writer' });
@@ -33,8 +34,47 @@ async function fixture() {
 
 test('a Full general Bot and a Chief without a grant cannot update other Bot settings', async () => {
   const { chief, writer, administrator, worker, assigned, service } = await fixture();
-  assert.throws(() => service.editBot(worker.threadId, assigned.revision, chief.id, chief.revision, { role: 'Intruder' }), /Only a Chief/);
-  assert.throws(() => service.editBot(administrator.threadId, assigned.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
+  await assert.rejects(service.editBot(worker.threadId, assigned.revision, chief.id, chief.revision, { role: 'Intruder' }), /Only a Chief/);
+  await assert.rejects(service.editBot(administrator.threadId, assigned.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
+});
+
+test('a granted Chief profile update waits for history revocation and cannot outlive its exact turn or call', async t => {
+  const fence = new GroupHistoryWriteFence();
+  const { h, repo, chief, writer, administrator, assigned, service } = await fixture(fence);
+  t.after(() => h.runner.shutdown());
+  const team = service.ownerSetGrants(assigned.id, assigned.revision, chief.id, {
+    updateOtherBot: { botIds: [writer.id], fields: ['role'] },
+  });
+  const ack = Promise.withResolvers<boolean>();
+  const original = h.adapter.sessions.find(session => session.opts.threadId === administrator.threadId);
+  assert.ok(original);
+  const revoked = Promise.withResolvers<void>();
+  fence.track({ revoke: () => { revoked.resolve(); return ack.promise; } });
+  const apply = Promise.resolve().then(() =>
+    service.editBot(administrator.threadId, team.revision, writer.id, writer.revision, { role: '編集中' }));
+  const pending = assert.rejects(apply, /same Bot turn/);
+  await Promise.race([revoked.promise, apply]);
+  assert.equal(repo.get(writer.id).role, '');
+  original.result();
+  await tick();
+  h.runner.send(administrator.threadId, 'A different user turn');
+  await tick();
+  ack.resolve(true);
+  await pending;
+  assert.equal(repo.get(writer.id).role, '');
+
+  const retryAck = Promise.withResolvers<boolean>();
+  const retiring = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  fence.track({ revoke: () => { retiring.resolve(); return retryAck.promise; } });
+  const cancelled = assert.rejects(service.editBot(administrator.threadId, team.revision, writer.id, writer.revision,
+    { role: '取り消した変更' }, controller.signal), /same Bot turn/);
+  await retiring.promise;
+  controller.abort();
+  retryAck.resolve(true);
+  await cancelled;
+  const { bot } = await service.editBot(administrator.threadId, team.revision, writer.id, writer.revision, { role: '担当者' });
+  assert.equal(bot.role, '担当者');
 });
 
 test('a Chief uses only the saved model, login, folder and permission in an allowed template', { skip: process.platform === 'win32' }, async () => {

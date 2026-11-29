@@ -2107,21 +2107,61 @@ use the same model, permission and approval controls as ordinary threads.
 To use one conversation's model and login for future conversations, open the
 Bot from that conversation, go to **Settings** and choose **Use this
 conversation’s model**. You can return to the Runner defaults there too.
+If a protected Bot message is queued, finish or cancel it before changing
+those defaults. In the profile's **Model** card, choose another model or
+thinking level on the same login. **Runs on** shows other routes but does
+not move this Bot to a different CLI or login. To use a different route,
+choose it when creating another Bot.
 
 In **Memory**, choose the Bot, the workspace team or a Threadbear project to
 see its notes and history. **Tidy this memory** uses the selected Bot's model
 to review the scope. Its changes keep pinned notes in place and can be undone
 from History while the affected notes are unchanged.
 
+In the original Bot profile, **Manage** opens the memory summary. Use **Ask
+or update** to ask about the saved notes or request changes using the Bot's
+saved login and model. Open the dialog's options to see **All entries** or
+**Change history**. You can pin or remove a note and undo a change there.
+In **All entries**, expand the latest tidy to see which notes changed.
+**Undo** restores that batch while its affected files still match.
+On a Team note, choose **Every conversation** to bring it into the Team's
+resident notes. Choose **Only when needed** to send it back to a topic.
+Active conversations pick up the change on their next message.
+Use the desktop's **Memory** tab for backups and permanent deletion.
+
+In a Group, the keeper can review settled posts and save notes directly.
+**Memory updated** opens that Group's memory. If the first review was
+interrupted and a reply can no longer be verified, the Group memory summary
+may offer **Retry the Group review**. It starts from the same unread position
+using the history the Runner can verify.
+
+In a public Bot conversation, choose **Bot profile** on the paired website
+or **Bot details** on iPhone to see the Bot's name, role and instructions.
+Close the detail to return to the same conversation, or use the browser's
+Back action on the website. After a disconnect, the profile waits for the
+backend to confirm it again.
+
+On the paired website, select a Group in **Bots** to open its conversation.
+Select its name to open the Group's details and notes. Closing the details
+keeps your place in the conversation and any unsent draft. If the browser
+loses the delivery response, **Retry Group post** uses the same post receipt
+so the Runner can recognize a message it already saved.
+
 **Memory review** can propose changes from the user's messages after a
 conversation. Turn it on after choosing the Bot's model and login. You can
 accept, edit or reject a proposed change and review the same messages again.
+After you decide every proposal from a review that kept eight or more and
+changed a note, the Runner can read those messages again. New proposals
+appear in the open review list when they are ready.
 **Turn on automatic tidy** queues a tidy after you accept a change to the
 Bot's memory.
 
 You can also ask a Bot to remember a preference or decision during a
 conversation. A Bot saves the note in its own memory or in the current
 Group's memory. The change record includes the conversation that supplied it.
+Ask a Bot to recall a decision or read a topic to look through the notes it
+can use. It searches its own notes, its current Group and its Team in that
+order and names the source of each match.
 
 On a paired device, open **Bots** to edit the settings and notes shared by
 the owning Runner. If another device saved a change first, the page shows
@@ -2141,6 +2181,10 @@ original conversation. Open the task to answer its questions and approvals.
 You can send more instructions, stop the task, read the saved result or open
 the original conversation from the same list. Retrying keeps the previous
 attempt available.
+On the Mac, open **Task Reader** beside the conversation or Group. When a
+Task asks to run a command or make a supported edit, its approval can appear
+beside the conversation. Answer questions and requests for secrets in the
+Task's own thread.
 
 Open **Teams** to group Bots, appoint a Chief and allow specific management
 actions. In a Bot’s **Settings**, choose its permission limit. Lowering the
@@ -2155,10 +2199,21 @@ as they arrive, and you can open a member’s Thread to answer its approval.
 earlier matches or **Open full result** to read a reply.
 **Stop work** freezes queued messages until you select **Resume**. Use **Review
 as note** on a reply to edit and approve it for the Group’s shared memory.
+**Group memory** opens the Group's summary, notes and history. You can read
+the notes and history even if no Bot is available to answer questions.
+On a supported local desktop, **Group settings** opens the original Group
+cards. The shared notice is included when the next member starts a Group
+turn. **Manage** in the memory row opens this Group's memory and returns to
+the same form. Use **Edit members and permission limit** from the Group to
+change its members or the maximum permissions available to them.
 
 Create a Bot schedule from a specific conversation, a Bot’s **Schedule a new
 conversation** action, or **Schedule a Group post**. Use **Bot schedules**
 to edit, pause or run these schedules on the owning Runner.
+On a local Runner, **Scheduled Tasks** can save calendar times with seconds
+and a time zone or a fixed interval. Synced exact schedules show in the
+owning Runner's list and run only after the current backend grants their
+slot. Editing and **Run now** for these synced rows are currently unavailable.
 
 From a Bot conversation, choose **Run on another Runner** and give it a brief.
 The owning Runner keeps the Bot settings and memory. **Worker requests** shows
@@ -2167,8 +2222,13 @@ the runs and opens their results from the original conversation.
 In a Bot's **Settings**, choose **Open profile editor** to edit its name,
 label or instructions. Name and label save on Enter or when you leave the
 field. Instructions can have multiple lines and save when you leave the
-field. Escape restores the saved text. The **Memory** card shows how many
-notes this Bot has. Choose **Manage** to open the Bot's Memory tab.
+field. Escape restores the saved text. With an updated Runner supervisor,
+the **Model** card saves the Bot's model and thinking level. Choose
+**Default** to clear an explicit thinking level. New conversations start
+with the saved model. On an existing Claude conversation that inherited
+its setup from the Bot and keeps the same login, the next waiting message
+uses the new selection. The **Memory** card shows how many notes this Bot
+has. Choose **Manage** to open the Bot's Memory tab.
 Select the Bot's picture to choose a character and color, upload a photo,
 or reset its appearance. The list uses the same character or photo.
 In the avatar editor, use **Library** to keep photos on this Runner and reuse

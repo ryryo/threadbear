@@ -43,3 +43,20 @@ test('a parallel mention can take a waiting ordered slot without changing its ad
   assert.equal(group.slots[1].note, 'Explicit mention');
   assert.equal(startable(group, group.slots[1]), true);
 });
+
+test('a delegation can replace only its caller’s unsent slot, not another caller’s or a summary', () => {
+  const group = round();
+  const writer = [candidate('writer')];
+  callIn(group, writer, 'First Chief request', 'chief', { batchKey: 'one' });
+  callIn(group, writer, 'Tester request', 'tester', { batchKey: 'two' });
+  const [first, separate] = group.slots;
+  callIn(group, writer, 'Replacement Chief request', 'chief', { batchKey: 'three', replaceDelegation: true });
+  assert.equal(group.slots.length, 2);
+  assert.deepEqual(group.slots.map(slot => [slot.callId, slot.by, slot.note, slot.batchKey]), [
+    [first.callId, 'chief', 'Replacement Chief request', 'three'], [separate.callId, 'tester', 'Tester request', 'two'],
+  ]);
+  callIn(group, writer, 'Summarize', undefined, { summary: true });
+  assert.equal(group.slots.length, 3);
+  assert.equal(group.slots[2]?.summary, true);
+  assert.deepEqual(group.slots.slice(0, 2), [first, separate]);
+});

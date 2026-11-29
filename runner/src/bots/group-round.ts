@@ -15,6 +15,8 @@ export type GroupCall = {
   summary?: boolean;
   threadId?: string;
   turnId?: string;
+  sourceSeq?: number;
+  reading?: { through: number; after?: number };
 };
 
 export type GroupRound = {
@@ -29,14 +31,18 @@ export type GroupRound = {
 
 export function callIn(
   round: GroupRound, callees: readonly { id: string; name: string }[], note: string, by?: string,
-  { ordered = false, batchKey, summary = false }: { ordered?: boolean; batchKey?: string; summary?: boolean } = {},
-): void {
-  if (callees.length === 0) return
+  { ordered = false, batchKey, summary = false, replaceDelegation = false }: {
+    ordered?: boolean; batchKey?: string; summary?: boolean; replaceDelegation?: boolean;
+  } = {},
+): GroupCall[] {
+  if (callees.length === 0) return []
   round.batches = (round.batches ?? 0) + 1
+  const queued: GroupCall[] = []
   let last: GroupCall | undefined
   for (const peer of callees) {
-    const waiting = round.slots.findIndex(slot => slot.id === peer.id && slot.status === 'waiting' && (by === undefined || slot.by === undefined || slot.by === by)
-      && (slot.batchKey === undefined || slot.batchKey === batchKey))
+    const waiting = summary ? -1 : round.slots.findIndex(slot => slot.id === peer.id && slot.status === 'waiting' && !slot.summary &&
+      (by === undefined || slot.by === undefined || slot.by === by) &&
+      (slot.batchKey === undefined || slot.batchKey === batchKey || (replaceDelegation && by !== undefined && slot.by === by)))
     const moves = waiting === -1 || (ordered && round.slots[waiting].ordered === true)
     const slot: GroupCall = waiting === -1
       ? { id: peer.id, name: peer.name, status: 'waiting', callId: randomUUID() } : round.slots[waiting]
@@ -55,7 +61,9 @@ export function callIn(
       round.slots.splice(last ? round.slots.indexOf(last) + 1 : queue === -1 ? round.slots.length : queue, 0, slot)
       last = slot
     }
+    queued.push(slot)
   }
+  return queued
 }
 
 // Whether a waiting call can start now: its member answers nothing else in this

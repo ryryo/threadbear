@@ -321,6 +321,35 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(150)).await;
 }
 
+#[tokio::test]
+async fn a_session_request_is_enqueued_before_await_and_never_sent_to_its_replacement() {
+    let fake = Fake::start().await;
+    let (client, mut statuses) = connect(&fake).await;
+    let session = client.connected_session().unwrap();
+    let reply = client
+        .enqueue_on_session(session, "threads.update", json!({ "threadId": "t1" }))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.sends().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the request is sent even before awaiting its reply");
+    reply.await.unwrap();
+    fake.go_down();
+    until_disconnected(&mut statuses).await;
+    assert_eq!(client.connected_session(), None);
+    fake.up();
+    client.retry_now();
+    until_connected(&mut statuses).await;
+    assert_ne!(client.connected_session(), Some(session));
+    let stale = client.enqueue_on_session(session, "threads.update", json!({ "threadId": "t1" }));
+    assert!(matches!(stale, Err(error) if error.code == NOT_CONNECTED));
+    settle().await;
+    assert_eq!(fake.sends().len(), 1);
+}
+
 // A hello that fails ends that session and the next one tries again, as
 // the Swift app's connect loop does: it used to sit on "Connecting" with
 // no threads for as long as the socket stayed open.

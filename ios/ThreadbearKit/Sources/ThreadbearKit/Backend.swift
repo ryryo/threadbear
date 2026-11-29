@@ -8,6 +8,18 @@ public extension Backend {
         throw TransportError.server("Bot actions are unavailable on this backend.")
     }
     func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error> { AsyncThrowingStream { $0.finish() } }
+    func groupDetail(locator: PhoneGroupLocator, requestId: UUID) -> AsyncThrowingStream<PhoneGroupDetail, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func postToGroup(_ submission: PhoneGroupPostDraft.Submission) async throws -> String {
+        throw TransportError.server("Group posting is unavailable on this backend.")
+    }
+    func groupPostStatus(_ commandId: String) -> AsyncThrowingStream<PhoneBotEditStatus?, Error> {
+        botEditStatus(commandId)
+    }
+    func threadBotDetail(threadId: String, requestId: UUID) -> AsyncThrowingStream<PhoneThreadBotDetail, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
     func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error> { AsyncThrowingStream { $0.finish() } }
     func registerBotNoteDraft(storeID: String, target: PhoneBotNoteTarget) async throws -> Bool {
         throw TransportError.server("Bot draft registration is unavailable on this backend.")
@@ -48,9 +60,13 @@ public extension Backend {
     }
 }
 
-public protocol Backend: Sendable {
+public protocol Backend: PhoneGroupHistoryBackend {
     func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String
     func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error>
+    func groupDetail(locator: PhoneGroupLocator, requestId: UUID) -> AsyncThrowingStream<PhoneGroupDetail, Error>
+    func postToGroup(_ submission: PhoneGroupPostDraft.Submission) async throws -> String
+    func groupPostStatus(_ commandId: String) -> AsyncThrowingStream<PhoneBotEditStatus?, Error>
+    func threadBotDetail(threadId: String, requestId: UUID) -> AsyncThrowingStream<PhoneThreadBotDetail, Error>
     func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error>
     func registerBotNoteDraft(storeID: String, target: PhoneBotNoteTarget) async throws -> Bool
     func botNoteDraftErasures(storeID: String, cursor: String?) -> AsyncThrowingStream<PhoneBotDraftErasures, Error>
@@ -211,12 +227,19 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     /// A live query. For one that can say "not found" (`missing`), that
     /// error becomes the value instead, and the stream ends.
     private func live<T: Decodable & Sendable>(_ name: String, _ extra: [String: JSONValue], as: T.Type,
-                                               missing: T? = nil) -> AsyncThrowingStream<T, Error> {
+                                               missing: T? = nil, malformed: T? = nil) -> AsyncThrowingStream<T, Error> {
         let raw = transport.subscribe(name, args(extra))
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    for try await data in raw { continuation.yield(try Self.decode(T.self, data)) }
+                    for try await data in raw {
+                        do { continuation.yield(try Self.decode(T.self, data)) }
+                        catch {
+                            guard let malformed else { throw error }
+                            continuation.yield(malformed)
+                            break
+                        }
+                    }
                     continuation.finish()
                 } catch TransportError.notFound(let message) {
                     if let missing { continuation.yield(missing); continuation.finish() } else {
@@ -237,14 +260,86 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String {
-        try await command("phone:actOnBotWorkspace", ["runnerId": .string(workspace.ownerRunnerId), "input": .object([
-            "workspaceId": .string(workspace.workspaceId), "epoch": .number(Double(workspace.epoch)),
+        try await actOnBotWorkspace(runnerId: workspace.ownerRunnerId, workspaceId: workspace.workspaceId, epoch: workspace.epoch,
+                                    action: action, operationId: operationId)
+    }
+
+    private func actOnBotWorkspace(runnerId: String, workspaceId: String, epoch: Int, action: PhoneBotAction, operationId: String) async throws -> String {
+        try await command("phone:actOnBotWorkspace", ["runnerId": .string(runnerId), "input": .object([
+            "workspaceId": .string(workspaceId), "epoch": .number(Double(epoch)),
             "operationId": .string(operationId), "action": .object(action.arguments),
         ])])
     }
 
+    public func postToGroup(_ submission: PhoneGroupPostDraft.Submission) async throws -> String {
+        let locator = submission.locator
+        return try await actOnBotWorkspace(runnerId: locator.runnerId, workspaceId: locator.workspaceId, epoch: locator.epoch,
+                                           action: .postToGroup(groupId: locator.groupId, text: submission.text),
+                                           operationId: submission.operationId.uuidString)
+    }
+
+    public func groupPostStatus(_ commandId: String) -> AsyncThrowingStream<PhoneBotEditStatus?, Error> {
+        // Only an unreadable mailbox value becomes nil. A transport failure
+        // still throws, so it does not replace a possibly live command ID.
+        live("phone:command", ["commandId": .string(commandId)], as: PhoneBotEditStatus?.self,
+             missing: .some(nil), malformed: .some(nil))
+    }
+
     public func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error> {
         live("phone:botWorkspaces", [:], as: [PhoneBotWorkspace].self)
+    }
+
+    public func groupDetail(locator: PhoneGroupLocator, requestId: UUID) -> AsyncThrowingStream<PhoneGroupDetail, Error> {
+        live("phone:groupDetail", [
+            "runnerId": .string(locator.runnerId), "workspaceId": .string(locator.workspaceId), "epoch": .number(Double(locator.epoch)),
+            "groupId": .string(locator.groupId), "requestId": .string(requestId.uuidString),
+        ], as: PhoneGroupDetail.self)
+    }
+
+    public var groupHistorySocket: PhoneGroupHistorySocket { transport.groupHistorySocket }
+
+    private func historyArgs(_ locator: PhoneGroupLocator, ticket: String? = nil) -> [String: JSONValue] {
+        var arguments: [String: JSONValue] = ["locator": .object([
+            "runnerId": .string(locator.runnerId), "workspaceId": .string(locator.workspaceId),
+            "epoch": .number(Double(locator.epoch)), "groupId": .string(locator.groupId),
+        ])]
+        if let ticket { arguments["id"] = .string(ticket) }
+        return arguments
+    }
+
+    public func groupHistoryAuthority(_ locator: PhoneGroupLocator) -> AsyncThrowingStream<PhoneGroupHistoryAuthority, Error> {
+        live("pairedGroupHistory:authority", historyArgs(locator), as: PhoneGroupHistoryAuthority.self)
+    }
+
+    public func requestGroupHistory(_ request: PhoneGroupHistoryVisit.Pager.Request) async throws -> PhoneGroupHistoryTicket {
+        var arguments = historyArgs(request.selection.locator)
+        arguments["generation"] = .string(request.selection.authorityGeneration)
+        arguments["requestId"] = .string(request.requestId.uuidString)
+        if case let .older(boundary) = request.kind {
+            let cursor = boundary.token
+            arguments["cursor"] = .string(cursor)
+        }
+        return try Self.decode(PhoneGroupHistoryTicket.self, try await transport.mutation("pairedGroupHistory:request", args(arguments)))
+    }
+
+    public func groupHistoryStatus(_ locator: PhoneGroupLocator, ticket: String) -> AsyncThrowingStream<PhoneGroupHistoryState, Error> {
+        live("pairedGroupHistory:status", historyArgs(locator, ticket: ticket), as: PhoneGroupHistoryState.self)
+    }
+
+    public func consumeGroupHistory(_ locator: PhoneGroupLocator, ticket: String) async throws -> PhoneGroupHistoryDelivery {
+        let data = try await transport.mutation("pairedGroupHistory:consume", args(historyArgs(locator, ticket: ticket)))
+        guard data.count <= 64 * 1024 else { throw PhoneGroupHistoryWireError.malformed }
+        return try Self.decode(PhoneGroupHistoryDelivery.self, data)
+    }
+
+    public func cancelGroupHistory(_ locator: PhoneGroupLocator, ticket: String) async throws {
+        _ = try await transport.mutation("pairedGroupHistory:cancel", args(historyArgs(locator, ticket: ticket)))
+    }
+
+    public func threadBotDetail(threadId: String, requestId: UUID) -> AsyncThrowingStream<PhoneThreadBotDetail, Error> {
+        live("phone:threadBotDetail", [
+            "threadId": .string(threadId), "requestId": .string(requestId.uuidString),
+        ], as: PhoneThreadBotDetail.self)
     }
 
     public func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error> {

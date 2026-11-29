@@ -831,3 +831,43 @@ test('the current owner can complete an erasure when the final registered store 
   assert.deepEqual(await call(s.ctx, phone.confirmBotNoteDraftErasures, { token: TOKEN, storeId, targets: [target] }), [target]);
   assert.deepEqual(await erase(), { done: true });
 });
+
+test('Group post receipts survive real command cleanup and restrict both ordinary and late finish', async () => {
+  const s = await setup();
+  const workspaceId = 'group-receipt-workspace';
+  const groupId = 'group-receipt-room';
+  await call(s.ctx, sync.setBotWorkspace, { key: MINI_KEY, runnerId: MINI, startedAt: 'x',
+    workspace: { workspaceId, epoch: 1, ownerRunnerId: MINI, profiles: [], notes: [], tasks: [], requests: [],
+      groups: [{ id: groupId, title: 'Group', status: 'idle', queued: 0, events: [] }] } });
+  const queuePost = (operationId: string) => call(s.ctx, phone.actOnBotWorkspace, {
+    token: TOKEN, runnerId: MINI,
+    input: { workspaceId, epoch: 1, operationId, action: { kind: 'group.post', groupId, text: 'Synthetic draft body' } },
+  });
+  const finish = (commandId: string, eventId: unknown) =>
+    call(s.ctx, sync.finishCommand, { key: MINI_KEY, commandId, ok: true,
+      result: JSON.stringify({ outcome: 'saved', eventId, details: 'unexported result field' }) });
+
+  const ordinary = await queuePost('normal-post');
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: ordinary, attempt: ATTEMPT }), true);
+  await finish(ordinary, 'saved-group-event');
+  assert.deepEqual(s.row(ordinary).args, {}, 'finished commands discard the post text');
+  assert.deepEqual(JSON.parse(s.row(ordinary).result), { outcome: 'saved', eventId: 'saved-group-event' });
+  assert.deepEqual(await s.seen(ordinary), { state: 'done', result: { outcome: 'saved', eventId: 'saved-group-event' } });
+
+  const late = await queuePost('late-post');
+  // Also normalize active rows that were queued before the marker existed.
+  await s.ctx.db.patch('commands', late, { botGroupPost: undefined });
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: late, attempt: ATTEMPT }), true);
+  await later(sync.TAKEN_LEASE_MS + 60_000, () => call(s.ctx, sync.lapseCommands, {}));
+  await runScheduled(s);
+  assert.deepEqual(s.row(late).args, {}, 'lapsed commands discard the post text too');
+  assert.deepEqual(await s.seen(late), { state: 'failed', note: sync.LAPSED_NOTE, delivery: 'uncertain' });
+  await finish(late, 1);
+  assert.equal(s.row(late).result, undefined);
+  assert.deepEqual(await s.seen(late), { state: 'done' });
+
+  const untouched = await queuePost('expired-before-take');
+  await fireTimers(s, Date.now() + sync.COMMAND_KEEP_MS + 1000);
+  await runScheduled(s);
+  assert.deepEqual(await s.seen(untouched), { state: 'failed', note: 'No runner took it in time.', delivery: 'not-delivered' });
+});

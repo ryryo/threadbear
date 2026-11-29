@@ -5,6 +5,7 @@ struct ThreadView: View {
     @Environment(AppModel.self) private var model
     @Environment(QuickAskModel.self) private var quick
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     /// In a quick ask's thread, the keyboard's been asked for in place of the big mic.
     @State private var typing = false
     let threadId: String
@@ -77,11 +78,15 @@ struct ThreadView: View {
     @State private var planShown: PhoneMessage?
     @State private var designReviewShown: DesignReviewTarget?
     @State private var designReviewDrafts: [String: DesignReviewDraft] = [:]
+    @State private var botDetailSheet: ThreadBotDetailTarget?
+    @State private var botDetailSocket: ThreadBotDetailSocket?
+    @State private var botForeground = UUID()
     @Environment(\.pushThread) private var pushThread
     static let firstPage = 80
     static let morePerPage = 200
 
     var body: some View {
+        let botKey = botConnectionKey
         Group {
             if let detail {
                 content(detail)
@@ -113,12 +118,28 @@ struct ThreadView: View {
                         }.accessibilityHint("Read the pending design reviews and answer")
                     }
                 }
+                if let source = botCandidate, let botKey, model.connected,
+                   botDetailSocket?.key == botKey, botDetailSocket?.supported == true {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { botDetailSheet = ThreadBotDetailTarget(source: source) } label: {
+                            Label("Bot details", systemImage: "person.crop.circle")
+                        }
+                        .accessibilityHint("Read the Bot profile for this conversation")
+                    }
+                }
                 menu(model.shown(thread))
             }
         }
         .sheet(item: $designReviewShown) { target in
             DesignReviewsView(threadId: threadId, reviewId: target.id, drafts: $designReviewDrafts)
         }
+        // Keep this Thread (including its draft and ScrollPosition) mounted.
+        // An opaque cover doesn't show the previous title or transcript behind a refusal.
+        .fullScreenCover(item: $botDetailSheet) { target in
+            ThreadBotDetailCover(target: target, thread: $detail, socket: $botDetailSocket, foreground: $botForeground)
+        }
+        .onChange(of: scenePhase) { _, _ in botForeground = UUID() }
+        .task(id: botKey) { await followBotConnection(botKey) }
         .hibernateDialog(for: $hibernateTarget, leaving: { dismiss() })
         .renameDialog(for: $renameTarget)
         .sheet(isPresented: $shareShown) {
@@ -160,6 +181,46 @@ struct ThreadView: View {
             answeredDone = nil
         }
         .task(id: "\(threadId):\(model.canSeeWaiting):\(model.connection)") { await followWaiting() }
+    }
+
+    private var botCandidate: PhoneThreadBotSource? {
+        guard let thread = detail?.thread, thread.threadId == threadId else { return nil }
+        return PhoneThreadBotSource(thread: thread)
+    }
+
+    private var botConnectionKey: ThreadBotDetailConnection? {
+        guard scenePhase == .active, model.isPaired, let pairing = model.pairing,
+              botCandidate != nil || botDetailSheet != nil else { return nil }
+        return ThreadBotDetailConnection(pairing: pairing, connection: model.connection, foreground: botForeground, threadId: threadId)
+    }
+
+    private func followBotConnection(_ key: ThreadBotDetailConnection?) async {
+        guard !Task.isCancelled, let key, key == botConnectionKey, let backend = model.backend else { return }
+        // The app's connection counter tracks replacement clients, not every
+        // socket reconnect. Treat each up event as fresh: the transport can
+        // coalesce a brief down/up into a second up event.
+        var capability: Task<Void, Never>?
+        defer { capability?.cancel() }
+        for await up in backend.connectionStates() {
+            guard !Task.isCancelled, key == botConnectionKey else { return }
+            capability?.cancel()
+            botDetailSocket = nil
+            guard up else { continue }
+            let generation = UUID()
+            botDetailSocket = ThreadBotDetailSocket(key: key, generation: generation)
+            capability = Task {
+                do {
+                    let identity = try await backend.me()
+                    guard !Task.isCancelled, key == botConnectionKey, botDetailSocket?.generation == generation else { return }
+                    botDetailSocket?.supported = identity.supportsThreadBotDetail
+                } catch {
+                    guard !Task.isCancelled, key == botConnectionKey, botDetailSocket?.generation == generation else { return }
+                    botDetailSocket?.supported = false
+                    if case TransportError.unauthorized = error { model.report(error) }
+                }
+            }
+        }
+        if !Task.isCancelled, key == botConnectionKey { botDetailSocket = nil }
     }
 
     private func content(_ detail: ThreadDetail) -> some View {
@@ -328,10 +389,15 @@ struct ThreadView: View {
                 }
                 .environment(\.threadPictures, pictures)
             }
-            .onChange(of: messages.last?.seq) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: messages.last?.seq) {
+                if botDetailSheet == nil { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             // The first page takes over from phone:thread's newest text
-            // messages, usually at a different height. Stay on the newest.
-            .onChange(of: history.live != nil) { proxy.scrollTo("bottom", anchor: .bottom) }
+            // messages, usually at a different height. Stay on the newest
+            // unless the reader has temporarily opened the Bot profile.
+            .onChange(of: history.live != nil) {
+                if botDetailSheet == nil { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             // A voice follow-up's reply is read out once the turn's over, so it's the answer and
             // not a line the agent wrote on the way.
             .onChange(of: "\(messages.last?.seq ?? 0):\(thread.isBusy)", initial: true) {
@@ -785,6 +851,167 @@ struct ThreadView: View {
     /// Shown at once (AppModel.shown), back with why if it's refused.
     private func change(_ change: ThreadChange) {
         model.change(threadId, change)
+    }
+}
+
+private struct ThreadBotDetailTarget: Identifiable {
+    let id = UUID()
+    let source: PhoneThreadBotSource
+}
+
+private struct ThreadBotDetailConnection: Hashable {
+    let pairing: Pairing
+    let connection: Int
+    let foreground: UUID
+    let threadId: String
+}
+
+private struct ThreadBotDetailSocket {
+    let key: ThreadBotDetailConnection
+    let generation: UUID
+    var supported: Bool?
+}
+
+private struct ThreadBotDetailCover: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    let target: ThreadBotDetailTarget
+    @Binding var thread: ThreadDetail?
+    @Binding var socket: ThreadBotDetailSocket?
+    @Binding var foreground: UUID
+    @State private var read: Read?
+    @State private var workspaceId: String?
+
+    private struct ReadKey: Equatable {
+        let source: PhoneThreadBotSource
+        let socket: UUID
+    }
+
+    private struct Read {
+        let key: ReadKey
+        let requestId: UUID
+        var response: PhoneThreadBotDetail?
+        var ended = false
+    }
+
+    private struct Expiry: Equatable {
+        let requestId: UUID
+        let at: Date
+    }
+
+    private var source: PhoneThreadBotSource? {
+        guard let thread = thread?.thread, let source = PhoneThreadBotSource(thread: thread),
+              source.threadId == target.source.threadId, source.botId == target.source.botId,
+              source.conversationId == target.source.conversationId else { return nil }
+        // The same conversation can move owners, but never switch this cover
+        // to another conversation. A new owner still needs a new exact reply.
+        return source
+    }
+
+    private var currentSocket: ThreadBotDetailSocket? {
+        guard scenePhase == .active, model.connected, model.isPaired, let pairing = model.pairing,
+              let socket, socket.key == ThreadBotDetailConnection(pairing: pairing, connection: model.connection,
+                                                                  foreground: foreground, threadId: target.source.threadId) else { return nil }
+        return socket
+    }
+
+    private var readKey: ReadKey? {
+        guard let source, let socket = currentSocket, socket.supported == true else { return nil }
+        return ReadKey(source: source, socket: socket.generation)
+    }
+
+    private var selection: PhoneThreadBotSelection {
+        guard source != nil, model.isPaired else { return .unavailable }
+        guard let key = readKey else { return currentSocket?.supported == false ? .unavailable : .checking }
+        guard let read, read.key == key else { return .checking }
+        guard !read.ended else { return .unavailable }
+        return PhoneThreadBotSelection.resolve(source: key.source, requestId: read.requestId, response: read.response,
+                                               connected: model.connected, now: .now, expectedWorkspaceId: workspaceId)
+    }
+
+    var body: some View {
+        let key = readKey
+        let selected = selection
+        let expiry: Expiry? = if case let .available(ready) = selected, let read {
+            Expiry(requestId: read.requestId, at: ready.expiry)
+        } else { nil }
+        NavigationStack {
+            Group {
+                switch selected {
+                case let .available(ready):
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text(ready.profile.name).font(.title2.bold())
+                            if !ready.profile.role.isEmpty { Text(ready.profile.role) }
+                            if !ready.profile.instructions.isEmpty {
+                                Text("Instructions").font(.headline)
+                                Text(ready.profile.instructions).textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                case .checking:
+                    ProgressView(scenePhase == .active && !model.connected ? "Reconnecting…" : "Checking Bot details…")
+                case .unavailable:
+                    ContentUnavailableView("Bot details unavailable", systemImage: "person.crop.circle.badge.questionmark")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.background)
+            .navigationTitle("Bot details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .accessibilityHint("Return to this conversation")
+                }
+            }
+        }
+        .task(id: key) { await follow(key) }
+        .task(id: expiry) { await hideAtExpiry(expiry) }
+    }
+
+    private func follow(_ key: ReadKey?) async {
+        guard !Task.isCancelled, key == readKey else { return }
+        read = nil
+        guard let key, let backend = model.backend else { return }
+        let requestId = UUID()
+        read = Read(key: key, requestId: requestId)
+        do {
+            for try await reply in backend.threadBotDetail(threadId: key.source.threadId, requestId: requestId) {
+                guard !Task.isCancelled, key == readKey, read?.requestId == requestId, read?.ended == false else { return }
+                if case let .available(detail) = PhoneThreadBotSelection.resolve(
+                    source: key.source, requestId: requestId, response: reply, connected: model.connected,
+                    now: .now, expectedWorkspaceId: workspaceId
+                ) {
+                    workspaceId = detail.workspaceId
+                }
+                read?.response = reply
+            }
+        } catch {
+            guard !Task.isCancelled, key == readKey, read?.requestId == requestId else { return }
+            if case TransportError.unauthorized = error { model.report(error) }
+        }
+        if !Task.isCancelled, read?.requestId == requestId {
+            read?.ended = true
+            read?.response = nil
+        }
+    }
+
+    private func hideAtExpiry(_ expiry: Expiry?) async {
+        guard let expiry else { return }
+        while !Task.isCancelled, read?.requestId == expiry.requestId,
+              case let .ready(reply)? = read?.response, reply.expiry == expiry.at {
+            let remaining = expiry.at.timeIntervalSinceNow
+            if remaining <= 0 {
+                read?.ended = true
+                read?.response = nil
+                return
+            }
+            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+        }
     }
 }
 

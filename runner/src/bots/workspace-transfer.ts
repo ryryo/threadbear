@@ -1,17 +1,21 @@
-import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { paths } from '../config.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
 import { archive, MAX_ENTRIES, MAX_SEALED_BYTES, MAX_UNPACKED_BYTES, safeEntryPath, sha256, unarchive, unpackedSize, type PackEntry } from '../move-pack.ts';
 import { isThreadIdShape } from '../thread-id.ts';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CANCELLED_RESULT_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT, BOT_EXECUTION_SETTINGS_FORMAT, BOT_GROUP_DELEGATION_FORMAT, BOT_GROUP_KEEPER_CHANGE_FORMAT, BOT_GROUP_OPTIONAL_ADMIN_FORMAT, BOT_GROUP_READING_FORMAT, BOT_GROUP_REVIEW_FORMAT, BOT_GROUP_STEP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_MEMORY_WRITE_FORMAT, BOT_REVIEW_FORMAT, BOT_TEAM_LAYER_FORMAT } from './format.ts';
+import { verifyMemoryMoveArchive } from './memory-moves.ts';
+import { verifyMemoryWriteIndex } from './memory-write-index.ts';
 import { readRequestJournal } from './request-state.ts';
 import { assertWorkspaceMemoryErased, type RequiredNoteErasure } from './memory-erasure.js';
-import { readGroupBook } from './group-store.ts';
+import { groupBookHasLocalFolder, groupBookNeedsSettingsFormat, readGroupBook, type GroupBook } from './group-store.ts';
+import { groupReviewTempId, scrubGroupReviewTemps } from './group-review-temp.ts';
 import { rehomeBotWorkspaceState, workspaceTransferConversations, type BotWorkspaceIdentity } from './repository.ts';
+import { groupReviewCheckpointName, groupReviewIdFromPath, inspectArchivedGroupReview, inspectReviewCheckpoint } from './review-checkpoints.ts';
 import { scrubRetiredWorkspaceNote } from './retired-memory-erasure.ts';
-import { readTaskJournal } from './task-journal.ts';
+import { readTaskJournal, type SavedTask } from './task-journal.ts';
 import { allowedWorkspaceProjectFile, workspaceProjectChoice, workspaceProjectFiles, type WorkspaceProjectChoice } from './workspace-projects.ts';
 import { workspaceThreadPlan } from './workspace-threads.ts';
 
@@ -23,7 +27,7 @@ export const workspaceScheduleRevisions = z.array(z.object({
 })).max(512);
 export type WorkspaceScheduleRevision = z.infer<typeof workspaceScheduleRevisions>[number];
 const manifest = z.object({
-  format: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]), moveId: transferId, target: z.string().min(1), identity,
+  format: z.literal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]), moveId: transferId, target: z.string().min(1), identity,
   files: z.array(z.object({ path: z.string(), bytes: z.number().int().nonnegative(), checksum })),
   schedules: workspaceScheduleRevisions.default([]),
   projects: workspaceProjectChoice.default('detach'),
@@ -44,41 +48,81 @@ function readFile(file: string): Buffer | undefined {
   return readFileSync(file);
 }
 
-function transferFormat(entries: PackEntry[]): Manifest['format'] {
+const groupBookPath = /^bots\/groups\/([^/]+)\.jsonl$/i;
+
+function assertPortableGroupBook(book: GroupBook): void {
+  if (groupBookHasLocalFolder(book)) {
+    throw new Error('A workspace with a local Group folder or its history cannot be transferred.');
+  }
+}
+
+function assertPortableTask(task: SavedTask): void {
+  if (task.localGroupFolder) throw new Error('A workspace with a local Group task folder cannot be transferred.');
+  if (task.localGroupTask) throw new Error('A workspace cannot transfer a Group task approved only on the owning desktop.');
+}
+
+type ExtendedFormat = 5 | 6 | 8 | 9 | 10 | 13 | 15 | 16 | undefined;
+
+function transferFormat(entries: PackEntry[], extendedFormat: ExtendedFormat): Manifest['format'] {
   let erasedMemory = false;
+  let teamLayer = false;
   for (const { path, data } of entries) {
-    const file = /^bots\/memory\/[^/]+\/(journal-erasure\.jsonl|pending\.json|journal\.jsonl)$/i.exec(path)?.[1]?.toLowerCase();
+    const parts = /^bots\/memory\/([^/]+)\/(journal-erasure\.jsonl|pending\.json|journal\.jsonl)$/i.exec(path);
+    const file = parts?.[2]?.toLowerCase();
     if (!file) continue;
     const text = data.toString('utf8');
-    if (file === 'journal-erasure.jsonl' ||
-        (file === 'pending.json' && (JSON.parse(text) as { op?: string } | null)?.op === 'erase')) {
+    const team = parts?.[1]?.toLowerCase().startsWith('team-') === true;
+    const pending = file === 'pending.json' ? JSON.parse(text) as { op?: string; steps?: object[] } | null : undefined;
+    if (file === 'journal-erasure.jsonl' || pending?.op === 'erase') {
       throw new Error('Finish recovering the memory erasure before moving this workspace.');
+    }
+    if (team && pending?.op === 'move') throw new Error('Finish recovering the Team memory layer before moving this workspace.');
+    if (pending?.steps?.some(step => Object.hasOwn(step, 'previous'))) {
+      throw new Error('Finish the pending memory move before transferring the Bot workspace.');
     }
     if (file === 'journal.jsonl') {
       for (const line of text.split('\n')) {
-        if (line && (JSON.parse(line) as { op?: string } | null)?.op === 'erase') erasedMemory = true;
+        if (!line) continue;
+        const op = (JSON.parse(line) as { op?: string } | null)?.op;
+        if (op === 'erase') erasedMemory = true;
+        if (team && op === 'move') teamLayer = true;
       }
     }
   }
   const book = entries.find(entry => entry.path === 'bots/state.json');
   const roster = book && JSON.parse(book.data.toString('utf8')) as {
     bots?: { copyOperation?: unknown }[]; conversations?: { attached?: true }[]; creations?: { status?: string }[];
+    executionSettingsReceipts?: unknown[];
   };
   if (roster?.creations?.some(row => row.status === 'reserved')) throw new Error('Finish the reserved Bot creations before moving this workspace.');
+  if (extendedFormat === 15 || extendedFormat === 16) return extendedFormat;
+  const requests = entries.find(entry => entry.path === 'bots/requests.json');
+  const rows = requests ? [...readRequestJournal(requests.data.toString('utf8')).values()] : [];
+  if (rows.some(row => row.state.status === 'cancelled' && row.state.reply)) return 14;
+  if (extendedFormat === 13) return 13;
+  if (entries.some(entry => entry.path === 'bots/memory-writes.json')) return 12;
+  if (roster?.executionSettingsReceipts?.length) return 11;
+  if (extendedFormat === 8 || extendedFormat === 9 || extendedFormat === 10) return extendedFormat;
+  if (teamLayer) return 7;
+  if (extendedFormat) return extendedFormat;
   if (roster?.creations?.length) return 4;
   if (erasedMemory || roster?.bots?.some(row => row.copyOperation) || roster?.conversations?.some(row => row.attached)) return 3;
-  const requests = entries.find(entry => entry.path === 'bots/requests.json');
-  if (!requests) return 1;
-  const rows = readRequestJournal(requests.data.toString('utf8'));
-  return [...rows.values()].some(row => row.state.status === 'abandoned') ? 2 : 1;
+  return rows.some(row => row.state.status === 'abandoned') ? 2 : 1;
 }
 
-function checkFiles(entries: PackEntry[], transfer: { identity: BotWorkspaceIdentity; moveId: string; target: string; projects: WorkspaceProjectChoice }, sourceHome?: string): void {
+function checkFiles(entries: PackEntry[], transfer: { identity: BotWorkspaceIdentity; moveId: string; target: string; projects: WorkspaceProjectChoice }, sourceHome?: string): ExtendedFormat {
   const keys = new Set<string>();
   const byPath = new Map(entries.map(entry => [entry.path, entry.data]));
+  const memoryMoves = byPath.get('bots/memory-moves.json');
+  if (memoryMoves) verifyMemoryMoveArchive(memoryMoves.toString('utf8'), transfer.identity);
+  const memoryWrites = byPath.get('bots/memory-writes.json');
+  if (memoryWrites) verifyMemoryWriteIndex(memoryWrites.toString('utf8'), transfer.identity.workspaceId);
   const destinations = new Set(transfer.projects === 'detach' ? [] : Object.values(transfer.projects.assign).filter((id): id is string => id !== null));
   for (const { path } of entries) {
     const canonical = path.normalize('NFC').toLowerCase();
+    if (canonical.startsWith('bots/reviews/') && groupReviewTempId(canonical.slice('bots/reviews/'.length))) {
+      throw new Error('Recover the temporary Group review before copying its workspace.');
+    }
     if (!safeEntryPath(path) || !/^(bots\/.+|threads\/[a-zA-Z0-9_-]+\/.+|moves\/[a-zA-Z0-9_-]+\/(plan\.json|files\.pack))$/.test(path) || keys.has(canonical)) {
       throw new Error('A Bot workspace transfer contains an unexpected file.');
     }
@@ -104,13 +148,67 @@ function checkFiles(entries: PackEntry[], transfer: { identity: BotWorkspaceIden
     declared.add(prefix + '/plan.json');
     declared.add(prefix + '/files.pack');
   };
-  for (const conversation of workspaceTransferConversations(state.toString('utf8'), transfer.identity)) {
+  const conversations = workspaceTransferConversations(state.toString('utf8'), transfer.identity);
+  const byConversation = new Map(conversations.map(row => [row.id, row]));
+  for (const conversation of conversations) {
     verifyConversation(conversation);
   }
+  let modernReviews = false;
+  let modernGroups = false;
+  let groupSpeech = false;
+  let groupReading = false;
+  let groupSettings = false;
+  let groupReviews = false;
+  let keeperChanges = false;
   for (const { path, data } of entries) {
-    const groupId = /^bots\/groups\/([^/]+)\.jsonl$/.exec(path)?.[1];
+    if (path.startsWith('bots/reviews/')) {
+      const groupId = groupReviewIdFromPath(path);
+      if (groupId) {
+        inspectArchivedGroupReview(groupId, data.toString('utf8'), byPath.get(`bots/groups/${groupId}.jsonl`)?.toString('utf8'));
+        groupReviews = true;
+        continue;
+      }
+      const id = /^bots\/reviews\/([^/]+)\.json$/.exec(path)?.[1];
+      const link = id && byConversation.get(id);
+      if (!link) throw new Error('A workspace review does not name a transferred Bot conversation.');
+      const checkpoints = inspectReviewCheckpoint(link.id, JSON.parse(data.toString('utf8')));
+      if (checkpoints.reports.some(row => row.source.botId !== link.botId || row.source.threadId !== link.threadId)) {
+        throw new Error('A workspace review does not belong to its Bot and Thread.');
+      }
+      modernReviews ||= checkpoints.modern;
+      continue;
+    }
+    const groupId = groupBookPath.exec(path)?.[1];
     if (!groupId) continue;
     const book = readGroupBook(groupId, data.toString('utf8'));
+    assertPortableGroupBook(book);
+    const proof = book.reviewKeeperChange;
+    if (proof) {
+      const owner = transfer.identity;
+      if (proof.owner.workspaceId !== owner.workspaceId || proof.owner.epoch > owner.epoch ||
+          (proof.owner.epoch === owner.epoch && proof.owner.ownerRunnerId !== owner.ownerRunnerId)) {
+        throw new Error('A saved Group keeper change does not belong to this workspace.');
+      }
+      keeperChanges = true;
+    }
+    groupSettings ||= groupBookNeedsSettingsFormat(book);
+    const through = book.events.at(-1)?.seq ?? 0;
+    groupReading ||= book.seen !== undefined ||
+      book.round?.slots.some(slot => slot.reading !== undefined || slot.sourceSeq !== undefined) === true ||
+      book.events.some(event => event.kind === 'post-admitted' ||
+        (event.kind === 'post' && (typeof event.roundId === 'string' || event.awaitingRound === true)));
+    for (const [memberId, seen] of Object.entries(book.seen ?? {})) {
+      if (book.threads[memberId]?.threadId !== seen.threadId || !book.group.memberIds.includes(memberId) || seen.through > through) {
+        throw new Error('A Group reading receipt does not match its saved member history.');
+      }
+    }
+    if (book.round?.slots.some(slot => slot.reading &&
+        (slot.reading.through > through || (slot.reading.after ?? 0) > slot.reading.through))) {
+      throw new Error('A Group reading window does not match its saved history.');
+    }
+    groupSpeech ||= book.stepSpeechUsed === true || Boolean(book.stepSpeech || book.stepOrigins) ||
+      book.events.some(event => event.outcome === 'step');
+    modernGroups ||= book.extraDelegation === true || new Set(book.batches.map(batch => batch.origin)).size !== book.batches.length;
     for (const [botId, link] of Object.entries(book.threads)) {
       verifyConversation({ ...link, botId, groupId });
     }
@@ -118,6 +216,7 @@ function checkFiles(entries: PackEntry[], transfer: { identity: BotWorkspaceIden
   const tasks = byPath.get('bots/tasks.json');
   if (tasks) {
     for (const task of readTaskJournal(tasks.toString('utf8')).values()) {
+      assertPortableTask(task);
       if (!('outcome' in task.state)) throw new Error('Finish or stop Bot tasks before moving this workspace.');
       if (!isThreadIdShape(task.threadId)) throw new Error('The saved Bot task has an invalid Thread identity.');
       // A reservation can be stopped before it gets an input or a Thread.
@@ -132,6 +231,7 @@ function checkFiles(entries: PackEntry[], transfer: { identity: BotWorkspaceIden
   if (entries.some(entry => entry.path.startsWith('moves/') && !declared.has(entry.path))) {
     throw new Error('The workspace transfer contains an undeclared Bot Thread.');
   }
+  return keeperChanges ? 16 : groupReviews ? 15 : groupSettings ? 13 : memoryMoves ? 10 : groupReading ? 9 : groupSpeech ? 8 : modernGroups ? 6 : modernReviews ? 5 : undefined;
 }
 
 function filesOf(entries: PackEntry[]): Manifest['files'] {
@@ -145,8 +245,8 @@ function decode(packed: Buffer, expected: string): { manifest: Manifest; entries
   const [first, ...entries] = unarchive(packed);
   if (first?.path !== 'manifest.json') throw new Error('The Bot workspace transfer is missing its manifest.');
   const description = manifest.parse(JSON.parse(first.data.toString('utf8')));
-  if (description.format !== transferFormat(entries)) throw new Error('The transfer does not declare its required Bot workspace format.');
-  checkFiles(entries, description);
+  const extendedFormat = checkFiles(entries, description);
+  if (description.format !== transferFormat(entries, extendedFormat)) throw new Error('The transfer does not declare its required Bot workspace format.');
   if (JSON.stringify(filesOf(entries)) !== JSON.stringify(description.files)) throw new Error('The transfer files do not match its manifest.');
   return { manifest: description, entries };
 }
@@ -211,10 +311,41 @@ export class BotWorkspaceTransfer {
     return join(this.home, `bots-transfer-${transferId.parse(moveId)}.pack`);
   }
 
+  private assertPortableLocalGroups(recoverOrphans = false): void {
+    // The sidecar stays outside the pack, but the execution Thread also has
+    // the local cwd. Reject before packing any Thread, without altering a Group book.
+    const tasks = readFile(join(this.home, 'bots', 'tasks.json'));
+    if (tasks) for (const task of readTaskJournal(tasks.toString('utf8')).values()) assertPortableTask(task);
+    const reviews = join(this.home, 'bots', 'reviews');
+    const reviewDir = lstatSync(reviews, { throwIfNoEntry: false });
+    if (reviewDir && !reviewDir.isDirectory()) {
+      throw new Error('Recover the temporary Group review before copying its workspace.');
+    }
+    if (reviewDir) {
+      const orphans = new Set(readdirSync(reviews).map(groupReviewTempId).filter(id => id !== undefined));
+      if (orphans.size && !recoverOrphans) throw new Error('Recover the temporary Group review before copying its workspace.');
+      for (const id of orphans) scrubGroupReviewTemps(reviews, id, () => this.protect(BOT_GROUP_REVIEW_FORMAT));
+    }
+    const root = join(this.home, 'bots', 'groups');
+    const entry = lstatSync(root, { throwIfNoEntry: false });
+    if (!entry) return;
+    if (!entry.isDirectory()) throw new Error('A Bot workspace transfer needs a regular Groups directory.');
+    for (const file of readdirSync(root)) {
+      const id = groupBookPath.exec(`bots/groups/${file}`)?.[1];
+      if (!id) continue;
+      const body = readFile(join(root, file));
+      if (!body) throw new Error('A Group book disappeared during workspace transfer.');
+      assertPortableGroupBook(readGroupBook(id, body.toString('utf8')));
+      const review = readFile(join(reviews, groupReviewCheckpointName(id)));
+      if (review) inspectArchivedGroupReview(id, review.toString('utf8'), body.toString('utf8'));
+    }
+  }
+
   prepare(input: { moveId: string; identity: BotWorkspaceIdentity; target: string; idle: () => boolean }): void {
     const current = this.progress();
     const { moveId, target, identity: owner } = input;
     if (owner.ownerRunnerId !== this.runnerId || target === this.runnerId) throw new Error('This Runner does not own a move to that target.');
+    this.assertPortableLocalGroups(true);
     if (current?.state === 'preparing' && current.moveId === moveId && current.target === target &&
         current.identity.workspaceId === owner.workspaceId && current.identity.epoch === owner.epoch) return;
     if (this.blocked() || current?.moveId === moveId) throw new Error('This Runner already has a workspace transfer.');
@@ -238,25 +369,32 @@ export class BotWorkspaceTransfer {
     const current = this.progress();
     if (current?.moveId === moveId && current.state === 'frozen' && current.target === target &&
         current.identity.workspaceId === owner.workspaceId && current.identity.epoch === owner.epoch) {
+      this.assertPortableLocalGroups();
       const packed = readFile(this.bundle(moveId));
       if (!packed) throw new Error('The frozen Bot workspace pack is missing.');
       const { entries } = decode(packed, current.checksum);
       assertWorkspaceMemoryErased(entries, input.noteErasures ?? []);
       return { packed, checksum: current.checksum };
     }
+    for (const { path, data } of input.threadFiles) {
+      const id = groupBookPath.exec(path)?.[1];
+      if (id) assertPortableGroupBook(readGroupBook(id, data.toString('utf8')));
+    }
     this.prepare(input);
     const projects = workspaceProjectChoice.parse(input.projects ?? 'detach');
     const entries = [...workspaceProjectFiles(join(this.home, 'bots'), projects), ...input.threadFiles];
-    checkFiles(entries, { ...input, projects }, this.home);
+    const extendedFormat = checkFiles(entries, { ...input, projects }, this.home);
     assertWorkspaceMemoryErased(entries, input.noteErasures ?? []);
     const schedules = [...(input.schedules ?? [])].sort((a, b) => a.id.localeCompare(b.id));
-    const description = manifest.parse({ format: transferFormat(entries), moveId, target, identity: owner, files: filesOf(entries), schedules, projects });
+    const description = manifest.parse({ format: transferFormat(entries, extendedFormat), moveId, target, identity: owner, files: filesOf(entries), schedules, projects });
     const files = [{ path: 'manifest.json', data: Buffer.from(JSON.stringify(description)) }, ...entries];
     if (files.length > MAX_ENTRIES || unpackedSize(files) > MAX_UNPACKED_BYTES) throw new Error('The Bot workspace is too large to move.');
     const packed = archive(files);
     if (packed.length > MAX_SEALED_BYTES) throw new Error('The Bot workspace is too large to move.');
     const digest = sha256(packed);
-    this.protect();
+    this.protect(description.format === 16 ? BOT_GROUP_KEEPER_CHANGE_FORMAT : description.format === 15 ? BOT_GROUP_REVIEW_FORMAT : description.format === 14 ? BOT_CANCELLED_RESULT_FORMAT : description.format === 13 ? BOT_GROUP_OPTIONAL_ADMIN_FORMAT : description.format === 12 ? BOT_MEMORY_WRITE_FORMAT : description.format === 11 ? BOT_EXECUTION_SETTINGS_FORMAT : description.format === 10 ? BOT_MEMORY_MOVE_FORMAT : description.format === 9 ? BOT_GROUP_READING_FORMAT :
+      description.format === 8 ? BOT_GROUP_STEP_FORMAT : description.format === 7 ? BOT_TEAM_LAYER_FORMAT :
+      extendedFormat === 6 ? BOT_GROUP_DELEGATION_FORMAT : extendedFormat === 5 ? BOT_REVIEW_FORMAT : undefined);
     atomicWriteFileSync(this.bundle(moveId), packed, 0o600);
     this.save({ moveId, target, identity: owner, checksum: digest, state: 'frozen' });
     return { packed, checksum: digest };
@@ -269,13 +407,18 @@ export class BotWorkspaceTransfer {
     if (target !== this.runnerId || moveId !== input.moveId || owner.ownerRunnerId === target) {
       throw new Error('The Bot workspace transfer names a different Runner or move.');
     }
+    this.assertPortableLocalGroups();
     const current = this.progress();
     if (current?.moveId === moveId && current.checksum === input.checksum &&
         (current.state === 'receiving' || current.state === 'accepted')) return opened.manifest;
     if (this.blocked() || current?.moveId === moveId) throw new Error('This Runner already has a workspace transfer.');
     input.check?.(opened.manifest);
     this.preflight(this.destinationFiles(opened.entries, owner));
-    const format = { 1: undefined, 2: BOT_ABANDON_FORMAT, 3: BOT_ERASE_FORMAT, 4: BOT_CREATION_FORMAT }[opened.manifest.format];
+    const format = { 1: undefined, 2: BOT_ABANDON_FORMAT, 3: BOT_ERASE_FORMAT, 4: BOT_CREATION_FORMAT,
+      5: BOT_REVIEW_FORMAT, 6: BOT_GROUP_DELEGATION_FORMAT, 7: BOT_TEAM_LAYER_FORMAT, 8: BOT_GROUP_STEP_FORMAT,
+      9: BOT_GROUP_READING_FORMAT, 10: BOT_MEMORY_MOVE_FORMAT, 11: BOT_EXECUTION_SETTINGS_FORMAT, 12: BOT_MEMORY_WRITE_FORMAT,
+      13: BOT_GROUP_OPTIONAL_ADMIN_FORMAT, 14: BOT_CANCELLED_RESULT_FORMAT, 15: BOT_GROUP_REVIEW_FORMAT,
+      16: BOT_GROUP_KEEPER_CHANGE_FORMAT }[opened.manifest.format];
     this.protect(format);
     atomicWriteFileSync(this.bundle(moveId), input.packed, 0o600);
     this.save({ moveId, target, identity: owner, checksum: input.checksum, state: 'receiving' });
@@ -343,7 +486,10 @@ export class BotWorkspaceTransfer {
     }
     const packed = readFile(this.bundle(moveId));
     if (!packed) throw new Error('The verified Bot workspace pack is missing.');
-    const { entries } = decode(packed, current.checksum);
+    const { manifest, entries } = decode(packed, current.checksum);
+    if (manifest.format === 16) this.protect(BOT_GROUP_KEEPER_CHANGE_FORMAT);
+    else if (manifest.format === 15) this.protect(BOT_GROUP_REVIEW_FORMAT);
+    else if (manifest.format === 14) this.protect(BOT_CANCELLED_RESULT_FORMAT);
     // Apply state last. A stopped target can repeat the copy from the same
     // bundle, but cannot replace an unrelated workspace or Thread.
     const recovered = this.destinationFiles(entries, current.identity);
@@ -384,7 +530,8 @@ export class BotWorkspaceTransfer {
     if (current?.state !== 'moved' || current.moveId !== expected.moveId ||
         current.identity.workspaceId !== expected.workspaceId || current.identity.epoch !== expected.epoch ||
         current.identity.ownerRunnerId !== this.runnerId) throw new Error('The local retired Bot workspace identity does not match.');
-    scrubRetiredWorkspaceNote(this.home, current.identity, note, () => this.protect(BOT_ERASE_FORMAT));
+    scrubRetiredWorkspaceNote(this.home, current.identity, note, () => this.protect(BOT_ERASE_FORMAT),
+      () => this.protect(BOT_GROUP_REVIEW_FORMAT));
     // A previous settlement deliberately kept going if unlink failed. A
     // verified erasure must still remove any old local transfer bundles.
     const bundle = this.bundle(current.moveId);

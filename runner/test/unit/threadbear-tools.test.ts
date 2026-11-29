@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { copySessionTranscript, projectDirName } from '../../src/transcripts.ts';
-import { buildThreadbearTools, parseWhen, threadbearMcpServer, type RemoteControl } from '../../src/threadbear-mcp.ts';
+import { buildThreadbearTools, parseWhen, threadbearMcpServer, type BotTaskTools, type RemoteControl } from '../../src/threadbear-mcp.ts';
 import { Relay, type RelayRow } from '../../src/relay.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -46,6 +47,117 @@ function tools(h: ReturnType<typeof makeHarness>, selfId: string, bulletReplies?
 // What the CLI has told the runner by the time the end_turn handler runs:
 // the agent's text (if any), then the end_turn call itself.
 const END_TURN = 'mcp__threadbear__end_turn';
+
+test('task_start leaves a Group default unset and resolves an explicit folder against the current Group root', async t => {
+  const h = makeHarness();
+  t.after(() => h.runner.shutdown());
+  const { thread } = start(h);
+  const root = tmpDir();
+  const drafts: (string | undefined)[] = [];
+  const list = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, {
+    botTasks: {
+      groupWorkFolder: () => ({ cwd: root, confined: true }),
+      start: async (_id, draft) => {
+        drafts.push(draft.folder);
+        throw new Error('fixture reached task admission');
+      },
+    },
+  });
+  const tool = list.find(entry => entry.name === 'task_start');
+  assert.ok(tool);
+  const input = { title: 'Task', brief: 'Check the notes', operationId: 'task-fixture' };
+  const explicit = process.platform === 'win32' ? '資料' : '資料 ';
+  const lexical = ['link', '..', explicit].join(path.sep);
+  const fromHome = `~${path.sep}${lexical}`;
+  await tool.handler(input as never, {});
+  await tool.handler({ ...input, folder: explicit } as never, {});
+  await tool.handler({ ...input, folder: lexical } as never, {});
+  await tool.handler({ ...input, folder: fromHome } as never, {});
+  assert.deepEqual(drafts, [undefined, path.join(root, explicit), `${root}${path.sep}${lexical}`, `${os.homedir()}${path.sep}${lexical}`]);
+});
+
+test('task_start lets native realpath resolve a home-relative Group directory through a symlink', { skip: process.platform === 'win32' }, async t => {
+  const h = makeHarness();
+  t.after(() => h.runner.shutdown());
+  const { thread } = start(h);
+  const home = os.homedir();
+  const root = fs.mkdtempSync(path.join(home, 'group-folder-fixture-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const actual = path.join(root, 'actual', '資料 ');
+  const lexicalOnly = path.join(root, '資料 ');
+  fs.mkdirSync(actual, { recursive: true });
+  fs.mkdirSync(lexicalOnly);
+  const target = path.join(root, 'actual', 'subdirectory');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(root, 'link'), 'dir');
+  const paths: string[] = [];
+  let configured = true;
+  const tool = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, {
+    botTasks: {
+      groupWorkFolder: () => configured ? { cwd: root, confined: true } : undefined,
+      start: async (_source, draft) => {
+        assert.ok(draft.folder);
+        paths.push(fs.realpathSync.native(draft.folder));
+        throw new Error('Fixture reached task admission.');
+      },
+    },
+  }).find(entry => entry.name === 'task_start');
+  assert.ok(tool);
+  const folder = `~/${path.basename(root)}/link/../資料 `;
+  await tool.handler({ title: 'Task', brief: 'Check the text.', operationId: 'linked-folder', folder } as never, {});
+  configured = false;
+  await tool.handler({ title: 'Task', brief: 'Check the text.', operationId: 'unbound-folder', folder } as never, {});
+  assert.deepEqual(paths, [fs.realpathSync.native(actual), fs.realpathSync.native(actual)]);
+  assert.ok(!paths.includes(fs.realpathSync.native(lexicalOnly)));
+});
+
+test('task_start sends the exact Group work folder only to its dedicated approval', async t => {
+  const h = makeHarness();
+  t.after(() => h.runner.shutdown());
+  const { thread } = start(h);
+  const root = tmpDir();
+  const directory = path.join(root, '資料');
+  fs.mkdirSync(directory);
+  const approval = t.mock.method(h.runner, 'requestAgentApproval', async () => ({ decision: 'deny' as const }));
+  const dedicated: unknown[] = [];
+  const tool = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, {
+    botTasks: {
+      groupWorkFolder: () => ({ cwd: root, confined: true }),
+      approveWorkFolder: async input => {
+        dedicated.push(input);
+        return { decision: 'deny' };
+      },
+      start: async (source, draft, authorize) => {
+        await authorize(source, directory, draft.brief);
+        throw new Error('The denied task cannot start.');
+      },
+    },
+  }).find(entry => entry.name === 'task_start');
+  assert.ok(tool);
+  await tool.handler({ title: directory, brief: `Work in ${root}`, operationId: 'task-fixture' } as never, {});
+  assert.equal(approval.mock.calls.length, 0);
+  assert.equal(dedicated.length, 1);
+  assert.partialDeepStrictEqual(dedicated[0], { cwd: directory, title: directory, brief: `Work in ${root}` });
+});
+
+test('a repeated failed Group Task start reports a generic failure without the saved private detail', async t => {
+  const h = makeHarness();
+  t.after(() => h.runner.shutdown());
+  const { thread } = start(h);
+  const saved = { id: 'task-receipt', state: { status: 'failed', outcome: { summary: 'synthetic private folder detail' } } } as
+    Awaited<ReturnType<BotTaskTools['start']>>;
+  const input = { title: 'Synthetic Group Task', brief: 'Read the example.', operationId: 'group-task-receipt' };
+  const build = (group: boolean) => buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, {
+    botTasks: { start: async () => saved, ...(group && { groupWorkFolder: () => undefined }) },
+  }).find(entry => entry.name === 'task_start')!;
+  assert.deepEqual(await build(true).handler(input as never, {}), {
+    isError: true, content: [{ type: 'text', text: 'The Group Task did not start.' }],
+  });
+  assert.deepEqual(await build(false).handler(input as never, {}), {
+    content: [{ type: 'text', text: 'Task task-receipt could not start: synthetic private folder detail' }],
+  });
+});
+
 function toolCall(s: ReturnType<typeof makeHarness>['adapter']['last'], itemId: string, name: string, input: Record<string, unknown> = {}) {
   s.out({ kind: 'event', event: { type: 'tool.call', itemId, name, kind: name === 'Bash' ? 'command' : 'mcp', title: name, input } });
 }

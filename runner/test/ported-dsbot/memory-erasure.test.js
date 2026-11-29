@@ -102,6 +102,19 @@ test('erasure clears a retired note while preserving an unrelated retirement', t
   assert.match(retired[0].tidy.retired[0].line, /見出しは短くする/);
 });
 
+test('the tidy card resolves its items from the same copies permanently erased by the journal', t => {
+  const { root, memory } = fixture(t);
+  const selected = memory.add(original, { pin: false, until: '2026-11-20' }, at);
+  memory.add(retained, { pin: false, until: '2026-11-20' }, at);
+  const input = memory.tidyInput(today);
+  memory.tidy(input, '{"changes":[]}', 'retire-both', at);
+  assert.deepEqual(memory.tidyView().items.map(row => row.text), [original, retained]);
+  memory.erase(selected.id, 'erase-first-card-item', memory.revision(), at, () => {});
+  const reopened = new PersonalMemory(root);
+  assert.deepEqual(reopened.tidyView().items.map(row => row.text), [retained]);
+  assert.doesNotMatch(readFileSync(join(root, 'journal.jsonl'), 'utf8'), /玄関の目印/);
+});
+
 test('erasure drops the review receipt text and rejects approval replay', t => {
   const { root, memory } = fixture(t);
   const proposal = { op: 'add', text: original };

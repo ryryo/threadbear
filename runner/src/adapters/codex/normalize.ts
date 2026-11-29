@@ -17,6 +17,7 @@ import { displayPath, toolTitle, truncateInput } from '../../tools.ts';
 import type { Logger } from '../../log.ts';
 import { isSpace } from '../../linear-text.ts';
 import { cutSafely, firstLineSafely } from '../../safe-cut.ts';
+import { GROUP_TASK_FAILED, GROUP_TASK_TITLE, GROUP_TASK_TOOL_NAME, isGroupTaskTool, SERVER_NAME } from '../../threadbear-tool-names.ts';
 
 type AnyMsg = Record<string, any>;
 
@@ -112,7 +113,31 @@ type OpenTool = {
   type: string;
   description: string;
   tooLarge?: boolean; // its completion line was over the reader's guard
+  groupTask?: boolean;
 };
+
+type PendingMcp = { type: string; server?: string; namespace?: string | null; tool?: string; args?: string };
+const MAX_PENDING_MCP = 64;
+const MAX_PENDING_ARGS = 64 * 1024;
+const MAX_CLOSED_MCP = 500;
+
+// The exact start receipt from task_start, with two Runner-generated UUIDs.
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const GROUP_TASK_RECEIPT = new RegExp(`^Started task ${UUID} in thread ${UUID}\\.$`);
+
+function groupTaskReceipt(type: string, item: AnyMsg): string | undefined {
+  const dynamic = type === 'dynamicToolCall';
+  if (item.error?.message || item.result?.isError === true || item.status === 'failed' || item.status === 'declined') return undefined;
+  if (!(dynamic && item.success === true) && (item.success === false || item.status !== 'completed')) return undefined;
+  const blocks: unknown = dynamic ? item.contentItems : item.result?.content;
+  const textType = dynamic ? 'inputText' : 'text';
+  if (!Array.isArray(blocks)) return undefined;
+  for (const block of blocks as AnyMsg[]) {
+    const text = block?.type === textType ? block.text : undefined;
+    if (typeof text === 'string' && text.length === 97 && GROUP_TASK_RECEIPT.test(text)) return text;
+  }
+  return undefined;
+}
 
 // Streamed text with no completed item yet.
 type OpenText = { type: 'assistant.text' | 'reasoning'; text: string; parts: number };
@@ -126,11 +151,12 @@ type Totals = {
   reasoningOutputTokens: number;
 };
 
-export type CodexNormalizerOptions = { log?: Logger };
+export type CodexNormalizerOptions = { log?: Logger; groupTaskTool?: string };
 
 export class CodexNormalizer {
   private ctx: NormalizerContext;
   private log?: Logger;
+  private groupTaskTool?: string;
   private threadId?: string;
   private model?: string;
   private effort?: string;
@@ -141,6 +167,10 @@ export class CodexNormalizer {
   private clientIds = new Set<string>();
   private turnId?: string; // the Codex turn running now, ours or its own
   private open = new Map<string, OpenTool>();
+  // An incomplete MCP identity could turn out to be the Group Task. Don't
+  // publish a start row until we know, and retain no unbounded wire frames.
+  private pendingMcp = new Map<string, PendingMcp>();
+  private closedMcp = new Set<string>();
   private texts = new Map<string, OpenText>();
   // Commands still running after the turn that started them completed
   // (Codex yielded with them going), and subagents likewise.
@@ -164,6 +194,7 @@ export class CodexNormalizer {
   constructor(ctx: NormalizerContext, opts: CodexNormalizerOptions = {}) {
     this.ctx = ctx;
     this.log = opts.log;
+    if (isGroupTaskTool(GROUP_TASK_TOOL_NAME, opts.groupTaskTool)) this.groupTaskTool = GROUP_TASK_TOOL_NAME;
   }
 
   // The session's own Codex thread, and the model the adapter reported for
@@ -226,8 +257,9 @@ export class CodexNormalizer {
     this.flushTexts(out);
     const hadBackground = this.background.size > 0;
     for (const item of [...this.open.values(), ...this.background.values()]) {
-      out.push(result(item.itemId, false, item.tooLarge ? 'Too large to show' : reason));
+      this.closeTool(item, item.tooLarge ? 'Too large to show' : reason, out);
     }
+    this.closePendingMcp();
     this.open.clear();
     this.background.clear();
     if (hadBackground) out.push({ kind: 'tasks', tasks: [] });
@@ -307,9 +339,12 @@ export class CodexNormalizer {
       case 'item/commandExecution/outputDelta':
         if (typeof p.delta === 'string' && p.delta) out.push({ kind: 'delta', delta: { type: 'tool.output.delta', itemId: String(p.itemId), text: p.delta } });
         break;
-      case 'item/mcpToolCall/progress':
-        if (typeof p.message === 'string' && p.message) out.push({ kind: 'delta', delta: { type: 'tool.output.delta', itemId: String(p.itemId), text: p.message + '\n' } });
+      case 'item/mcpToolCall/progress': {
+        const id = String(p.itemId);
+        const tool = this.open.get(id);
+        if (!tool?.groupTask && (!this.groupTaskTool || tool) && typeof p.message === 'string' && p.message) out.push({ kind: 'delta', delta: { type: 'tool.output.delta', itemId: id, text: p.message + '\n' } });
         break;
+      }
       case 'item/fileChange/patchUpdated':
         if (Array.isArray(p.changes)) out.push(...diffEvents(String(p.itemId), p.changes));
         break;
@@ -391,8 +426,9 @@ export class CodexNormalizer {
       }
       if (item.type === 'commandExecution') this.interrupted.push(item.itemId);
       const text = item.tooLarge || (this.unknownSkipped && item.type !== 'commandExecution') ? 'Too large to show' : 'Interrupted';
-      out.push(result(item.itemId, false, text));
+      this.closeTool(item, text, out);
     }
+    this.closePendingMcp();
     this.open.clear();
     if (tasksChanged) out.push(this.tasks());
 
@@ -497,10 +533,60 @@ export class CodexNormalizer {
     this.texts.clear();
   }
 
-  private itemStarted(item: AnyMsg, out: AdapterOutput[], prefix: string): void {
+  private closeTool(item: OpenTool, text: string, out: AdapterOutput[]): void {
+    if (item.groupTask) this.retireMcp(item.itemId);
+    out.push(result(item.itemId, false, item.groupTask ? GROUP_TASK_FAILED : text));
+  }
+
+  private closePendingMcp(): void {
+    for (const id of this.pendingMcp.keys()) this.retireMcp(id);
+  }
+
+  private retireMcp(id: string): void {
+    this.pendingMcp.delete(id);
+    this.closedMcp.add(id);
+    if (this.closedMcp.size > MAX_CLOSED_MCP) this.closedMcp.delete(this.closedMcp.values().next().value!);
+  }
+
+  private mcpProjection(item: AnyMsg): 'groupTask' | 'pending' | undefined {
+    if (!this.groupTaskTool) return undefined;
+    const server: unknown = item.type === 'mcpToolCall' ? item.server : item.type === 'dynamicToolCall' ? item.namespace : undefined;
+    if (item.type !== 'mcpToolCall' && item.type !== 'dynamicToolCall') return undefined;
+    const tool: unknown = item.tool;
+    if (server === SERVER_NAME && tool === 'task_start') return 'groupTask';
+    if ((typeof server !== 'string' || !server || server === SERVER_NAME) && (typeof tool !== 'string' || !tool || tool === 'task_start')) return 'pending';
+    return undefined;
+  }
+
+  private bufferMcp(id: string, item: AnyMsg): void {
+    if (this.pendingMcp.has(id)) return;
+    const args = item.arguments == null ? undefined : JSON.stringify(truncateInput(objectInput(item.arguments)));
+    this.pendingMcp.set(id, {
+      type: String(item.type), server: item.server === SERVER_NAME ? SERVER_NAME : undefined,
+      namespace: item.namespace === SERVER_NAME ? SERVER_NAME : null,
+      tool: item.tool === 'task_start' ? 'task_start' : undefined,
+      args: args !== undefined && args.length <= MAX_PENDING_ARGS ? args : undefined,
+    });
+    if (this.pendingMcp.size > MAX_PENDING_MCP) this.retireMcp(this.pendingMcp.keys().next().value!);
+  }
+
+  private itemStarted(item: AnyMsg, out: AdapterOutput[], prefix: string, completing = false): void {
     const type = String(item.type ?? '');
     const id = prefix + String(item.id ?? '');
-    if (this.open.has(id) || this.background.has(id)) return;
+    if (this.open.has(id) || this.background.has(id) || this.closedMcp.has(id)) return;
+    const projection = this.mcpProjection(item);
+    if (projection && !(typeof item.id === 'string' && item.id)) return;
+    if (projection === 'pending' && !completing) {
+      this.bufferMcp(id, item);
+      return;
+    }
+    const pending = this.pendingMcp.get(id);
+    this.pendingMcp.delete(id);
+    if (projection === 'groupTask') {
+      this.open.set(id, { itemId: id, type, description: GROUP_TASK_TITLE, groupTask: true });
+      out.push(ev({ type: 'tool.call', itemId: id, name: GROUP_TASK_TOOL_NAME, kind: 'mcp', title: GROUP_TASK_TITLE, input: {} }));
+      return;
+    }
     const call = (name: string, kind: ToolKind, title: string, input: Record<string, unknown>, description = title) => {
       this.open.set(id, { itemId: id, type, description });
       out.push(ev({ type: 'tool.call', itemId: id, name, kind, title, input: truncateInput(input) }));
@@ -527,13 +613,13 @@ export class CodexNormalizer {
       }
       case 'mcpToolCall': {
         const name = `mcp__${item.server}__${item.tool}`;
-        const input = objectInput(item.arguments);
+        const input = objectInput(item.arguments ?? (pending?.args !== undefined ? JSON.parse(pending.args) : undefined));
         call(name, 'mcp', toolTitle(name, input, this.ctx.cwd), input);
         break;
       }
       case 'dynamicToolCall': {
         const name = item.namespace ? `mcp__${item.namespace}__${item.tool}` : String(item.tool ?? 'tool');
-        const input = objectInput(item.arguments);
+        const input = objectInput(item.arguments ?? (pending?.args !== undefined ? JSON.parse(pending.args) : undefined));
         call(name, item.namespace ? 'mcp' : 'other', toolTitle(name, input, this.ctx.cwd), input);
         break;
       }
@@ -584,8 +670,14 @@ export class CodexNormalizer {
   }
 
   private itemCompleted(item: AnyMsg, out: AdapterOutput[], prefix: string): void {
-    const type = String(item.type ?? '');
     const id = prefix + String(item.id ?? '');
+    if (this.closedMcp.has(id)) return;
+    const open = this.open.get(id);
+    const pending = this.pendingMcp.get(id);
+    const type = String(item.type ?? (open?.groupTask ? open.type : pending?.type) ?? '');
+    if (item.type == null && (open?.groupTask || pending)) item = { ...pending, ...item, type };
+    const projection = this.mcpProjection(item);
+    if (projection && !(typeof item.id === 'string' && item.id)) return;
     switch (type) {
       case 'agentMessage': {
         this.texts.delete(id);
@@ -630,16 +722,21 @@ export class CodexNormalizer {
     // A completion with no start seen (it came before we attached, or the
     // start line was too large): open the row now so the result has one.
     if (!this.open.has(id) && !this.background.has(id)) {
-      this.itemStarted(item, out, prefix);
+      this.itemStarted(item, out, prefix, true);
       if (this.hidden.delete(id)) return;
     }
+    const groupTask = projection === 'groupTask' || this.open.get(id)?.groupTask;
     const wasBackground = this.background.delete(id);
     this.open.delete(id);
     // No 'wrote' for a patch, applied or not: its result doesn't say what
     // bytes it wrote, and hashing the file when the result arrives trusted
     // whatever a command had put there first (Codex review, 5 Nov). A patch
     // file Codex writes waits for Mike (docs/protocol.md).
-    out.push(this.completedResult(type, id, item));
+    if (groupTask) {
+      this.retireMcp(id);
+      const receipt = groupTaskReceipt(type, item);
+      out.push(result(id, receipt !== undefined, receipt ?? GROUP_TASK_FAILED));
+    } else out.push(this.completedResult(type, id, item));
     if (wasBackground) out.push(this.tasks());
   }
 

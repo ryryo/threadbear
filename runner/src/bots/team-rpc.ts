@@ -26,14 +26,18 @@ export function teamMethods(workspace: () => Workspace): Record<string, (input: 
     'bots.teams.get': method(identity, ({ teamId }) => ({ team: workspace().repo.team(teamId) })),
     'bots.teams.create': method(z.object({ title, memberIds: members }), ({ title, memberIds }) => {
       const { repo, protect, now } = workspace();
-      protect();
-      return { team: repo.createTeam(title, memberIds, now()) };
+      return repo.writeAfterHistoryRevoked(() => {
+        protect();
+        return { team: repo.createTeam(title, memberIds, now()) };
+      });
     }),
     'bots.teams.update': method(expected.extend({ title: title.optional(), memberIds: members.optional(), chiefEnabled: z.boolean().optional() }),
       ({ teamId, expectedRevision, ...draft }) => {
         const { repo, protect, now } = workspace();
-        protect();
-        return { team: repo.updateTeam(teamId, expectedRevision, draft, now()) };
+        return repo.writeAfterHistoryRevoked(() => {
+          protect();
+          return { team: repo.updateTeam(teamId, expectedRevision, draft, now()) };
+        });
       }),
     'bots.teams.setChief': method(expected.extend({ botId: id, main: z.boolean(), primary: z.boolean().optional(), replace: id.optional() }),
       ({ teamId, botId, expectedRevision, ...role }) => {

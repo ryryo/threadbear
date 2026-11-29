@@ -5,8 +5,10 @@ import type { FunctionArgs, FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { useLiveQuery } from './live';
-import { go, threadPath } from './route';
+import { go, groupPath, threadPath } from './route';
 import { CommandNote, useCommand } from './command-state';
+import { groupCapability, groupDraftKey } from './group-conversation-state';
+import { GroupComposer, useGroupPairing } from './group-post-composer';
 import { clearErasedDrafts, dropManagedNoteDraft, managedNoteStoreId, managedNoteWasErased, matchesManagedNoteDraft, matchesNoteTarget, noteDraftTarget,
   readNoteDraft, removeManagedNoteDrafts, savedNoteDrafts, saveManagedNoteDraft, withManagedNoteStorage, type ErasureTarget } from './bot-note-drafts';
 
@@ -122,6 +124,7 @@ function ProfileEditor({ token, workspaceId, runnerId, epoch, profile }: {
 }
 
 type Workspace = FunctionReturnType<typeof api.phone.botWorkspaces>[number];
+type WorkspaceIdentity = Pick<Workspace, 'ownerRunnerId' | 'workspaceId' | 'epoch'>;
 type Action = FunctionArgs<typeof api.phone.actOnBotWorkspace>['input']['action'];
 
 function useWorkspaceAction(token: string, workspace: Workspace) {
@@ -147,7 +150,7 @@ function useWorkspaceAction(token: string, workspace: Workspace) {
 type ActionDraft = { operationId: string; action: Action; commandId?: Id<'commands'> };
 type ActionResult = { outcome: string; rows?: { id: string; text: string }[]; revision?: string; draft?: string };
 
-function useActionDraft(token: string, workspace: Workspace, scopeKey: string, checkErasure = false, registerDrafts = false) {
+function useActionDraft(token: string, workspace: WorkspaceIdentity, scopeKey: string, checkErasure = false, registerDrafts = false) {
   const convex = useConvex();
   const key = `bot-action-draft:${workspace.ownerRunnerId}:${workspace.workspaceId}:${workspace.epoch}:${scopeKey}`;
   const translate = useMessages();
@@ -271,8 +274,8 @@ function useActionDraft(token: string, workspace: Workspace, scopeKey: string, c
     problem: problem || (reply?.state === 'failed' ? reply.note || translate(msg('The Runner refused the action.')) : '') };
 }
 
-function Notes({ token, workspace, scope, checkErasure, registerDrafts }: {
-  token: string; workspace: Workspace; scope: Workspace['notes'][number]; checkErasure: boolean; registerDrafts: boolean;
+export function Notes({ token, workspace, scope, checkErasure, registerDrafts }: {
+  token: string; workspace: WorkspaceIdentity; scope: Workspace['notes'][number]; checkErasure: boolean; registerDrafts: boolean;
 }) {
   const translate = useMessages();
   const action = useActionDraft(token, workspace, `notes:${scope.scope}:${scope.scopeId}`, checkErasure, registerDrafts);
@@ -315,28 +318,18 @@ function Notes({ token, workspace, scope, checkErasure, registerDrafts }: {
   </details>;
 }
 
-function GroupView({ token, workspace, group, checkErasure, registerDrafts }: {
-  token: string; workspace: Workspace; group: Workspace['groups'][number]; checkErasure: boolean; registerDrafts: boolean;
+function GroupView({ token, pairing, workspace, group, checkErasure, registerDrafts }: {
+  token: string; pairing: string | undefined; workspace: Workspace; group: Workspace['groups'][number]; checkErasure: boolean; registerDrafts: boolean;
 }) {
   const translate = useMessages();
-  const action = useActionDraft(token, workspace, `group:${group.id}`);
-  const text = action.draft?.kind === 'group.post' ? action.draft.text : '';
-  const saved = action.result?.outcome === 'saved';
+  const locator = { runnerId: workspace.ownerRunnerId, workspaceId: workspace.workspaceId, epoch: workspace.epoch, groupId: group.id };
   const scope = workspace.notes.find(row => row.scope === 'group' && row.scopeId === group.id);
   return <details className="bot-device-profile">
     <summary>{group.title}</summary>
     <p>{group.status}{group.queued ? <> · {translate(msg('{count} queued'), { count: group.queued })}</> : null}</p>
     {group.events.map(row => <p key={row.id}>{row.text}</p>)}
     {scope ? <Notes token={token} workspace={workspace} scope={scope} checkErasure={checkErasure} registerDrafts={registerDrafts} /> : null}
-    <form onSubmit={event => { event.preventDefault(); if (text.trim() && !saved) void action.submit(); }}>
-      <label><T>Message the Group</T><textarea value={text} rows={3} maxLength={30_000} onChange={event => {
-        action.edit({ kind: 'group.post', groupId: group.id, text: event.target.value });
-      }} disabled={action.waiting} /></label>
-      <button type="submit" disabled={!text.trim() || action.waiting || saved}><T>Post to Group</T></button>
-    </form>
-    {action.waiting ? <p role="status"><T>Waiting for Runner…</T></p> : null}
-    {action.problem ? <p role="alert">{action.problem}</p> : null}
-    {saved ? <button onClick={() => action.edit(null)}><T>Clear sent draft</T></button> : null}
+    {pairing ? <GroupComposer token={token} pairing={pairing} locator={locator} events={group.events} /> : null}
   </details>;
 }
 
@@ -421,17 +414,25 @@ function ManagedNoteSweep({ token }: { token: string }) {
   return null;
 }
 
+export function BotNoteDraftSweep({ token, apiVersion }: { token: string; apiVersion: number }) {
+  return <>
+    {apiVersion >= 110 ? <StoredNoteSweep token={token} /> : null}
+    {apiVersion >= 112 && navigator.locks ? <ManagedNoteSweep token={token} /> : null}
+  </>;
+}
+
 export default function BotsPage({ token }: { token: string }) {
   const me = useLiveQuery(api.phone.me, { token });
   const capable = (me?.apiVersion ?? 0) >= 108;
+  const groupRoute = groupCapability(me);
+  const pairing = useGroupPairing(token);
   const checkErasure = (me?.apiVersion ?? 0) >= 110;
   const registerDrafts = (me?.apiVersion ?? 0) >= 112;
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <a href="/" onClick={e => { e.preventDefault(); go('/'); }}><T>Threads</T></a>
     <h1><T>Bots</T></h1>
-    {checkErasure ? <StoredNoteSweep token={token} /> : null}
-    {registerDrafts && navigator.locks ? <ManagedNoteSweep token={token} /> : null}
+    <BotNoteDraftSweep token={token} apiVersion={me?.apiVersion ?? 0} />
     {me && !capable ? <p><T>This backend needs an update to show Bots.</T></p> : null}
     {capable && workspaces === undefined ? <p><T>Loading Bots…</T></p> : null}
     {workspaces?.length === 0 ? <p><T>No Bot workspace is available on this device.</T></p> : null}
@@ -441,7 +442,23 @@ export default function BotsPage({ token }: { token: string }) {
         {workspace.notes.filter(scope => scope.scope === 'bot' && scope.scopeId === profile.id)
           .map(scope => <Notes key={scope.scopeId} token={token} workspace={workspace} scope={scope} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
       </div>)}
-      {workspace.groups.map(group => <GroupView key={`${workspace.ownerRunnerId}:${workspace.epoch}:${group.id}`} token={token} workspace={workspace} group={group} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
+      {groupRoute === 'unavailable' && workspace.groups.length > 0 ? <p><T>This backend needs an update to open the Group.</T></p> : null}
+      {workspace.groups.map(group => {
+        if (groupRoute === 'checking' || groupRoute === 'unavailable') return null;
+        const locator = { runnerId: workspace.ownerRunnerId, workspaceId: workspace.workspaceId, epoch: workspace.epoch, groupId: group.id };
+        const key = groupDraftKey(locator, pairing ?? '');
+        if (groupRoute === 'legacy') {
+          return <GroupView key={key} token={token} pairing={pairing} workspace={workspace} group={group} checkErasure={checkErasure} registerDrafts={registerDrafts} />;
+        }
+        const href = groupPath(locator);
+        return <article className="bot-device-profile" key={key}>
+          <a href={href} onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            go(href);
+          }}>{group.title}</a>
+        </article>;
+      })}
       {workspace.tasks.map(task => <TaskView key={task.id} token={token} workspace={workspace} task={task} />)}
       {workspace.requests.map(request => <p key={request.id}><a href={threadPath(request.targetThreadId)}><T>Bot request</T></a> · {request.status}</p>)}
     </section>)}

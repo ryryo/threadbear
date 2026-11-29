@@ -10,6 +10,7 @@ import { botNoteScope } from './botWorkspaceValues';
 import { forbidden, runnerAuth } from './lib';
 import { botNoteErasure, botRunner, botWorkspaceOwner, ownedWorkspace, rememberRetiredBotSource, requireBotRunnerProcess, retiredBotSource, workspaceStagedFor as stagedFor, type BotWorkspaceRead } from './botWorkspaceAuthority';
 import { claimBotWorkspaceThread, checkBotWorkspaceThread } from './moves';
+import { retireHistoryLease } from './pairedGroupHistoryStore';
 import { isThreadId } from './runnerAccess';
 import { syncWake } from './wakes';
 
@@ -242,6 +243,7 @@ export const begin = mutation({
       transfer: { moveId, sourceRunnerId: runnerId, targetRunnerId, epoch, checksum, sealedChecksum, bytes, parts, stored: 0, threadIds: ids, schedules: revisions, state: 'staged' },
     });
     const projection = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
+    await retireHistoryLease(ctx, workspaceId);
     if (projection) await ctx.db.delete('botWorkspaces', projection._id);
     return receipt(row, moveId, 'staged');
   },

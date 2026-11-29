@@ -86,6 +86,9 @@ export const stoppedWorkPart = {
       }
       delete rec.stoppedMidTurn;
       this.markDirty(st);
+      // Task inputs and replies recover through their journal and saved
+      // queue. Generic carry-on would start a different, unreceipted turn.
+      if (rec.botLink && (rec.botLink.taskId || (typeof stopped.turnId === 'string' && stopped.turnId.startsWith('bot-task-reply:')))) continue;
       if (rt.deleted || rec.status !== 'stopped' || rt.turn || rec.queue.length || this.bucket(rec) !== 'inbox') continue;
       const old = !(this.clock.now() - Date.parse(stopped.at) <= STOPPED_CARRY_ON_MAX_AGE_MS);
       if (old || rec.restartCarryOn === stopped.turnId) {

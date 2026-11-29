@@ -331,7 +331,7 @@ export class AppServerProcess {
   private child?: ChildProcess;
   private abort?: AbortController;
   private nextId = 1;
-  private pending = new Map<RequestId, { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private pending = new Map<RequestId, { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; observeResult?: (v: unknown) => void }>();
   private stderrTail: string[] = [];
   private exited = true;
   private exitWaiters: (() => void)[] = [];
@@ -492,7 +492,12 @@ export class AppServerProcess {
       this.pending.delete(msg.id as RequestId);
       clearTimeout(p.timer);
       if (msg.error) p.reject(new CodexRpcError(p.method, msg.error as RpcErrorBody));
-      else p.resolve(msg.result);
+      else {
+        p.resolve(msg.result);
+        // Observe acceptance in wire order, ahead of notifications that
+        // may follow this reply in the same stdout chunk.
+        if (Object.hasOwn(msg, 'result') && !Object.hasOwn(msg, 'error') && !Object.hasOwn(msg, 'method')) p.observeResult?.(msg.result);
+      }
     }
   }
 
@@ -521,7 +526,7 @@ export class AppServerProcess {
     return true;
   }
 
-  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, observeResult?: (v: unknown) => void): Promise<T> {
     const id = this.nextId++;
     const ms = timeoutMs ?? (method === 'turn/start' ? this.t.turnStartMs : this.t.requestMs);
     return new Promise<T>((resolve, reject) => {
@@ -531,7 +536,7 @@ export class AppServerProcess {
         reject(new Error(`Codex didn't answer ${method} within ${Math.round(ms / 1000)} s`));
       }, ms);
       timer.unref();
-      this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer });
+      this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer, observeResult });
       const msg: Record<string, unknown> = { id, method };
       if (params !== undefined) msg.params = params;
       if (!this.write(msg)) {

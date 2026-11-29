@@ -572,11 +572,13 @@ test("a box's heartbeat answers with its box's state, which a box stopped by its
   const got = await s.boot();
   const r = await heartbeat(s, got.boxKey);
   assert.deepEqual(r.box, { state: 'awake' });
+  assert.equal(r.exactBotSchedules, undefined);
   await s.report({ type: 'IDLE', attempt: 1 });
   assert.deepEqual((await heartbeat(s, got.boxKey)).box, { state: s.state() });
   assert.notEqual(s.state(), 'awake');
   const owner = await call(s.ctx, sync.heartbeat, { key: OWNER, runner: { runnerId: 'mac1', name: 'Mac', version: 'v', startedAt: new Date().toISOString(), draining: false, threadCount: 0 } });
   assert.equal(owner.box, undefined);
+  assert.equal(owner.exactBotSchedules, 1);
 });
 
 test("a box held by its save: its heartbeats and its save's finish, sent `held`, don't mark it as holding work again", async () => {

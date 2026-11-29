@@ -28,7 +28,7 @@ import { SessionNotFoundError } from '../types.ts';
 import type { AcpAgent } from './agents.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, laterFailure, outOfUsage, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
-import { AcpNormalizer, absolutePath, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpToolCall } from './normalize.ts';
+import { AcpNormalizer, absolutePath, isPlainEdit, isPlainObject, mcpIdOf, requestPaths, writesFiles, type AcpToolCall } from './normalize.ts';
 
 // Where an execute call can say it runs (OpenCode's bash tool: workdir).
 const FOLDER_KEYS = ['workdir', 'cwd', 'workingDirectory', 'directory', 'dir'];
@@ -191,6 +191,7 @@ export const LIMITS_EVERY_MS = 5 * 60_000;
 
 export class AcpAdapter implements AgentAdapter {
   readonly provider;
+  readonly supportsExactSessionCwd: boolean;
   readonly settingsApplyNextTurn = true;
   readonly wakesAfterTasks = false;
   // Only for an agent that can say (AcpAgent.limits): limit-recheck.ts
@@ -206,6 +207,7 @@ export class AcpAdapter implements AgentAdapter {
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
     this.provider = deps.agent.provider;
+    this.supportsExactSessionCwd = !deps.agent.ownSessionFolder;
     const limits = deps.agent.limits;
     if (limits && 'method' in limits) this.readLimits = (account) => this.limitsNow(account, limits);
     else if (limits) {
@@ -230,6 +232,10 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   start(opts: StartSessionOptions, sink: SessionSink): AgentSession {
+    if (opts.assertWorkingDirectory && !this.supportsExactSessionCwd) {
+      const name = this.provider === 'antigravity' ? 'Antigravity' : providerName(this.provider);
+      throw new Error(`${name} opens sessions in a scratch folder and cannot use the selected working directory as its session folder.`);
+    }
     const binary = this.binary();
     const refused = this.deps.agent.refuses?.({ cwd: opts.cwd, mode: opts.permissionMode, binary });
     if (refused) throw new Error(refused);
@@ -480,7 +486,7 @@ export class AcpSession implements AgentSession {
     this.rules = new Set(opts.allowRules ?? []);
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
     this.ctx = fileContext(opts.cwd, opts.mediaDir, opts.blobsDir);
-    this.normalizer = new AcpNormalizer(this.ctx, { movesAskedCalls: this.deps.agent.movesAskedCalls === true });
+    this.normalizer = new AcpNormalizer(this.ctx, { movesAskedCalls: this.deps.agent.movesAskedCalls === true, groupTaskTool: opts.groupTaskTool });
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
     this.binary = binary;
     this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary });
@@ -511,6 +517,7 @@ export class AcpSession implements AgentSession {
     // Antigravity took 36 seconds just to initialize on a busy Mac.
     // Give its interactive startup the longer session-opening budget.
     const initializeTimeoutMs = deps.agent.provider === 'antigravity' ? deps.timings?.sessionMs ?? DEFAULT_ACP_TIMINGS.sessionMs : undefined;
+    opts.assertWorkingDirectory?.();
     this.init = await this.proc.start(initializeTimeoutMs);
     if (this.state !== 'starting') return void (await this.proc.close());
     if (!deps.agent.identifies(this.init)) {
@@ -530,6 +537,7 @@ export class AcpSession implements AgentSession {
         mode: () => this.mode,
         rules: () => this.rules,
         addRules: (rules) => this.addRules(rules),
+        groupTaskTool: opts.groupTaskTool,
         ...(opts.coordinator
           ? {
               checkCoordinator: (fullName: string, args: Record<string, unknown>) =>
@@ -561,6 +569,9 @@ export class AcpSession implements AgentSession {
       }
     }
 
+    // Initialize and MCP setup can both wait before the native open request.
+    if (this.state !== 'starting') return;
+    opts.assertWorkingDirectory?.();
     let res: SessionResult;
     try {
       res = await this.openSession(mcpServers);
@@ -978,6 +989,9 @@ export class AcpSession implements AgentSession {
     // A call with no id has no history to check, so it never goes ahead this
     // way (Codex's tenth review, 20 Nov 2026).
     if (mcpName && this.ownTools.has(mcpName) && frames && [...frames.ids].every((i) => i === mcpName) && frames.named.get(mcpName) === frames.acting && frames.kinds.size <= 1 && ![...frames.kinds].some((k) => k === 'execute' || writesFiles(k))) return this.answer(id, options, true, seen.id);
+    // A recognizable Group Task that failed the existing own-tool checks
+    // cannot be forwarded safely, and its arguments must not make a card.
+    if (seen.groupTask) return this.answer(id, options, false, seen.id);
 
     const { kind } = seen;
     // A read of the thread's own files, for an agent whose own rules can't
@@ -1252,10 +1266,7 @@ export class AcpSession implements AgentSession {
 
   private promptBlocks(input: UserInput): unknown[] {
     const blocks: unknown[] = [];
-    if (this.preamble) {
-      blocks.push({ type: 'text', text: this.preamble });
-      this.preamble = undefined;
-    }
+    if (this.preamble) blocks.push({ type: 'text', text: this.preamble });
     const canSee = this.init.agentCapabilities?.promptCapabilities?.image === true;
     const parts = placePictures(input.text, input.images);
     if (!parts.length) blocks.push({ type: 'text', text: input.text });
@@ -1272,6 +1283,8 @@ export class AcpSession implements AgentSession {
     this.state = 'turn';
     let result: TurnResult;
     let dispatched = false;
+    let accepted = false;
+    let checkingDispatch = false;
     try {
       // Between turns, so the next message takes any change made during this one.
       await this.applyMode();
@@ -1287,22 +1300,42 @@ export class AcpSession implements AgentSession {
       }
       // Stop pressed during the setup above: nothing has reached the model.
       if (turn.interrupted) throw new Error('Stopped');
-      this.guardSeen = false;
       const nativeModel = this.modelNow() ?? null;
+      const sessionId = this.sessionId;
+      const prompt = this.promptBlocks(input);
+      let validReply = false;
+      // The prompt is ready to write; don't consume its preamble on refusal.
+      checkingDispatch = true;
+      input.beforeDispatch?.();
+      checkingDispatch = false;
+      this.preamble = undefined;
+      this.guardSeen = false;
       dispatched = true;
-      const r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      const r = await this.proc.request<{ stopReason?: string; sessionId?: unknown }>(
+        'session/prompt', { sessionId, prompt }, null, () => { validReply = true; });
       this.emit(this.normalizer.closeOpen('Stopped'));
       result = { ...this.resultFor(turn, r?.stopReason), nativeModel };
+      // No early ACK in ACP. Only normal completion of this prompt proves
+      // acceptance; the ordinary turn result is more tolerant of old agents.
+      accepted = validReply && isPlainObject(r) && r.stopReason === 'end_turn' && !!sessionId &&
+        sessionId === this.sessionId && (!Object.hasOwn(r, 'sessionId') || r.sessionId === sessionId);
       const effort = this.effortNow();
       if (effort) this.sink.output({ kind: 'effort', level: effort });
     } catch (e) {
-      if (e instanceof AcpExitedError) return; // the exit handler reports it
-      this.emit(this.normalizer.closeOpen('Failed'));
-      const auth = e instanceof AcpRpcError && e.code === AUTH_REQUIRED;
-      result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs: Math.max(0, this.now() - turn.startedAt), ...(auth ? { errorKind: 'auth' as const } : {}) };
-      if (!turn.interrupted) Object.assign(result, auth ? { error: (e as Error).message } : this.failureFor(turn, e));
+      const durationMs = Math.max(0, this.now() - turn.startedAt);
+      if (checkingDispatch) {
+        // A local refusal is not a native error (including usage limits).
+        result = { outcome: 'failed', durationMs, error: e instanceof Error ? e.message : String(e) };
+      } else {
+        if (e instanceof AcpExitedError) return; // the exit handler reports it
+        this.emit(this.normalizer.closeOpen('Failed'));
+        const auth = e instanceof AcpRpcError && e.code === AUTH_REQUIRED;
+        result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs, ...(auth ? { errorKind: 'auth' as const } : {}) };
+        if (!turn.interrupted) Object.assign(result, auth ? { error: (e as Error).message } : this.failureFor(turn, e));
+      }
     }
     if (this.turn !== turn) return;
+    const acceptedId = accepted && !turn.interrupted && !turn.failure && this.state === 'turn' && this.proc.alive ? turn.id : undefined;
     turn.dispatched = dispatched;
     this.turn = undefined;
     if (this.state === 'turn') this.state = 'ready';
@@ -1310,6 +1343,7 @@ export class AcpSession implements AgentSession {
       const text = this.normalizer.takeLastAssistantText();
       if (text) this.sink.output({ kind: 'planProposed', itemId: `${turn.id ?? 'plan'}-plan`, text });
     }
+    if (acceptedId) this.sink.output({ kind: 'inputAccepted', inputId: acceptedId });
     this.sendResult(turn, result);
     // After the result, not before it: the runner records a reading under
     // the login this CLI runs on (sessionAccountId), wherever the result
@@ -1477,12 +1511,6 @@ export class AcpSession implements AgentSession {
     this.resolveExit();
     this.sink.exited(error);
   }
-}
-
-// The MCP tool a frame says it is, as <server>__<tool>.
-function mcpIdOf(u: Record<string, unknown>): string | undefined {
-  const m = isPlainObject(u._meta) && isPlainObject(u._meta.mcp) ? u._meta.mcp : undefined;
-  return m && typeof m.server === 'string' && typeof m.tool === 'string' ? `${m.server}__${m.tool}` : undefined;
 }
 
 // Whether a tool call's frame says it's an MCP server's (Antigravity's _meta).

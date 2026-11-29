@@ -3,6 +3,7 @@
 // order RowContent lists them. The work lines are in work.rs, diffs in diff.rs,
 // cards in cards.rs and pictures in images.rs.
 mod cards;
+pub(crate) use cards::{approval_payload, requires_group_task_folder_review};
 pub(crate) mod diff;
 mod export;
 mod images;
@@ -59,6 +60,10 @@ pub(crate) struct RowsState {
     /// Calls Mike has unticked on a card with queued calls, by approval id.
     pub(crate) unticked: HashMap<String, HashSet<String>>,
     pub(crate) start_requests_loading: HashSet<String>,
+    // Native details and receipts never enter the transcript, exports or panels.
+    folder_approvals: HashMap<String, cards::FolderApproval>,
+    folder_approval_serial: u64,
+    folder_approval_watch: Option<[Subscription; 2]>,
     pub(crate) subscriptions: Vec<Subscription>,
     /// The working line's once-a-second redraw is queued.
     pub(crate) tick_scheduled: bool,
@@ -234,6 +239,9 @@ impl ThreadPane {
             } => self.images_row(&row, images, *generated, cx),
             RowContent::Approval(item) if item.resolution.is_some() => {
                 self.settled_approval_row(ix, &row, item, cx)
+            }
+            RowContent::Approval(item) if cards::is_group_task_folder_request(&item.request) => {
+                self.group_task_folder_card(ix, &row, item, cx)
             }
             RowContent::Approval(item) if !item.queued().is_empty() => {
                 self.stacked_approval_card(ix, &row, item, window, cx)

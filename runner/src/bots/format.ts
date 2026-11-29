@@ -16,6 +16,20 @@ export const BOT_TRANSFER_FORMAT = 9;
 export const BOT_ABANDON_FORMAT = 10;
 export const BOT_ERASE_FORMAT = 11;
 export const BOT_CREATION_FORMAT = 12;
+export const BOT_REVIEW_FORMAT = 13;
+export const BOT_GROUP_DELEGATION_FORMAT = 14;
+export const BOT_TEAM_LAYER_FORMAT = 15;
+export const BOT_GROUP_STEP_FORMAT = 16;
+export const BOT_GROUP_READING_FORMAT = 17;
+export const BOT_MEMORY_MOVE_FORMAT = 18;
+export const BOT_EXACT_SCHEDULE_FORMAT = 19;
+export const BOT_EXECUTION_SETTINGS_FORMAT = 20;
+export const BOT_MEMORY_WRITE_FORMAT = 21;
+export const BOT_GROUP_OPTIONAL_ADMIN_FORMAT = 22;
+export const BOT_GROUP_FOLDER_FORMAT = 23;
+export const BOT_CANCELLED_RESULT_FORMAT = 24;
+export const BOT_GROUP_REVIEW_FORMAT = 25;
+export const BOT_GROUP_KEEPER_CHANGE_FORMAT = 27;
 
 // launch.mjs is installed on its own. Keep its reader in step with this one.
 function readFormatRequirement(home: string): number | undefined {

@@ -180,6 +180,7 @@ export function valuesOfSecretFile(file: string, text: string): string[] {
 }
 
 type Source = { stamp: string; values: string[]; owner: string };
+type SourceScan = { owner: string; seen: Set<string>; incomplete: boolean; expired: boolean };
 
 export class KnownValues {
   private secretsDir?: string;
@@ -199,10 +200,8 @@ export class KnownValues {
   private starts = new Map<string, string[]>();
   private longest = 0;
   private refreshing?: Promise<void>;
+  private readScope = {};
   private lastRefresh = -Infinity;
-  // What the look in progress has found, and which root it's looking through.
-  private seen = new Set<string>();
-  private owner = '';
   private unreadFolders = new Set<string>();
   private lookInFolders: boolean;
   private folderMs: number;
@@ -227,6 +226,11 @@ export class KnownValues {
     return new Set([...this.sticky, ...[...this.sources.values()].flatMap((s) => s.values)]).size;
   }
 
+  // Identity only, never a count or an identifier derived from protected text.
+  get stableReadScope(): object | undefined {
+    return this.refreshing || this.unread ? undefined : this.readScope;
+  }
+
   // A value just learned for certain: an answer to ask_secret, the moment it's
   // given, since the agent may quote it straight away.
   add(value: string): void {
@@ -235,6 +239,7 @@ export class KnownValues {
     this.sticky.add(v);
     for (const line of linesOf(v)) this.sticky.add(line);
     this.pattern = undefined;
+    this.readScope = {};
   }
 
   // Something in this folder may have changed: a thread just wrote or read a
@@ -283,8 +288,8 @@ export class KnownValues {
     return true;
   }
 
-  // Folders that didn't answer in time on the last look: stuck disks, say. Only
-  // the shape rules cover what's in those, and `tb status` says so.
+  // Folders that couldn't be read fully on the last look. Keep any older
+  // known values and let tb status report that coverage is incomplete.
   get unread(): number {
     return this.unreadFolders.size;
   }
@@ -295,7 +300,9 @@ export class KnownValues {
   }
 
   refresh(): Promise<void> {
-    this.refreshing ??= this.look().finally(() => {
+    if (this.refreshing) return this.refreshing;
+    this.readScope = {};
+    this.refreshing = this.look().finally(() => {
       this.refreshing = undefined;
       // A folder that turned up during this look. Started here, before anyone
       // waiting on this one runs, so settled() sees there's more to wait for.
@@ -307,85 +314,107 @@ export class KnownValues {
   private async look(): Promise<void> {
     const started = this.now();
     this.lastRefresh = started;
-    this.seen = new Set();
+    const seen = new Set<string>();
     const lookedIn = new Set<string>();
     if (this.secretsDir) {
-      this.owner = this.secretsDir;
-      lookedIn.add(this.owner);
-      await this.lookInSecrets(this.secretsDir, 0);
+      const dir = this.secretsDir;
+      if (await this.scan(dir, seen, scan => this.lookInSecrets(dir, 0, scan))) lookedIn.add(dir);
     }
-    const due = [...this.folders.entries()].filter(([d, at]) => at === -Infinity || (started - at >= REFRESH_MS && !this.onceOnly.has(d))).map(([d]) => d);
+    const due = [...this.folders.entries()]
+      .filter(([d, at]) => at === -Infinity || (started - at >= REFRESH_MS && (!this.onceOnly.has(d) || this.unreadFolders.has(d))))
+      .map(([d]) => d);
     for (const dir of due) {
       // Set first: one marked due again during its look gets looked at again.
       this.folders.set(dir, started);
-      this.owner = dir;
-      let timer: NodeJS.Timeout | undefined;
-      const answered = await Promise.race([
-        this.lookInFolder(dir).then(() => true),
-        new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.folderMs))),
-      ]);
-      clearTimeout(timer);
-      // Not counted as looked through: what's known from it stays.
-      if (answered) {
-        lookedIn.add(dir);
-        this.unreadFolders.delete(dir);
-      } else this.unreadFolders.add(dir);
+      if (await this.scan(dir, seen, scan => this.lookInFolder(dir, scan))) lookedIn.add(dir);
     }
     // A file that's gone takes its values with it. An answer to ask_secret
     // doesn't, as those are kept in `sticky`.
     for (const [file, source] of this.sources) {
-      if (lookedIn.has(source.owner) && !this.seen.has(file)) {
+      if (lookedIn.has(source.owner) && !seen.has(file)) {
         this.sources.delete(file);
         this.pattern = undefined;
+        this.readScope = {};
       }
     }
   }
 
-  private async lookInSecrets(dir: string, depth: number): Promise<void> {
+  private async scan(owner: string, seen: Set<string>, examine: (scan: SourceScan) => Promise<void>): Promise<boolean> {
+    const scan: SourceScan = { owner, seen, incomplete: false, expired: false };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        examine(scan),
+        new Promise<void>(resolve => {
+          timer = setTimeout(() => {
+            scan.expired = true;
+            resolve();
+          }, this.folderMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    const complete = !scan.expired && !scan.incomplete;
+    if (complete) this.unreadFolders.delete(owner);
+    else this.unreadFolders.add(owner);
+    return complete;
+  }
+
+  private scanError(scan: SourceScan, file: string, error: unknown): void {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (scan.expired || code === 'ENOENT') return;
+    scan.incomplete = true;
+    this.onError(`${path.basename(file)}: ${code ?? 'unreadable'}`);
+  }
+
+  private async lookInSecrets(dir: string, depth: number, scan: SourceScan): Promise<void> {
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      this.scanError(scan, dir, error);
       return;
     }
     for (const e of entries) {
+      if (scan.expired) return;
       const file = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (depth < 3) await this.lookInSecrets(file, depth + 1);
+        if (depth < 3) await this.lookInSecrets(file, depth + 1, scan);
       } else if (e.isFile() && !e.name.endsWith('.host') && !e.name.endsWith('.askpass') && !e.name.endsWith('.pub')) {
         // Answers to ask_secret outlive their file.
         const sticky = path.basename(dir) === 'asked';
-        await this.readSource(file, (text) => valuesOfSecretFile(file, text), sticky);
+        await this.readSource(file, (text) => valuesOfSecretFile(file, text), sticky, scan);
       }
     }
   }
 
   // The folder, up to its repo's root, and one level down (web/.env.local).
-  private async lookInFolder(dir: string): Promise<void> {
+  private async lookInFolder(dir: string, scan: SourceScan): Promise<void> {
     const seen = new Set<string>();
     const lookFor = async (d: string) => {
-      if (seen.has(d)) return;
+      if (scan.expired || seen.has(d)) return;
       seen.add(d);
       let entries;
       try {
         entries = await fsp.readdir(d, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        this.scanError(scan, d, error);
         return;
       }
-      const names = new Set<string>();
       for (const e of entries) {
-        names.add(e.name);
+        if (scan.expired) return;
         if ((e.isFile() || e.isSymbolicLink()) && ENV_FILE.test(e.name) && !ENV_EXAMPLE.test(e.name)) {
           const file = path.join(d, e.name);
-          await this.readSource(file, (text) => parseEnvFile(text).flatMap((v) => valuesOfVariable(v.name, v.value)), false);
+          await this.readSource(file, (text) => parseEnvFile(text).flatMap((v) => valuesOfVariable(v.name, v.value)), false, scan);
         }
       }
-      return { entries, names };
+      return entries;
     };
     const here = await lookFor(dir);
     if (here) {
       let children = 0;
-      for (const e of here.entries) {
+      for (const e of here) {
         if (children >= MAX_CHILD_FOLDERS) break;
         if (!e.isDirectory() || e.name.startsWith('.') || SKIP_FOLDERS.has(e.name)) continue;
         children++;
@@ -394,8 +423,12 @@ export class KnownValues {
     }
     let d = dir;
     for (let up = 0; up < 4; up++) {
-      const atRoot = await fsp.stat(path.join(d, '.git')).then(() => true, () => false);
-      if (atRoot) break;
+      const marker = path.join(d, '.git');
+      const atRoot = await fsp.stat(marker).then(() => true, error => {
+        this.scanError(scan, marker, error);
+        return false;
+      });
+      if (scan.expired || atRoot) break;
       const parent = path.dirname(d);
       if (parent === d || parent === this.home || !parent.startsWith(this.home + path.sep)) break;
       d = parent;
@@ -403,23 +436,27 @@ export class KnownValues {
     }
   }
 
-  private async readSource(file: string, values: (text: string) => string[], sticky: boolean): Promise<void> {
+  private async readSource(file: string, values: (text: string) => string[], sticky: boolean, scan: SourceScan): Promise<void> {
     try {
       const st = await fsp.stat(file);
-      if (!st.isFile() || st.size > MAX_FILE_BYTES) return;
+      if (scan.expired || !st.isFile() || st.size > MAX_FILE_BYTES) return;
       // A link that leads to an external drive, which is never looked through.
-      if ((await fsp.realpath(file)).startsWith('/Volumes/')) return;
-      this.seen.add(file);
+      const realFile = await fsp.realpath(file);
+      if (scan.expired || realFile.startsWith('/Volumes/')) return;
+      scan.seen.add(file);
       const stamp = `${st.size}:${st.mtimeMs}`;
       if (this.sources.get(file)?.stamp === stamp) return;
-      const found = values(await fsp.readFile(file, 'utf8'));
+      const text = await fsp.readFile(file, 'utf8');
+      if (scan.expired) return;
+      const found = values(text);
       if (sticky) for (const v of found) this.sticky.add(v);
-      this.sources.set(file, { stamp, values: found, owner: this.owner });
+      this.sources.set(file, { stamp, values: found, owner: scan.owner });
       this.pattern = undefined;
-    } catch (e) {
+      this.readScope = {};
+    } catch (error) {
       // Gone, or not ours to read. The code alone: nothing else to go on is
       // worth a chance of a value turning up in a log.
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.onError(`${path.basename(file)}: ${(e as NodeJS.ErrnoException).code ?? 'unreadable'}`);
+      this.scanError(scan, file, error);
     }
   }
 

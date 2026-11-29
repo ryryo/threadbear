@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { tmpDir } from '../helpers/fakes.ts';
 import { KnownValues, looksRandom, parseEnvFile, REFRESH_MS, valuesOfSecretFile, valuesOfVariable } from '../../src/secret-values.ts';
@@ -75,6 +76,168 @@ function rewrite(file: string, text: string): void {
   const after = new Date(before.getTime() + 1000);
   fs.utimesSync(file, after, after);
 }
+
+test('a history redaction snapshot is invalidated by a refresh or a known-value change', async () => {
+  const root = tmpDir();
+  const dir = path.join(root, 'group-fixture');
+  const first = 'firstSYNTHETIC!value';
+  const second = 'otherSYNTHETIC!value';
+  files(dir, { '.git/HEAD': 'fixture', '.env': `TEST_SECRET=${first}\n` });
+  const scrub = new Scrubber({ home: root, env: {} });
+  scrub.known.noteFolder(dir);
+  assert.equal(scrub.stableText(), undefined);
+  assert.equal(await scrub.known.settled(), true);
+  const initial = scrub.stableText();
+  assert.ok(initial);
+  assert.equal(initial.isCurrent(), true);
+  assert.doesNotMatch(initial.text(`A ${first} B`), new RegExp(first));
+  const count = scrub.known.count;
+  rewrite(path.join(dir, '.env'), `TEST_SECRET=${second}\n`);
+  scrub.known.lookSoon(dir);
+  assert.equal(initial.isCurrent(), false);
+  assert.throws(() => initial.text('Even ordinary text is not approved by a stale scope'), /redaction policy changed/i);
+  assert.equal(await scrub.known.settled(), true);
+  const replaced = scrub.stableText();
+  assert.ok(replaced);
+  assert.equal(scrub.known.count, count);
+  assert.doesNotMatch(replaced.text(second), new RegExp(second));
+  scrub.known.add('newly-known-synthetic-demo');
+  assert.equal(replaced.isCurrent(), false);
+  assert.ok(scrub.stableText()?.isCurrent());
+});
+
+test('a timed-out folder scan cannot supply a stable history redaction scope', async t => {
+  const root = tmpDir();
+  const folder = path.join(root, 'unresponsive-fixture');
+  files(folder, { '.git/HEAD': 'fixture' });
+  const readdir = fsp.readdir.bind(fsp);
+  let slow = true;
+  const pending = Promise.withResolvers<void>();
+  t.after(() => pending.resolve());
+  t.mock.method(fsp, 'readdir', (async (...args: Parameters<typeof readdir>) => {
+    if (args[0] === folder && slow) await pending.promise;
+    return readdir(...args);
+  }) as typeof readdir);
+  const known = new KnownValues({ home: root, env: {}, folderMs: 80 });
+  assert.ok(known.stableReadScope);
+  known.noteFolder(folder);
+  assert.equal(await known.settled(), true);
+  assert.equal(known.unread, 1);
+  assert.equal(known.stableReadScope, undefined);
+  slow = false;
+  pending.resolve();
+  known.lookSoon(folder);
+  assert.equal(await known.settled(), true);
+  assert.equal(known.unread, 0);
+  assert.ok(known.stableReadScope);
+});
+
+test('history redaction waits for a failed file read and a failed directory scan to recover', async t => {
+  const root = tmpDir();
+  const dir = path.join(root, 'group-fixture');
+  const child = path.join(dir, 'web');
+  const file = path.join(dir, '.env');
+  const first = 'firstSYNTHETIC!value';
+  const second = 'otherSYNTHETIC!value';
+  files(dir, { '.git/HEAD': 'fixture', '.env': `TEST_SECRET=${first}\n`, 'web/index': 'fixture' });
+  const scrub = new Scrubber({ home: root, env: {} });
+  scrub.known.noteFolder(dir);
+  await scrub.known.settled();
+  const initial = scrub.stableText();
+  assert.ok(initial);
+
+  const denied = Object.assign(new Error('synthetic I/O failure'), { code: 'EIO' });
+  const read = fsp.readFile.bind(fsp);
+  const list = fsp.readdir.bind(fsp);
+  let failRead = true;
+  let failList = true;
+  t.mock.method(fsp, 'readFile', (async (...args: Parameters<typeof read>) => {
+    if (args[0] === file && failRead) throw denied;
+    return read(...args);
+  }) as typeof read);
+  t.mock.method(fsp, 'readdir', (async (...args: Parameters<typeof list>) => {
+    if (args[0] === child && failList) throw denied;
+    return list(...args);
+  }) as typeof list);
+  rewrite(file, `TEST_SECRET=${second}\n`);
+  scrub.known.lookSoon(dir);
+  await scrub.known.settled();
+  assert.equal(initial.isCurrent(), false);
+  assert.equal(scrub.stableText(), undefined);
+  assert.equal(scrub.known.mask(first), '[REDACTED]');
+  await scrub.known.refresh();
+  assert.equal(scrub.stableText(), undefined, 'an unrelated refresh does not clear an unread directory');
+
+  failRead = false;
+  scrub.known.lookSoon(dir);
+  await scrub.known.settled();
+  assert.equal(scrub.stableText(), undefined, 'a successful file read does not hide a directory error');
+  failList = false;
+  scrub.known.lookSoon(dir);
+  await scrub.known.settled();
+  assert.equal(scrub.stableText()?.text(second), '[REDACTED]');
+});
+
+test('a timed-out file read cannot replace the history redaction policy from a later scan', async t => {
+  const root = tmpDir();
+  const file = path.join(root, 'work', '.env');
+  const first = 'firstSYNTHETIC!value';
+  const second = 'otherSYNTHETIC!value';
+  files(path.dirname(file), { '.git/HEAD': 'fixture', '.env': `TEST_SECRET=${first}\n` });
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<void>();
+  t.after(() => pending.resolve());
+  const read = fsp.readFile.bind(fsp);
+  let delay = true;
+  t.mock.method(fsp, 'readFile', (async (...args: Parameters<typeof read>) => {
+    if (args[0] === file && delay) {
+      delay = false;
+      started.resolve();
+      await pending.promise;
+      return `TEST_SECRET=${first}\n`;
+    }
+    return read(...args);
+  }) as typeof read);
+  const known = new KnownValues({ home: root, env: {}, folderMs: 100 });
+  known.noteFolder(path.dirname(file));
+  await started.promise;
+  await known.settled();
+  assert.equal(known.stableReadScope, undefined);
+
+  rewrite(file, `TEST_SECRET=${second}\n`);
+  known.lookSoon(path.dirname(file));
+  await known.settled();
+  const recovered = known.stableReadScope;
+  assert.ok(recovered);
+  pending.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(known.stableReadScope, recovered);
+  assert.equal(known.mask(second), '[REDACTED]');
+});
+
+test('a failed one-time history scan retries, then returns to one-time behavior', async t => {
+  const home = tmpDir();
+  const dir = path.join(home, 'archived-fixture');
+  files(dir, { '.git/HEAD': 'fixture' });
+  const readDir = fsp.readdir.bind(fsp);
+  let now = 0;
+  let calls = 0;
+  t.mock.method(fsp, 'readdir', (async (...args: Parameters<typeof readDir>) => {
+    if (args[0] === dir && ++calls === 1) throw Object.assign(new Error('synthetic read failure'), { code: 'EACCES' });
+    return readDir(...args);
+  }) as typeof readDir);
+  const known = new KnownValues({ env: {}, home, now: () => now });
+  known.noteFolder(dir, true);
+  await known.settled();
+  assert.equal(known.stableReadScope, undefined);
+  now += REFRESH_MS;
+  await known.refresh();
+  assert.ok(known.stableReadScope);
+  assert.equal(calls, 2);
+  now += REFRESH_MS;
+  await known.refresh();
+  assert.equal(calls, 2);
+});
 
 test('known values come from secrets/ and thread folders, and mask however they turn up', async () => {
   const root = tmpDir();

@@ -7,7 +7,7 @@ use crate::app::Threadbear;
 use crate::icons;
 use crate::settings::WindowFrame;
 use crate::style::{self, px};
-use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _, Theme, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, Theme, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
@@ -921,6 +921,9 @@ impl Threadbear {
     /// Saves the panel layout (`dock.onChange`), a moment after it last moved:
     /// a divider drag changes it every frame.
     pub(crate) fn dock_layout_changed(&mut self, layout: DockLayout, cx: &mut Context<Self>) {
+        if !layout.contains(THREADS) {
+            self.cancel_roster_navigation();
+        }
         crate::activity::panels(crate::activity::showing(&layout));
         self.settings.saved.dock_layout = serde_json::to_value(&layout).ok();
         self.save_settings_soon(cx);
@@ -1271,6 +1274,8 @@ impl Threadbear {
     /// thread opened before its page goes back over it) aren't places, and
     /// recording one cut off the history ahead.
     pub(crate) fn note_navigation(&mut self) {
+        self.cancel_bot_navigation();
+        self.bots.view_revision = self.bots.view_revision.wrapping_add(1);
         if self.restoring_place {
             return;
         }
@@ -1367,6 +1372,7 @@ impl Threadbear {
     /// Puts the window back at `place`; the history already moved, so the step
     /// this records is where it is now and adds nothing.
     fn show_place(&mut self, place: NavPlace, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_bot_navigation();
         self.restoring_place = true;
         self.mode = place.mode;
         // A page's thread behind it may have gone since.
@@ -2209,7 +2215,10 @@ impl Threadbear {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
                 }
             }))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.cancel_bot_navigation() {
+                    cx.notify();
+                }
                 if !crate::thread::is_looking() && !crate::thread::input_is_scripted() {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
                 }
@@ -2408,6 +2417,23 @@ impl Threadbear {
             }
             // No thread open is the new-thread page, as in the Swift app.
             (None, None) => self.render_new_page(window, cx),
+        };
+        let main = if let Some(approvals) = self.render_task_approvals(cx) {
+            v_flex()
+                .size_full()
+                .child(approvals)
+                .child(div().flex_1().min_h_0().child(main))
+                .into_any_element()
+        } else {
+            main
+        };
+        let main = match self.render_original_task_view(window, cx) {
+            Some(task_view) => h_flex()
+                .size_full()
+                .child(div().flex_1().min_w_0().h_full().child(main))
+                .child(task_view)
+                .into_any_element(),
+            None => main,
         };
         let toasts = self.render_toasts(window, cx);
         div()

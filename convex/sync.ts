@@ -3,10 +3,11 @@
 // twice is harmless, and a runner that was offline writes each changed
 // row once when it's back.
 import { ConvexError, v } from 'convex/values';
-import { botScheduleTarget } from './botScheduleValues';
+import { botExactTiming as exactTiming, botParkedSchedule, botScheduleTarget } from './botScheduleValues';
 import { botNoteScope, botWorkspaceProjection } from './botWorkspaceValues';
-import { botNoteCommand, botNoteErasure, botSchedulesFrozen, botWorkspaceOwner, erasedBotNoteCommand, pendingBotNoteDrafts, requireBotRunnerProcess, requireBotWorkspaceWrite, retiredBotSourcesErased, safeBotNoteResult, withoutErasedBotNotes } from './botWorkspaceAuthority';
-import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { expireHistoryTickets, retireHistoryLease, retireRunnerHistoryLease } from './pairedGroupHistoryStore';
+import { botNoteCommand, botNoteErasure, botSchedulesFrozen, botWorkspaceOwner, erasedBotNoteCommand, groupPostReceipt, isBotGroupPost, pendingBotNoteDrafts, requireBotRunnerProcess, requireBotWorkspaceWrite, retiredBotSourcesErased, safeBotNoteResult, withoutErasedBotNotes } from './botWorkspaceAuthority';
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { internal } from './_generated/api';
 import { messageButton, resetHint, threadFields, updateFailedValidator, usagePool, usageResets, views } from './schema';
@@ -1505,6 +1506,7 @@ export const heartbeat = mutation({
   // pushOff: it can't send any (pushHealth.ts pushOff), for the same.
   returns: v.object({
     apiVersion: v.number(),
+    exactBotSchedules: v.optional(v.literal(1)),
     firstSeen: v.optional(v.boolean()),
     ownerKeyRotating: v.optional(v.boolean()),
     pushOff: v.optional(v.boolean()),
@@ -1563,6 +1565,9 @@ export const heartbeat = mutation({
     }
     const box = boxRow ? { box: { serviceId: boxRow.serviceId } } : existing?.box ? { box: existing.box } : {};
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}), ...box };
+    if (!caller.box && (row.draining || held || existing?.startedAt !== row.startedAt)) {
+      await retireRunnerHistoryLease(ctx, row.runnerId);
+    }
     // Presence is setPresence's to change; a heartbeat keeps it.
     if (existing) await ctx.db.replace(existing._id, { ...row, wakesSeeded: true, ...(existing.atMac !== undefined ? { atMac: existing.atMac, atMacAt: existing.atMacAt } : {}) });
     else await ctx.db.insert('runners', { ...row, wakesSeeded: true });
@@ -1606,7 +1611,13 @@ export const heartbeat = mutation({
       }
     }
     const failing = caller.owner ? pushFailing(await ctx.db.query('pushHealth').first(), Date.now()) : null;
-    return { apiVersion: API_VERSION, ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
+    return {
+      apiVersion: API_VERSION,
+      ...(!caller.box && !runner.draining && held !== true ? { exactBotSchedules: 1 as const } : {}),
+      ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}),
+      ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}),
+      ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}),
+    };
   },
 });
 
@@ -1719,6 +1730,7 @@ export const bye = mutation({
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
       .unique();
     if (existing) await ctx.db.patch(existing._id, { lastSeenAt: 0 });
+    if (!caller.box) await retireRunnerHistoryLease(ctx, runnerId);
     return null;
   },
 });
@@ -2238,6 +2250,7 @@ export const setBotWorkspace = mutation({
     if (!live || live.box || live.startedAt !== startedAt || live.draining) throw forbidden('mirror Bots from a Runner that is no longer primary');
     const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
     if (workspace === null) {
+      await retireRunnerHistoryLease(ctx, runnerId);
       if (row) await ctx.db.delete('botWorkspaces', row._id);
       return null;
     }
@@ -2248,8 +2261,21 @@ export const setBotWorkspace = mutation({
       ...note, rows: await withoutErasedBotNotes(ctx, workspace.workspaceId, { kind: note.scope, id: note.scopeId }, note.rows),
     })));
     const safe = clean({ ...workspace, notes });
+    if (row && (row.workspace.workspaceId !== workspace.workspaceId || row.workspace.epoch !== workspace.epoch ||
+        row.workspace.groups.some(group => !workspace.groups.some(current => current.id === group.id)))) {
+      await retireHistoryLease(ctx, row.workspace.workspaceId);
+    }
     if (row) await ctx.db.patch('botWorkspaces', row._id, { workspace: safe });
     else await ctx.db.insert('botWorkspaces', { runnerId, workspace: safe });
+    return null;
+  },
+});
+
+export const expirePairedGroupHistory = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    if (await expireHistoryTickets(ctx)) await ctx.scheduler.runAfter(0, internal.sync.expirePairedGroupHistory, {});
     return null;
   },
 });
@@ -2763,7 +2789,7 @@ export const setSchedules = mutation({
       }
     }
     for (const row of schedules) {
-      if (owned.has(row.id)) continue;
+      if (owned.has(row.id) || await exactScheduleWasRemoved(ctx, row.id)) continue;
       await ctx.db.insert('schedules', { ...row, runnerId });
       await syncWake(ctx, { ...row, runnerId });
     }
@@ -2803,6 +2829,108 @@ const ownedScheduleDoc = v.object({
 });
 
 const lastRunDoc = v.object({ at: v.string(), outcome: v.string(), threadId: v.optional(v.string()), note: v.optional(v.string()), botSettingsRevision: v.optional(v.number()) });
+const exactScheduleFields = {
+  ...ownedScheduleDoc.fields,
+  botTiming: v.optional(exactTiming),
+  botGeneration: v.optional(v.number()),
+  lastRun: v.optional(v.object({ ...lastRunDoc.fields, runId: v.optional(v.string()), occurrenceAt: v.optional(v.string()) })),
+};
+const exactScheduleDoc = v.object(exactScheduleFields);
+const exactScope = v.object({
+  version: v.literal(1), runnerId: v.string(), startedAt: v.string(), workspaceId: v.string(), epoch: v.number(),
+});
+const exactChoice = v.object({ runId: v.string(), occurrenceAt: v.string(), nextRunAt: v.optional(v.string()) });
+const exactKind = v.union(v.literal('due'), v.literal('manual'));
+const exactGrant = v.object({ ...exactChoice.fields, kind: exactKind, botGeneration: v.number() });
+type ExactScope = typeof exactScope.type;
+type ExactSchedule = typeof exactScheduleDoc.type;
+type SavedChoice = NonNullable<Doc<'schedules'>['pendingBotRun']>;
+
+// The lookup must not register a workspace, unlike requireBotWorkspaceWrite.
+// Only the current primary of an already registered workspace can negotiate.
+async function requireExactScope(ctx: QueryCtx | MutationCtx, caller: Caller, exact: ExactScope) {
+  await actAs(ctx, caller, exact.runnerId);
+  await requireBotRunnerProcess(ctx, caller, exact.runnerId, exact.startedAt);
+  const owner = await botWorkspaceOwner(ctx, exact.workspaceId);
+  if (owner?.ownerRunnerId !== exact.runnerId || owner.epoch !== exact.epoch || owner.transfer?.state === 'staged') {
+    throw forbidden('access exact schedules outside the active Bot workspace generation');
+  }
+}
+
+function isExactSchedule(row: Doc<'schedules'>) {
+  return row.botTiming !== undefined || row.botGeneration !== undefined || row.botExactWorkspace !== undefined ||
+    row.pendingBotRun !== undefined || row.botExactReceipt !== undefined;
+}
+
+function inExactScope(row: Doc<'schedules'>, exact: ExactScope) {
+  return row.runnerId === exact.runnerId && row.botExactWorkspace === exact.workspaceId && row.botTiming !== undefined &&
+    row.botGeneration !== undefined && row.botTarget !== undefined;
+}
+
+function scheduleProjection(row: Doc<'schedules'>) {
+  const { _id, _creationTime, owned, claim, pendingBotRun, botExactWorkspace, botExactReceipt, ...show } = row;
+  return show;
+}
+
+async function recordScheduleGone(ctx: MutationCtx, row: Pick<Doc<'schedules'>, 'id' | 'runnerId' | 'botExactWorkspace'>) {
+  await ctx.db.insert('scheduleGone', { id: row.id, runnerId: row.runnerId, at: Date.now(), botExactWorkspace: row.botExactWorkspace });
+}
+
+function receiptScheduleReservation(ctx: QueryCtx | MutationCtx, id: string) {
+  return ctx.db.query('botScheduleMutationReceipts').withIndex('by_schedule', q => q.eq('scheduleId', id)).first();
+}
+
+async function exactScheduleWasRemoved(ctx: MutationCtx, id: string): Promise<boolean> {
+  for await (const row of ctx.db.query('scheduleGone').withIndex('by_scheduleId', q => q.eq('id', id))) {
+    if (row.botExactWorkspace !== undefined) return true;
+  }
+  return Boolean(await receiptScheduleReservation(ctx, id));
+}
+
+function exactTime(value: string | undefined): value is string {
+  if (!value || !/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+  const epoch = Date.parse(value);
+  return Number.isFinite(epoch) && new Date(epoch).toISOString() === value;
+}
+
+function validExactTiming(timing: typeof exactTiming.type) {
+  if (timing.kind === 'every') return Number.isInteger(timing.everySeconds) && timing.everySeconds >= 60 && timing.everySeconds <= 604_800;
+  return /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}$/.test(timing.time) && timing.timeZone.length <= 128 &&
+    (timing.timeZone === 'UTC' || /^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+$/.test(timing.timeZone)) &&
+    (timing.kind === 'daily' || (timing.weekdays.length > 0 && timing.weekdays.every((d, i, days) =>
+      Number.isInteger(d) && d >= 1 && d <= 7 && (!i || d > days[i - 1]))));
+}
+
+// Check an instant sent by the Runner, not the other way round. This never
+// searches for a slot or chooses a fold. If the backend cannot validate the
+// selected civil time (e.g. incompatible zone data), refuse a new choice.
+function calendarSlot(timing: Exclude<typeof exactTiming.type, { kind: 'every' }>) {
+  let clock: Intl.DateTimeFormat;
+  try {
+    clock = new Intl.DateTimeFormat('en-US', {
+      timeZone: timing.timeZone, calendar: 'gregory', numberingSystem: 'latn', era: 'short',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+  } catch {
+    return () => undefined;
+  }
+  return (utc: string) => {
+    const parts = Object.fromEntries(clock.formatToParts(new Date(utc)).map(p => [p.type, p.value]));
+    if (parts.era !== 'AD' || `${parts.hour}:${parts.minute}:${parts.second}${utc.slice(19, 23)}` !== timing.time) return undefined;
+    const day = `${parts.year.padStart(4, '0')}-${parts.month}-${parts.day}`;
+    const midnight = `${day}T00:00:00.000Z`;
+    if (!exactTime(midnight) || (timing.kind === 'weekly' && !timing.weekdays.includes(new Date(midnight).getUTCDay() || 7))) return undefined;
+    return day;
+  };
+}
+
+function exactConflict() {
+  return new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before saving.' });
+}
+
+function exactBusy() {
+  return new ConvexError({ kind: 'busy', message: 'Wait for this Bot schedule’s accepted occurrence to settle.' });
+}
 
 async function scheduleRow(ctx: { db: MutationCtx['db'] }, scheduleId: string) {
   const row = await ctx.db
@@ -2826,7 +2954,7 @@ async function ownedCount(ctx: { db: MutationCtx['db'] }, runnerId: string): Pro
 // while phone:schedules still has it.
 async function mirrorGone(ctx: { db: MutationCtx['db'] }, scheduleId: string): Promise<void> {
   const left = await scheduleRow(ctx, scheduleId);
-  if (left) await syncWake(ctx, left);
+  if (left && !isExactSchedule(left)) await syncWake(ctx, left);
   else await dropWake(ctx, scheduleId);
 }
 
@@ -2842,7 +2970,7 @@ function visibleTo<T extends { runnerId: string }>(caller: Caller, row: T | unde
 // asking it to run one (requestScheduleRun), stays the owner's.
 async function runOf(ctx: MutationCtx, caller: Caller, scheduleId: string, holder: string) {
   const row = visibleTo(caller, await scheduleRow(ctx, scheduleId));
-  return row && !(await ownerFenced(ctx, caller, row.runnerId)) &&
+  return row && !isExactSchedule(row) && !(await ownerFenced(ctx, caller, row.runnerId)) &&
     (!row.botTarget || (holder.startsWith(row.runnerId + ':') && !(await botSchedulesFrozen(ctx, row.runnerId)))) ? row : undefined;
 }
 
@@ -2867,10 +2995,11 @@ async function scheduleIdTaken(ctx: { db: MutationCtx['db'] }, caller: Caller, s
 }
 
 export const schedules = query({
-  args: { key: v.string() },
-  returns: v.array(ownedScheduleDoc),
-  handler: async (ctx, { key }) => {
+  args: { key: v.string(), exact: v.optional(exactScope) },
+  returns: v.array(exactScheduleDoc),
+  handler: async (ctx, { key, exact }) => {
     const caller = await runnerAuth(ctx, key, 'schedules');
+    if (exact) await requireExactScope(ctx, caller, exact);
     const out = [];
     // A runner key's runner lists only its own: another's schedule is its
     // text, folder and permissions, which aren't this runner's to see. By
@@ -2878,9 +3007,9 @@ export const schedules = query({
     // KB a run and re-ran it for every other runner's claim (API 45).
     const rows = caller.owner ? ctx.db.query('schedules') : ctx.db.query('schedules').withIndex('by_runnerId', (q) => q.eq('runnerId', caller.runnerId));
     for await (const row of rows) {
-      if (!row.owned) continue;
-      const { _id, _creationTime, owned, claim, updatedMs: _u, ...rest } = row;
-      out.push(rest);
+      if (!row.owned || (isExactSchedule(row) && (!exact || !inExactScope(row, exact)))) continue;
+      const { updatedMs, ...show } = scheduleProjection(row);
+      out.push(show);
     }
     return out;
   },
@@ -2899,25 +3028,23 @@ const SCHEDULES_SINCE_OLDEST_MS = 12 * 60 * 60_000;
 export const schedulesSince = query({
   // `fresh`: anything different each time, so a whole read isn't served from
   // Convex's cache with the `at` of when it was first made.
-  args: { key: v.string(), since: v.optional(v.number()), fresh: v.optional(v.number()) },
+  args: { key: v.string(), since: v.optional(v.number()), fresh: v.optional(v.number()), exact: v.optional(exactScope) },
   returns: v.object({
-    rows: v.array(v.object({ ...ownedScheduleDoc.fields, updatedMs: v.optional(v.number()) })),
+    rows: v.array(v.object({ ...exactScheduleFields, updatedMs: v.optional(v.number()) })),
     gone: v.array(v.string()),
     at: v.number(),
     more: v.optional(v.boolean()),
   }),
-  handler: async (ctx, { key, since }) => {
+  handler: async (ctx, { key, since, exact }) => {
     const caller = await runnerAuth(ctx, key, 'schedulesSince');
+    if (exact) await requireExactScope(ctx, caller, exact);
     const own = caller.owner ? undefined : caller.runnerId;
     const at = Date.now();
-    const shown = (row: Doc<'schedules'>) => {
-      const { _id, _creationTime, owned: _o, claim: _c, ...rest } = row;
-      return rest;
-    };
+    const shown = (row: Doc<'schedules'>) => row.owned && (!isExactSchedule(row) || (exact && inExactScope(row, exact)));
     if (since === undefined) {
       const all = own ? ctx.db.query('schedules').withIndex('by_runnerId', (q) => q.eq('runnerId', own)) : ctx.db.query('schedules');
       const rows = [];
-      for await (const row of all) if (row.owned) rows.push(shown(row));
+      for await (const row of all) if (shown(row)) rows.push(scheduleProjection(row));
       return { rows, gone: [], at };
     }
     if (since < at - SCHEDULES_SINCE_OLDEST_MS) return { rows: [], gone: [], at, more: true };
@@ -2932,17 +3059,243 @@ export const schedulesSince = query({
     if (docs.length > SCHEDULES_SINCE_CAP || went.length > SCHEDULES_SINCE_CAP) return { rows: [], gone: [], at, more: true };
     // An id that's back since it went has a row, which is what's true now.
     const here = new Set(docs.map((d) => d.id));
-    return { rows: docs.filter((d) => d.owned).map(shown), gone: went.filter((g) => !here.has(g.id)).map((g) => g.id), at };
+    const gone = went.filter(g => !here.has(g.id) && (g.botExactWorkspace === undefined ||
+      (exact?.workspaceId === g.botExactWorkspace && exact.runnerId === g.runnerId)));
+    return { rows: docs.filter(shown).map(scheduleProjection), gone: gone.map(g => g.id), at };
+  },
+});
+
+function validateExactSchedule(schedule: ExactSchedule) {
+  if (!SCHEDULE_ID.test(schedule.id) || !schedule.botTarget || !schedule.botTiming || !validExactTiming(schedule.botTiming) ||
+      schedule.at !== undefined || schedule.cron !== undefined || schedule.timezone !== undefined || schedule.threadId !== undefined ||
+      schedule.check !== undefined || schedule.checkTimeoutSecs !== undefined || schedule.runRequestedAt !== undefined ||
+      !exactTime(schedule.createdAt) || !exactTime(schedule.updatedAt) || schedule.updatedAt < schedule.createdAt ||
+      (schedule.nextRunAt !== undefined && !exactTime(schedule.nextRunAt))) {
+    throw new ConvexError({ kind: 'badArgs', message: 'Give one normalized Bot timing and canonical UTC schedule times, without legacy timing or a run request.' });
+  }
+  return schedule.botTiming;
+}
+
+function requireFutureSlot(timing: typeof exactTiming.type, nextRunAt: string | undefined, now: number) {
+  if (!nextRunAt || !exactTime(nextRunAt) || Date.parse(nextRunAt) <= now || (timing.kind !== 'every' && !calendarSlot(timing)(nextRunAt))) {
+    throw new ConvexError({ kind: 'badArgs', message: 'A new exact Bot schedule slot must match the rule and be in the future.' });
+  }
+  return nextRunAt;
+}
+
+async function saveExactSchedule(ctx: MutationCtx, caller: Caller, exact: ExactScope, schedule: ExactSchedule,
+  row: Doc<'schedules'> | undefined, expectedUpdatedAt: string | undefined, botGeneration: number | undefined) {
+  await requireExactScope(ctx, caller, exact);
+  if (schedule.runnerId !== exact.runnerId || (row && !inExactScope(row, exact))) throw forbidden('replace a schedule outside this exact Bot workspace');
+  const timing = validateExactSchedule(schedule);
+  if (row ? (row.updatedAt !== expectedUpdatedAt || row.botGeneration !== botGeneration || schedule.updatedAt <= row.updatedAt)
+          : (expectedUpdatedAt !== undefined || botGeneration !== undefined)) throw exactConflict();
+  if (row) {
+    if (row.pendingBotRun || row.claim || row.runRequestedAt !== undefined) throw exactBusy();
+    if (row.createdAt !== schedule.createdAt || JSON.stringify(row.botTarget) !== JSON.stringify(schedule.botTarget) ||
+        row.botCeiling !== schedule.botCeiling) throw forbidden('change the target or ceiling of an exact Bot schedule');
+  } else {
+    // No legacy-to-exact conversion or mirrored duplicate: old cached copies
+    // must not be able to submit work for this id through the legacy path.
+    if (await ctx.db.query('schedules').withIndex('by_scheduleId', q => q.eq('id', schedule.id)).first()) throw exactConflict();
+    if (await ctx.db.query('scheduleGone').withIndex('by_scheduleId', q => q.eq('id', schedule.id)).first()) throw exactConflict();
+    if (await receiptScheduleReservation(ctx, schedule.id)) throw exactConflict();
+    if (!caller.owner && await ownedCount(ctx, exact.runnerId) >= CAP.schedules) throw tooMany('schedules', CAP.schedules);
+  }
+  const now = Date.now();
+  const keepSlot = row && JSON.stringify(row.botTiming) === JSON.stringify(schedule.botTiming) &&
+    row.nextRunAt === schedule.nextRunAt && !(row.paused && !schedule.paused);
+  if (!keepSlot) requireFutureSlot(timing, schedule.nextRunAt, now);
+  const doc = clean({ ...schedule, owned: true, botGeneration: (row?.botGeneration ?? 0) + 1,
+    botExactWorkspace: exact.workspaceId, runs: row?.runs ?? 0, lastRun: row?.lastRun,
+    finishedAt: keepSlot ? row.finishedAt : undefined, updatedMs: now });
+  capText(caller, "A schedule's text", schedule.text, CAP.scheduleText);
+  // Allow for a pending choice, lease and the receipt even on a nearly full row.
+  capDoc(caller, 'An exact Bot schedule', doc, CAP.scheduleDoc - 2_048);
+  await dropWake(ctx, schedule.id);
+  if (row) await ctx.db.replace('schedules', row._id, doc);
+  else await ctx.db.insert('schedules', doc);
+  return null;
+}
+
+const exactMutationRevision = v.object({ updatedAt: v.string(), botGeneration: v.number() });
+const exactMutationAction = v.union(v.literal('create'), v.literal('edit'), v.literal('pause'), v.literal('delete'));
+const exactMutationResult = v.object({
+  operationId: v.string(), scheduleId: v.string(), action: exactMutationAction, result: exactMutationRevision,
+  current: v.union(v.null(), v.object({ ...botParkedSchedule.fields, botGeneration: v.number() })),
+});
+const exactMutationScope = { key: v.string(), exact: exactScope, operationId: v.string() };
+const exactMutationIntent = v.union(
+  v.object({ action: v.literal('create'), schedule: botParkedSchedule }),
+  v.object({ action: v.literal('edit'), schedule: botParkedSchedule, base: exactMutationRevision }),
+  v.object({ action: v.literal('pause'), scheduleId: v.string(), base: exactMutationRevision, paused: v.boolean(),
+    updatedAt: v.string(), nextRunAt: v.optional(v.string()) }),
+  v.object({ action: v.literal('delete'), scheduleId: v.string(), base: exactMutationRevision }),
+);
+
+type ParkedSchedule = Doc<'botParkedSchedules'>;
+
+function parkedSchedule(ctx: QueryCtx | MutationCtx, id: string) {
+  return ctx.db.query('botParkedSchedules').withIndex('by_schedule', q => q.eq('schedule.id', id)).unique();
+}
+
+function inMutationScope(row: ParkedSchedule | null, exact: ExactScope): row is ParkedSchedule {
+  return !!row && row.workspaceId === exact.workspaceId && row.epoch === exact.epoch && row.schedule.runnerId === exact.runnerId;
+}
+
+function mutationReceipt(ctx: QueryCtx | MutationCtx, exact: ExactScope, operationId: string) {
+  return ctx.db.query('botScheduleMutationReceipts').withIndex('by_operation', q =>
+    q.eq('workspaceId', exact.workspaceId).eq('epoch', exact.epoch).eq('operationId', operationId)).unique();
+}
+
+function mutationProjection(receipt: Pick<Doc<'botScheduleMutationReceipts'>, 'operationId' | 'scheduleId' | 'action' | 'result'>,
+  row: Pick<ParkedSchedule, 'schedule' | 'botGeneration'> | null) {
+  const { operationId, scheduleId, action, result } = receipt;
+  return { operationId, scheduleId, action, result, current: row ? { ...row.schedule, botGeneration: row.botGeneration } : null };
+}
+
+function exactMutationBadArgs(message: string) {
+  return new ConvexError({ kind: 'badArgs', message });
+}
+
+// Validators give a small, fixed-depth tree. Object order is not intent;
+// arrays (in particular the normalized weekdays) retain their order.
+function exactMutationJSON(value: unknown): string {
+  return JSON.stringify(value, (_key, field: unknown) => field && typeof field === 'object' && !Array.isArray(field)
+    ? Object.fromEntries(Object.entries(field).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : field);
+}
+
+function exactRuleKey(timing: typeof exactTiming.type) {
+  if (timing.kind === 'every') return exactMutationJSON(timing);
+  try {
+    const timeZone = new Intl.DateTimeFormat('en', { timeZone: timing.timeZone }).resolvedOptions().timeZone;
+    return exactMutationJSON({ ...timing, timeZone });
+  } catch {
+    throw exactMutationBadArgs('Give a supported time zone for the exact Bot schedule.');
+  }
+}
+
+// Deliberately not a client API. There is no delivery path for these fresh
+// recurring rows, and no conversion of an API 113 row (even a settled DB
+// claim could have left a queued input). Only this inert cohort can be paused,
+// resumed or deleted here; that is not a target withdrawal guarantee.
+export const mutateExactScheduleWithReceipt = internalMutation({
+  args: { ...exactMutationScope, intent: exactMutationIntent },
+  returns: exactMutationResult,
+  handler: async (ctx, { key, exact, operationId, intent }) => {
+    const caller = await runnerAuth(ctx, key, 'saveSchedule');
+    await requireExactScope(ctx, caller, exact);
+    const scheduleId = 'schedule' in intent ? intent.schedule.id : intent.scheduleId;
+    if (!SCHEDULE_ID.test(operationId) || !SCHEDULE_ID.test(scheduleId) || utf8Bytes(exact.workspaceId) > 256 || docBytes(intent) > CAP.scheduleDoc) {
+      throw exactMutationBadArgs('Give UUIDs and a bounded exact Bot schedule operation.');
+    }
+    // Bind the submitted normalized frame, not an equivalence class of
+    // different secrets that all scrub to the same text. Never hash raw secrets.
+    if (clean(intent) !== intent) throw exactMutationBadArgs('Give a scrubbed exact Bot schedule operation.');
+    const action = intent.action;
+    const digest = await sha256(exactMutationJSON({ version: 1, intent }));
+    const prior = await mutationReceipt(ctx, exact, operationId);
+    if (prior && (prior.digest !== digest || prior.runnerId !== exact.runnerId || prior.scheduleId !== scheduleId)) throw exactConflict();
+    const parked = await parkedSchedule(ctx, scheduleId);
+    const row = inMutationScope(parked, exact) ? parked : null;
+    if (prior) return mutationProjection(prior, row);
+
+    if (intent.action !== 'create') {
+      if (!row || row.schedule.updatedAt !== intent.base.updatedAt || row.botGeneration !== intent.base.botGeneration) throw exactConflict();
+    } else if (parked || await ctx.db.query('schedules').withIndex('by_scheduleId', q => q.eq('id', scheduleId)).first() ||
+        await ctx.db.query('scheduleGone').withIndex('by_scheduleId', q => q.eq('id', scheduleId)).first() ||
+        await receiptScheduleReservation(ctx, scheduleId)) {
+      throw exactConflict();
+    }
+    // Local slice: fail closed instead of evicting replay proof. Reserve room
+    // for deletion even when the ledger is full (at most one per creation).
+    const cap = 200;
+    if (action !== 'delete' && (await ctx.db.query('botScheduleMutationReceipts').withIndex('by_operation', q =>
+      q.eq('workspaceId', exact.workspaceId).eq('epoch', exact.epoch)).take(cap)).length === cap) throw tooMany('Bot schedule operations', cap);
+
+    const now = Date.now();
+    let current: Pick<ParkedSchedule, 'schedule' | 'botGeneration'> | null = null;
+    let result: typeof exactMutationRevision.type;
+    if (intent.action === 'delete') {
+      await ctx.db.delete('botParkedSchedules', row!._id);
+      result = intent.base;
+    } else if (intent.action === 'pause') {
+      const priorConfig = row!.schedule;
+      if (!exactTime(intent.updatedAt) || intent.updatedAt <= priorConfig.updatedAt) throw exactConflict();
+      let nextRunAt = priorConfig.nextRunAt;
+      if (priorConfig.paused && !intent.paused) {
+        nextRunAt = requireFutureSlot(priorConfig.botTiming, intent.nextRunAt, now);
+        if (priorConfig.botTiming.kind === 'every') {
+          const floor = Date.parse(priorConfig.nextRunAt);
+          const step = priorConfig.botTiming.everySeconds * 1_000;
+          if (Date.parse(nextRunAt) !== floor + Math.max(0, Math.floor((now - floor) / step) + 1) * step) {
+            throw exactMutationBadArgs('Resume on the next slot of the stored interval.');
+          }
+        } else if (nextRunAt < priorConfig.nextRunAt) {
+          throw exactMutationBadArgs('Resume without moving the saved slot backwards.');
+        }
+      } else if (intent.nextRunAt !== undefined) {
+        throw exactMutationBadArgs('Pausing does not change the stored slot.');
+      }
+      const changed = priorConfig.paused !== intent.paused;
+      result = changed ? { updatedAt: intent.updatedAt, botGeneration: row!.botGeneration + 1 } : intent.base;
+      current = { botGeneration: result.botGeneration, schedule: { ...priorConfig, updatedAt: result.updatedAt, paused: intent.paused, nextRunAt } };
+      if (changed) await ctx.db.patch('botParkedSchedules', row!._id, current);
+    } else {
+      const s = intent.schedule;
+      const timing = validateExactSchedule(s);
+      if (s.id !== scheduleId || s.runnerId !== exact.runnerId || s.botTarget.kind === 'newConversation' ||
+          !s.title.trim() || s.title.length > 120 || !s.text.trim()) {
+        throw exactMutationBadArgs('Give a fresh recurring schedule for a saved conversation or Group, with no delivery state.');
+      }
+      const rule = exactRuleKey(timing);
+      let botTiming = timing;
+      if (intent.action === 'create') {
+        requireFutureSlot(timing, s.nextRunAt, now);
+      } else {
+        const before = row!.schedule;
+        if (s.updatedAt <= before.updatedAt) throw exactConflict();
+        if (s.createdAt !== before.createdAt || s.paused !== before.paused || s.botCeiling !== before.botCeiling ||
+            exactMutationJSON(s.botTarget) !== exactMutationJSON(before.botTarget)) throw forbidden('change an exact Bot schedule’s owner, target, ceiling or pause state in an edit');
+        if (rule === exactRuleKey(before.botTiming)) {
+          if (s.nextRunAt !== before.nextRunAt) throw exactMutationBadArgs('Keep the stored UTC slot for an equivalent Bot timing rule.');
+          botTiming = before.botTiming;
+        } else requireFutureSlot(timing, s.nextRunAt, now);
+      }
+      result = { updatedAt: s.updatedAt, botGeneration: (row?.botGeneration ?? 0) + 1 };
+      if (utf8Bytes(s.text) > CAP.scheduleText) throw exactMutationBadArgs('Give a bounded exact Bot schedule.');
+      current = { schedule: { ...s, botTiming }, botGeneration: result.botGeneration };
+      if (row) await ctx.db.patch('botParkedSchedules', row._id, current);
+      else await ctx.db.insert('botParkedSchedules', { workspaceId: exact.workspaceId, epoch: exact.epoch, ...current });
+    }
+    const receipt = { operationId, scheduleId, action, digest, workspaceId: exact.workspaceId, epoch: exact.epoch, runnerId: exact.runnerId, result };
+    // Convex commits the configuration and its proof in the same transaction.
+    await ctx.db.insert('botScheduleMutationReceipts', receipt);
+    return mutationProjection(receipt, current);
+  },
+});
+
+export const exactScheduleMutationReceipt = internalQuery({
+  args: { ...exactMutationScope, scheduleId: v.string() },
+  returns: v.union(v.null(), exactMutationResult),
+  handler: async (ctx, { key, exact, scheduleId, operationId }) => {
+    await requireExactScope(ctx, await runnerAuth(ctx, key, 'schedules'), exact);
+    if (!SCHEDULE_ID.test(operationId) || !SCHEDULE_ID.test(scheduleId)) throw exactMutationBadArgs('Give schedule and operation UUIDs.');
+    const receipt = await mutationReceipt(ctx, exact, operationId);
+    // An absent receipt is unknown, not proof a sender's in-flight write lost.
+    if (!receipt || receipt.scheduleId !== scheduleId || receipt.runnerId !== exact.runnerId) return null;
+    const row = await parkedSchedule(ctx, scheduleId);
+    return mutationProjection(receipt, inMutationScope(row, exact) ? row : null);
   },
 });
 
 // Makes or replaces one, as the runner that took schedules.create or
-// schedules.update has it. A change to when it runs drops a claim on the
-// old time.
+// schedules.update has it. A change to when it runs drops a legacy claim on
+// the old time. Exact rows can only be written with the versioned scope.
 export const saveSchedule = mutation({
-  args: { key: v.string(), schedule: ownedScheduleDoc, expectedUpdatedAt: v.optional(v.string()) },
+  args: { key: v.string(), schedule: exactScheduleDoc, expectedUpdatedAt: v.optional(v.string()), exact: v.optional(exactScope), botGeneration: v.optional(v.number()) },
   returns: v.null(),
-  handler: async (ctx, { key, schedule, expectedUpdatedAt }) => {
+  handler: async (ctx, { key, schedule, expectedUpdatedAt, exact, botGeneration }) => {
     const caller = await runnerAuth(ctx, key, 'saveSchedule');
     schedule = clean(schedule);
     const row = await scheduleRow(ctx, schedule.id);
@@ -2952,6 +3305,10 @@ export const saveSchedule = mutation({
     checkRunnerId(schedule.runnerId);
     if (!caller.owner && !SCHEDULE_ID.test(schedule.id)) throw new ConvexError({ kind: 'badArgs', message: "A runner key's schedule ids are UUIDs, as its runner makes them." });
     if (!mayWrite(caller, schedule.runnerId, row?.runnerId) || (await scheduleIdTaken(ctx, caller, schedule.id))) throw forbidden(`save schedule ${schedule.id}`);
+    if (exact) return saveExactSchedule(ctx, caller, exact, schedule, row, expectedUpdatedAt, botGeneration);
+    if ((row && isExactSchedule(row)) || botGeneration !== undefined || schedule.botTiming !== undefined || schedule.botGeneration !== undefined ||
+        schedule.lastRun?.runId !== undefined || schedule.lastRun?.occurrenceAt !== undefined) throw forbidden('save an exact Bot schedule through the legacy path');
+    if (!row && await exactScheduleWasRemoved(ctx, schedule.id)) throw forbidden('recreate an exact Bot schedule through the legacy path');
     if ((schedule.botTarget || row?.botTarget) && await botSchedulesFrozen(ctx, schedule.runnerId)) throw forbidden('edit a moving Bot schedule');
     if (expectedUpdatedAt !== undefined && (row?.updatedAt !== expectedUpdatedAt || !row.botTarget)) {
       throw new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before saving.' });
@@ -2971,28 +3328,36 @@ export const saveSchedule = mutation({
     }
     const claim = row.claim && row.nextRunAt === schedule.nextRunAt ? { claim: row.claim } : {};
     // Moved to another runner: the one it was on follows only its own rows.
-    if (row.runnerId !== schedule.runnerId) await ctx.db.insert('scheduleGone', { id: row.id, runnerId: row.runnerId, at: Date.now() });
+    if (row.runnerId !== schedule.runnerId) await recordScheduleGone(ctx, row);
     await ctx.db.replace(row._id, { ...schedule, owned: true, ...claim, updatedMs: Date.now() });
     return null;
   },
 });
 
 export const deleteSchedule = mutation({
-  args: { key: v.string(), scheduleId: v.string(), expectedUpdatedAt: v.optional(v.string()) },
+  args: { key: v.string(), scheduleId: v.string(), expectedUpdatedAt: v.optional(v.string()), exact: v.optional(exactScope), botGeneration: v.optional(v.number()) },
   returns: v.boolean(),
-  handler: async (ctx, { key, scheduleId, expectedUpdatedAt }) => {
+  handler: async (ctx, { key, scheduleId, expectedUpdatedAt, exact, botGeneration }) => {
     const caller = await runnerAuth(ctx, key, 'deleteSchedule');
+    if (exact) await requireExactScope(ctx, caller, exact);
     // Another runner's schedule is as good as missing to a runner key: no
     // refusal to say it's there or whose it is.
     const row = visibleTo(caller, await scheduleRow(ctx, scheduleId));
     if (!row) return false;
-    if (row.botTarget && await botSchedulesFrozen(ctx, row.runnerId)) throw forbidden('delete a moving Bot schedule');
-    if (row.botTarget && row.updatedAt !== expectedUpdatedAt) {
-      throw new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before deleting.' });
+    if (exact) {
+      if (!inExactScope(row, exact)) return false;
+      if (row.updatedAt !== expectedUpdatedAt || row.botGeneration !== botGeneration) throw exactConflict();
+      if (row.pendingBotRun || row.claim) throw exactBusy();
+    } else {
+      if (isExactSchedule(row) || botGeneration !== undefined) return false;
+      if (row.botTarget && await botSchedulesFrozen(ctx, row.runnerId)) throw forbidden('delete a moving Bot schedule');
+      if (row.botTarget && row.updatedAt !== expectedUpdatedAt) {
+        throw new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before deleting.' });
+      }
     }
     await ctx.db.delete(row._id);
     await dropWake(ctx, scheduleId);
-    await ctx.db.insert('scheduleGone', { id: row.id, runnerId: row.runnerId, at: Date.now() });
+    await recordScheduleGone(ctx, row);
     return true;
   },
 });
@@ -3016,6 +3381,10 @@ export const adoptSchedules = mutation({
     let count = caller.owner ? 0 : await ownedCount(ctx, runnerId);
     for (const s of schedules) {
       if (await scheduleRow(ctx, s.id)) continue;
+      if (await exactScheduleWasRemoved(ctx, s.id)) {
+        held.push({ id: s.id.slice(0, 64), why: 'it was removed as an exact Bot schedule' });
+        continue;
+      }
       if (await scheduleIdTaken(ctx, caller, s.id)) {
         if (!caller.owner) held.push({ id: s.id.slice(0, 64), why: "its id is another runner's" });
         continue;
@@ -3043,26 +3412,73 @@ export const adoptSchedules = mutation({
   },
 });
 
+function validExactChoice(row: Doc<'schedules'>, kind: SavedChoice['kind'], choice: typeof exactChoice.type, now: number) {
+  if (!exactTime(choice.occurrenceAt) || Date.parse(choice.occurrenceAt) > now ||
+      !choice.runId.startsWith(kind + ':') || !SCHEDULE_ID.test(choice.runId.slice(kind.length + 1))) return false;
+  if (kind === 'manual') return choice.nextRunAt === row.nextRunAt && now - Date.parse(choice.occurrenceAt) <= CLAIM_MS;
+  if (!exactTime(row.nextRunAt) || choice.occurrenceAt < row.nextRunAt) return false;
+  const due = Date.parse(choice.occurrenceAt);
+  const next = choice.nextRunAt;
+  if (next !== undefined && (!exactTime(next) || Date.parse(next) <= now)) return false;
+  const timing = row.botTiming;
+  if (timing?.kind === 'every') {
+    const step = timing.everySeconds * 1000;
+    return (due - Date.parse(row.nextRunAt)) % step === 0 && (next === undefined
+      ? due + step > Date.parse('9999-12-31T23:59:59.999Z')
+      : Date.parse(next) === due + step);
+  }
+  if (!timing || !next) return false;
+  const slot = calendarSlot(timing);
+  const floorDay = slot(row.nextRunAt);
+  const dueDay = slot(choice.occurrenceAt);
+  const nextDay = slot(next);
+  // Respect a saved floor even if the clock repeats that civil slot later.
+  return !!floorDay && !!dueDay && !!nextDay && nextDay > dueDay &&
+    (dueDay > floorDay || (dueDay === floorDay && choice.occurrenceAt === row.nextRunAt));
+}
+
 // Takes a run: "due" while the row is still due at that nextRunAt, or
-// "request" for the schedules.run waiting at runRequestedAt. No when it's
-// another runner's, paused (a due run), or someone else holds it.
+// "request" for the schedules.run waiting at runRequestedAt. Exact callers
+// either accept a new occurrence or recover the saved one, never replace it.
 export const claimSchedule = mutation({
   args: {
     key: v.string(),
     runnerId: v.string(),
     scheduleId: v.string(),
     holder: v.string(),
-    kind: v.union(v.literal('due'), v.literal('request')),
+    kind: v.union(v.literal('due'), v.literal('request'), v.literal('manual')),
     expect: v.string(),
+    exact: v.optional(exactScope),
+    expectUpdatedAt: v.optional(v.string()),
+    botGeneration: v.optional(v.number()),
+    choice: v.optional(exactChoice),
   },
-  returns: v.boolean(),
-  handler: async (ctx, { key, runnerId, scheduleId, holder, kind, expect }) => {
+  returns: v.union(v.boolean(), exactGrant),
+  handler: async (ctx, { key, runnerId, scheduleId, holder, kind, expect, exact, expectUpdatedAt, botGeneration, choice }) => {
     const caller = await runnerAuth(ctx, key, 'claimSchedule');
     await actAs(ctx, caller, runnerId);
     const row = await scheduleRow(ctx, scheduleId);
-    if (!row || row.runnerId !== runnerId) return false;
-    if (row.botTarget && await botSchedulesFrozen(ctx, runnerId)) return false;
     const now = Date.now();
+    if (exact) {
+      await requireExactScope(ctx, caller, exact);
+      if (!row || row.runnerId !== runnerId || !inExactScope(row, exact) || row.updatedAt !== expectUpdatedAt ||
+          row.botGeneration !== botGeneration || row.nextRunAt !== expect || kind === 'request' || row.paused || row.finishedAt ||
+          !holder.startsWith(runnerId + ':') || utf8Bytes(holder) > 200) return false;
+      if (row.claim && row.claim.until > now && row.claim.startedAt === exact.startedAt && row.claim.holder !== holder) return false;
+      let saved = row.pendingBotRun;
+      if (saved) {
+        if (saved.epoch !== exact.epoch || saved.botGeneration !== botGeneration || Date.parse(saved.occurrenceAt) > now) return false;
+      } else {
+        if (!choice || botGeneration === undefined || !validExactChoice(row, kind, choice, now) || row.lastRun?.runId === choice.runId) return false;
+        saved = { ...choice, kind, botGeneration, epoch: exact.epoch };
+      }
+      await ctx.db.patch('schedules', row._id, { pendingBotRun: saved, claim: { holder, until: now + CLAIM_MS, startedAt: exact.startedAt } });
+      const { epoch, ...grant } = saved;
+      return grant;
+    }
+    if (!row || row.runnerId !== runnerId || isExactSchedule(row) || kind === 'manual' || choice !== undefined ||
+        expectUpdatedAt !== undefined || botGeneration !== undefined) return false;
+    if (row.botTarget && await botSchedulesFrozen(ctx, runnerId)) return false;
     if (row.claim && row.claim.until > now && row.claim.holder !== holder) return false;
     if (kind === 'due' && (row.paused || row.nextRunAt !== expect)) return false;
     if (kind === 'request' && row.runRequestedAt !== expect) return false;
@@ -3075,10 +3491,24 @@ export const claimSchedule = mutation({
 // Lets go of a run that couldn't be sent yet (its runner is restarting),
 // so the next try, or the next runner process, can take it.
 export const releaseSchedule = mutation({
-  args: { key: v.string(), scheduleId: v.string(), holder: v.string() },
+  args: { key: v.string(), scheduleId: v.string(), holder: v.string(), exact: v.optional(exactScope),
+    expectUpdatedAt: v.optional(v.string()), botGeneration: v.optional(v.number()), runId: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { key, scheduleId, holder }) => {
+  handler: async (ctx, { key, scheduleId, holder, exact, expectUpdatedAt, botGeneration, runId }) => {
     const caller = await runnerAuth(ctx, key, 'releaseSchedule');
+    if (exact) {
+      await requireExactScope(ctx, caller, exact);
+      const row = await scheduleRow(ctx, scheduleId);
+      if (row && inExactScope(row, exact) && row.updatedAt === expectUpdatedAt && row.botGeneration === botGeneration &&
+          row.pendingBotRun?.epoch === exact.epoch && row.pendingBotRun.runId === runId &&
+          row.claim?.holder === holder && row.claim.startedAt === exact.startedAt) {
+        // Keep the existing transfer interlock (`claim` present) until this
+        // choice settles, even though the next process can take it immediately.
+        await ctx.db.patch('schedules', row._id, { claim: { ...row.claim, until: 0 } });
+      }
+      return null;
+    }
+    if (expectUpdatedAt !== undefined || botGeneration !== undefined || runId !== undefined) return null;
     // Another runner's schedule is as good as missing to a runner key: no
     // refusal to say it's there or whose it is. A run is its runner's own.
     const row = await runOf(ctx, caller, scheduleId, holder);
@@ -3087,9 +3517,35 @@ export const releaseSchedule = mutation({
   },
 });
 
-// Records a run the holder sent (or skipped, or couldn't send). The next
-// time goes in only if nobody changed the schedule meanwhile
-// (`expectUpdatedAt`): a change already worked out its own.
+async function finishExactSchedule(ctx: MutationCtx, caller: Caller, exact: ExactScope, scheduleId: string, holder: string,
+  lastRun: typeof lastRunDoc.type, sent: boolean, expectUpdatedAt: string, botGeneration: number | undefined, runId: string | undefined) {
+  await requireExactScope(ctx, caller, exact);
+  const row = await scheduleRow(ctx, scheduleId);
+  if (!row || !inExactScope(row, exact) || botGeneration === undefined || !runId || !sent || lastRun.outcome !== 'sent') return false;
+  const receipt = row.botExactReceipt;
+  if (receipt && row.botGeneration === botGeneration + 1 && row.lastRun?.runId === runId &&
+      receipt.holder === holder && receipt.epoch === exact.epoch && receipt.startedAt === exact.startedAt &&
+      receipt.expectUpdatedAt === expectUpdatedAt) return true;
+  const now = Date.now();
+  const pending = row.pendingBotRun;
+  const claim = row.claim;
+  if (row.updatedAt !== expectUpdatedAt || row.botGeneration !== botGeneration || pending?.runId !== runId ||
+      pending.epoch !== exact.epoch || pending.botGeneration !== botGeneration || claim?.holder !== holder || claim.startedAt !== exact.startedAt || claim.until <= now ||
+      !exactTime(lastRun.at) || lastRun.at < pending.occurrenceAt || Date.parse(lastRun.at) > now) return false;
+  const nextRevision = new Date(Math.max(now, Date.parse(row.updatedAt) + 1)).toISOString();
+  if (!exactTime(nextRevision)) return false;
+  await ctx.db.patch('schedules', row._id, {
+    lastRun: { ...lastRun, ...(lastRun.threadId === undefined ? {} : { threadId: cutBytes(lastRun.threadId, 100) }),
+      ...(lastRun.note === undefined ? {} : { note: cutBytes(lastRun.note, CAP.note) }), runId, occurrenceAt: pending.occurrenceAt },
+    runs: row.runs + 1, nextRunAt: pending.nextRunAt, finishedAt: pending.nextRunAt === undefined ? lastRun.at : undefined,
+    updatedAt: nextRevision, updatedMs: now, botGeneration: botGeneration + 1,
+    pendingBotRun: undefined, claim: undefined, botExactReceipt: { holder, epoch: exact.epoch, startedAt: exact.startedAt, expectUpdatedAt },
+  });
+  return true;
+}
+
+// Records a run the holder sent (or for legacy schedules, skipped or couldn't
+// send). Exact finish uses the durable choice; it never accepts a new time.
 export const scheduleRan = mutation({
   args: {
     key: v.string(),
@@ -3101,11 +3557,19 @@ export const scheduleRan = mutation({
     nextRunAt: v.optional(v.string()),
     finishedAt: v.optional(v.string()),
     request: v.optional(v.string()),
+    exact: v.optional(exactScope),
+    botGeneration: v.optional(v.number()),
+    runId: v.optional(v.string()),
   },
-  returns: v.null(),
-  handler: async (ctx, { key, scheduleId, holder, lastRun, sent, expectUpdatedAt, nextRunAt, finishedAt, request }) => {
+  returns: v.union(v.null(), v.boolean()),
+  handler: async (ctx, { key, scheduleId, holder, lastRun, sent, expectUpdatedAt, nextRunAt, finishedAt, request, exact, botGeneration, runId }) => {
     const caller = await runnerAuth(ctx, key, 'scheduleRan');
     lastRun = clean(lastRun);
+    if (exact) {
+      if (nextRunAt !== undefined || finishedAt !== undefined || request !== undefined) return false;
+      return finishExactSchedule(ctx, caller, exact, scheduleId, holder, lastRun, sent, expectUpdatedAt, botGeneration, runId);
+    }
+    if (botGeneration !== undefined || runId !== undefined) return null;
     // Another runner's schedule is as good as missing to a runner key: no
     // refusal to say it's there or whose it is. A run is its runner's own.
     const row = await runOf(ctx, caller, scheduleId, holder);
@@ -3158,7 +3622,7 @@ export const requestScheduleRun = mutation({
     // Another runner's schedule is as good as missing to a runner key: no
     // refusal to say it's there or whose it is.
     const row = visibleTo(caller, await scheduleRow(ctx, scheduleId));
-    if (!row || row.botTarget) return false;
+    if (!row || row.botTarget || isExactSchedule(row)) return false;
     await ctx.db.patch(row._id, { runRequestedAt: caller.owner ? at : cutBytes(at, 64), updatedMs: Date.now() });
     return true;
   },
@@ -3684,13 +4148,19 @@ export const finishCommand = mutation({
     // And (API 77) a login or model change's: the login and model that
     // runner applied, which may not be the model asked for.
     const settings = c.kind === 'update' && (c.args?.accountId !== undefined || c.args?.model !== undefined);
+    const groupPost = isBotGroupPost(c);
     let kept = ok && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
     // A thread's description for the Move sheet carries its repo's address:
     // stored without whatever an older runner's scrubber left in its
     // userinfo (an ssh user that's a token), as moves:moveInfo stores it
     // (Daybreak 143, security review 17 Nov 2026).
     if (kept !== undefined && c.kind === 'call' && c.args?.method === 'moves.describe') kept = withoutOriginCredentials(kept);
-    if (kept !== undefined && c.kind === 'botDeviceAction') kept = await safeBotNoteResult(ctx, c, kept);
+    if (kept !== undefined && c.kind === 'botDeviceAction') {
+      if (groupPost) {
+        const receipt = groupPostReceipt(kept);
+        kept = receipt ? JSON.stringify(receipt) : undefined;
+      } else kept = await safeBotNoteResult(ctx, c, kept);
+    }
     // The thread a create made is the command's runner's (it writes the row
     // before finishing): never another runner's id, which the main Mac would
     // then open as this runner's new thread.
@@ -3709,7 +4179,8 @@ export const finishCommand = mutation({
     // Its words, and a secret's sealed answer (docs/protocol/threads.md, "Secrets"), have
     // done their job: see finishedArgs.
     const botNote = c.kind === 'botDeviceAction' && !c.botDeviceReceiptVersion ? botNoteCommand(c.args) : undefined;
-    await ctx.db.patch(commandId, { args: finishedArgs(c.args), ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
+    await ctx.db.patch(commandId, { args: finishedArgs(c.args), ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}),
+      ...(groupPost ? { botGroupPost: true } : {}) });
     // The runner has its copy of the phone's photos by now, and images are
     // meant to live on the Mac. A failed send keeps its photos on the phone,
     // which uploads them again.
@@ -3770,7 +4241,7 @@ export const commandEnded = internalMutation({
     const note = why === 'lapsed' ? LAPSED_NOTE : c.takenAt !== undefined ? 'Its runner never finished it.' : 'No runner took it in time.';
     const botNote = c.kind === 'botDeviceAction' && !c.botDeviceReceiptVersion ? botNoteCommand(c.args) : undefined;
     await ctx.db.patch(commandId, { args: why === 'lapsed' ? lapsedArgs(c.args) : finishedArgs(c.args),
-      note, ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
+      note, ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}), ...(isBotGroupPost(c) ? { botGroupPost: true } : {}) });
     await endCommandFiles(ctx, commandId);
     for (const image of Array.isArray(c.args?.images) ? c.args.images : []) await deleteIfUnused(ctx, image.storageId);
     return null;
@@ -4854,7 +5325,7 @@ export const auditRemove = mutation({
           await ctx.db.delete(row._id);
           if (r.kind === 'picture') await deleteIfUnused(ctx, row.storageId);
           if (r.kind === 'schedule') {
-            await ctx.db.insert('scheduleGone', { id: row.id, runnerId: row.runnerId, at: Date.now() });
+            await recordScheduleGone(ctx, { id: row.id, runnerId: row.runnerId, botExactWorkspace: row.botExactWorkspace });
             if (!(await scheduleRow(ctx, row.id))) await dropWake(ctx, row.id);
           }
           n++;
@@ -4938,7 +5409,7 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
       await ctx.db.delete(r._id);
       // The owner's runner holds a copy of every schedule, this one's too.
       if (table === 'schedules') {
-        await ctx.db.insert('scheduleGone', { id: (r as Doc<'schedules'>).id, runnerId, at: Date.now() });
+        await recordScheduleGone(ctx, r as Doc<'schedules'>);
         // An old mirror row can share its id with another runner's live schedule,
         // whose wake this is then, so it stays.
         if (!(await scheduleRow(ctx, (r as Doc<'schedules'>).id))) await dropWake(ctx, (r as Doc<'schedules'>).id);

@@ -23,11 +23,10 @@ impl Threadbear {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.bots.roster.available
-            || disabled
-            || bot.privacy.is_some()
-            || bot.archived_at.is_some()
-        {
+        let can_copy =
+            self.bots.roster.available && bot.privacy.is_none() && bot.archived_at.is_none();
+        let has_navigation = self.bots.conversation_navigation;
+        if disabled || (!has_navigation && !can_copy) {
             return row.into_any_element();
         }
         let bot_id = bot.id.clone();
@@ -38,11 +37,26 @@ impl Threadbear {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let rows = vec![MenuRow::item(
-                        tr!("Duplicate"),
-                        "square.on.square",
-                        MenuAction::DuplicateBot(bot_id.clone(), revision),
-                    )];
+                    let mut rows = Vec::new();
+                    if has_navigation {
+                        rows.push(MenuRow::item(
+                            tr!("Conversations"),
+                            "bubble.left.and.bubble.right",
+                            MenuAction::BotDetails(bot_id.clone(), false),
+                        ));
+                        rows.push(MenuRow::item(
+                            tr!("Settings"),
+                            "gearshape",
+                            MenuAction::BotDetails(bot_id.clone(), true),
+                        ));
+                    }
+                    if can_copy {
+                        rows.push(MenuRow::item(
+                            tr!("Duplicate"),
+                            "square.on.square",
+                            MenuAction::DuplicateBot(bot_id.clone(), revision),
+                        ));
+                    }
                     this.open_menu(None, rows, ev.position, false, window, cx);
                 }),
             )

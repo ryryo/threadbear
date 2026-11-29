@@ -265,7 +265,11 @@ export type BotInputRef = {
 export type ThreadSummary = {
   id: string;
   botLink?: { botId: string; conversationId: string; taskId?: string; groupId?: string };
+  localGroupFolder?: true;
+  /** Local projection metadata for a Group Task allowed by the owning desktop. */
+  localGroupTask?: true;
   botInitialConversation?: true;
+  botForegroundPrompt?: 'approval' | 'question';
   privateBotId?: string;
   title: string;
   cwd: string;
@@ -978,6 +982,8 @@ export type EventBody =
       error?: string;
       errorKind?: TurnErrorKind;
       botKickoffBlocked?: 'auth' | 'usageLimit' | 'notDispatched';
+      botInputDelivery?: 'notDispatched' | 'unknown' | 'acknowledged';
+      groupFolderHeld?: true;
       needs?: NeedsWho;
       asks?: Ask[];
       // With needs "nothing": end_turn's suggested follow-ups.
@@ -1104,6 +1110,10 @@ export type Schedule = {
   at?: string;
   cron?: string;
   timezone?: string;
+  // Bot recurrence, exclusive with at and cron. Its zone is part of the rule.
+  botTiming?: import('./bots/ported/schedule-timing.js').BotTiming;
+  // View only: exact timing is held and will not fall back to cron.
+  botTimingUnavailable?: string;
   whenText: string;
   threadId?: string;
   cwd?: string;
@@ -1138,7 +1148,7 @@ export type Schedule = {
   nextRunAt?: string;
   finishedAt?: string;
   runs: number;
-  lastRun?: { at: string; outcome: 'sent' | 'skipped' | 'failed'; threadId?: string; note?: string; botSettingsRevision?: number };
+  lastRun?: { at: string; outcome: 'sent' | 'skipped' | 'failed'; threadId?: string; note?: string; botSettingsRevision?: number; runId?: string; occurrenceAt?: string };
   // Where it runs, once schedules live in the backend (Schedules, "Runners").
   runnerId?: string;
   runnerName?: string;

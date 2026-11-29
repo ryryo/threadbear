@@ -18,6 +18,8 @@ export type ScrubStatus = {
   lastFailure?: string;
 };
 
+export type StableScrub = Readonly<{ isCurrent(): boolean; text(value: string): string }>;
+
 export class Scrubber {
   readonly known: KnownValues;
   private log?: Logger;
@@ -66,6 +68,19 @@ export class Scrubber {
       throw e;
     }
   };
+
+  stableText(): StableScrub | undefined {
+    const scope = this.known.stableReadScope;
+    if (!scope) return;
+    const isCurrent = () => this.known.stableReadScope === scope;
+    return {
+      isCurrent,
+      text: value => {
+        if (!isCurrent()) throw new Error('The redaction policy changed before this history could be read.');
+        return this.strict(value);
+      },
+    };
+  }
 
   private noteFailure(e: unknown): void {
     this.failed++;

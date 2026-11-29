@@ -471,6 +471,9 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_bot_navigation() {
+            cx.notify();
+        }
         if let Some(t) = hit
             .threadbear
             .as_ref()

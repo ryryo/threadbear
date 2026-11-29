@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { atomicWriteFileSync, readJsonSync } from '../fsutil.ts';
 import { EFFORT_LEVELS, PERMISSION_MODES, PROVIDERS } from '../protocol.ts';
@@ -10,6 +11,7 @@ import { teamGrant, teamRecord, validateTeam, type Team, type TeamAudit, type Te
 import { avatarBytes } from './ported/avatar-image.js';
 import { copyAppearance } from './ported/roster-copy.js';
 import type { ThreadRecord } from '../store.ts';
+import type { GroupHistoryWriteFence } from './group-history-write-fence.ts';
 
 const id = z.uuid();
 const revision = z.int().positive();
@@ -21,10 +23,14 @@ const modelBinding = z.object({
 });
 const bot = z.looseObject({
   id, name: z.string().min(1), role: z.string(), instructions: z.string(), revision,
+  currentConversationId: id.optional(),
   archivedAt: z.iso.datetime().optional(),
   copyOf: id.optional(),
   copyOperation: z.object({ id: botOperationId, sourceRevision: revision }).optional(),
   modelBinding: modelBinding.loose().optional(),
+  executionSettingsRevision: revision.optional(),
+  executionSettingsBindingHash: z.hash('sha256').optional(),
+  executionSettingsRetired: z.literal(true).optional(),
   workFolder: z.string().min(1).optional(),
   permissionCeiling: z.enum(PERMISSION_MODES).optional(),
   reviewEnabled: z.boolean().optional(),
@@ -35,10 +41,40 @@ const bot = z.looseObject({
 // declared projection, including from persisted receipts made by older builds.
 export const deviceProfile = bot.pick({ id: true, name: true, role: true, instructions: true, revision: true }).strip();
 const profileReceipt = z.object({ id: botOperationId, fingerprint: z.string(), bot: deviceProfile });
+const executionSettingsResult = z.object({ operationId: id, botId: id, revision });
+const executionSettingsReceipt = executionSettingsResult.extend({ fingerprint: z.hash('sha256') });
+const executionSettingsRequest = z.object({
+  owner: z.object({ workspaceId: id, ownerRunnerId: z.string().min(1), epoch: revision }),
+  botId: id, expectedRevision: revision, operationId: id.transform(value => value.toLowerCase()),
+  generation: z.hash('sha256'), modelRef: z.string().min(1).max(160).optional(),
+  effort: z.enum(EFFORT_LEVELS).nullable().optional(),
+  expectedModel: z.string().min(1).max(160).optional(),
+  changeEngine: z.literal(true).optional(),
+});
+export type BotExecutionSettingsRequest = z.input<typeof executionSettingsRequest>;
+export type BotExecutionSettingsReceipt = z.output<typeof executionSettingsResult>;
+export type ExecutionBindingEdit = (before: Bot, binding: Bot['modelBinding']) => Bot['modelBinding'];
+
 const conversation = z.looseObject({
   id, botId: id, threadId: id, operationId: z.string().min(1).max(128), configRevision: revision,
   attached: z.literal(true).optional(),
+  executionSettingsAtCreation: id.nullable().optional(),
 });
+const bindingHash = (receipt: BotExecutionSettingsReceipt, binding: z.infer<typeof modelBinding>) => createHash('sha256').update(JSON.stringify([
+  receipt.botId, receipt.revision, receipt.operationId,
+  binding.accountId, binding.provider, binding.model, binding.local, binding.effort, binding.useModelDefaultEffort,
+])).digest('hex');
+
+// Every binding writer uses this, including the initial picker's atomic reservation.
+function replaceModelBinding(bot: Bot, binding: Bot['modelBinding']): void {
+  if (binding) bot.modelBinding = modelBinding.parse(binding);
+  else delete bot.modelBinding;
+  if (bot.executionSettingsRevision !== undefined || bot.executionSettingsBindingHash !== undefined) {
+    bot.executionSettingsRetired = true;
+  }
+  delete bot.executionSettingsRevision;
+  delete bot.executionSettingsBindingHash;
+}
 const pendingConversation = conversation.extend({ sessionId: z.string().min(1).optional() })
   .refine(link => link.attached || id.safeParse(link.sessionId).success);
 const creationFingerprint = z.string().regex(/^[a-f0-9]{64}$/);
@@ -71,6 +107,7 @@ const state = z.looseObject({
   bots: z.array(bot), conversations: z.array(conversation), pendingConversations: z.array(pendingConversation),
   teams: z.array(teamRecord).optional(),
   profileReceipts: z.array(profileReceipt).optional(),
+  executionSettingsReceipts: z.array(executionSettingsReceipt).optional(),
   creations: z.array(creationOperation).optional(),
   initialModels: z.array(initialModelReceipt).optional(),
   reviewOperations: z.array(z.object({ id: botOperationId, enabled: z.boolean(), setting: z.enum(['reviewEnabled', 'tidyEnabled']).optional(), bot })).optional(),
@@ -192,20 +229,52 @@ export function rehomeBotWorkspaceState(raw: string, from: BotWorkspaceIdentity,
   return JSON.stringify({ ...current, ownerRunnerId: runnerId, ownerEpoch: from.epoch + 1 }) + '\n';
 }
 
+export function groupHistoryBadge(bot: Bot) {
+  const shape = bot.avatar && typeof bot.avatar === 'object' && 'shape' in bot.avatar ? bot.avatar.shape : undefined;
+  const { color, avatar } = copyAppearance({ color: bot.color, avatar: { shape } });
+  const cleanShape = avatar && typeof avatar === 'object' && 'shape' in avatar && typeof avatar.shape === 'string' ? avatar.shape : undefined;
+  return { ...(typeof color === 'string' && { color }), ...(cleanShape && { shape: cleanShape }) };
+}
+
+function groupHistoryProfile(bot?: Bot) {
+  if (!bot || bot.archivedAt || bot.privacy) return;
+  return { name: bot.name, role: bot.role, ...groupHistoryBadge(bot) };
+}
+
 /** The owning Runner holds its normal data lock for this repository's lifetime. */
 export class BotRepository {
   private readonly file: string;
   private readonly beforeSave?: () => void;
+  private readonly historyWrites?: GroupHistoryWriteFence;
   private current: State;
 
-  constructor(root: string, ownerRunnerId: string, beforeSave?: () => void) {
+  constructor(root: string, ownerRunnerId: string, beforeSave?: () => void, historyWrites?: GroupHistoryWriteFence) {
     this.file = join(root, 'state.json');
     this.beforeSave = beforeSave;
+    this.historyWrites = historyWrites;
     this.current = load(this.file, ownerRunnerId);
+  }
+
+  async writeAfterHistoryRevoked<T>(save: () => T): Promise<T> {
+    return this.historyWrites ? this.historyWrites.write(save) : save();
   }
 
   private save(next: State): void {
     this.beforeSave?.();
+    if (this.historyWrites && next.bots !== this.current.bots) {
+      const proposed = new Map(next.bots.map(bot => [bot.id, bot]));
+      if (this.current.bots.some(bot => !isDeepStrictEqual(groupHistoryProfile(bot), groupHistoryProfile(proposed.get(bot.id))))) {
+        this.historyWrites.assertRevoked();
+      }
+    }
+    if (this.historyWrites && next.teams !== this.current.teams) {
+      // A new Bot could not have been in any previously visible Group.
+      // Reordering a Team or changing its title does not change eligibility.
+      const existing = new Set(this.current.bots.map(bot => bot.id));
+      const membership = (teams: State['teams']) => new Map(teams?.flatMap(team =>
+        team.memberIds.filter(id => existing.has(id)).map(id => [id, team.id] as const)));
+      if (!isDeepStrictEqual(membership(this.current.teams), membership(next.teams))) this.historyWrites.assertRevoked();
+    }
     atomicWriteFileSync(this.file, JSON.stringify(next) + '\n', 0o600);
     this.current = next;
   }
@@ -401,10 +470,14 @@ export class BotRepository {
       }
       return structuredClone(previous);
     }
-    if (pending.some(row => row.threadId === action.threadId && !row.applied)) throw new Error('Finish the pending Bot model selection first.');
+    if (pending.some(row => row.operationId.toLowerCase() === action.operationId.toLowerCase()) ||
+        this.current.executionSettingsReceipts?.some(row => row.operationId === action.operationId.toLowerCase())) {
+      throw new Error('This operation already belongs to a different selection.');
+    }
+    if (pending.some(row => row.botId === action.botId && !row.applied)) throw new Error('Finish the pending Bot model selection first.');
     const entry = this.editable(action.botId, action.revision);
     const saved = initialModelReceipt.parse({ ...action, binding: binding(), applied: false });
-    entry.modelBinding = saved.binding;
+    replaceModelBinding(entry, saved.binding);
     entry.revision++;
     this.save({ ...this.current, bots: this.current.bots.map(bot => bot.id === entry.id ? entry : bot), initialModels: [...pending, saved] });
     return structuredClone(saved);
@@ -528,9 +601,9 @@ export class BotRepository {
     return entry;
   }
 
-  private saveBot(entry: Bot): Bot {
+  private saveBot(entry: Bot, extra?: Pick<State, 'executionSettingsReceipts'>): Bot {
     entry.revision++;
-    this.save({ ...this.current, bots: this.current.bots.map(item => item.id === entry.id ? entry : item) });
+    this.save({ ...this.current, ...extra, bots: this.current.bots.map(item => item.id === entry.id ? entry : item) });
     return structuredClone(entry);
   }
 
@@ -610,11 +683,54 @@ export class BotRepository {
   }
 
   setModelBinding(id: string, expectedRevision: number, binding: Bot['modelBinding']): Bot {
+    return this.saveBot(this.editModelBinding(id, expectedRevision, binding));
+  }
+
+  // An exact replay from the original catalog returns its historic revision even
+  // if the provider dropped that model after accepting the command.
+  setModelBindingWithReceipt(
+    input: BotExecutionSettingsRequest, resolve: () => Bot['modelBinding'], protect: () => void,
+    edit?: ExecutionBindingEdit, receiptScope?: string,
+  ): BotExecutionSettingsReceipt {
+    const action = executionSettingsRequest.parse(input);
+    const { workspaceId, ownerRunnerId, epoch } = this.workspaceIdentity();
+    if (action.owner.workspaceId !== workspaceId || action.owner.ownerRunnerId !== ownerRunnerId || action.owner.epoch !== epoch) {
+      throw new Error('The Bot workspace ownership changed.');
+    }
+    const binding = receiptScope === undefined ? modelBinding.optional().parse(resolve()) : undefined;
+    const { botId, expectedRevision, operationId, generation, modelRef, effort } = action;
+    const fingerprint = createHash('sha256').update(JSON.stringify([
+      workspaceId, ownerRunnerId, epoch, botId, expectedRevision, generation, modelRef, effort === null, effort, action.expectedModel, action.changeEngine,
+      receiptScope ?? (binding && [binding.accountId, binding.provider, binding.model, binding.local, binding.useModelDefaultEffort, binding.effort]),
+    ])).digest('hex');
+    const receipts = this.current.executionSettingsReceipts ?? [];
+    const known = receipts.find(item => item.operationId === operationId);
+    if (known) {
+      if (known.fingerprint !== fingerprint) throw new Error('This operation already belongs to a different Bot settings selection.');
+      return executionSettingsResult.parse(known);
+    }
+    if (this.current.initialModels?.some(row => row.operationId.toLowerCase() === operationId)) {
+      throw new Error('This operation already belongs to a different Bot model selection.');
+    }
+
+    const desired = receiptScope === undefined ? binding : modelBinding.optional().parse(resolve());
+    const entry = this.editModelBinding(botId, expectedRevision, edit ? edit(this.get(botId), desired) : desired);
+    const result = executionSettingsResult.parse({ operationId, botId, revision: entry.revision + 1 });
+    if (entry.modelBinding) {
+      delete entry.executionSettingsRetired;
+      entry.executionSettingsRevision = result.revision;
+      entry.executionSettingsBindingHash = bindingHash(result, entry.modelBinding);
+    }
+    protect();
+    this.saveBot(entry, { executionSettingsReceipts: [...receipts, { ...result, fingerprint }] });
+    return result;
+  }
+
+  private editModelBinding(id: string, expectedRevision: number, binding: Bot['modelBinding']): Bot {
     if (this.current.initialModels?.some(row => row.botId === id && !row.applied)) throw new Error('Finish the pending Bot model selection first.');
     const entry = this.editable(id, expectedRevision);
-    if (binding) entry.modelBinding = modelBinding.parse(binding);
-    else delete entry.modelBinding;
-    return this.saveBot(entry);
+    replaceModelBinding(entry, binding);
+    return entry;
   }
 
   setAutomation(id: string, expectedRevision: number, setting: 'reviewEnabled' | 'tidyEnabled', enabled: boolean, operationId: string, authorize: () => void = () => {}): Bot {
@@ -667,10 +783,52 @@ export class BotRepository {
     return structuredClone(this.current.conversations.filter(link => link.botId === botId));
   }
 
+  hasConversationActivity(botId: string): boolean {
+    return this.current.conversations.some(link => link.botId === botId) ||
+      this.current.pendingConversations.some(link => link.botId === botId);
+  }
+
   // A Thread owns its conversation across CLI session switches. A Bot's ID
   // cannot stand in for either identity (DS-Bot threads.js used that fallback).
   matchesConversation(botId: string, conversationId: string, threadId: string): boolean {
     return this.current.conversations.some(link => link.botId === botId && link.id === conversationId && link.threadId === threadId);
+  }
+
+  executionSettingsForConversation(botId: string, conversationId: string, threadId: string) {
+    const state = this.executionSettingsStateForConversation(botId, conversationId, threadId);
+    return state === 'wait' ? undefined : state;
+  }
+
+  executionSettingsStateForConversation(botId: string, conversationId: string, threadId: string) {
+    const conversation = this.current.conversations.find(link => link.botId === botId && link.id === conversationId && link.threadId === threadId);
+    const bot = this.current.bots.find(row => row.id === botId);
+    if (!conversation || conversation.attached || !bot || conversation.executionSettingsAtCreation === null) return undefined;
+    const bornProtected = conversation.executionSettingsAtCreation !== undefined ||
+      this.current.executionSettingsReceipts?.some(row => row.botId === botId && row.revision === conversation.configRevision);
+    if (!bornProtected) return undefined;
+    if (bot.executionSettingsRetired && bot.executionSettingsRevision === undefined && bot.executionSettingsBindingHash === undefined) return undefined;
+    return this.activeExecutionSettings(bot) ?? 'wait' as const;
+  }
+
+  private activeExecutionSettings(bot: Bot) {
+    const { modelBinding: binding, executionSettingsRevision: savedRevision, executionSettingsBindingHash: savedHash } = bot;
+    if (!binding || bot.archivedAt || bot.privacy?.moving || savedRevision === undefined) return undefined;
+    const receipts = this.current.executionSettingsReceipts;
+    const receipt = receipts?.find(row => row.botId === bot.id && row.revision === savedRevision);
+    // Format-20 candidates before the hash could leave the pointer behind when
+    // R02 overwrote the binding. The R02 journal proves that pointer is stale.
+    if (!receipt || receipts?.some(row => row !== receipt && row.operationId === receipt.operationId) ||
+        (savedHash !== undefined && savedHash !== bindingHash(receipt, binding)) || this.current.initialModels?.some(row =>
+      row.operationId.toLowerCase() === receipt.operationId || (row.botId === bot.id && row.revision >= savedRevision))) return undefined;
+    return { operationId: receipt.operationId, binding: { ...binding } };
+  }
+
+  rememberConversation(link: Conversation): void {
+    const bot = this.get(link.botId);
+    if (!this.matchesConversation(link.botId, link.id, link.threadId)) throw new Error('This Bot conversation is no longer available.');
+    if (bot.currentConversationId === link.id) return;
+    // Opening a chat must not invalidate a settings or appearance editor.
+    this.save({ ...this.current, bots: this.current.bots.map(item => item.id === bot.id ? { ...item, currentConversationId: link.id } : item) });
   }
 
   reserveConversation(botId: string, operationId: string): Conversation | PendingConversation {
@@ -684,8 +842,13 @@ export class BotRepository {
       return structuredClone(previous);
     }
     if (this.creation(operationId)) throw new Error('This operation already belongs to a Bot creation');
+    const active = this.activeExecutionSettings(entry);
+    if (!active && (entry.executionSettingsRevision !== undefined || entry.executionSettingsBindingHash !== undefined)) {
+      throw new Error('The saved Bot settings need recovery before starting a conversation.');
+    }
     const pending = pendingConversation.parse({
       operationId, botId, configRevision: entry.revision, id: randomUUID(), threadId: randomUUID(), sessionId: randomUUID(),
+      executionSettingsAtCreation: active?.operationId ?? null,
     });
     this.save({ ...this.current, pendingConversations: [...this.current.pendingConversations, pending] });
     return structuredClone(pending);
@@ -731,6 +894,13 @@ export class BotRepository {
     const pending = this.current.pendingConversations.find(link => link.operationId === operationId);
     if (!pending || pending.threadId !== threadId) throw new Error('The Thread does not match the conversation reservation');
     const { sessionId: _sessionId, ...link } = pending;
+    // A recovered Thread draft may have been made before or after a settings
+    // edit. Do not enroll it if the reservation's choice is no longer current.
+    const active = this.activeExecutionSettings(this.get(link.botId));
+    if (!link.attached && (link.executionSettingsAtCreation === undefined ||
+        (active && link.executionSettingsAtCreation !== active.operationId))) {
+      link.executionSettingsAtCreation = null;
+    }
     this.save({
       ...this.current,
       conversations: [...this.current.conversations, link],

@@ -23,7 +23,8 @@ import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
 import type { Spare } from './warm-start.ts';
 
-type ThreadIdentity = { id: string; sessionId: string; botLink?: ThreadRecord['botLink']; botWorker?: ThreadRecord['botWorker']; privateBotId?: string };
+type ThreadIdentity = { id: string; sessionId: string; botLink?: ThreadRecord['botLink']; botWorker?: ThreadRecord['botWorker']; privateBotId?: string;
+  trustedTaskCwd?: string; localGroupTask?: true };
 
 export const newThreadsPart = {
   create(this: Runner, params: {
@@ -268,7 +269,10 @@ export const newThreadsPart = {
     const parent = params.startedBy?.threadId ? this.threads.get(params.startedBy.threadId)?.rec : undefined;
     const privateBotId = ids?.privateBotId ?? parent?.privateBotId;
     const inherited = parent?.privateBotId ? parent.cwd : undefined;
-    const cwd = path.resolve(expandHome(params.cwd?.trim() || inherited || this.cfg.defaults.cwd));
+    // The Group task authority already resolved this exact directory and
+    // checked its owner. Public thread requests still use the usual parsing.
+    const trusted = ids?.botLink?.taskId ? ids.trustedTaskCwd : undefined;
+    const cwd = trusted ?? path.resolve(expandHome(params.cwd?.trim() || inherited || this.cfg.defaults.cwd));
     this.checkBotFolder(cwd, privateBotId);
     // An accountId pins the thread to that login. Otherwise a pool picks
     // the login (docs/protocol/settings.md, "Pools"), except on a dev runner whose
@@ -306,6 +310,8 @@ export const newThreadsPart = {
     const rec: ThreadRecord = {
       id,
       ...(ids?.botLink ? { botLink: ids.botLink } : {}),
+      ...(trusted && { localGroupFolder: true as const }),
+      ...(ids?.botLink?.taskId && ids.localGroupTask === true && { localGroupTask: true }),
       ...(ids?.botWorker ? { botWorker: ids.botWorker } : {}),
       ...(privateBotId ? { privateBotId } : {}),
       title: params.title?.trim() ? cutSafely(params.title.trim(), 200) : titleFrom(params.text),

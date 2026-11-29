@@ -84,12 +84,15 @@ import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { acquireLock } from './lock.ts';
-import { BOT_ERASE_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, protectBotData, supervisorGuardsBotData } from './bots/format.ts';
+import { BOT_ERASE_FORMAT, BOT_MEMORY_WRITE_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, protectBotData, supervisorGuardsBotData } from './bots/format.ts';
 import { BOT_EXPERIMENT, BotRuntime } from './bots/runtime.ts';
+import { applyGroupReviewChange } from './bots/group-review-apply.ts';
 import { keptGroupCall } from './bots/group-rpc.ts';
+import { sameGroupWorkspaceOwner } from './bots/group-folder.ts';
+import { sameTaskGroup } from './bots/task-service.ts';
 import { acceptKeptBotRequest, BotRequestHandover } from './bots/request-handover.ts';
 import type { PublicDraft, RequestApproval } from './bots/request-service.ts';
-import { keptRemember, type RememberInput } from './bots/memory-tool.ts';
+import { keptMemoryWrite, keptRecall, keptRemember, type MemoryWriteInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import { method as botMethod } from './bots/rpc.ts';
 import { BotWorkers, requestBotWorker, workerResultParams } from './bots/worker.ts';
 import { connectNativeWorkspaceRunner, workspaceMoveInput, workspaceMovePreviewInput, workspaceMoveReceipt } from './bots/workspace-wire.ts';
@@ -123,7 +126,7 @@ import { filesMethods } from './files.ts';
 import { devicesMethods } from './devices.ts';
 import { flushSentry, reportException, reportLoggedError, reportLoggedWarning, startSentry, useSentryMask } from './sentry.ts';
 import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decideErrorExit, errorMode, guardHolds, guardNotice, readErrorExits, takeErrorEnv, testThrow, writeErrorExits } from './error-exits.ts';
-import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, SERVER_NAME, buildThreadbearTools, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
+import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, SERVER_NAME, buildThreadbearTools, threadbearMcpServer, type BotTaskTools, type RemoteControl } from './threadbear-mcp.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
@@ -471,13 +474,35 @@ async function main(): Promise<void> {
     const record = runner.threads.get(threadId)?.rec;
     const link = record?.botLink;
     if (box || record?.botWorker || !link || link.taskId || !experimentOn(cfg.home, BOT_EXPERIMENT)) return undefined;
-    return async (input: RememberInput) => {
+    const activeTurn = () => {
       const turnId = runner.threads.get(threadId)?.rt.turn?.turnId;
       if (!turnId) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
+      return turnId;
+    };
+    const remember = async (input: RememberInput) => {
+      const turnId = activeTurn();
       if (!draining) return bots.rememberFromTurn(threadId, turnId, input);
       if (!primaryLink || !runner.keeping()?.includes(threadId)) throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to save Bot notes.');
       return primaryLink.call<ReturnType<BotRuntime['rememberFromTurn']>>('drain.bots.remember', { threadId, turnId, input });
     };
+    return Object.assign(remember, {
+      ...(supervisorGuardsBotData(cfg.home, BOT_MEMORY_WRITE_FORMAT) && {
+        write: async (input: MemoryWriteInput) => {
+          const turnId = activeTurn();
+          if (!draining) return bots.writeMemoryFromTurn(threadId, turnId, input);
+          if (!primaryLink || !runner.keeping()?.includes(threadId)) {
+            throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to write Bot notes.');
+          }
+          return primaryLink.call<string>('drain.bots.writeMemory', { threadId, turnId, input });
+        },
+      }),
+      recall: async (input: RecallInput) => {
+        const turnId = activeTurn();
+        if (!draining) return bots.recallFromTurn(threadId, turnId, input);
+        if (!primaryLink || !runner.keeping()?.includes(threadId)) throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to read Bot notes.');
+        return primaryLink.call<string>('drain.bots.recall', { threadId, turnId, input });
+      },
+    });
   };
   const requestTools = (threadId: string) => {
     const record = runner.threads.get(threadId)?.rec;
@@ -505,9 +530,39 @@ async function main(): Promise<void> {
           threadId: id, turnId: turn.turnId, operationId, members, note,
         });
       } } : undefined;
-  const taskTools = (threadId: string) => {
-    const link = runner.threads.get(threadId)?.rec.botLink;
-    return bots.tasksAvailable() && !runner.threads.get(threadId)?.rec.botWorker && link && !link.taskId ? bots.tasks() : undefined;
+  const taskTools = (threadId: string): BotTaskTools | undefined => {
+    const record = runner.threads.get(threadId)?.rec;
+    const link = record?.botLink;
+    if (!record || !link || link.taskId || record.botWorker || !bots.tasksAvailable()) return undefined;
+    const tasks = bots.tasks();
+    if (!link.groupId) return tasks;
+    return {
+      start: tasks.start.bind(tasks),
+      groupWorkFolder: () => {
+        const current = runner.threads.get(threadId)?.rec;
+        const groups = bots.groups();
+        if (!current || !groups.taskOrigin(current)) throw new Error('The original Group task call has ended.');
+        const plan = groups.threads.taskWorkFolder(current);
+        return plan && ('cwd' in plan ? { cwd: plan.cwd, confined: true } : { cwd: plan.defaultCwd, confined: false });
+      },
+      approveWorkFolder: (input) => {
+        const groups = bots.groups();
+        const st = runner.threads.get(threadId);
+        const turnId = st?.rt.turn?.turnId;
+        const origin = st && groups.taskOrigin(st.rec);
+        if (!st || !turnId || !origin) return Promise.resolve({ decision: 'expired' });
+        const owner = groups.store.workspaceIdentity();
+        const selectedFolder = JSON.stringify(groups.threads.taskWorkFolder(st.rec));
+        return runner.requestGroupTaskFolderApproval(threadId, {
+          ...input, parentCwd: st.rec.cwd, turnId,
+          canPresent: () => rpcServer?.groupTaskFolderApprovalDesktop() === true,
+          current: () => sameTaskGroup(origin, groups.taskOrigin(st.rec)) &&
+            sameGroupWorkspaceOwner(owner, groups.store.workspaceIdentity()) &&
+            selectedFolder === JSON.stringify(groups.threads.taskWorkFolder(st.rec)) &&
+            runner.accessOf(threadId) === input.permissionMode,
+        });
+      },
+    };
   };
   const teamTools = (threadId: string) => {
     const link = runner.threads.get(threadId)?.rec.botLink;
@@ -658,10 +713,12 @@ async function main(): Promise<void> {
     botWorkspaceBlocked: rec => bots.blocksWorkspaceThread(rec),
     botInitialModelPending: rec => bots.initialModelPending(rec),
     botKickoffAllowed: rec => bots.allowsKickoff(rec),
+    ...(box ? {} : { resolveBotExecution: (rec: import('./store.ts').ThreadRecord) => bots.resolveExecutionSettings(rec) }),
     botWorkerQueue: (threadId, requestId) => botWorkers().queue(threadId, requestId),
     botRequestQueue: (threadId, ref) => bots.requestQueue(threadId, ref),
     botTaskQueue: (threadId, ref) => bots.taskQueue(threadId, ref),
     botGroupQueue: (threadId, ref) => bots.groupQueue(threadId, ref),
+    ...(box ? {} : { botGroupWorkFolder: (rec: import('./store.ts').ThreadRecord) => bots.groupWorkFolder(rec) }),
     ...(box ? {} : { botFolderRefusal: (cwd, id) => bots.folderRefusal(cwd, id), pendingBotPrivacy: id => bots.pendingPrivateThread(id) }),
     projects,
     atMac: () => atMac,
@@ -745,6 +802,7 @@ async function main(): Promise<void> {
       publishUpdates();
       bots.reconcileGroups();
       bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
+      bots.resumeExecutionSettings();
       runner.releaseHeldBotKickoffs();
     },
     sweep: async (pid) => {
@@ -761,16 +819,23 @@ async function main(): Promise<void> {
   // Before any queue is started: a reminder an older release queued goes by
   // its schedule's ceiling, Ask until the Scheduler is up (runner/ceiling.ts).
   runner.scheduleCeiling = (id) => (scheduler ? scheduler.ceilingById(id) : 'ask');
+  runner.canResumeBotSchedule = (id, threadId) => scheduler?.canResumeBotSchedule(id, threadId) === true;
   // Load shared project memory before recovery can dispatch a coordinator.
   projects.start(runner);
   const coordinators = new Coordinators({ home: cfg.home, host: runner, projects, clock: realClock, log, enabled: () => !box && experimentOn(cfg.home, 'coordinators'), elsewhere: (id) => peers.find(id) });
   runner.coordinators = coordinators;
   if (!box) bots.recoverCreations(error => log.warn('could not publish a reserved Bot creation', { error: String(error) }));
+  if (!box) bots.recoverMemoryMoves(error => log.warn('could not recover a Bot memory move', { error: String(error) }));
   runner.start({ skip: kept });
   if (!box) {
     const recoverBotModels = () => bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
     recoverBotModels();
-    runner.onNotification(note => { if (note.method === 'accounts.updated') recoverBotModels(); });
+    bots.resumeExecutionSettings();
+    runner.onNotification(note => {
+      if (note.method !== 'accounts.updated') return;
+      recoverBotModels();
+      bots.resumeExecutionSettings();
+    });
   }
   if (!box) bots.startRequests();
   // App-restart watches with words from before ceilings: bound now.
@@ -821,7 +886,10 @@ async function main(): Promise<void> {
   bootStep('machine');
   scheduler = new Scheduler({
     runner,
-    botSchedules: { targets: () => bots.scheduledTargets(), protect: () => bots.protectScheduleData(), moving: () => bots.workspaceIsMoving() },
+    botSchedules: {
+      targets: () => bots.scheduledTargets(), protect: () => bots.protectScheduleData(), moving: () => bots.workspaceIsMoving(),
+      exact: { available: () => bots.exactBotSchedulesAvailable(), protect: () => bots.protectScheduleData(true) },
+    },
     home: cfg.home,
     clock: realClock,
     log,
@@ -938,6 +1006,7 @@ async function main(): Promise<void> {
     const timeoutMs = 60_000;
     bots.startReviews({
       clock: realClock, redact: scrubber.strict, privateFolder: folder => models.isPrivateFolder(folder),
+      groupApply: applyGroupReviewChange,
       askers: {
         claude: ({ prompt, ...req }) => askCli({ ...req, user: prompt, cwd, timeoutMs, claudePath: cfg.claudePath, registry }),
         codex: ({ prompt, ...req }) => askCodex({ ...req, user: prompt, cwd, timeoutMs }),
@@ -1120,6 +1189,7 @@ async function main(): Promise<void> {
     // on whichever runner has the thread.
     ...(box ? {} : {
       resumeBotNoteErasures: () => bots.resumeNoteErasures(),
+      exactScheduleWorkspace: () => bots.exactScheduleWorkspace(),
       botWorkspace: (scrub: (text: string) => string, excluded?: ReadonlySet<string>) => {
         if (!bots.devicesAvailable()) return null;
         const workspace = bots.devices().snapshot(scrub, excluded);
@@ -1564,6 +1634,8 @@ async function main(): Promise<void> {
   Object.assign(methods, {
     'drain.bots.request': acceptKeptBotRequest(() => bots.requests(), peers.call.bind(peers)),
     'drain.bots.remember': botMethod(keptRemember, ({ threadId, turnId, input }) => bots.rememberFromTurn(threadId, turnId, input, true)),
+    'drain.bots.writeMemory': botMethod(keptMemoryWrite, ({ threadId, turnId, input }) => bots.writeMemoryFromTurn(threadId, turnId, input, true)),
+    'drain.bots.recall': botMethod(keptRecall, ({ threadId, turnId, input }) => bots.recallFromTurn(threadId, turnId, input, true)),
   });
   Object.assign(methods, { 'drain.bots.delegate': (input: Record<string, unknown>) => {
     const parsed = keptGroupCall.safeParse(input);
@@ -2144,7 +2216,7 @@ async function main(): Promise<void> {
     log,
     clis: updates,
     methods,
-    botProfilePanel: bots.profilePanelControl(),
+    botProfilePanel: bots.profilePanelControl(scheduler),
     remote: peers,
     relay,
     virtualStart: (p) => virtualRunners.start(p),

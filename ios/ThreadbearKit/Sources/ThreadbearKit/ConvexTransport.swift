@@ -12,6 +12,12 @@ public protocol ConvexTransport: Sendable {
     func subscribe(_ name: String, _ args: [String: JSONValue]) -> AsyncThrowingStream<Data, Error>
     /// `true` while the WebSocket is connected.
     func connectionStates() -> AsyncStream<Bool>
+    /// Read synchronously to fence work even before a buffered transition is delivered.
+    var groupHistorySocket: PhoneGroupHistorySocket { get }
+}
+
+public extension ConvexTransport {
+    var groupHistorySocket: PhoneGroupHistorySocket { .untracked }
 }
 
 public enum TransportError: Error, Sendable, Hashable, LocalizedError {
@@ -81,6 +87,7 @@ public final class ConvexMobileTransport: ConvexTransport, @unchecked Sendable {
     }
 
     public func connectionStates() -> AsyncStream<Bool> { socket.stream() }
+    public var groupHistorySocket: PhoneGroupHistorySocket { socket.stamp }
 
     /// phone.ts throws `ConvexError({kind: "auth" | "notFound", message})`.
     static func map(_ error: Error) -> TransportError {
@@ -134,16 +141,25 @@ public final class ConvexMobileTransport: ConvexTransport, @unchecked Sendable {
 
     private final class SocketWatcher: WebSocketStateSubscriber, @unchecked Sendable {
         private let lock = NSLock()
+        private let delivery = DispatchQueue(label: "threadbear.convex.socket-state")
         private var connected = false
+        private var generation: UInt64 = 0
         private var listeners: [UUID: AsyncStream<Bool>.Continuation] = [:]
+
+        var stamp: PhoneGroupHistorySocket {
+            lock.withLock { connected ? .connected(generation) : .disconnected }
+        }
 
         func onStateChange(state: WebSocketState) {
             lock.lock()
             connected = state == .connected
+            if connected { generation &+= 1 }
             let value = connected
             let all = Array(listeners.values)
+            // Enqueue while locked so an older delivery cannot follow a newer one.
+            // Yield off-lock: stream termination can take the same lock.
+            delivery.async { for listener in all { listener.yield(value) } }
             lock.unlock()
-            for l in all { l.yield(value) }
         }
 
         func stream() -> AsyncStream<Bool> {
@@ -152,8 +168,8 @@ public final class ConvexMobileTransport: ConvexTransport, @unchecked Sendable {
             lock.lock()
             listeners[id] = continuation
             let value = connected
+            delivery.async { continuation.yield(value) }
             lock.unlock()
-            continuation.yield(value)
             continuation.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.lock()

@@ -2,10 +2,12 @@
 // Part of the Runner (runner.ts), split out on 4 Nov 2026 as a plain move so a
 // fork's change to one area doesn't clash with another's. Each method's `this`
 // is the Runner; runner.ts puts them on its prototype.
+import { isDeepStrictEqual } from 'node:util';
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import type { ApprovalDecision, EventBody, PermissionMode, QueuedAnswers } from '../protocol.ts';
+import type { ApprovalDecision, EventBody, PermissionMode, PersistedEvent, QueuedAnswers } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
+import { cutOut } from '../store.ts';
 import type { QuestionAnswer, QuestionRequest, ToolApprovalAnswer, ToolApprovalRequest } from '../adapters/types.ts';
 import { approvalTitle, type AgentApprovalRequest } from '../threadbear-mcp.ts';
 import crypto from 'node:crypto';
@@ -21,6 +23,95 @@ import { HELPER_REPORT } from '../coordinator-policy.ts';
 
 export type SecretRequest = { label: string; reason: string; placeholder?: string; timeoutMinutes?: number; toolUseId?: string; signal?: AbortSignal };
 export type SecretAnswer = ({ status: 'saved' } & SecretFiles) | { status: 'declined' | 'expired'; message?: string };
+
+export const GROUP_TASK_FOLDER_APPROVAL = 'group_task_work_folder';
+export const GROUP_TASK_FOLDER_TITLE = 'Review the Group Task working directory on the owning desktop.';
+const GROUP_TASK_FOLDER_TIMEOUT_MS = 5 * 60_000;
+
+type GroupTaskFolderApprovalDetails = {
+  title: string;
+  brief: string;
+  cwd: string;
+  parentCwd: string;
+  // `cwd` is the Group root, or the default destination when not confined.
+  groupFolder: { cwd: string; confined: boolean };
+  permissionMode: PermissionMode;
+};
+
+export type GroupTaskFolderApprovalInput = GroupTaskFolderApprovalDetails & {
+  turnId: string;
+  signal?: AbortSignal;
+  // Server-side checks supplied by the caller, not claims from the tool or UI.
+  canPresent: () => boolean;
+  // Fence the originating Group call, owner/epoch, folder and permission bound.
+  current: () => boolean;
+};
+
+export type GroupTaskFolderApprovalKey = { threadId: string; turnId: string; approvalId: string };
+export type GroupTaskFolderApprovalAccess = {
+  connection: symbol;
+  selectionId: string;
+  // A live, revocable check for this authenticated native connection and its
+  // selection of the exact parent card. A revoked selection stays revoked.
+  current: () => boolean;
+};
+
+type GroupTaskFolderReceipt = GroupTaskFolderApprovalAccess & { token: string };
+type GroupTaskFolderApproval = {
+  details: GroupTaskFolderApprovalDetails;
+  current: () => boolean;
+  receipt?: GroupTaskFolderReceipt;
+  accept: (current: () => boolean) => void;
+};
+
+// Neither the details nor the read receipt is part of the pending record,
+// event, or any of the generic approval projections.
+const groupTaskFolderApprovals = new WeakMap<PendingApproval, GroupTaskFolderApproval>();
+const folderApprovalUnavailable = () => new RpcError(ErrorCode.notAllowed, 'The Group Task folder approval is unavailable.');
+
+function checked(check: () => boolean): boolean {
+  try { return check() === true; }
+  catch { return false; } // A failed fence may throw with a local path.
+}
+
+function selectedGroupTaskFolderApproval(runner: Runner, key: GroupTaskFolderApprovalKey, access: GroupTaskFolderApprovalAccess) {
+  if (typeof access.connection !== 'symbol' || !access.selectionId || !checked(access.current)) throw folderApprovalUnavailable();
+  const st = runner.threads.get(key.threadId);
+  const pending = st?.rt.approvals.get(key.approvalId);
+  const card = pending && groupTaskFolderApprovals.get(pending);
+  const pendingHere = () => st?.rt.turn?.turnId === key.turnId && st.rec.status === 'waiting' &&
+    st.rec.pendingApprovals.includes(key.approvalId) && st.rt.approvals.get(key.approvalId) === pending;
+  if (!st || !pending || !card || !pendingHere() || !card.current() || !pendingHere()) throw folderApprovalUnavailable();
+  return { st, pending, card, pendingHere };
+}
+
+type RequestedApproval = Extract<PersistedEvent, { type: 'approval.requested' }>;
+// Process-local evidence on the exact stored pending object. Only the log
+// holds the payload; the fingerprint detects replacement at the same seq.
+const wholeToolEvents = new WeakMap<PendingApproval, { seq: number; fingerprint: string; cwd: string; generation: number }>();
+const approvalFingerprint = (event: PersistedEvent) => crypto.createHash('sha256').update(JSON.stringify(event)).digest('base64url');
+
+export function readWholeToolApproval(runner: Runner, st: ThreadState, pending: PendingApproval): RequestedApproval | undefined {
+  const { rec, rt } = st;
+  const witness = wholeToolEvents.get(pending);
+  if (!witness || pending.kind !== 'tool' || !pending.main || !pending.itemId || pending.plan || pending.queued ||
+      rec.status !== 'waiting' || !rec.pendingApprovals.includes(pending.approvalId) ||
+      rt.approvals.get(pending.approvalId) !== pending || rt.deleted || rt.moving || rt.editing ||
+      cliHears(rt, witness.generation) !== 'current' || !rt.turn || rt.turn.interruptRequested ||
+      rec.cwd !== witness.cwd || cutOut(rec, witness.seq)) return undefined;
+  // One exact record, regardless of how much output came in after the ask.
+  // A missing / unreadable record doesn't authorize a reconstructed card.
+  try {
+    const events = runner.store.log(rec.id).read(witness.seq, witness.seq);
+    const event = events[0];
+    if (events.length !== 1 || event?.type !== 'approval.requested' || event.seq !== witness.seq ||
+        event.threadId !== rec.id || event.turnId !== rt.turn.turnId || event.approvalId !== pending.approvalId ||
+        event.itemId !== pending.itemId || approvalFingerprint(event) !== witness.fingerprint) return undefined;
+    return event;
+  } catch {
+    return undefined;
+  }
+}
 
 // Closes a pending card of any kind without an answer: Mike wrote instead,
 // the turn ended, the thread went.
@@ -60,6 +151,12 @@ export const approvalsPart = {
     const st = this.mustGet(params.threadId);
     const pending = st.rt.approvals.get(params.approvalId);
     if (!pending) throw new RpcError(ErrorCode.badParams, 'That approval is no longer pending.');
+    if (groupTaskFolderApprovals.has(pending)) {
+      if (params.decision !== 'deny') throw folderApprovalUnavailable();
+      this.resolveApproval(st, pending.approvalId, 'deny');
+      settleDeclined(pending, 'deny');
+      return {};
+    }
     if (params.remote && pending.kind === 'tool' && pending.macOnly && (params.decision === 'allow' || params.decision === 'allowAlways')) {
       throw new RpcError(ErrorCode.badParams, `${REMOTE_ALLOW_REFUSED} Deny still works from here.`);
     }
@@ -245,7 +342,17 @@ export const approvalsPart = {
       // be revised, which the phone and other Macs can do.
       if (macOnly && req.name !== 'ExitPlanMode' && this.appCanAllow && !this.appCanAllow()) return resolve(this.refuseNoApp(st, String(body.title)));
       const queued = req.toolUseId && req.queued?.length ? new Set(req.queued.map((c) => c.itemId)) : undefined;
-      this.addApproval(st, { approvalId, kind: 'tool', title: String(body.title), main: Boolean(req.toolUseId), ...(plan ? { plan } : {}), ...(macOnly ? { macOnly } : {}), ...(req.toolUseId ? { itemId: req.toolUseId } : {}), ...(queued ? { queued } : {}), ...(req.fullAllows && !plan ? { fullAllows: true } : {}), resolve: answer }, body, req.signal);
+      const pending: PendingApproval = { approvalId, kind: 'tool', title: String(body.title), main: Boolean(req.toolUseId), ...(plan ? { plan } : {}), ...(macOnly ? { macOnly } : {}), ...(req.toolUseId ? { itemId: req.toolUseId } : {}), ...(queued ? { queued } : {}), ...(req.fullAllows && !plan ? { fullAllows: true } : {}), resolve: answer };
+      const { cwd } = st.rec;
+      const { generation } = st.rt;
+      // The ordinary card input can have been reduced by its adapter. Native
+      // Task actions need affirmative evidence that nothing was lost.
+      const whole = st.rec.botLink?.taskId && req.toolUseId && !plan && !queued &&
+        req.wholeInput && isDeepStrictEqual(req.wholeInput, req.input);
+      const event = this.addApproval(st, pending, body, req.signal);
+      if (whole && st.rt.approvals.get(approvalId) === pending) {
+        wholeToolEvents.set(pending, { seq: event.seq, fingerprint: approvalFingerprint(event), cwd, generation });
+      }
       if (queued) this.emit(st, { type: 'approval.queued', approvalId, calls: req.queued! }, st.rt.turn?.turnId);
     });
   },
@@ -276,6 +383,85 @@ export const approvalsPart = {
       const answer = (a: ToolApprovalAnswer) => resolve(a.decision === 'allowAlways' ? { ...a, decision: 'allow' } : a);
       this.addApproval(st, { approvalId, kind: 'tool', main: true, macOnly: true, resolve: answer }, body, req.signal ?? new AbortController().signal);
     });
+  },
+
+  async requestGroupTaskFolderApproval(this: Runner, threadId: string, req: GroupTaskFolderApprovalInput): Promise<ToolApprovalAnswer> {
+    const st = this.threads.get(threadId);
+    const turn = st?.rt.turn;
+    if (!st || !turn) return { decision: 'expired' };
+    const { rec, rt } = st;
+    const { cwd, title, brief, parentCwd, groupFolder, permissionMode, turnId, signal, canPresent, current: condition } = req;
+    const parent = rec.cwd;
+    const generation = rt.generation;
+    const deadline = this.clock.now() + GROUP_TASK_FOLDER_TIMEOUT_MS;
+    const live = () => !signal?.aborted && !this.stopping && !this.draining && !this.refusing &&
+      this.threads.get(threadId) === st && st.rec === rec && st.rt === rt && !rec.coordinatorHelperFor &&
+      !rt.deleted && !rt.moving && !rt.editing && cliHears(rt, generation) === 'current' &&
+      rt.turn === turn && turn.turnId === turnId && !turn.local && !turn.interruptRequested &&
+      rec.cwd === parent && this.clock.now() < deadline;
+    const current = () => live() && checked(condition) && live();
+    if (!current()) return { decision: 'expired' };
+    if (!checked(canPresent)) return { decision: 'deny', noApp: true };
+    if (!current()) return { decision: 'expired' };
+    if (![title, brief, cwd, parentCwd, groupFolder.cwd].every(s => typeof s === 'string' && s.length > 0 && s.isWellFormed())) {
+      return { decision: 'deny' };
+    }
+    const details = { title, brief, cwd, parentCwd, groupFolder: { cwd: groupFolder.cwd, confined: groupFolder.confined }, permissionMode };
+    const approvalId = crypto.randomUUID();
+    const body: EventBody = { type: 'approval.requested', name: GROUP_TASK_FOLDER_APPROVAL,
+      title: GROUP_TASK_FOLDER_TITLE, approvalId, input: {}, options: ['deny'] };
+    const result = await new Promise<ToolApprovalAnswer | (() => boolean)>((resolve) => {
+      const expire = () => this.expireApproval(st, approvalId, 'The approval expired.');
+      const timer = this.clock.setTimeout(expire, deadline - this.clock.now());
+      const finish = (result: ToolApprovalAnswer | (() => boolean)) => {
+        timer.cancel();
+        signal?.removeEventListener('abort', expire);
+        groupTaskFolderApprovals.delete(pending);
+        resolve(result);
+      };
+      const pending: PendingApproval = {
+        approvalId, kind: 'tool', main: true, macOnly: true, title: GROUP_TASK_FOLDER_TITLE,
+        // Generic settlement, including writing instead and Stop, can only
+        // stop the call. Only the receipt path below has access to `accept`.
+        resolve: a => finish({ decision: a.decision === 'deny' ? 'deny' : 'expired' }),
+      };
+      signal?.addEventListener('abort', expire, { once: true });
+      groupTaskFolderApprovals.set(pending, { details, current, accept: finish });
+      // Own the abort listener so it can be removed when the card settles.
+      this.addApproval(st, pending, body, new AbortController().signal);
+      if (signal?.aborted) expire();
+    });
+    // The response settles the card, not the Group operation. Check the same
+    // live fence as the waiting tool resumes, not just at the click.
+    return typeof result === 'function' ? { decision: result() ? 'allow' : 'expired' } : result;
+  },
+
+  readGroupTaskFolderApproval(this: Runner, key: GroupTaskFolderApprovalKey, access: GroupTaskFolderApprovalAccess): {
+    details: GroupTaskFolderApprovalDetails; receipt: string;
+  } {
+    const { card } = selectedGroupTaskFolderApproval(this, key, access);
+    const token = crypto.randomUUID();
+    const { connection, selectionId, current } = access;
+    card.receipt = { token, connection, selectionId, current };
+    return { details: structuredClone(card.details), receipt: token };
+  },
+
+  respondGroupTaskFolderApproval(this: Runner, params: GroupTaskFolderApprovalKey & { decision: 'allow' | 'deny'; receipt?: string }, access: GroupTaskFolderApprovalAccess): Record<string, never> {
+    const { st, pending, card, pendingHere } = selectedGroupTaskFolderApproval(this, params, access);
+    if (params.decision === 'deny') {
+      this.resolveApproval(st, pending.approvalId, 'deny');
+      settleDeclined(pending, 'deny');
+      return {};
+    }
+    const receipt = card.receipt;
+    if (params.decision !== 'allow' || !receipt || params.receipt !== receipt.token ||
+        access.connection !== receipt.connection || access.selectionId !== receipt.selectionId) throw folderApprovalUnavailable();
+    const current = () => checked(access.current) && checked(receipt.current) && card.current();
+    if (!current() || !pendingHere() || card.receipt !== receipt) throw folderApprovalUnavailable();
+    delete card.receipt;
+    this.resolveApproval(st, pending.approvalId, 'allow');
+    card.accept(current);
+    return {};
   },
 
   // A card only this runner's own app could allow, on a runner with none
@@ -368,14 +554,14 @@ export const approvalsPart = {
     return {};
   },
 
-  addApproval(this: Runner, st: ThreadState, pending: PendingApproval, body: EventBody, signal: AbortSignal): void {
+  addApproval(this: Runner, st: ThreadState, pending: PendingApproval, body: EventBody, signal: AbortSignal): PersistedEvent {
     const { rec, rt } = st;
     rt.approvals.set(pending.approvalId, pending);
     rec.pendingApprovals.push(pending.approvalId);
     // Before the event: sync reads the status as the event goes by, and takes
     // the card off the phone's row if the thread looks idle (Codex review).
     rec.status = 'waiting';
-    this.emit(st, body, rt.turn?.turnId);
+    const event = this.emit(st, body, rt.turn?.turnId);
     // A subagent's card with no turn running: not finished for anything
     // waiting on this thread, and it just did something.
     delete rec.finished;
@@ -386,6 +572,7 @@ export const approvalsPart = {
     signal.addEventListener('abort', () => this.expireApproval(st, pending.approvalId, 'Cancelled.'), { once: true });
     // Cancelled before the card went up: no abort is coming to close it.
     if (signal.aborted) this.expireApproval(st, pending.approvalId, 'Cancelled.');
+    return event;
   },
 
   resolveApproval(this: Runner, st: ThreadState, approvalId: string, decision: ApprovalDecision, message?: string): void {
@@ -394,7 +581,7 @@ export const approvalsPart = {
     rt.approvals.delete(approvalId);
     rec.pendingApprovals = rec.pendingApprovals.filter((x) => x !== approvalId);
     const body: EventBody = { type: 'approval.resolved', approvalId, decision };
-    if (message) body.message = message;
+    if (message && !(pending && groupTaskFolderApprovals.has(pending))) body.message = message;
     this.emit(st, body, rt.turn?.turnId);
     // A plan's approval, however it was answered (the card, Return in the
     // composer, the phone): allowed, it goes ahead; declined, it goes back

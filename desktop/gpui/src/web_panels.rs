@@ -1022,6 +1022,52 @@ pub(crate) fn section(
     )
 }
 
+/// First-party local Runner page with a lease. Its address never leaves the
+/// app, including when the runtime is unavailable or the page fails to load.
+pub(crate) fn owner_local_section(
+    app: &Threadbear,
+    thread: &ThreadSummary,
+    panel_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let url = owner_local_url(thread, panel_id)?;
+    let panels = panels(cx)?;
+    let body = if web_runtime::runtime(cx)
+        .is_some_and(|runtime| runtime.read(cx).state != State::Unavailable)
+    {
+        let main = window.window_handle() == app.main_window;
+        match running(panel_id, "this panel's page", main, None, window, cx) {
+            Ok(parent) => slot(&panels, &url, &url, || PanelKind::Patch, parent, None, cx),
+            Err(instead) => instead,
+        }
+    } else {
+        note("This page needs Threadbear’s web runtime.", cx)
+    };
+    Some(
+        div()
+            .id(SharedString::from(format!("web-panel-{panel_id}")))
+            .size_full()
+            .child(body)
+            .into_any_element(),
+    )
+}
+
+fn owner_local_url(thread: &ThreadSummary, panel_id: &str) -> Option<String> {
+    thread
+        .panels()
+        .into_iter()
+        .find(|panel| panel.id == panel_id && panel.kind == "url")?
+        .url
+        .filter(|url| url.starts_with("http://127.0.0.1:"))
+}
+
+pub(crate) fn discard_owner_local_section(thread: &ThreadSummary, panel_id: &str, cx: &mut App) {
+    if let (Some(url), Some(panels)) = (owner_local_url(thread, panel_id), panels(cx)) {
+        panels.update(cx, |panels, _| panels.forget(&url));
+    }
+}
+
 /// What a patch's url panel can be: a web page, or one of the app's own
 /// data: pages (the mock runner's stand-ins). A file or any other scheme
 /// isn't loaded in a panel, which keeps its sign-ins: it opens elsewhere.
@@ -2319,7 +2365,11 @@ pub(crate) fn fill_pane_dump(
 /// (and has `title`, if given). Each answers the page's dump. `choose` picks
 /// `deployment` in the Convex panel that offers it.
 #[cfg(feature = "automation")]
-pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, String> {
+pub(crate) async fn automation(
+    app: &WeakEntity<Threadbear>,
+    cmd: &Value,
+    cx: &mut AsyncApp,
+) -> Result<Value, String> {
     let wait = Duration::from_secs_f64(cmd["wait"].as_f64().unwrap_or(10.));
     let since = std::time::Instant::now();
     // `choose`: a pick from a Convex panel's deployment menu, which is a
@@ -2345,6 +2395,10 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
     }
     let find = |cx: &mut AsyncApp| -> Option<(String, Rc<PanelPage>)> {
         cx.update(|cx| {
+            if cmd["key"] == "bot-schedule-panel" {
+                let page = app.upgrade()?.read(cx).schedule_page_for_automation()?;
+                return Some(("bot-schedule-panel".to_owned(), page));
+            }
             let panels = panels(cx)?;
             let p = panels.read(cx);
             let kept = match cmd["key"].as_str() {

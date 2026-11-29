@@ -60,3 +60,30 @@ test('the first-model card only offers listed models and never revives a retired
   assert.deepEqual(card.view().models, []);
   assert.throws(() => card.binding(view.generation, view.models[0].ref, undefined), /Refresh/);
 });
+
+test('the owner settings project the saved and applied route without disclosing login identity', () => {
+  const local = { id: 'owner-local-login', provider: 'claude' as const, title: 'Local editor', configDir: '/secret/local', email: 'local@example.test', models: [model] };
+  const hosted = { ...local, id: 'owner-second-login', title: 'Second editor' };
+  const accounts = new FakeAccounts([local, hosted]);
+  const { runner } = makeHarness(undefined, {}, { accounts });
+  const catalog = new BotCreationCatalog(runner);
+  const view = catalog.view();
+  const engine = view.agents[0].route;
+  const saved = catalog.binding(view.generation, engine + '/default', null);
+  const applied = catalog.binding(view.generation, view.models[1].ref, 'high');
+  const settings = catalog.settingsView(saved, applied);
+  assert.equal(settings.selection.engine, engine);
+  assert.equal(settings.selection.effort, null);
+  assert.equal(settings.selection.modelAvailable, true);
+  assert.equal(settings.selection.appliedModel, view.models[1].ref);
+  assert.ok(settings.models.some(item => item.ref === settings.selection.model && item.id === model.id));
+  assert.doesNotMatch(JSON.stringify(settings), /owner-(local|second)-login|\/secret|@example.test|accountId/);
+  accounts.base = [hosted];
+  const after = catalog.settingsView(saved, undefined);
+  assert.equal(after.selection.model, settings.selection.model);
+  assert.equal(after.selection.engine, engine);
+  assert.equal(after.selection.modelAvailable, false);
+  assert.equal(after.selection.appliedModel, undefined);
+  assert.throws(() => catalog.binding(after.generation, after.selection.model, undefined), /Refresh/);
+  assert.notEqual(new BotCreationCatalog(runner).settingsView(saved).selection.model, after.selection.model);
+});

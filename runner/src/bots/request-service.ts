@@ -12,6 +12,8 @@ import type { SavedTask } from './task-journal.ts';
 import { activeBotInput } from './turn-proof.ts';
 
 type Options = { root: string; runner: Runner; repo: BotRepository; owns: () => boolean; protect: () => void; protectAbandonment?: () => void; warn: () => void;
+  protectCancelledResult?: () => void;
+  canProtectCancelledResult?: () => boolean;
   task?: (id: string) => SavedTask | undefined;
   childTasks?: (requestId: string) => readonly SavedTask[];
   onCancel?: (row: RequestRow) => void;
@@ -32,8 +34,11 @@ export class BotRequests {
   constructor(options: Options) {
     this.options = options;
     const { root, runner, owns, protect, warn } = options;
-    this.requests = new RequestStateStore(root, abandoned => {
-      if (abandoned && options.protectAbandonment) options.protectAbandonment();
+    this.requests = new RequestStateStore(root, (abandoned, retainedCancellation) => {
+      if (retainedCancellation) {
+        if (!options.protectCancelledResult) throw new Error('Cancelled Bot results need the updated Bot supervisor');
+        options.protectCancelledResult();
+      } else if (abandoned && options.protectAbandonment) options.protectAbandonment();
       else protect();
     });
     this.evidence = new RequestThreadEvidence(runner, options.peerOwns);
@@ -47,7 +52,8 @@ export class BotRequests {
     });
     this.delivery = new BotRequestReturn({
       requests: this.requests,
-      inspectInput: row => this.evidence.input(row, this.requests.children(row.id), this.options.childTasks?.(row.id)),
+      inspectInput: row => row.state.status === 'cancelled' && !this.cancelledLinksAllowed(row)
+        ? { kind: 'blocked' } : this.evidence.input(row, this.requests.children(row.id), this.options.childTasks?.(row.id)),
       inspectReply: (row, id) => {
         if (!row.sourceBotId) return 'sent';
         const proof = this.evidence.reply(row, id);
@@ -63,6 +69,7 @@ export class BotRequests {
       readResult: source => this.evidence.readResult(source),
       removeQueuedInput: row => this.evidence.removeQueued(row),
       waitingParent: row => this.waitingParent(row),
+      canProtectCancelledResult: () => options.protectCancelledResult !== undefined && options.canProtectCancelledResult?.() !== false,
     });
   }
 
@@ -287,23 +294,51 @@ export class BotRequests {
     return row.state.status === 'cancelled' || this.requests.cancelledAncestor(row);
   }
 
+  private cancelledLinksAllowed(row: RequestRow): boolean {
+    const { owns, repo } = this.options;
+    if (!owns()) return false;
+    try {
+      const source = this.link(row.sourceThreadId, false, true);
+      const target = this.link(row.targetThreadId, false, true);
+      return source.conversationId === row.sourceConversationId && (row.sourceBotId === undefined || source.botId === row.sourceBotId) &&
+        target.conversationId === row.targetConversationId && target.botId === row.targetBotId &&
+        source.privateBotId === row.sourcePrivateBotId && target.privateBotId === row.targetPrivateBotId &&
+        (repo.get(source.botId).privacy ? source.botId : undefined) === row.sourcePrivateBotId &&
+        (repo.get(target.botId).privacy ? target.botId : undefined) === row.targetPrivateBotId &&
+        (!target.privateBotId || source.privateBotId === target.privateBotId);
+    } catch {
+      return false;
+    }
+  }
+
+  private ownerReplyView(row: RequestRow): RequestRow {
+    const { state } = row;
+    if (state.status !== 'cancelled' || !state.reply ||
+        (this.cancelledLinksAllowed(row) && this.evidence.resultReferenceAllowed(row, state.reply.result.source))) return row;
+    return { ...row, state: { status: 'cancelled', reason: state.reason } };
+  }
+
   ownerGet(threadId: string, id: string) {
-    this.link(threadId, false);
+    const source = this.link(threadId, false);
     const row = this.requests.get(id);
-    if (row.sourceThreadId !== threadId) throw new RpcError(ErrorCode.notAllowed, 'The request belongs to another conversation.');
-    return row;
+    if (row.sourceThreadId !== threadId || row.sourceConversationId !== source.conversationId ||
+        (row.sourceBotId !== undefined && row.sourceBotId !== source.botId)) {
+      throw new RpcError(ErrorCode.notAllowed, 'The request belongs to another conversation.');
+    }
+    return this.ownerReplyView(row);
   }
 
   ownerList(threadId: string) {
-    this.link(threadId, false);
-    return this.requests.list().filter(row => row.sourceThreadId === threadId);
+    const source = this.link(threadId, false);
+    return this.requests.list().filter(row => row.sourceThreadId === threadId && row.sourceConversationId === source.conversationId &&
+      (row.sourceBotId === undefined || row.sourceBotId === source.botId)).map(row => this.ownerReplyView(row));
   }
 
   ownerRead(threadId: string, id: string) {
     const row = this.ownerGet(threadId, id);
     const state = row.state;
     const saved = state.status === 'abandoned' ? state.late?.result
-      : state.status === 'uncertain' ? state.reply?.result : 'result' in state ? state.result : undefined;
+      : state.status === 'uncertain' || state.status === 'cancelled' ? state.reply?.result : 'result' in state ? state.result : undefined;
     const result = saved ? resultText(saved, source => this.evidence.readResult(source)) : undefined;
     return { row, result };
   }
@@ -320,7 +355,7 @@ export class BotRequests {
   }
 
   ownerCancel(threadId: string, id: string, revision: number) {
-    return this.cancelRequest(this.ownerGet(threadId, id), revision);
+    return this.ownerReplyView(this.cancelRequest(this.ownerGet(threadId, id), revision));
   }
 
   private cancelRequest(row: RequestRow, revision: number): RequestRow {
@@ -333,7 +368,7 @@ export class BotRequests {
   ownerRetry(threadId: string, id: string, revision: number) {
     const row = this.ownerGet(threadId, id);
     if (row.revision !== revision) throw new Error('This Bot request changed');
-    return this.delivery.settle(id, true);
+    return this.ownerReplyView(this.delivery.settle(id, true));
   }
 
   ownerRerun(threadId: string, id: string, revision: number, text: string, operationId: string) {

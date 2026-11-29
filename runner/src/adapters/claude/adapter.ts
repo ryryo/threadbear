@@ -104,13 +104,13 @@ const UNREAD_REFUSALS = 2;
 // Streaming input for query(): the runner pushes one user message per turn
 // and ends it to let the CLI exit.
 class InputQueue implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = [];
+  private items: { message: SDKUserMessage; allow?: () => boolean }[] = [];
   private wake: (() => void) | null = null;
   private ended = false;
 
-  push(m: SDKUserMessage): void {
+  push(message: SDKUserMessage, allow?: () => boolean): void {
     if (this.ended) throw new Error('input already ended');
-    this.items.push(m);
+    this.items.push({ message, allow });
     this.wake?.();
   }
 
@@ -125,7 +125,10 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
 
   async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
     for (;;) {
-      while (this.items.length) yield this.items.shift()!;
+      while (this.items.length) {
+        const { message, allow } = this.items.shift()!;
+        if (!allow || allow()) yield message;
+      }
       if (this.ended) return;
       await new Promise<void>((r) => (this.wake = r));
       this.wake = null;
@@ -150,6 +153,7 @@ export type ClaudeAdapterDeps = {
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly provider = 'claude';
+  readonly supportsExactSessionCwd = true;
   private deps: ClaudeAdapterDeps;
 
   constructor(deps: ClaudeAdapterDeps) {
@@ -461,6 +465,9 @@ class ClaudeSession implements AgentSession {
   // end_turn has refused for each: a refusal is what hands it over, so a
   // second is only for one the CLI kept back, and there is never a third.
   private notStarted = new Map<string, number>();
+  // Only original IDs sent by this query; Stop invalidates receipts without
+  // changing the unreadMessage or Resume bookkeeping.
+  private awaitingAcceptance = new Set<string>();
   private lifecycle = false;
 
 
@@ -478,6 +485,7 @@ class ClaudeSession implements AgentSession {
     const env = cliEnv(opts.account);
     this.oneReply = deps.oneReply?.() === true;
     const untrusted = opts.untrustedProjectSettings;
+    const spawn = groupSpawner(deps.registry, deps.log, (line) => this.stderr(line), opts.threadId);
     const options: Options = {
       cwd: opts.cwd,
       pathToClaudeCodeExecutable: deps.claudePath,
@@ -531,7 +539,11 @@ class ClaudeSession implements AgentSession {
 
       },
       abortController: this.abort,
-      spawnClaudeCodeProcess: groupSpawner(deps.registry, deps.log, (line) => this.stderr(line), opts.threadId),
+      spawnClaudeCodeProcess: (spawnOpts) => {
+        // The SDK owns the timing of the actual CLI launch.
+        opts.assertWorkingDirectory?.();
+        return spawn(spawnOpts);
+      },
     };
     const servers = deps.mcpServersFor?.(opts.threadId);
     if (servers && Object.keys(servers).length) options.mcpServers = servers;
@@ -550,6 +562,7 @@ class ClaudeSession implements AgentSession {
       if (opts.resumeAt) options.resumeSessionAt = opts.resumeAt;
     } else options.sessionId = opts.sessionId;
     const queryFn = deps.queryFn ?? sdkQuery;
+    opts.assertWorkingDirectory?.();
     this.q = queryFn({ prompt: this.input, options });
     void this.pump();
   }
@@ -717,6 +730,7 @@ class ClaudeSession implements AgentSession {
 
   // Whether a call would come to a card in this mode, roughly (ASKS_IN_ASK).
   private wouldAsk(name: string, input: Record<string, unknown>): boolean {
+    if (name === this.opts.groupTaskTool) return false;
     if (name === 'AskUserQuestion' || name === 'ExitPlanMode') return false;
     if (this.deps.alwaysAsk?.has(name)) return true;
     if (this.deps.neverAsk?.has(name)) return false;
@@ -824,7 +838,7 @@ class ClaudeSession implements AgentSession {
           this.openCalls.clear();
           this.checkedCalls.clear();
         }
-        this.noteLifecycle(msg as Record<string, unknown>);
+        const accepted = this.noteLifecycle(msg as Record<string, unknown>);
         this.noteCalls(msg as Record<string, unknown>);
         for (let out of this.normalizer.handle(msg as Record<string, unknown>)) {
           // The mode the call went through on, recorded at the call.
@@ -880,6 +894,9 @@ class ClaudeSession implements AgentSession {
           }
           if (out.kind === 'event' && out.event.type === 'tool.call') this.markToolSeen(out.event.itemId);
         }
+        // Let messageState settle Resume/CLI-owned output before reporting
+        // separate delivery evidence for this input.
+        if (accepted) this.sink.output({ kind: 'inputAccepted', inputId: accepted });
       }
     } catch (e) {
       error = e instanceof Error ? e : new Error(String(e));
@@ -887,6 +904,7 @@ class ClaudeSession implements AgentSession {
       if (tail && !error.message.includes(tail)) error = new Error(`${error.message}\n${tail}`);
     } finally {
       this.exited = true;
+      this.awaitingAcceptance.clear();
       for (const ws of this.toolWaiters.values()) ws.forEach((w) => w());
       this.toolWaiters.clear();
       this.resolveExit();
@@ -898,20 +916,26 @@ class ClaudeSession implements AgentSession {
   // next request to the model); "completed" and "cancelled" end it too.
   // Only "queued" leaves it waiting. A turn's result names the messages it
   // answered, for a CLI that folded several into one and reported on one.
-  private noteLifecycle(msg: Record<string, unknown>): void {
+  private noteLifecycle(msg: Record<string, unknown>): string | undefined {
     if (msg.parent_tool_use_id) return;
+    const sameSession = msg.session_id === undefined || msg.session_id === this.opts.sessionId;
     if (msg.type === 'result') {
       const answered = [msg.user_message_uuid, ...(Array.isArray(msg.user_message_uuids) ? msg.user_message_uuids : [])];
-      for (const id of answered) if (typeof id === 'string') this.handedOver(id);
+      for (const id of answered) if (typeof id === 'string') this.handedOver(id, sameSession);
       return;
     }
     if (msg.type !== 'command_lifecycle') return;
     this.lifecycle = true;
-    if (msg.state !== 'queued' && typeof msg.command_uuid === 'string') this.handedOver(msg.command_uuid);
+    const id = msg.command_uuid;
+    if (typeof id !== 'string' || msg.state === 'queued') return;
+    const accepted = sameSession && msg.state === 'started' && this.awaitingAcceptance.has(id);
+    this.handedOver(id, sameSession);
+    return accepted ? id : undefined;
   }
 
-  private handedOver(uuid: string): void {
+  private handedOver(uuid: string, sameSession = true): void {
     this.notStarted.delete(uuid);
+    if (sameSession) this.awaitingAcceptance.delete(uuid);
   }
 
   // Whether a message was sent that the agent can't have read: the call
@@ -962,6 +986,11 @@ class ClaudeSession implements AgentSession {
       const gate = this.coordinatorCheck(name, input, o.agentID, o.toolUseID);
       if (gate.reason) return { behavior: 'deny', message: gate.reason, toolUseID: o.toolUseID };
       if (gate.updatedInput) input = gate.updatedInput;
+    }
+    if (name === this.opts.groupTaskTool) {
+      return o.signal.aborted
+        ? { behavior: 'deny', message: 'The Group Task was cancelled.', toolUseID: o.toolUseID }
+        : { behavior: 'allow', updatedInput: input, toolUseID: o.toolUseID };
     }
     // A subagent's tool calls stay inside its Agent call (the normaliser
     // drops them), so there's no tool.call to wait for or point at.
@@ -1092,10 +1121,29 @@ class ClaudeSession implements AgentSession {
     }
   }
 
-  send(input: UserInput): void {
+  private beginInput(): void {
     this.normalizer.sent();
     // A new message takes over from a reply owed to the last one (onCompact).
     this.owedReply = undefined;
+  }
+
+  private trackUnread(uuid: string): void {
+    // Not the agent's to read until the CLI says it has started on it. A
+    // frame that never comes mustn't keep them for ever.
+    this.notStarted.set(uuid, 0);
+    while (this.notStarted.size > 50) this.handedOver(this.notStarted.keys().next().value!);
+  }
+
+  private trackAcceptance(id?: string): void {
+    if (id && !this.exited && !this.abort.signal.aborted) {
+      this.awaitingAcceptance.add(id);
+      if (this.awaitingAcceptance.size > 50) this.awaitingAcceptance.delete(this.awaitingAcceptance.values().next().value!);
+    }
+  }
+
+  send(input: UserInput): void {
+    const { id, beforeDispatch } = input;
+    if (!beforeDispatch) this.beginInput();
     // Each picture where its [Picture N] marker is in the words, or before
     // them when nothing places it (pictures.ts).
     const content: Record<string, unknown>[] = placePictures(input.text, input.images).map((part) => {
@@ -1104,12 +1152,8 @@ class ClaudeSession implements AgentSession {
       return { type: 'image', source: { type: 'base64', media_type: mediaType, data: data.toString('base64') } };
     });
     if (content.length === 0) content.push({ type: 'text', text: input.text });
-    const uuid = input.id ?? crypto.randomUUID();
-    // Not the agent's to read until the CLI says it has started on it. A
-    // frame that never comes mustn't keep them for ever.
-    this.notStarted.set(uuid, 0);
-    while (this.notStarted.size > 50) this.handedOver(this.notStarted.keys().next().value!);
-    this.input.push({
+    const uuid = id ?? crypto.randomUUID();
+    const message = {
       type: 'user',
       message: { role: 'user', content: content.length === 1 && content[0].type === 'text' ? input.text : (content as never) },
       parent_tool_use_id: null,
@@ -1119,7 +1163,30 @@ class ClaudeSession implements AgentSession {
       // With a uuid the CLI reports command_lifecycle frames for the
       // message, which is how its own turns are told apart from this one.
       uuid,
-    } as SDKUserMessage);
+    } as SDKUserMessage;
+    if (!beforeDispatch) {
+      this.trackUnread(uuid);
+      this.input.push(message);
+      this.trackAcceptance(id);
+      return;
+    }
+    // The SDK can pull this later. A refusal must not end the stream or
+    // change the records for messages it can actually see.
+    this.input.push(message, () => {
+      try {
+        beforeDispatch();
+      } catch (error) {
+        this.sink.output({ kind: 'result', result: {
+          outcome: 'failed', durationMs: 0, error: error instanceof Error ? error.message : String(error),
+          ...(id ? { answers: id, answered: [id], unreceived: [id] } : {}),
+        } });
+        return false;
+      }
+      this.beginInput();
+      this.trackUnread(uuid);
+      this.trackAcceptance(id);
+      return true;
+    });
   }
 
   // Stop means stop: a message pushed in while the turn ran and still
@@ -1128,6 +1195,7 @@ class ClaudeSession implements AgentSession {
   // the option yet; the CLI advertises it as interrupt_cancel_queued_v1.)
   async interrupt(): Promise<void> {
     if (this.exited) return;
+    this.awaitingAcceptance.clear();
     await (this.q.interrupt as (opts?: { cancelQueued?: boolean }) => Promise<unknown>)({ cancelQueued: true });
   }
 
@@ -1175,6 +1243,7 @@ class ClaudeSession implements AgentSession {
   }
 
   async end(opts: { hard?: boolean } = {}): Promise<void> {
+    this.awaitingAcceptance.clear();
     if (opts.hard && !this.exited) {
       this.kill();
       await this.exitPromise;
@@ -1190,6 +1259,7 @@ class ClaudeSession implements AgentSession {
   }
 
   kill(): void {
+    this.awaitingAcceptance.clear();
     try {
       this.q.close();
     } catch {

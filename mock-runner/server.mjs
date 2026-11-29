@@ -378,6 +378,19 @@ const devicesRefusal = () => {
 let mockInstructions = { text: '' };
 let botWorkerRequest;
 let childWaitAbandoned = false;
+const botNavigation = process.env.TB_MOCK_BOT_NAVIGATION ? {
+  thread: undefined, exposed: false, confirms: 0, confirmAttempts: 0, resolves: 0, refreshed: false,
+  holdConfirm: false, releaseConfirmation: undefined,
+} : null;
+const navigationConversation = 'editorial-conversation';
+function botNavigationThread() {
+  if (!botNavigation.thread) {
+    botNavigation.thread = [...threads.values()].find(t => !t.runnerId && !t.summary.archivedAt).summary;
+    botNavigation.thread.botLink = { botId: workerBot.id, conversationId: navigationConversation };
+  }
+  return botNavigation.thread;
+}
+
 const workerBot = { id: 'editorial-bot', name: 'Editorial Bot', role: '', instructions: '', revision: 1 };
 let botWorkspaceMove = null;
 let restoredBotNote = false;
@@ -536,7 +549,7 @@ function mockExperiments() {
     // The Recipes view, with TB_MOCK_RECIPES (addRecipesDemo).
     ...(process.env.TB_MOCK_RECIPES ? ['recipes'] : []),
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
-    ...(process.env.TB_MOCK_BOT_MOVE || process.env.TB_MOCK_BOT_WORKER || process.env.TB_MOCK_BOT_ABANDON || process.env.TB_MOCK_BOT_RESTORE ? ['nativeBots'] : []),
+    ...(botNavigation || process.env.TB_MOCK_BOT_MOVE || process.env.TB_MOCK_BOT_WORKER || process.env.TB_MOCK_BOT_ABANDON || process.env.TB_MOCK_BOT_RESTORE ? ['nativeBots'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
   ];
@@ -991,6 +1004,47 @@ async function handle(client, { id, method, params = {} }) {
 }
 
 async function dispatch(client, method, p) {
+  if (botNavigation && client.as === null) {
+    switch (method) {
+      case 'bots.status': return { enabled: true, available: true, conversationNavigation: true, conversationNavigationConfirmation: true };
+      case 'bots.list': return { bots: [workerBot] };
+      case 'bots.conversations.open': {
+        if (p.intent?.kind === 'confirm') botNavigation.confirmAttempts++;
+        const thread = botNavigationThread();
+        const conversation = { id: navigationConversation, threadId: thread.id, botId: workerBot.id };
+        const exact = p.target?.conversationId === conversation.id && p.target?.threadId === thread.id;
+        const stamp = crypto.createHash('sha256').update(String(botNavigation.confirms)).digest('hex');
+        if (p.botId !== workerBot.id || (p.target && !exact)) throw rpcError(-32602, 'Expected the exact fixture conversation.');
+        if (p.intent?.kind === 'resolve') {
+          botNavigation.resolves++;
+          return { conversation, thread, navigationStamp: stamp };
+        }
+        if (p.intent?.kind !== 'confirm' || p.intent.stamp !== stamp || !exact || !botNavigation.exposed) {
+          throw rpcError(-32602, 'Expected one confirmation after the exact row was released.');
+        }
+        botNavigation.confirms++;
+        if (botNavigation.holdConfirm) {
+          await new Promise(resolve => { botNavigation.releaseConfirmation = resolve; });
+          botNavigation.releaseConfirmation = undefined;
+        }
+        return { conversation, thread };
+      }
+      case 'mock.botNavigation': {
+        const thread = botNavigationThread();
+        if (p.hold) botNavigation.holdConfirm = true;
+        if (p.release) {
+          botNavigation.holdConfirm = false;
+          botNavigation.releaseConfirmation?.();
+        }
+        if (p.expose && !botNavigation.exposed) {
+          botNavigation.exposed = true;
+          broadcastSummary(thread.id);
+        }
+        return { threadId: thread.id, resolves: botNavigation.resolves, confirms: botNavigation.confirms,
+          confirmAttempts: botNavigation.confirmAttempts, holding: Boolean(botNavigation.releaseConfirmation), refreshed: botNavigation.refreshed };
+      }
+    }
+  }
   const abandonFixture = Boolean(process.env.TB_MOCK_BOT_ABANDON);
   if ((process.env.TB_MOCK_BOT_WORKER || abandonFixture) && method.startsWith('bots.')) {
     const source = [...threads.values()].find(t => !t.runnerId && !t.summary.archivedAt)?.summary.id;
@@ -1249,7 +1303,10 @@ async function dispatch(client, method, p) {
       if (listDelay > 0) await new Promise((r) => setTimeout(r, listDelay));
       const include = new Set(p.include ?? ['inbox']);
       const now = Date.now();
+      const withheld = botNavigation && !botNavigation.exposed ? botNavigationThread().id : null;
+      if (withheld && botNavigation.resolves > 0) botNavigation.refreshed = true;
       const list = [...threads.values()].filter((t) => !t.awaitingDestination && (t.runnerId ?? null) === client.as).map((t) => t.summary).filter((s) => {
+        if (s.id === withheld) return false;
         if (s.archivedAt) return include.has('archived');
         if (s.snoozedUntil && Date.parse(s.snoozedUntil) > now) return include.has('snoozed');
         return include.has('inbox');

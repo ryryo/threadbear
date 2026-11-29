@@ -1,5 +1,65 @@
 use super::*;
 
+#[path = "task_approvals.rs"]
+mod task_approvals;
+
+const TASK_VIEW: &str = "bot.original-task-view";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(super) enum TaskViewTarget {
+    Conversation {
+        bot_id: String,
+        conversation_id: String,
+        thread_id: String,
+    },
+    Group {
+        group_id: String,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct TaskViewState {
+    pub(super) available: bool,
+    pub(super) approvals_available: bool,
+    view: Option<TaskViewSelection>,
+    generation: u64,
+}
+
+struct TaskViewSelection {
+    target: TaskViewTarget,
+    session: u64,
+    opened: Option<(String, ThreadSummary)>,
+    error: Option<String>,
+    approvals: Option<task_approvals::Selection>,
+}
+
+impl TaskViewTarget {
+    fn visible(&self, app: &Threadbear) -> bool {
+        if app.open_project().is_some() {
+            return false;
+        }
+        match self {
+            Self::Conversation { thread_id, .. } => {
+                app.home_page().is_none()
+                    && app.subagent_pane.is_none()
+                    && app
+                        .open_thread()
+                        .is_some_and(|selected| &selected.id == thread_id)
+            }
+            Self::Group { group_id } => {
+                app.home_page() == Some(SidebarMode::Bots)
+                    && !app.bots.profile_panel.active()
+                    && app.original_group_memory_selected(group_id)
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TaskCard {
@@ -46,6 +106,141 @@ fn task_origin(thread: &ThreadSummary) -> Option<&str> {
 }
 
 impl Threadbear {
+    pub(super) fn original_task_view_available(&self) -> bool {
+        cfg!(target_os = "macos") && self.bots.task_view.available
+    }
+
+    pub(super) fn open_original_task_view(
+        &mut self,
+        target: TaskViewTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.original_task_view_available() || !target.visible(self) {
+            return;
+        }
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        self.close_original_task_view(cx);
+        let generation = self.bots.task_view.generation;
+        self.bots.task_view.view = Some(TaskViewSelection {
+            target: target.clone(),
+            session,
+            opened: None,
+            error: None,
+            approvals: None,
+        });
+        if self.bots.task_view.approvals_available {
+            self.watch_task_approvals(target.clone(), generation, cx);
+        }
+        let client = self.client.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = call(client.clone(), "bots.profilePanel.open", json!({ "taskTarget": target })).await
+                .map_err(|error| error.message)
+                .and_then(|value| serde_json::from_value::<profile_panel::Lease>(value)
+                    .map_err(|_| tr!("Could not open Background Tasks.").into()));
+            let accepted = this.update(cx, |this, cx| {
+                if this.bots.task_view.generation != generation || !this.original_task_view_visible() {
+                    return false;
+                }
+                let Some(view) = this.bots.task_view.view.as_mut() else { return false; };
+                match &result {
+                    Ok(lease) => {
+                        let locale = threadbear_core::i18n::active_locale().name();
+                        let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
+                        let Some(url) = lease.address(locale, theme, "/task-view") else {
+                            view.error = Some(tr!("Could not open Background Tasks.").into());
+                            cx.notify();
+                            return false;
+                        };
+                        view.opened = Some((lease.id.clone(), ThreadSummary {
+                            panels: Some(vec![json!({ "id": TASK_VIEW, "title": tr!("Background tasks"), "kind": "url", "url": url })]),
+                            ..Default::default()
+                        }));
+                    }
+                    Err(error) => view.error = Some(error.clone()),
+                }
+                cx.notify();
+                true
+            }).unwrap_or(false);
+            if let (false, Ok(lease)) = (accepted, result) {
+                let _ = call(client, "bots.profilePanel.close", json!({ "id": lease.id })).await;
+            }
+        }).detach();
+    }
+
+    fn original_task_view_visible(&self) -> bool {
+        self.bots.task_view.view.as_ref().is_some_and(|view| {
+            view.target.visible(self)
+                && self.original_task_view_available()
+                && self.client.connected_session() == Some(view.session)
+        })
+    }
+
+    fn close_original_task_view(&mut self, cx: &mut Context<Self>) {
+        self.bots.task_view.generation = self.bots.task_view.generation.wrapping_add(1);
+        let Some(view) = self.bots.task_view.view.take() else {
+            return;
+        };
+        if let Some(approvals) = view.approvals {
+            self.clear_task_approvals(approvals.id, cx);
+        }
+        if let Some((lease, panel)) = view.opened {
+            crate::web_panels::discard_owner_local_section(&panel, TASK_VIEW, cx);
+            self.revoke_profile(lease, None, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_original_task_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.bots.task_view.view.as_ref()?;
+        if !self.original_task_view_visible() {
+            self.close_original_task_view(cx);
+            return None;
+        }
+        let view = self.bots.task_view.view.as_ref()?;
+        let body = match &view.opened {
+            Some((_, panel)) => {
+                crate::web_panels::owner_local_section(self, panel, TASK_VIEW, window, cx)
+            }
+            None => Some(
+                div()
+                    .child(view.error.clone().unwrap_or_else(|| tr!("Loading…").into()))
+                    .into_any_element(),
+            ),
+        };
+        Some(
+            v_flex()
+                .id("original-task-view")
+                .w(relative(0.42))
+                .max_w(px(380.))
+                .h_full()
+                .flex_shrink_0()
+                .border_l_1()
+                .border_color(cx.theme().border)
+                .p(px(8.))
+                .gap(px(6.))
+                .child(
+                    bot_button(
+                        "original-task-view-close",
+                        tr!("Close Background Tasks"),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        crate::web_panels::keyboard_to_app(window);
+                        this.close_original_task_view(cx);
+                    })),
+                )
+                .child(div().flex_1().min_h_0().children(body))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_task_thread_action(
         &self,
         thread: &ThreadSummary,
@@ -86,13 +281,40 @@ impl Threadbear {
         };
         let bot = link.bot_id.clone();
         let thread = thread.id.clone();
+        let conversation = link.conversation_id.clone();
+        let original = self.original_task_view_available()
+            && self
+                .open_thread()
+                .is_some_and(|selected| selected.id == thread);
+        let user_thread = thread.clone();
+        let user_bot = bot.clone();
         Some(
-            bot_button("thread-background-tasks", label, self.bots.busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_bot_from_thread(bot.clone(), thread.clone(), cx);
-                    this.bots.tab = Tab::Tasks;
-                    cx.notify();
-                }))
+            h_flex()
+                .gap(px(6.))
+                .when(original, |row| {
+                    row.child(
+                        bot_button("thread-task-reader", tr!("Task Reader"), self.bots.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_original_task_view(
+                                    TaskViewTarget::Conversation {
+                                        bot_id: bot.clone(),
+                                        conversation_id: conversation.clone(),
+                                        thread_id: thread.clone(),
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                })
+                .child(
+                    bot_button("thread-background-tasks", label, self.bots.busy).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_bot_from_thread(user_bot.clone(), user_thread.clone(), cx);
+                            this.bots.tab = Tab::Tasks;
+                            cx.notify();
+                        }),
+                    ),
+                )
                 .into_any_element(),
         )
     }

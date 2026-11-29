@@ -72,13 +72,13 @@ export class BotScheduleTargets {
     return { threadId, turnId, settingsRevision: scheduledRevision ?? policy.revision };
   }
 
-  withdraw(target: BotScheduleTarget, scheduleId: string): void {
+  withdraw(target: BotScheduleTarget, scheduleId: string, cause: 'deleted' | 'paused'): void {
     const { repo, runner, groups } = this.options;
     if (target.kind === 'group') {
-      groups().withdraw(target.groupId, scheduleId);
+      groups().withdraw(target.groupId, scheduleId, cause);
       return;
     }
     const threads = target.kind === 'conversation' ? [target.threadId] : repo.conversations(target.botId).map(link => link.threadId);
-    for (const threadId of threads) if (runner.threads.has(threadId)) runner.dropScheduled(threadId, scheduleId);
+    for (const threadId of threads) if (runner.threads.has(threadId)) runner.dropScheduled(threadId, scheduleId, cause);
   }
 }

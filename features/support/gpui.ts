@@ -247,7 +247,7 @@ export class GpuiDriver implements Driver {
     await this.launchApp();
   }
 
-  async start(managedBots = false, botCreationModels = false, botKickoffFailure = false): Promise<void> {
+  async start(managedBots = false, botCreationModels = false, botKickoffFailure = false, botCancelReplyLost = false): Promise<void> {
     if (!fs.existsSync(binary)) throw new Error(`No GPUI app at ${binary}: cargo build -p threadbear-gpui --features automation`);
     // TB_RUNNER_HOME points at a real runner's data folder (a dev runner's), for
     // a one-off check that the app works with the real thing and not just the mock.
@@ -260,7 +260,7 @@ export class GpuiDriver implements Driver {
     // TB_MOCK_REMOTE: a scenario about other machines (@remote-threads).
     const fixtures = process.env.TB_MOCK_FIXTURES ? ['--fixtures', process.env.TB_MOCK_FIXTURES] : [];
     if (managedBots) {
-      await this.startManagedBots(botCreationModels, botKickoffFailure);
+      await this.startManagedBots(botCreationModels, botKickoffFailure, botCancelReplyLost);
     } else if (!process.env.TB_RUNNER_HOME) {
       this.child(process.execPath, [path.join(root, 'mock-runner/server.mjs'), '--data-dir', this.home, '--port', '0', '--quiet', '--ready-file', ready, ...fixtures], { TB_MOCK_NO_REMOTE: process.env.TB_MOCK_REMOTE ? '' : '1' });
       await waitForFile(ready, 'The mock runner', 15_000);
@@ -268,10 +268,24 @@ export class GpuiDriver implements Driver {
     await this.launchApp();
   }
 
-  private async startManagedBots(withModelCatalog: boolean, rejectFirstTurn: boolean): Promise<void> {
+  private async startManagedBots(withModelCatalog: boolean, rejectFirstTurn: boolean, loseCancelReply: boolean): Promise<void> {
     const { BOT_CREATE_FIXTURE_MODELS, configureBotFixture, installBotFixtureCli, makeRelease, installLaunch, isolatedRunnerEnv } = await import('../../runner/test/helpers/managed-runner.ts');
     const id = '20261127T000000Z-abc1234';
-    makeRelease(this.home, id);
+    const release = makeRelease(this.home, id);
+    if (loseCancelReply) {
+      // The copy is used only by this scenario's supervised loopback Runner.
+      // Let the real dispatcher commit before simulating a failed reply.
+      fs.appendFileSync(path.join(release, 'src', 'rpc.ts'), `
+const testDispatch = Reflect.get(RpcServer.prototype, 'dispatch');
+Object.defineProperty(RpcServer.prototype, 'dispatch', {
+  value: function (conn, method, params) {
+    const result = Reflect.apply(testDispatch, this, [conn, method, params]);
+    if (method !== 'bots.requests.cancel') return result;
+    return Promise.resolve(result).then(() => { throw new Error('Synthetic lost cancellation reply'); });
+  },
+});
+`);
+    }
     const launch = installLaunch(this.home, id);
     // Use one loopback port across the supervisor's replacement of the Runner.
     const listener = net.createServer();
@@ -302,7 +316,25 @@ export class GpuiDriver implements Driver {
     if (!this.managedPort) throw new Error('This scenario has no isolated Runner');
     const { RunnerClient } = await import('../../runner/src/client.ts');
     const token = fs.readFileSync(path.join(this.home, 'secrets', 'runner-token'), 'utf8').trim();
-    const client = await RunnerClient.connect(`ws://127.0.0.1:${this.managedPort}/rpc`, token);
+    const url = `ws://127.0.0.1:${this.managedPort}/rpc`;
+    const deadline = Date.now() + 8_000;
+    const connect = async (): Promise<InstanceType<typeof RunnerClient>> => {
+      for (;;) {
+        let client: InstanceType<typeof RunnerClient> | undefined;
+        try {
+          client = await RunnerClient.connect(url, token);
+          // The Mac's process identification may finish after socket auth.
+          // Only this probe is retried, before the test issues a mutation.
+          await client.call('hello', { client: 'threadbear-feature-spec' });
+          return client;
+        } catch (error) {
+          client?.close();
+          if (!(error instanceof Error) || !error.message.includes('connection closed (4503)') || Date.now() >= deadline) throw error;
+          await sleep(100);
+        }
+      }
+    };
+    const client = await connect();
     try {
       return await use(client);
     } finally {
@@ -319,6 +351,84 @@ export class GpuiDriver implements Driver {
     const { BOT_CREATE_FIXTURE_MODELS, installBotFixtureCli } = await import('../../runner/test/helpers/managed-runner.ts');
     installBotFixtureCli(this.home, undefined, undefined, BOT_CREATE_FIXTURE_MODELS);
     await this.restartManagedRunner();
+  }
+
+  async releaseManagedBotReview(): Promise<void> {
+    if (!this.managedPort || !this.ownsHome) throw new Error('This scenario has no isolated Bot Runner');
+    const { BOT_REVIEW_FIXTURE_RELEASE } = await import('../../runner/test/helpers/managed-runner.ts');
+    fs.writeFileSync(path.join(this.home, BOT_REVIEW_FIXTURE_RELEASE), '');
+  }
+
+  async releaseManagedGroupStep(): Promise<void> {
+    if (!this.managedPort || !this.ownsHome) throw new Error('This scenario has no isolated Bot Runner');
+    const { BOT_GROUP_FIXTURE_RELEASE } = await import('../../runner/test/helpers/managed-runner.ts');
+    fs.writeFileSync(path.join(this.home, BOT_GROUP_FIXTURE_RELEASE), '');
+  }
+
+  async managedGroupFolderInputs(): Promise<{ id: string; cwd: string }[]> {
+    if (!this.managedPort) throw new Error('This scenario has no isolated Runner');
+    const { BOT_GROUP_FOLDER_TRACE } = await import('../../runner/test/helpers/managed-runner.ts');
+    return fs.readFileSync(path.join(this.home, BOT_GROUP_FOLDER_TRACE), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line) as { id: string; cwd: string });
+  }
+
+  async prepareManagedGroupTaskFolder(folder: string): Promise<void> {
+    if (!this.managedPort || !this.ownsHome) throw new Error('This scenario has no isolated Bot Runner');
+    const { BOT_GROUP_TASK_FOLDER_APPROVAL_INPUT } = await import('../../runner/test/helpers/managed-runner.ts');
+    fs.writeFileSync(path.join(this.home, BOT_GROUP_TASK_FOLDER_APPROVAL_INPUT), JSON.stringify({ folder }));
+  }
+
+  async managedGroupReadConfirmed(id: string): Promise<boolean> {
+    if (!this.managedPort || !this.ownsHome || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('This scenario has no isolated Bot Group');
+    const { readGroupBook } = await import('../../runner/src/bots/group-store.ts');
+    const file = path.join(this.home, 'bots', 'groups', id + '.jsonl');
+    const book = readGroupBook(id, fs.readFileSync(file, 'utf8'));
+    return book.round?.slots.some(slot => slot.reading !== undefined && book.seen?.[slot.id]?.through === slot.reading.through) === true;
+  }
+
+  async managedGroupReviewEvidence(id: string) {
+    if (!this.managedPort || !this.ownsHome || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('This scenario has no isolated Bot Group');
+    const { ReviewCheckpoints } = await import('../../runner/src/bots/review-checkpoints.ts');
+    const { ledgerPath } = await import('../../runner/src/models/ledger.ts');
+    const { BOT_GROUP_OWNER_RETRY_TRACE } = await import('../../runner/test/helpers/managed-runner.ts');
+    const jsonLines = <T>(file: string): T[] => {
+      if (!fs.existsSync(file)) return [];
+      return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as T);
+    };
+    return {
+      checkpoint: new ReviewCheckpoints(path.join(this.home, 'bots', 'reviews')).groupCheckpoint(id),
+      attempts: jsonLines<{ outcome: string; sawReply: boolean }>(path.join(this.home, BOT_GROUP_OWNER_RETRY_TRACE)),
+      outcomes: jsonLines<import('../../runner/src/models/ledger.ts').UsageLine>(ledgerPath(this.home))
+        .filter(row => row.feature === 'bot-memory' && row.job === 'group-review').map(row => row.ok),
+    };
+  }
+
+  async withoutManagedGroupReply(id: string, use: () => Promise<void>): Promise<void> {
+    if (!this.managedPort || !this.ownsHome || !/^[a-f0-9-]{36}$/.test(id)) throw new Error('This scenario has no isolated Bot Group');
+    const { readGroupBook } = await import('../../runner/src/bots/group-store.ts');
+    const { ThreadStore } = await import('../../runner/src/store.ts');
+    const { BOT_FIXTURE_REPLY } = await import('../../runner/test/helpers/managed-runner.ts');
+    const bookFile = path.join(this.home, 'bots', 'groups', id + '.jsonl');
+    const book = readGroupBook(id, fs.readFileSync(bookFile, 'utf8'));
+    const event = book.events.find(row => row.kind === 'result' && row.outcome !== 'step');
+    const { source } = event?.result as { source: { threadId: string; seq: number } };
+    if (!/^[a-f0-9-]{36}$/.test(source.threadId)) throw new Error('The Group reply has no fixture Thread');
+    const file = path.join(new ThreadStore(this.home).threadDir(source.threadId), 'events.ndjson');
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    const original = lines[source.seq - 1];
+    if (JSON.parse(original).text !== BOT_FIXTURE_REPLY) throw new Error('The Group reply is not the fixture text');
+    // Keep EventLog's byte offsets valid and make only this row fail its saved hash.
+    const unavailable = original.replace(BOT_FIXTURE_REPLY, '別' + BOT_FIXTURE_REPLY.slice(1));
+    if (original === unavailable || Buffer.byteLength(original) !== Buffer.byteLength(unavailable)) throw new Error('Cannot mask the fixture reply');
+    const offset = Buffer.byteLength(lines.slice(0, source.seq - 1).join('\n')) + (source.seq > 1 ? 1 : 0);
+    const fd = fs.openSync(file, 'r+');
+    try {
+      fs.writeSync(fd, Buffer.from(unavailable), 0, Buffer.byteLength(unavailable), offset);
+      await use();
+    } finally {
+      fs.writeSync(fd, Buffer.from(original), 0, Buffer.byteLength(original), offset);
+      fs.closeSync(fd);
+    }
   }
 
   /** The app's process, for tools that need to find its window. */

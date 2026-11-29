@@ -1,6 +1,6 @@
 import type { PersistedEvent } from '../protocol.ts';
 import type { Runner } from '../runner.ts';
-import type { ThreadRecord } from '../store.ts';
+import { cutOut, type ThreadRecord } from '../store.ts';
 import type { KeptResult } from './handoff-result.ts';
 import { requestEvidence, type InputEvidence } from './request-events.ts';
 import type { SavedTask } from './task-journal.ts';
@@ -39,12 +39,19 @@ export class RequestThreadEvidence {
     this.peerOwns = peerOwns;
   }
 
+  private resultRecipient(row: RequestRow, rec: ThreadRecord | undefined, local: boolean): rec is ThreadRecord {
+    return matches(rec, row, false) &&
+      (local ? this.runner.privateBotOf(rec.id) : rec.privateBotId) === row.targetPrivateBotId;
+  }
+
   input(row: RequestRow, children: readonly RequestRow[] = [], tasks: readonly SavedTask[] = []): InputEvidence {
     const st = recipient(this.runner, row, false);
     const id = row.targetThreadId;
     const kept = !st && !this.runner.threads.has(id) && this.peerOwns?.(id) === true;
     const rec = st?.rec ?? (kept ? this.runner.store.load(id) : undefined);
-    if (!matches(rec, row, false) || (kept && rec.privateBotId !== row.targetPrivateBotId)) return { kind: 'waiting' };
+    const cancelled = row.state.status === 'cancelled';
+    if (!matches(rec, row, false) || (kept && rec.privateBotId !== row.targetPrivateBotId) ||
+        (cancelled && !this.resultRecipient(row, rec, !kept))) return { kind: 'waiting' };
     const journal = events(this.runner, id, kept);
     if (!journal) return { kind: kept ? 'waiting' : 'unknown' };
     // Check saved events before a stale queue snapshot; the existing Runner
@@ -58,7 +65,32 @@ export class RequestThreadEvidence {
     const waitsForResult = rec.queue.some(input =>
       (input.botInput?.request?.role === 'result' && childIds.has(input.botInput.request.id)) ||
       (input.botInput?.task?.role === 'result' && taskIds.has(input.botInput.task.id)));
-    const evidence = waitsForChild || waitsForResult ? { kind: 'waiting' as const } : requestEvidence(journal, row.id, st?.rt.turn?.turnId, childIds, taskIds);
+    if (waitsForChild || waitsForResult || (cancelled && (
+      children.some(child => !childIds.has(child.id) || child.sourceConversationId !== row.targetConversationId ||
+        child.sourceBotId !== row.targetBotId || child.sourcePrivateBotId !== row.targetPrivateBotId) ||
+      tasks.some(task => !taskIds.has(task.id) || task.sourceConversationId !== row.targetConversationId ||
+        task.botId !== row.targetBotId || task.privateBotId !== row.targetPrivateBotId)
+    ))) return { kind: 'waiting' };
+    // Use the same completion fold, but only retain a cancelled answer when
+    // the exact input (and any continuation) can be proven. A queue entry
+    // alone, or an authenticated input left marked withheld, is not enough.
+    const authentic = (event: Extract<PersistedEvent, { type: 'user.message' }>) => {
+      const ref = event.botInput;
+      if (!ref || ref.conversationId !== row.targetConversationId || rec.interruptedMessages?.includes(event.seq)) return false;
+      if (ref.request?.role === 'request') {
+        return ref.id === `bot-input:${row.id}` && (row.sourceBotId === undefined ? ref.source.kind === 'owner'
+          : ref.source.kind === 'thread' && ref.source.threadId === row.sourceThreadId);
+      }
+      if (ref.source.kind !== 'thread') return false;
+      if (ref.request?.role === 'result') {
+        const id = ref.request.id;
+        return ref.id === `bot-reply:${id}` && ref.source.threadId === children.find(child => child.id === id)?.targetThreadId;
+      }
+      const id = ref.task?.id;
+      return ref.id === `bot-task-reply:${id}` && ref.source.threadId === tasks.find(task => task.id === id)?.threadId;
+    };
+    const exact = cancelled ? { authentic, excluded: (seq: number) => cutOut(rec, seq) } : undefined;
+    const evidence = requestEvidence(journal, row.id, st?.rt.turn?.turnId, childIds, taskIds, exact);
     if (kept && evidence.kind !== 'complete' && evidence.kind !== 'failed') return { kind: 'waiting' };
     if (evidence.kind !== 'missing') return evidence;
     const queued = rec.queue.find(entry => entry.botInput?.request?.id === row.id && entry.botInput.request.role === 'request');
@@ -74,6 +106,20 @@ export class RequestThreadEvidence {
         event.botInput.request?.id === row.id && event.botInput.request.role === 'result')) return 'sent';
     return st.rec.queue.some(entry => entry.botInput?.id === replyId &&
       entry.botInput.request?.id === row.id && entry.botInput.request.role === 'result') ? 'queued' : 'missing';
+  }
+
+  resultReferenceAllowed(row: RequestRow, { threadId, seq }: KeptResult['source']): boolean {
+    if (threadId !== row.targetThreadId) return false;
+    const local = this.runner.threads.has(threadId);
+    if (!local && !this.peerOwns?.(threadId)) return false;
+    try {
+      const rec = local ? recipient(this.runner, row, false)?.rec : this.runner.store.load(threadId);
+      // An edit of an earlier input cuts through the answer as well. The
+      // record can prove this even when the full event log is unavailable.
+      return this.resultRecipient(row, rec, local) && !cutOut(rec, seq);
+    } catch {
+      return false;
+    }
   }
 
   readResult({ threadId, seq }: KeptResult['source']): string | undefined {

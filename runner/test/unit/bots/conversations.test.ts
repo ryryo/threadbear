@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotConversations } from '../../../src/bots/conversations.ts';
+import { teamLayerEntryFingerprint } from '../../../src/bots/ported/memory-layer.js';
 import { botMethods } from '../../../src/bots/rpc.ts';
 import { RpcServer } from '../../../src/rpc.ts';
 import { RunnerClient } from '../../../src/client.ts';
@@ -63,6 +64,130 @@ test('a fresh session keeps its conversation identity across Runner restart', as
   assert.equal(reopened.matchesConversation(bot.id, first.id, bot.id), false);
 });
 
+test('opening a Bot from its row remembers an exact conversation across restart', () => {
+  const h = makeHarness(tmpDir());
+  const root = join(h.home, 'bots');
+  const repo = new BotRepository(root, 'owner');
+  let unavailable: string | undefined;
+  const service = new BotConversations(h.runner, repo, root, undefined, { mayNavigate: id => id !== unavailable });
+  const bot = repo.create({ name: 'Editor' });
+  assert.deepEqual(service.navigate(bot.id), { selectionRequired: true });
+  const a = service.create(bot.id, 'a');
+  assert.equal(service.navigate(bot.id).thread?.id, a.threadId);
+  const b = service.create(bot.id, 'b');
+  assert.equal(service.navigate(bot.id).thread?.id, a.threadId);
+  assert.throws(() => service.navigate(bot.id, { conversationId: a.id, threadId: b.threadId }), /no longer available/);
+  assert.equal(service.navigate(bot.id, { conversationId: b.id, threadId: b.threadId }).thread?.id, b.threadId);
+  assert.equal(repo.get(bot.id).revision, bot.revision);
+
+  const next = h.restart();
+  const resumedRepo = new BotRepository(root, 'owner');
+  const resumed = new BotConversations(next.runner, resumedRepo, root, undefined, { mayNavigate: id => id !== unavailable });
+  assert.equal(resumed.navigate(bot.id).thread?.id, b.threadId);
+  const other = resumedRepo.create({ name: 'Writer' });
+  resumed.create(other.id, 'first');
+  resumed.create(other.id, 'second');
+  assert.deepEqual(resumed.navigate(other.id), { selectionRequired: true });
+  unavailable = b.threadId;
+  assert.throws(() => resumed.navigate(bot.id, { conversationId: b.id, threadId: b.threadId }), /no longer available/);
+  assert.equal(resumed.navigate(bot.id).thread?.id, a.threadId);
+});
+
+test('Bot navigation lookup has no side effects and only the current exact confirmation is remembered', () => {
+  const h = makeHarness(tmpDir());
+  const root = join(h.home, 'bots');
+  const repo = new BotRepository(root, 'owner');
+  let unavailable: string | undefined;
+  const options = { mayNavigate: (id: string) => id !== unavailable };
+  const service = new BotConversations(h.runner, repo, root, undefined, options);
+  const bot = repo.create({ name: '編集者' });
+  const routes = botMethods(() => ({ repo, conversations: service }));
+  const route = routes['bots.conversations.open'];
+  const a = service.create(bot.id, 'a');
+  const b = service.create(bot.id, 'b');
+  const exact = ({ id, threadId }: typeof a) => ({ conversationId: id, threadId });
+  const resolve = (link: typeof a) => route({ botId: bot.id, target: exact(link), intent: { kind: 'resolve' } }) as { navigationStamp: string; thread: { id: string } };
+  const confirm = (link: typeof a, stamp: string, call = route) => call({ botId: bot.id, target: exact(link), intent: { kind: 'confirm', stamp } });
+  const open = () => new BotRepository(root, 'owner');
+  const file = join(root, 'state.json');
+  const initial = readFileSync(file, 'utf8');
+
+  assert.deepEqual(route({ botId: bot.id, intent: { kind: 'resolve' } }), { selectionRequired: true });
+  const old = resolve(a);
+  const choice = resolve(b);
+  assert.equal(choice.thread.id, b.threadId);
+  assert.equal(readFileSync(file, 'utf8'), initial, 'lookup must not remember either conversation');
+  assert.throws(() => confirm(a, choice.navigationStamp), /choose the conversation again/i);
+  assert.throws(() => route({ botId: bot.id, intent: { kind: 'confirm', stamp: choice.navigationStamp } }), /exact|invalid/i);
+  unavailable = b.threadId;
+  assert.throws(() => confirm(b, choice.navigationStamp), /no longer available/);
+  unavailable = undefined;
+  confirm(b, choice.navigationStamp);
+  assert.equal(open().get(bot.id).currentConversationId, b.id);
+  assert.throws(() => confirm(a, old.navigationStamp), /choose the conversation again/i);
+  assert.throws(() => confirm(b, choice.navigationStamp), /choose the conversation again/i);
+  const lateLookup = resolve(a);
+  assert.equal(lateLookup.thread.id, a.threadId);
+  assert.equal(open().get(bot.id).currentConversationId, b.id, 'late lookup cannot undo the accepted choice');
+
+  const previous = resolve(a);
+  const unchanged = readFileSync(file, 'utf8');
+  routes['bots.conversations.navigate']({ botId: bot.id, target: exact(b) });
+  assert.equal(readFileSync(file, 'utf8'), unchanged);
+  assert.throws(() => confirm(a, previous.navigationStamp), /choose the conversation again/i);
+  const beforeRestart = resolve(a);
+  const repoAfter = open();
+  const serviceAfter = new BotConversations(h.runner, repoAfter, root, undefined, options);
+  const reopenedRoute = botMethods(() => ({ repo: repoAfter, conversations: serviceAfter }))['bots.conversations.open'];
+  assert.throws(() => confirm(a, beforeRestart.navigationStamp, reopenedRoute), /choose the conversation again/i);
+  assert.equal(repoAfter.get(bot.id).currentConversationId, b.id);
+  assert.equal(repoAfter.get(bot.id).revision, bot.revision);
+  assert.equal(h.adapter.sessions.length, 0);
+  assert.equal(h.runner.threads.size, 2);
+});
+
+test('an implicit Bot open cannot remember a conversation archived before confirmation', () => {
+  const h = makeHarness(tmpDir());
+  const root = join(h.home, 'bots');
+  const repo = new BotRepository(root, 'owner');
+  const conversations = new BotConversations(h.runner, repo, root);
+  const route = botMethods(() => ({ repo, conversations }))['bots.conversations.open'];
+  const bot = repo.create({ name: 'Editor' });
+  const link = conversations.create(bot.id, 'first');
+  const target = { conversationId: link.id, threadId: link.threadId };
+  const resolve = (exact?: typeof target) => route({ botId: bot.id, target: exact, intent: { kind: 'resolve' } }) as { navigationStamp: string };
+  const confirm = (stamp: string) => route({ botId: bot.id, target, intent: { kind: 'confirm', stamp } });
+  const implicit = resolve();
+  const explicit = resolve(target);
+  h.runner.update({ threadId: link.threadId, archived: true });
+  assert.throws(() => confirm(implicit.navigationStamp), /choose the conversation again/i);
+  assert.equal(repo.get(bot.id).currentConversationId, undefined);
+  confirm(explicit.navigationStamp);
+  assert.equal(repo.get(bot.id).currentConversationId, link.id);
+});
+
+test('a Runner with only legacy Bot navigation never treats a phased request as an open', async t => {
+  const h = makeHarness(tmpDir());
+  const root = join(h.home, 'bots');
+  const repo = new BotRepository(root, 'owner');
+  const conversations = new BotConversations(h.runner, repo, root);
+  const bot = repo.create({ name: 'Editor' });
+  const link = conversations.create(bot.id, 'a');
+  const methods = botMethods(() => ({ repo, conversations }));
+  const token = 'isolated-legacy-bot-navigation';
+  const server = new RpcServer({ host: '127.0.0.1', port: 0, token, runner: h.runner, log: nullLogger,
+    methods: { 'bots.conversations.navigate': methods['bots.conversations.navigate'] } });
+  const { port } = await server.listen();
+  const owner = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token);
+  t.after(async () => { owner.close(); await server.close(); });
+  const params = { botId: bot.id, target: { conversationId: link.id, threadId: link.threadId } };
+  await assert.rejects(owner.call('bots.conversations.open', { ...params, intent: { kind: 'resolve' } }), /method/i);
+  await assert.rejects(owner.call('bots.conversations.open', { ...params, intent: { kind: 'confirm', stamp: 'a'.repeat(64) } }), /method/i);
+  assert.equal(repo.get(bot.id).currentConversationId, undefined);
+  await owner.call('bots.conversations.navigate', params);
+  assert.equal(repo.get(bot.id).currentConversationId, link.id);
+});
+
 test('a saved Thread can confirm the same Bot reservation after confirmation failed', () => {
   const h = makeHarness(tmpDir());
   const root = join(h.home, 'bots');
@@ -99,6 +224,54 @@ test('the settings chosen on one conversation can become defaults for later conv
   saved = service.conversationModel(editor.id, saved.revision, null);
   assert.equal(saved.modelBinding, undefined);
   assert.equal(h.store.load(a.threadId)?.model, 'claude-sonnet-4-6');
+});
+
+test('an existing conversation adopts a promoted Team note and drops it after demotion without leaking to another Team', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let service: BotConversations;
+  const h = makeHarness(home, {}, { botContext: rec => service.context(rec) });
+  const repo = new BotRepository(root, 'runner-1');
+  service = new BotConversations(h.runner, repo, root);
+  const editor = repo.create({ name: 'Writer' });
+  const outsider = repo.create({ name: 'Research' });
+  const privateBot = repo.create({ name: 'Personal' });
+  const team = repo.createTeam('Editing', [editor.id, privateBot.id], h.runner.isoNow());
+  const privacy = repo.setPrivate(privateBot.id, repo.get(privateBot.id).revision, home, 'private-team', [], () => {});
+  const conversation = service.create(editor.id, 'first');
+  const folder = join(root, 'memory', 'team-' + team.id);
+  mkdirSync(folder, { recursive: true });
+  const line = '- Use short headlines [id: abcd]';
+  writeFileSync(join(folder, 'shared.md'), '# Shared\n\n' + line + '\n');
+  const time = h.runner.isoNow();
+  const memory = service.scopedMemory.open({ kind: 'team', id: team.id }, { kind: 'owner' }, 'write');
+  const tell = async (text: string) => {
+    h.runner.send(conversation.threadId, text);
+    await tick();
+    return h.adapter.last;
+  };
+  const finish = async () => {
+    h.adapter.last.result('completed');
+    await tick();
+  };
+  const first = await tell('First story');
+  assert.doesNotMatch(first.opts.instructions ?? '', /short headlines/);
+  first.init();
+  await finish();
+  const { revision } = memory.changeLayer({ op: 'layer', always: true,
+    target: { file: 'shared.md', entryId: 'abcd', fingerprint: teamLayerEntryFingerprint(line) } }, 'promote', 'empty', time, () => {});
+  const second = await tell('Second story');
+  assert.match(second.sent.at(-1)?.text ?? '', /Team[\s\S]*Use short headlines/);
+  assert.doesNotMatch(service.botContext(outsider), /short headlines/);
+  assert.doesNotMatch(service.botContext(privacy), /short headlines/);
+  assert.doesNotMatch(first.opts.instructions ?? '', /short headlines/);
+  await finish();
+  const target = memory.panelEntries(time.slice(0, 10)).entries[0]!.target!;
+  memory.changeLayer({ op: 'layer', always: false, target }, 'demote', revision, time, () => {});
+  const third = await tell('Third story');
+  assert.match(third.sent.at(-1)?.text ?? '', /use this current Bot configuration/);
+  assert.doesNotMatch(third.sent.at(-1)?.text ?? '', /short headlines/);
+  await finish();
 });
 
 test('a fresh Bot conversation hears the shared note and a resumed CLI hears only a changed Bot context', async () => {
@@ -193,11 +366,25 @@ test('the owner can create and read Bot conversations over RPC and a Full thread
   await assert.rejects(full.call('bots.conversations.attach', { ...copy, threadId: caller, operationId: 'rpc-attach' }), /owner/);
   await assert.rejects(full.call('bots.conversations.retryKickoff', { botId: bot.id, threadId: caller,
     conversationId: crypto.randomUUID(), failedTurnId: crypto.randomUUID() }), /owner/);
+  await assert.rejects(full.call('bots.conversations.navigate', { botId: bot.id }), /owner/);
+  await assert.rejects(full.call('bots.conversations.open', { botId: bot.id, intent: { kind: 'resolve' } }), /owner/);
+  await assert.rejects(full.call('bots.conversations.open', { botId: bot.id, target: { conversationId: caller, threadId: caller },
+    intent: { kind: 'confirm', stamp: 'a'.repeat(64) } }), /owner/);
   const existing = h.runner.makeThread({ text: '' }).st.rec;
   const attached = await owner.call<{ conversation: { threadId: string } }>('bots.conversations.attach',
     { ...copy, threadId: existing.id, operationId: 'rpc-attach' });
   assert.equal(attached.conversation.threadId, existing.id);
-  const { conversation } = await owner.call<{ conversation: { threadId: string } }>('bots.conversations.create', { botId: bot.id, operationId: 'a' });
+  const { conversation } = await owner.call<{ conversation: { id: string; threadId: string } }>('bots.conversations.create', { botId: bot.id, operationId: 'a' });
+  const target = { conversationId: conversation.id, threadId: conversation.threadId };
+  const preview = await owner.call<{ navigationStamp: string; thread: { id: string } }>('bots.conversations.open',
+    { botId: bot.id, target, intent: { kind: 'resolve' } });
+  assert.equal(preview.thread.id, target.threadId);
+  assert.equal(repo.get(bot.id).currentConversationId, undefined);
+  const confirm = { botId: bot.id, target, intent: { kind: 'confirm', stamp: preview.navigationStamp } };
+  const opened = await owner.call<{ thread: { id: string } }>('bots.conversations.open', confirm);
+  assert.equal(opened.thread.id, target.threadId);
+  assert.equal(repo.get(bot.id).currentConversationId, target.conversationId);
+  await assert.rejects(owner.call('bots.conversations.open', confirm), /choose the conversation again/i);
   const input = { botId: bot.id, threadId: conversation.threadId };
   const { note } = await owner.call<{ note: { id: string } }>('bots.memory.add', { ...input, text: 'Keep headings short' });
   assert.equal((await owner.call<{ notes: unknown[] }>('bots.memory.read', input)).notes.length, 1);

@@ -296,7 +296,10 @@ export function parseReview(text) {
 const wellFormed = (change) => {
   if (change === null || typeof change !== 'object') return false
   const texted = typeof change.text === 'string' && change.text.trim() !== ''
-  const numbered = Number.isInteger(Number(change.entry)) && Number(change.entry) >= 1
+  // A malformed JSON object used as an entry must not reject the remaining
+  // proposals by throwing during numeric coercion.
+  const entry = typeof change.entry === 'number' || typeof change.entry === 'string' ? Number(change.entry) : NaN
+  const numbered = Number.isInteger(entry) && entry >= 1
   if (change.op === 'add') return texted && (change.topic === undefined || typeof change.topic === 'string') && (change.team === undefined || typeof change.team === 'boolean') && (change.for === undefined || typeof change.for === 'string') && (change.group === undefined || typeof change.group === 'string') && (change.until === undefined || typeof change.until === 'string')
   if (change.op === 'edit') return texted && numbered
   return change.op === 'remove' && numbered

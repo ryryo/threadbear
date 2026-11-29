@@ -488,6 +488,14 @@ boundary before passing the prompt to the CLI. Neither event adds a row.
 | `action.run` | `actionId`, `patch`, `title`, `command`, `ok`, `exitCode?`, `text` (what it printed, truncated to 64 KB), `truncated`, `durationMs`, `trigger?` (`"turn.end"` when a hook ran it, `"worktree.setup"` for a new worktree's `setup`, `"worktree.teardown"` for an archived thread's worktree `teardown` (see Worktrees); absent for a chip or `tb run`). A command that `actions.run` or a hook ran; outside any turn unless one was running, in which case it carries that `turnId` |
 | `thread.rewound` | `fromSeq`, `toSeq`, `files: { undone: string[], failed: { path, reason }[], how: "checkpoint" \| "diffs" \| "none" }`. Mike edited the message at `fromSeq` (see Editing a message): every event from `fromSeq` to `toSeq` (inclusive, always this event's `seq` - 1) is gone from the conversation, and clients hide them. Outside any turn. The edited message comes next, as a `user.message` with `editOf: fromSeq` |
 
+For the direct Claude Bot next-input path only, `turn.completed` can also
+carry `botInputDelivery`: `notDispatched` (the attempt ended before the
+Runner's dispatch fence), `unknown` (the fence was crossed but Claude did
+not identify this input), or `acknowledged` (Claude identified this exact
+input on the same session). `unknown` does not say the input was dropped,
+and the Runner does not replay it. Acknowledgement is separate from the
+turn outcome and does not prove the settings used by a model request.
+
 Transient events are only sent to subscribers, never persisted, and carry
 `seq` of the last persisted event (they don't consume a number):
 

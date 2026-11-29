@@ -89,6 +89,191 @@ test('an opted-in Bot only reviews its regular conversations when a Group thread
   await assert.doesNotReject(service.review(st.rec.id));
 });
 
+test('the owner can approve the ninth proposal after the Runner restarts', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let conversations: BotConversations;
+  const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
+  const repo = new BotRepository(root, 'runner');
+  conversations = new BotConversations(h.runner, repo, root);
+  const bot = repo.create({ name: 'Reviewer' });
+  const link = conversations.create(bot.id, 'chat');
+  h.runner.update({ threadId: link.threadId, accountId: 'claude-3', model: 'claude-sonnet-4-6' });
+  const bound = conversations.conversationModel(bot.id, bot.revision, link.threadId);
+  repo.setAutomation(bot.id, bound.revision, 'reviewEnabled', true, randomUUID());
+  const changes = Array.from({ length: 9 }, (_, index) => ({ op: 'add', text: `編集ルール ${index + 1}` }));
+  const service = new BotReviews({ root, repo, runner: h.runner, enabled: () => true, redact: String,
+    askers: { claude: async () => ({ ok: true, text: JSON.stringify({ changes }) }) } });
+  h.runner.send(link.threadId, '編集ルールを見直す。', [], { botSource: { kind: 'owner' } });
+  await tick();
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  await tick();
+  await service.review(link.threadId);
+
+  const reopened = new BotReviews({ root, repo: new BotRepository(root, 'runner'), runner: h.restart().runner,
+    enabled: () => true, redact: String, askers: {} });
+  const reports = reopened.reports(bot.id, link.threadId);
+  assert.deepEqual(reports.map(report => report.changes.length), [8, 1]);
+  assert.deepEqual(reports[1].changes[0], { ...changes[8], decision: 'pending' });
+  const request = randomUUID();
+  reopened.approve(bot.id, link.threadId, reports[1].id, 0, request);
+  reopened.approve(bot.id, link.threadId, reports[1].id, 0, request);
+  assert.deepEqual(conversations.notes(bot.id, link.threadId).map(note => note.text), [changes[8].text]);
+  assert.equal(conversations.history(bot.id, link.threadId).rows.length, 1);
+  assert.equal(reopened.reports(bot.id, link.threadId)[0].changes[0].decision, 'pending');
+});
+
+test('an eight-change answer is reread once after all its cards settle, with fresh notes and later unread input', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let conversations: BotConversations;
+  const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
+  const repo = new BotRepository(root, 'runner');
+  conversations = new BotConversations(h.runner, repo, root);
+  const bot = repo.create({ name: 'Reviewer' });
+  const link = conversations.create(bot.id, 'chat');
+  h.runner.update({ threadId: link.threadId, accountId: 'claude-3', model: 'claude-sonnet-4-6' });
+  const bound = conversations.conversationModel(bot.id, bot.revision, link.threadId);
+  repo.setAutomation(bot.id, bound.revision, 'reviewEnabled', true, randomUUID());
+  const candidates = Array.from({ length: 9 }, (_, index) => ({ op: 'add', text: `編集時の規則 ${index + 1}` }));
+  const prompts: string[] = [];
+  const service = (runner: typeof h.runner) => new BotReviews({
+    root, repo: new BotRepository(root, 'runner'), runner, enabled: () => true, redact: String,
+    protectReread: () => {},
+    askers: { claude: async ({ prompt }) => {
+      prompts.push(prompt);
+      const changes = prompts.length === 1 ? candidates : [{ op: 'add', text: '読み直して見つけた規則' }];
+      return { ok: true, text: JSON.stringify({ changes }) };
+    } },
+  });
+  const initial = service(h.runner);
+  const prompt = async (body: string) => {
+    h.runner.send(link.threadId, body, [], { botSource: { kind: 'owner' } });
+    await tick();
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+  };
+  await prompt('最初の依頼。変更案を全て調べてください。');
+  await initial.review(link.threadId);
+  const [first, final] = initial.reports(bot.id, link.threadId);
+  assert.deepEqual([first.changes.length, final.changes.length], [8, 1]);
+  for (let index = 0; index < first.changes.length; index++) {
+    initial.approve(bot.id, link.threadId, first.id, index, randomUUID(), index === 0 ? '承認時に具体化した規則' : undefined);
+  }
+  await initial.review(link.threadId);
+  assert.equal(prompts.length, 1, 'the ninth decision is still pending');
+  await prompt('後から追加した未読の依頼。検証を続けてください。');
+
+  const restarted = h.restart();
+  const reopened = service(restarted.runner);
+  const reject = randomUUID();
+  reopened.reject(bot.id, link.threadId, final.id, 0, reject);
+  reopened.reject(bot.id, link.threadId, final.id, 0, reject);
+  await reopened.review(link.threadId);
+  await reopened.review(link.threadId);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /最初の依頼/);
+  assert.match(prompts[1], /後から追加した未読の依頼/);
+  assert.match(prompts[1], /承認時に具体化した規則/);
+  assert.doesNotMatch(prompts[1], /編集時の規則 9/);
+  const reports = reopened.reports(bot.id, link.threadId);
+  assert.equal(reports.filter(report => report.changes.some(change => change.op === 'add' && change.text === '読み直して見つけた規則')).length, 1);
+  assert.equal(conversations.history(bot.id, link.threadId).rows.length, 8);
+});
+
+test('an already present pinned note counts towards a reread without a second note or a journal change', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let conversations: BotConversations;
+  const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
+  const repo = new BotRepository(root, 'runner');
+  conversations = new BotConversations(h.runner, repo, root);
+  const bot = repo.create({ name: 'Reviewer' });
+  const link = conversations.create(bot.id, 'chat');
+  h.runner.update({ threadId: link.threadId, accountId: 'claude-3', model: 'claude-sonnet-4-6' });
+  const bound = conversations.conversationModel(bot.id, bot.revision, link.threadId);
+  repo.setAutomation(bot.id, bound.revision, 'reviewEnabled', true, randomUUID());
+  const memory = new PersonalMemory(join(root, 'memory', bot.id));
+  const old = Array.from({ length: 7 }, (_, index) => memory.add(`既存の規則 ${index + 1}`, {}, h.runner.isoNow()));
+  const before = memory.revision();
+  const changed = '新しく決めた規則';
+  const queued = [...old.map(({ text }) => text), changed].map(text => ({ op: 'add', text }));
+  let asks = 0;
+  const service = new BotReviews({ root, repo, runner: h.runner, enabled: () => true, redact: String,
+    protectReread: () => {},
+    askers: { claude: async () => ({ ok: true, text: JSON.stringify({ changes: asks++ === 0 ? queued : [] }) }) },
+  });
+  h.runner.send(link.threadId, '既存の規則と今回の判断を確認してください。', [], { botSource: { kind: 'owner' } });
+  await tick();
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  await tick();
+  await service.review(link.threadId);
+  const [report] = service.reports(bot.id, link.threadId);
+  assert.deepEqual(report.changes.slice(0, 7).map(change => change.op === 'add' && change.matchedEntryId), old.map(note => note.id));
+  for (let index = 0; index < 7; index++) {
+    const id = randomUUID();
+    service.approve(bot.id, link.threadId, report.id, index, id);
+    service.approve(bot.id, link.threadId, report.id, index, id);
+  }
+  assert.equal(memory.revision(), before);
+  await service.review(link.threadId);
+  assert.equal(asks, 1);
+  service.approve(bot.id, link.threadId, report.id, 7, randomUUID());
+  await service.review(link.threadId);
+  assert.equal(asks, 2);
+  assert.deepEqual(memory.list(h.runner.isoNow().slice(0, 10)).slice(0, 7), old);
+  assert.equal(memory.history().length, 8);
+  const approved = service.reports(bot.id, link.threadId).find(row => row.id === report.id)!;
+  assert.deepEqual(approved.changes.slice(0, 7).map(change => change.op === 'add' && change.retainedEntryId), old.map(note => note.id));
+});
+
+test('a concealed interior input blocks new approvals and retry even with the original endpoints', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let conversations: BotConversations;
+  const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
+  const repo = new BotRepository(root, 'runner');
+  conversations = new BotConversations(h.runner, repo, root);
+  const bot = repo.create({ name: 'Reviewer' });
+  const link = conversations.create(bot.id, 'chat');
+  h.runner.update({ threadId: link.threadId, accountId: 'claude-3', model: 'claude-sonnet-4-6' });
+  const bound = conversations.conversationModel(bot.id, bot.revision, link.threadId);
+  repo.setAutomation(bot.id, bound.revision, 'reviewEnabled', true, randomUUID());
+  const texts = ['最初の入力', '非表示にする途中の入力', '最後の入力'];
+  for (const text of texts) {
+    h.runner.send(link.threadId, text, [], { botSource: { kind: 'owner' } });
+    await tick();
+    h.adapter.last.init();
+    h.adapter.last.result('completed');
+    await tick();
+  }
+  let asks = 0;
+  const service = new BotReviews({ root, repo, runner: h.runner, enabled: () => true, redact: String,
+    protectReread: () => {},
+    askers: { claude: async request => {
+      asks++;
+      assert.ok(texts.every(text => request.prompt.includes(text)));
+      return { ok: true, text: '{"changes":[{"op":"add","text":"候補の覚書"}]}' };
+    } },
+  });
+  await service.review(link.threadId);
+  const [report] = service.reports(bot.id, link.threadId);
+  const log = h.runner.store.log(link.threadId);
+  const middle = log.read(report.source.first, report.source.through).find(event => event.type === 'user.message' && event.text === texts[1]);
+  assert.ok(middle && middle.seq > report.source.first && middle.seq < report.source.through);
+  const state = h.runner.threads.get(link.threadId)!;
+  state.rec.withheldSeqs = [middle.seq];
+  h.runner.store.save(state.rec);
+  assert.throws(() => service.approve(bot.id, link.threadId, report.id, 0, randomUUID()), /original input changed/);
+  await assert.rejects(service.retry(bot.id, link.threadId, report.id, randomUUID()), /original input changed/);
+  assert.equal(asks, 1);
+  assert.deepEqual(conversations.history(bot.id, link.threadId).rows, []);
+  assert.equal(service.reports(bot.id, link.threadId)[0].changes[0].decision, 'pending');
+});
+
 test('automatic tidy uses the same selected login and only starts after a scope changes', async () => {
   const home = tmpDir();
   const root = join(home, 'bots');

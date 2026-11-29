@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { SessionNotFoundError } from '../../../src/adapters/types.ts';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BotConversations } from '../../../src/bots/conversations.ts';
@@ -80,4 +81,69 @@ test('the recovered queue drops a duplicate whose Bot input receipt already reac
   const log = reopened.store.log(receiver.threadId);
   assert.equal(log.read(1, log.lastSeq).filter(event =>
     event.type === 'user.message' && event.botInput?.request?.id === 'request').length, 1);
+});
+
+test('a request cancelled after the transcript write never crosses the CLI dispatch boundary', async t => {
+  const { h, receiver, opts, cancel } = linked();
+  t.after(() => h.runner.shutdown());
+  const release = Promise.withResolvers<void>();
+  const state = h.runner.threads.get(receiver.threadId)!;
+  state.rt.cleaning = release.promise;
+  h.runner.send(receiver.threadId, 'The request', [], opts);
+  await tick();
+  const input = h.events(receiver.threadId).find(row => row.type === 'user.message' && row.botInput?.request?.id === 'request');
+  assert.ok(input, 'the normal queue handed the input to the preparing turn');
+  assert.equal(h.adapter.sessions.length, 0);
+  cancel();
+  state.rt.cleaning = undefined;
+  release.resolve();
+  await tick();
+  assert.equal(h.adapter.sessions.length, 0, 'the cancelled request reached no CLI');
+  assert.deepEqual(h.store.load(receiver.threadId)?.withheldSeqs, [input.seq]);
+  assert.equal(h.store.load(receiver.threadId)?.queue.length, 0);
+  const reopened = h.restart();
+  t.after(() => reopened.runner.shutdown());
+  reopened.runner.kickQueue(reopened.runner.threads.get(receiver.threadId)!);
+  await tick();
+  assert.equal(reopened.adapter.sessions.length, 0);
+  assert.deepEqual(reopened.store.load(receiver.threadId)?.withheldSeqs, [input.seq]);
+});
+
+test('a missing native session cannot resend a request cancelled during startup', async t => {
+  const { h, receiver, opts, cancel } = linked();
+  t.after(() => h.runner.shutdown());
+  const state = h.runner.threads.get(receiver.threadId)!;
+  state.rec.sessionUsed = true;
+  h.runner.send(receiver.threadId, 'Cancelled during resume', [], opts);
+  await tick();
+  const session = h.adapter.last;
+  assert.equal(session.opts.resume, true);
+  const input = h.events(receiver.threadId).find(row => row.type === 'user.message' && row.botInput?.request?.id === 'request');
+  assert.ok(input);
+  cancel();
+  session.sink.exited(new SessionNotFoundError());
+  await tick();
+  assert.equal(h.adapter.sessions.length, 1, 'no fallback CLI starts for a cancelled request');
+  assert.deepEqual(h.store.load(receiver.threadId)?.withheldSeqs, [input.seq]);
+});
+
+test('session fallback replays the owner input but withholds a separately cancelled steer', async t => {
+  const { h, receiver, opts, cancel } = linked();
+  t.after(() => h.runner.shutdown());
+  const state = h.runner.threads.get(receiver.threadId)!;
+  state.rec.sessionUsed = true;
+  h.runner.send(receiver.threadId, 'The owner input');
+  await tick();
+  const session = h.adapter.last;
+  session.init();
+  h.runner.send(receiver.threadId, 'The cancelled steer', [], { ...opts, queue: false });
+  const input = h.events(receiver.threadId).find(row => row.type === 'user.message' && row.botInput?.request?.id === 'request');
+  assert.ok(input);
+  cancel();
+  session.sink.exited(new SessionNotFoundError());
+  await tick();
+  assert.equal(h.adapter.sessions.length, 2);
+  assert.equal(h.adapter.last.sent.length, 1);
+  assert.match(h.adapter.last.sent[0].text, /The owner input/);
+  assert.deepEqual(h.store.load(receiver.threadId)?.withheldSeqs, [input.seq]);
 });

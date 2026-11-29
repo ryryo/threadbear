@@ -181,6 +181,8 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_COORDINATORS;
   if (pickle.tags.some((t) => t.name === '@bots.abandon')) process.env.TB_MOCK_BOT_ABANDON = '1';
   else delete process.env.TB_MOCK_BOT_ABANDON;
+  if (pickle.tags.some((t) => t.name === '@bots.roster_navigation_wait')) process.env.TB_MOCK_BOT_NAVIGATION = '1';
+  else delete process.env.TB_MOCK_BOT_NAVIGATION;
   if (pickle.tags.some((t) => t.name === '@bots.worker')) process.env.TB_MOCK_BOT_WORKER = '1';
   else delete process.env.TB_MOCK_BOT_WORKER;
   if (pickle.tags.some((t) => t.name === '@bots.workspace_move')) process.env.TB_MOCK_BOT_MOVE = '1';
@@ -211,7 +213,8 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   if ((await webRuntimeSetup(pickle.tags.map((t) => t.name))) === 'skipped') return 'skipped';
   if (this.app instanceof GpuiDriver && pickle.tags.some((t) => t.name === '@bots')) {
     await this.app.start(true, pickle.tags.some((t) => t.name === '@bots.creation_models'),
-      pickle.tags.some((t) => t.name === '@bots.kickoff_retry'));
+      pickle.tags.some((t) => t.name === '@bots.kickoff_retry'),
+      pickle.tags.some((t) => t.name === '@bots.cancel_ack_lost'));
   }
   else await this.app.start();
   // The stress run's window size and look (tools/stress.mjs), before any step.

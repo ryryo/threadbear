@@ -36,6 +36,7 @@ export class FakeSession implements AgentSession {
     this.sink = sink;
   }
   send(input: UserInput): void {
+    input.beforeDispatch?.();
     this.sent.push(input);
   }
   async interrupt(): Promise<void> {

@@ -273,6 +273,12 @@ pub trait Sink: Send + Sync + 'static {
 
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>;
 
+struct EnqueuedRequest {
+    id: u64,
+    reply: oneshot::Receiver<Result<Value, RpcError>>,
+    wait: Duration,
+}
+
 pub struct Client {
     config: RunnerConfig,
     sink: Box<dyn Sink>,
@@ -394,7 +400,7 @@ impl Client {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let result = self.call_once(method, params).await;
+        let result = self.call_once(method, params, None).await;
         if let Err(e) = &result {
             // The runner's words or the connection's, never what was sent.
             log::write(
@@ -405,7 +411,35 @@ impl Client {
         result
     }
 
-    async fn call_once(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    /// Queue on the current socket before returning. The future only waits for
+    /// the reply, so a native caller can enqueue in the same turn as admission.
+    pub fn enqueue_on_session(
+        self: &Arc<Self>,
+        session: u64,
+        method: &'static str,
+        params: Value,
+    ) -> Result<impl Future<Output = Result<Value, RpcError>> + Send + 'static, RpcError> {
+        let request = self.enqueue(method, params, Some(session))?;
+        let client = self.clone();
+        Ok(async move { client.await_reply(method, request).await })
+    }
+
+    async fn call_once(
+        &self,
+        method: &str,
+        params: Value,
+        expected_session: Option<u64>,
+    ) -> Result<Value, RpcError> {
+        let request = self.enqueue(method, params, expected_session)?;
+        self.await_reply(method, request).await
+    }
+
+    fn enqueue(
+        &self,
+        method: &str,
+        params: Value,
+        expected_session: Option<u64>,
+    ) -> Result<EnqueuedRequest, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         let wait = timeout_for(method, &params);
@@ -414,6 +448,9 @@ impl Client {
             json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
         {
             let out = self.out.locked();
+            if expected_session.is_some_and(|session| self.connected_session() != Some(session)) {
+                return Err(RpcError::not_connected());
+            }
             let Some(out) = out.as_ref() else {
                 return Err(RpcError::not_connected());
             };
@@ -423,7 +460,16 @@ impl Client {
                 return Err(RpcError::not_connected());
             }
         }
-        match tokio::time::timeout(wait, rx).await {
+        Ok(EnqueuedRequest {
+            id,
+            reply: rx,
+            wait,
+        })
+    }
+
+    async fn await_reply(&self, method: &str, request: EnqueuedRequest) -> Result<Value, RpcError> {
+        let EnqueuedRequest { id, reply, wait } = request;
+        match tokio::time::timeout(wait, reply).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(RpcError::closed()),
             Err(_) => {
@@ -826,9 +872,6 @@ impl Client {
                 }
             };
             self.out.locked().take();
-            // Gone before what was on its way hears so, so a request cut off
-            // can tell any connection after this from the one it was on.
-            self.session.send_replace(0);
             for (_, tx) in self.pending.locked().drain() {
                 let _ = tx.send(Err(RpcError::closed()));
             }
@@ -932,7 +975,11 @@ impl Client {
         let url_owned = url.to_string();
         // Its error, if it failed: the session ends on that, below.
         let mut hello = tokio::spawn(async move {
-            let mut params = json!({ "client": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION") });
+            let mut params = json!({
+                "client": CLIENT_NAME,
+                "version": env!("CARGO_PKG_VERSION"),
+                "groupTaskFolderApproval": true,
+            });
             // The Browser pane and BrowserBear's handoff (docs/protocol/panels.md,
             // "Showing panels"): BrowserBear is a Mac thing.
             if cfg!(target_os = "macos") {
@@ -955,11 +1002,11 @@ impl Client {
                         ),
                     );
                     let session = me.sessions.fetch_add(1, Ordering::SeqCst) + 1;
+                    me.session.send_replace(session);
                     me.set_status(Status::Connected {
                         url: url_owned,
                         hello,
                     });
-                    me.session.send_replace(session);
                     None
                 }
                 Err(e) => {
@@ -1011,8 +1058,16 @@ impl Client {
             };
             self.dispatch(v);
         };
-        hello.abort();
-        self.out.locked().take();
+        if !hello_done {
+            hello.abort();
+            let _ = hello.await;
+        }
+        {
+            let mut out = self.out.locked();
+            // Invalidate this connection before callbacks can handle old replies.
+            self.session.send_replace(0);
+            out.take();
+        }
         let _ = writer.await;
         match hello_failed {
             Some(e) => Err(format!("The runner didn't answer hello: {e}")),

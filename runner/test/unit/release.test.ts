@@ -356,6 +356,143 @@ test('a managed Bot creation reopens its unacknowledged form result after restar
   }
 });
 
+test('the supervised Bot settings panel applies the accepted choice to the next input of the same conversation', NO_LINKS_ON_WINDOWS, async () => {
+  const home = tmpDir();
+  const id = '20261128T000000Z-abc1234';
+  makeRelease(home, id);
+  const launch = installLaunch(home, id);
+  configureBotFixture(home);
+  const trace = path.join(home, 'fixture-execution.jsonl');
+  const gate = path.join(home, 'finish-previous-turn');
+  const trigger = '最初の見出し案をください。';
+  const cli = installBotFixtureCli(home, gate, { trigger, calls: [] }, BOT_CREATE_FIXTURE_MODELS, false, trace);
+  const run = startRunner(launch, home, { THREADBEAR_RESTART_MS: '50', THREADBEAR_CLAUDE_PATH: cli });
+  type Lease = { id: string; url: string };
+  const reply = z.object({
+    bot: z.object({ id: z.string(), revision: z.number(), model: z.string().optional(),
+      effort: z.enum(['low', 'high']).nullable().optional(), appliedModel: z.string().optional() }),
+    roster: z.object({ generation: z.string(), models: z.array(z.object({ id: z.string(), ref: z.string() })) }),
+    operationId: z.string().optional(),
+  });
+  const request = (lease: Lease, body?: object) => {
+    const { origin } = new URL(lease.url);
+    return fetch(origin + '/api/execution-settings', {
+      method: body ? 'PATCH' : 'GET', headers: { Origin: origin, 'X-Threadbear-Profile': lease.id, 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+  };
+  const view = async (lease: Lease, body?: object) => {
+    const response = await request(lease, body);
+    assert.equal(response.status, 200, await response.clone().text());
+    return reply.parse(await response.json());
+  };
+  const recorded = () => fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').trim().split('\n')
+    .map(line => z.object({ session: z.string(), model: z.string(), effort: z.string().nullable().optional(), inputId: z.string().optional() })
+      .parse(JSON.parse(line))) : [];
+  try {
+    const { c } = await connect(home, await nthListening(run.out, 1));
+    try {
+      await c.call('hello', { client: 'threadbear-desktop' });
+      const { bot } = await c.call<{ bot: { id: string } }>('bots.create', { name: '編集者' });
+      const { bot: other } = await c.call<{ bot: { id: string } }>('bots.create', { name: '別の Bot' });
+      const lease = await c.call<Lease>('bots.profilePanel.open', { botId: bot.id });
+      let picked = await view(lease);
+      const model = (id: string) => picked.roster.models.find(row => row.id === id && !row.ref.startsWith('local-acp-'));
+      const deadline = Date.now() + PATIENCE_MS;
+      while (!model('claude-sonnet-4-6') && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        picked = await view(lease);
+      }
+      const haiku = model('claude-haiku-5-5');
+      const sonnet = model('claude-sonnet-4-6');
+      assert.ok(haiku && sonnet, JSON.stringify(picked.roster));
+      const initial = await view(lease, { operationId: randomUUID(), expectedRevision: picked.bot.revision,
+        generation: picked.roster.generation, model: haiku.ref });
+      const { conversation } = await c.call<{ conversation: { id: string; threadId: string } }>(
+        'bots.conversations.create', { botId: bot.id, operationId: 'existing' });
+      const completed = new Map<string, string | undefined>();
+      c.onNotification((method, params) => {
+        if (method === 'thread.event' && params.threadId === conversation.threadId &&
+            params.event.type === 'turn.completed') completed.set(params.event.turnId, params.event.botInputDelivery);
+      });
+      await c.call('threads.subscribe', { threadId: conversation.threadId });
+      const prior = await c.call<{ turnId: string }>('threads.send', { threadId: conversation.threadId, text: trigger });
+      await patiently(() => fs.existsSync(gate + '.waiting'));
+      const first = recorded()[0];
+      assert.equal(first?.model, 'claude-haiku-5-5', run.out());
+      const pending = { threadId: conversation.threadId, text: '次の案をください。', submissionId: randomUUID() };
+      const next = await c.call<{ turnId: string }>('threads.send', pending);
+      assert.deepEqual(await c.call('threads.send', pending), next);
+      assert.notEqual(next.turnId, prior.turnId);
+      const choose = { operationId: randomUUID(), generation: initial.roster.generation, expectedRevision: initial.bot.revision, model: sonnet.ref };
+      const selected = await view(lease, choose);
+      assert.equal(selected.bot.model, choose.model);
+      assert.equal(selected.bot.appliedModel, undefined);
+      assert.deepEqual(await view(lease, choose), selected);
+      const high = await view(lease, { operationId: randomUUID(), generation: selected.roster.generation, expectedRevision: selected.bot.revision,
+        expectedModel: choose.model, effort: 'high' });
+      assert.deepEqual(recorded(), [first], 'saving settings must not send another input');
+      fs.writeFileSync(gate, '');
+      await patiently(() => completed.has(next.turnId));
+      assert.ok(completed.has(prior.turnId) && completed.has(next.turnId), run.out());
+      assert.equal(completed.get(next.turnId), 'acknowledged');
+      assert.deepEqual(await c.call('threads.send', pending), next);
+      assert.deepEqual(recorded(), [first, { session: first.session, model: 'claude-sonnet-4-6', effort: 'high', inputId: next.turnId }]);
+      const useDefault = { operationId: randomUUID(), generation: high.roster.generation, expectedRevision: high.bot.revision,
+        expectedModel: choose.model, effort: null };
+      const cleared = await view(lease, useDefault);
+      assert.equal(cleared.bot.effort, null);
+      assert.equal(cleared.operationId, useDefault.operationId);
+      assert.equal((await request(lease, { ...useDefault, operationId: randomUUID(), effort: 'high' })).status, 409);
+      assert.deepEqual(await view(lease, useDefault), cleared);
+      assert.equal(recorded().length, 2);
+      assert.equal(fs.readFileSync(path.join(home, 'bots-format.json'), 'utf8').trim(), '20');
+      await c.call('runner.restart', { reason: 'Bot execution settings receipt verification' });
+      const { c: after } = await connect(home, await nthListening(run.out, 2));
+      try {
+        await after.call('hello', { client: 'threadbear-desktop' });
+        const reopened = await after.call<Lease>('bots.profilePanel.open', { botId: bot.id });
+        const persisted = await view(reopened);
+        assert.notEqual(reopened.id, lease.id);
+        assert.notEqual(persisted.roster.generation, choose.generation);
+        assert.equal(persisted.bot.revision, cleared.bot.revision);
+        assert.equal(persisted.bot.effort, null);
+        assert.equal(persisted.bot.appliedModel, undefined);
+        assert.equal(persisted.roster.models.find(model => model.ref === persisted.bot.model)?.id, 'claude-sonnet-4-6');
+        assert.equal((await request({ ...reopened, id: lease.id }, useDefault)).status, 403);
+        const { conversations } = await after.call<{ conversations: { id: string; threadId: string }[] }>('bots.get', { botId: bot.id });
+        assert.deepEqual(conversations.map(({ id, threadId }) => ({ id, threadId })), [{ id: conversation.id, threadId: conversation.threadId }]);
+        const unaffected = await after.call<Lease>('bots.profilePanel.open', { botId: other.id });
+        assert.equal((await request(reopened, useDefault)).status, 403);
+        assert.equal((await view(unaffected)).bot.model, undefined);
+        assert.equal((await view(unaffected)).bot.effort, undefined);
+        assert.equal(recorded().length, 2, 'reopening must not replay the completed input');
+        const afterRestart = await after.call<{ turnId: string }>('threads.send', { threadId: conversation.threadId, text: '再起動後の案をください。' });
+        await patiently(() => recorded().some(item => item.inputId === afterRestart.turnId));
+        assert.deepEqual(recorded().slice(2), [{ session: first.session, model: 'claude-sonnet-4-6', effort: null, inputId: afterRestart.turnId }],
+          fs.readFileSync(trace, 'utf8'));
+        const { conversation: fresh } = await after.call<{ conversation: { id: string; threadId: string } }>(
+          'bots.conversations.create', { botId: bot.id, operationId: 'fresh' });
+        assert.notEqual(fresh.threadId, conversation.threadId);
+        await after.call('threads.send', { threadId: fresh.threadId, text: '新しい会話からの案をください。' });
+        await patiently(() => recorded().length === 4);
+        const latest = recorded()[3];
+        assert.equal(latest?.model, 'claude-sonnet-4-6');
+        assert.notEqual(latest.session, first.session);
+        assert.equal(latest.effort, undefined);
+      } finally {
+        after.close();
+      }
+    } finally {
+      c.close();
+    }
+    run.proc.kill('SIGTERM');
+    assert.equal(await run.exited, 0);
+  } finally {
+    if (run.proc.exitCode === null && run.proc.signalCode === null) run.proc.kill('SIGTERM');
+  }
+});
+
 test('a managed Bot request keeps its full result and receipt after a Runner restart', { skip: process.platform === 'win32' }, async () => {
   const home = tmpDir();
   const id = '20261127T000000Z-abc1234';
@@ -473,11 +610,14 @@ test('a kept Bot uses its original tools to save a note and send a new request t
   configureBotFixture(home, port);
   const gate = path.join(home, 'handover-tools');
   const trigger = 'Use the tools after the handover';
-  const note = { name: 'bot_remember', arguments: { operationId: 'edit-style', text: '見出しは短くする' } };
+  const note = { name: 'bot_remember', arguments: { operationId: 'edit-style', text: '見出しは短くする', topic: 'style' } };
+  const replace = { name: 'bot_remember', arguments: { operationId: 'edit-new', text: '見出しは読みやすくする', replace: '短く', topic: 'style' } };
+  const forget = { name: 'bot_forget', arguments: { operationId: 'edit-forget', entry: '読みやすく', topic: 'style' } };
+  const recall = { name: 'bot_recall', arguments: { query: '見出し', scope: 'own' } };
   const request = { name: 'message_bot', arguments: {
     bot: 'Writer', request: 'handover-edit', text: '見出し案を一つください。', when: 'queue',
   } };
-  const fake = installBotFixtureCli(home, gate, { trigger, calls: [note, note, request, request] });
+  const fake = installBotFixtureCli(home, gate, { trigger, calls: [note, note, replace, request, request, recall, forget, forget] });
   const run = startRunner(launch, home, { THREADBEAR_CLAUDE_PATH: fake, THREADBEAR_PORT: String(port), THREADBEAR_LOG_STDERR: '1' });
   try {
     const { c } = await connect(home, await nthListening(run.out, 1));
@@ -487,7 +627,7 @@ test('a kept Bot uses its original tools to save a note and send a new request t
       const { conversation: source } = await c.call('bots.conversations.create', { botId: editor.id, operationId: 'source' });
       const { conversation: target } = await c.call('bots.conversations.create', { botId: writer.id, operationId: 'target' });
       for (const threadId of [source.threadId, target.threadId]) await c.call('threads.update', { threadId, permissionMode: 'full' });
-      await c.call('threads.send', { threadId: source.threadId, text: trigger });
+      const { turnId } = await c.call<{ turnId: string }>('threads.send', { threadId: source.threadId, text: trigger });
       await patiently(() => fs.existsSync(gate + '.waiting'));
       assert.ok(fs.existsSync(gate + '.waiting'), 'the kept CLI should hold its original tool bindings');
       const restart = await c.call('runner.restart', { when: 'idle', reason: 'Isolated Bot tools handover' });
@@ -496,6 +636,13 @@ test('a kept Bot uses its original tools to save a note and send a new request t
       try {
         const status = await primary.call('runner.status');
         assert.ok(status.draining?.some((peer: { threads: string[] }) => peer.threads.includes(source.threadId)));
+        const legacy = { threadId: source.threadId, turnId, input: { operationId: 'legacy-add', text: '引用は正確にする', pin: false } };
+        const added = await primary.call('drain.bots.remember', legacy);
+        assert.deepEqual(await primary.call('drain.bots.remember', legacy), added);
+        await assert.rejects(primary.call('drain.bots.remember', { ...legacy, input: { ...legacy.input, topic: 'style' } }), /Invalid Bot parameters/);
+        await assert.rejects(primary.call('drain.bots.writeMemory', { threadId: source.threadId, turnId,
+          input: { kind: 'remember', input: { ...note.arguments, scope: 'team' } } }), /cannot use that memory scope/);
+        assert.equal(fs.existsSync(path.join(home, 'bots', 'memory-writes.json')), false);
         fs.writeFileSync(gate, '');
         await patiently(() => fs.existsSync(gate + '.tools-result'));
         assert.ok(fs.existsSync(gate + '.tools-result'), 'the old CLI should get all tool responses');
@@ -504,12 +651,20 @@ test('a kept Bot uses its original tools to save a note and send a new request t
         const results = responses.map(reply => reply.response?.mcp_response?.result);
         assert.ok(results.every(result => result && !result.isError), JSON.stringify(responses));
         const texts = results.map(result => result!.content?.[0]?.text);
-        assert.match(texts[0] ?? '', /Saved note/);
-        assert.equal(texts[0], texts[1]);
-        assert.match(texts[2] ?? '', /Request /);
-        assert.equal(texts[2], texts[3]);
+        assert.match(texts[0] ?? '', /new topic \[\[style\]\]/);
+        assert.match(texts[1] ?? '', /already saved/);
+        assert.match(texts[2] ?? '', /見出しは読みやすくする/);
+        assert.match(texts[3] ?? '', /Request /);
+        assert.equal(texts[3], texts[4]);
+        assert.match(texts[5] ?? '', /\[yours · \[\[style\]\]\] 見出しは読みやすくする/);
+        assert.match(texts[6] ?? '', /The change log keeps a copy/);
+        assert.match(texts[7] ?? '', /already saved/);
         const { notes } = await primary.call('bots.memory.read', { botId: editor.id, threadId: source.threadId });
-        assert.deepEqual(notes.map((note: { text: string }) => note.text), ['見出しは短くする']);
+        assert.deepEqual(notes.map((note: { text: string }) => note.text), ['引用は正確にする']);
+        const { rows: history } = await primary.call<{ rows: { op: string; sourceTurnId?: string }[] }>(
+          'bots.memory.history', { botId: editor.id, threadId: source.threadId });
+        assert.deepEqual(history.map(row => [row.op, row.sourceTurnId]), [['remove', turnId], ['replace', turnId], ['add', turnId], ['add', turnId]]);
+        assert.equal(fs.readFileSync(path.join(home, 'bots-format.json'), 'utf8').trim(), '21');
         const requests = path.join(home, 'bots', 'requests.json');
         await patiently(() => fs.readFileSync(requests, 'utf8').includes('"status":"returned"'));
         const { requests: rows } = await primary.call('bots.requests.list', { threadId: source.threadId });
@@ -782,6 +937,53 @@ test('a managed Bot background task reopens its own Thread and result without re
     assert.equal(await run.exited, 0);
   } finally {
     if (run.proc.exitCode === null && run.proc.signalCode === null) run.proc.kill('SIGTERM');
+  }
+});
+
+test('cold relaunch delivers one saved follow-up without replaying a Bot task brief', NO_LINKS_ON_WINDOWS, async () => {
+  const home = tmpDir();
+  const id = '20261128T000000Z-abc1234';
+  makeRelease(home, id);
+  const launch = installLaunch(home, id);
+  configureBotFixture(home);
+  const gate = path.join(home, 'hold-first-task-input');
+  const brief = '保持してから返信を試験する';
+  const cli = installBotFixtureCli(home, gate, { trigger: brief, calls: [] });
+  const start = () => startRunner(launch, home, { THREADBEAR_CLAUDE_PATH: cli, THREADBEAR_RESTART_MS: '50' });
+  const clients: RunnerClient[] = [];
+  const processes = [start()];
+  try {
+    const before = await connect(home, await nthListening(processes[0].out, 1));
+    clients.push(before.c);
+    const { bot } = await before.c.call<{ bot: { id: string } }>('bots.create', { name: '編集担当' });
+    const { conversation } = await before.c.call<{ conversation: { threadId: string } }>('bots.conversations.create', { botId: bot.id, operationId: 'origin' });
+    const { task } = await before.c.call<{ task: { id: string; threadId: string } }>('bots.tasks.start',
+      { threadId: conversation.threadId, title: '原稿を確認', brief, operationId: 'task' });
+    await patiently(() => fs.existsSync(gate + '.waiting'));
+    const follow = { taskId: task.id, text: '追加で見出しを修正して', operationId: randomUUID() };
+    const sent = await before.c.call<{ turnId: string }>('bots.tasks.send', follow);
+    assert.ok(sent.turnId);
+    before.c.close();
+    processes[0].proc.kill('SIGTERM');
+    assert.equal(await processes[0].exited, 0);
+
+    processes.push(start());
+    const after = await connect(home, await nthListening(processes[1].out, 1));
+    clients.push(after.c);
+    const finish = path.join(home, 'bots', 'tasks.json');
+    await patiently(() => fs.readFileSync(finish, 'utf8').includes('"sent":true'));
+    const { events } = await after.c.call<{ events: { type: string; text?: string; turnId?: string }[] }>(
+      'threads.events', { threadId: task.threadId, limit: 100 });
+    const rows = events.filter(event => event.type === 'user.message');
+    assert.equal(rows.filter(row => row.text === brief).length, 1, processes[1].out());
+    assert.equal(rows.filter(row => row.turnId === sent.turnId && row.text === follow.text).length, 1, processes[1].out());
+    assert.deepEqual(await after.c.call('bots.tasks.send', follow), sent);
+    const { result } = await after.c.call<{ result: { text: string; whole: boolean } }>('bots.tasks.read', { taskId: task.id });
+    assert.deepEqual(result, { text: BOT_FIXTURE_REPLY, whole: true });
+  } finally {
+    for (const client of clients) client.close();
+    for (const run of processes) if (run.proc.exitCode === null && run.proc.signalCode === null) run.proc.kill('SIGTERM');
+    await Promise.all(processes.map(run => run.exited));
   }
 });
 

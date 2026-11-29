@@ -230,10 +230,19 @@ public struct Woke: Codable, Sendable, Hashable {
     }
 }
 
+public struct PhoneThreadBotLink: Codable, Sendable, Hashable {
+    public let botId: String?
+    public let conversationId: String?
+    public let groupId: String?
+    public let taskId: String?
+}
+
 public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
     public var id: String { threadId }
     public var threadId: String
     public var runnerId: String
+    /// Only a candidate for the paired detail read, not proof of authorization.
+    @OptionalPhoneField public var botLink: PhoneThreadBotLink?
     public var title: String
     public var cwd: String
     public var accountId: String
@@ -971,6 +980,12 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
     /// The backend's API version (convex/version.ts). Missing from backends
     /// deployed before there was one.
     public var apiVersion: Int?
+    @OptionalPhoneField public var threadBotDetail: Int?
+    public var supportsThreadBotDetail: Bool { threadBotDetail == 1 }
+    public var groupDetail: PhoneGroupCapability = .legacy
+    /// Opt-in for the independent paired Group history wire, not the compact Group route.
+    @OptionalPhoneField public var groupHistory: Int?
+    public var supportsGroupHistory: Bool { groupHistory == 1 }
     /// The backend can't send notifications (a self-hosted one, which the
     /// push relay doesn't reach: docs/self-hosting.md). Missing means it can.
     public var pushOff: Bool?
@@ -984,6 +999,66 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
         self.apiVersion = apiVersion
         self.pushOff = pushOff
         self.site = site
+    }
+}
+
+/// Only a missing capability means an old backend. An unfamiliar advertised
+/// value must not open the legacy inventory conversation.
+public enum PhoneGroupCapability: Sendable, Hashable, Codable {
+    case legacy, paired, unavailable
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self = (try? container.decode(Int.self)) == 1 ? .paired : .unavailable
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if self == .paired { try container.encode(1) }
+        else { try container.encodeNil() }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decode(_ type: PhoneGroupCapability.Type, forKey key: Key) throws -> PhoneGroupCapability {
+        guard contains(key) else { return .legacy }
+        return (try? decodeIfPresent(type, forKey: key)) ?? .unavailable
+    }
+}
+
+private extension KeyedEncodingContainer {
+    mutating func encode(_ value: PhoneGroupCapability, forKey key: Key) throws {
+        if value != .legacy { try encodeIfPresent(value, forKey: key) }
+    }
+}
+
+/// Fields that an older server may omit or a newer server may replace. A
+/// malformed optional extension must not break the existing Thread or pairing.
+@propertyWrapper
+public struct OptionalPhoneField<Value: Codable & Sendable & Hashable>: Codable, Sendable, Hashable {
+    public var wrappedValue: Value?
+
+    public init(wrappedValue: Value? = nil) { self.wrappedValue = wrappedValue }
+
+    public init(from decoder: Decoder) throws {
+        wrappedValue = try? decoder.singleValueContainer().decode(Value.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decode<Value>(_ type: OptionalPhoneField<Value>.Type, forKey key: Key) throws -> OptionalPhoneField<Value> {
+        try decodeIfPresent(type, forKey: key) ?? OptionalPhoneField()
+    }
+}
+
+private extension KeyedEncodingContainer {
+    mutating func encode<Value>(_ value: OptionalPhoneField<Value>, forKey key: Key) throws {
+        try encodeIfPresent(value.wrappedValue, forKey: key)
     }
 }
 

@@ -472,6 +472,116 @@ test('a turn/started that beats the turn/start reply counts as ours', async () =
   await h.session.end();
 });
 
+const accepted = (h: Harness) => h.rec.outputs.filter((o: AdapterOutput) => o.kind === 'inputAccepted');
+
+function userEcho(h: Harness, clientId: unknown, turnId: string, threadId = 'th-1', method = 'item/completed'): void {
+  h.conn.notify(method, { threadId, turnId, item: { type: 'userMessage', id: 'user-item', clientId, content: [{ type: 'text', text: '同じ本文', text_elements: [] }] } });
+}
+
+test('inputAccepted: Codex verifies an early exact echo against the real turn/start reply', async (t) => {
+  const h = await open();
+  t.after(() => h.session.end({ hard: true }));
+  await started(h);
+  const id = 'bot-group:4ecdc2df-640c-4df5-96bf-e5d6256d568a';
+  h.session.send({ id, text: '同じ本文', images: [] });
+  const req = await h.conn.request('turn/start');
+  assert.equal(req.params.clientUserMessageId, id);
+  assert.deepEqual(req.params.input, [{ type: 'text', text: '同じ本文', text_elements: [] }]);
+  h.conn.notify('turn/started', { threadId: 'th-1', turn: { id: 'u1', status: 'inProgress' } });
+  userEcho(h, id, 'u1', 'another-thread');
+  userEcho(h, `${id}-other`, 'u1');
+  userEcho(h, id, 'old-turn');
+  userEcho(h, id, 'u1', 'th-1', 'item/started');
+  await waitFor(() => h.norm.calls.some((c) => c.method === 'item/started'));
+  assert.deepEqual(accepted(h), []);
+  h.conn.respond(req.id, { turn: { id: 'u1', status: 'inProgress', items: [] } });
+  await waitFor(() => accepted(h).length === 1);
+  userEcho(h, id, 'u1');
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  assert.deepEqual(accepted(h), [{ kind: 'inputAccepted', inputId: id }]);
+  assert.deepEqual(h.rec.results()[0].answered, [id]);
+});
+
+test('inputAccepted: Codex rejects a guessed turn, missing or coerced IDs, and delayed echoes', async (t) => {
+  const h = await open();
+  t.after(() => h.session.end({ hard: true }));
+  await started(h);
+  h.session.send({ id: '42', text: '同じ本文', images: [] });
+  const req = await h.conn.request('turn/start');
+  h.conn.notify('turn/started', { threadId: 'th-1', turn: { id: 'old-turn', status: 'inProgress' } });
+  userEcho(h, '42', 'old-turn');
+  h.conn.respond(req.id, { turn: { id: 'u1', status: 'inProgress', items: [] } });
+  userEcho(h, null, 'u1');
+  userEcho(h, 42, 'u1');
+  complete(h, 'old-turn');
+  await waitFor(() => h.rec.results().length === 1);
+  userEcho(h, '42', 'u1');
+  await waitFor(() => h.norm.calls.filter((c) => c.method === 'item/completed').length === 4);
+  assert.deepEqual(accepted(h), []);
+});
+
+test('inputAccepted: Codex accepts exact input in a correlated turn/start response, not an unconfirmed echo or Stop', async (t) => {
+  const h = await open();
+  t.after(() => h.session.end({ hard: true }));
+  await started(h);
+  for (const [id, by] of [['failed', 'failure'], ['stopped', 'stop'], ['normal', 'response']] as const) {
+    h.session.send({ id, text: 'hello', images: [] });
+    const req = await h.conn.request('turn/start');
+    const turnId = `${id}-turn`;
+    const items = [{ type: 'userMessage', id: 'item', clientId: id }];
+    if (by === 'failure') {
+      userEcho(h, id, turnId);
+      h.conn.fail(req.id, -32600, 'model not found');
+      await waitFor(() => h.rec.results().length === 1);
+      assert.deepEqual(accepted(h), []);
+    } else if (by === 'stop') {
+      await h.session.interrupt();
+      h.conn.respond(req.id, { turn: { id: turnId, status: 'inProgress', items } });
+      const intr = await h.conn.request('turn/interrupt');
+      h.conn.respond(intr.id, {});
+      userEcho(h, id, turnId);
+      complete(h, turnId, 'interrupted');
+      await waitFor(() => h.rec.results().length === 2);
+      assert.deepEqual(accepted(h), []);
+    } else {
+      // The response and terminal notification can arrive in one stdout read.
+      const reply = { id: req.id, result: { turn: { id: turnId, status: 'inProgress', items } } };
+      const completed = { method: 'turn/completed', params: { threadId: 'th-1', turn: { id: turnId, status: 'completed', durationMs: 1200 } } };
+      h.conn.raw(`${JSON.stringify(reply)}\n${JSON.stringify(completed)}\n`);
+    }
+  }
+  await waitFor(() => h.rec.results().length === 3);
+  assert.deepEqual(h.rec.results().map((r) => r.outcome), ['failed', 'interrupted', 'completed']);
+  assert.deepEqual(accepted(h), [{ kind: 'inputAccepted', inputId: 'normal' }]);
+  assert.ok(h.rec.outputs.indexOf(accepted(h)[0]) < h.rec.kinds().lastIndexOf('result'));
+});
+
+test('inputAccepted: Codex steering needs both an exact echo and a response for the expected turn', async (t) => {
+  const h = await open();
+  t.after(() => h.session.end({ hard: true }));
+  await started(h);
+  h.session.send({ id: 'old-cli', text: 'start', images: [] });
+  await turnStarts(h, 'u1');
+  h.session.send({ id: 'wrong-reply', text: 'steer', images: [] });
+  const wrong = await h.conn.request('turn/steer');
+  userEcho(h, 'wrong-reply', 'u1');
+  h.conn.respond(wrong.id, { turnId: 'old-turn' });
+  h.session.send({ id: 'followup', text: 'steer', images: [] });
+  const right = await h.conn.request('turn/steer');
+  assert.equal(right.params.clientUserMessageId, 'followup');
+  h.conn.respond(right.id, { turnId: 'u1' });
+  userEcho(h, 'followup', 'old-turn');
+  await waitFor(() => h.norm.calls.filter((c) => c.method === 'item/completed').length === 2);
+  assert.deepEqual(accepted(h), []);
+  userEcho(h, 'followup', 'u1');
+  await waitFor(() => accepted(h).length === 1);
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  assert.deepEqual(h.rec.results()[0].answered, ['old-cli', 'wrong-reply', 'followup']);
+  assert.deepEqual(accepted(h), [{ kind: 'inputAccepted', inputId: 'followup' }]);
+});
+
 test('a turn Codex starts by itself is a cliTurn, and its result is its own', async () => {
   const h = await open();
   await started(h);
@@ -736,6 +846,30 @@ test('a process that dies ends the session with the error, closing the turn', as
   await assert.rejects(h.session.interrupt(), /already exited/);
 });
 
+test('inputAccepted: a disconnected Codex request does not carry its echo into Resume', async (t) => {
+  const old = await open();
+  t.after(() => old.session.end({ hard: true }));
+  await started(old);
+  old.session.send({ id: 'same-input', text: '続ける', images: [] });
+  await old.conn.request('turn/start');
+  userEcho(old, 'same-input', 'same-turn');
+  await waitFor(() => old.norm.calls.some((c) => c.method === 'item/completed'));
+  old.conn.exit(9);
+  await old.rec.exited;
+  assert.deepEqual(accepted(old), []);
+
+  const resumed = await open({ resume: true, sessionId: 'th-1' });
+  t.after(() => resumed.session.end({ hard: true }));
+  const resume = await resumed.conn.request('thread/resume');
+  resumed.conn.respond(resume.id, threadResult('th-1'));
+  await waitFor(() => resumed.rec.kinds().includes('session'));
+  resumed.session.send({ id: 'same-input', text: '続ける', images: [] });
+  await turnStarts(resumed, 'same-turn');
+  complete(resumed, 'same-turn');
+  await waitFor(() => resumed.rec.results().length === 1);
+  assert.deepEqual(accepted(resumed), []);
+});
+
 test('notLoaded for our live thread ends the session, but not during our own resume', async () => {
   const h = await open({ resume: true, sessionId: 'th-1' });
   const req = await h.conn.request('thread/resume');
@@ -912,6 +1046,77 @@ test('folder, model, effort and mode changes go on the next turn/start', async (
   req = await turnStarts(h, 'u3');
   assert.equal(req.params.cwd, undefined, 'the folder only goes once');
   await h.session.end();
+});
+
+test('a rejected folder move stays pending for the next independent turn/start', async (t) => {
+  const a = tmp('tb-cxa-original-');
+  const b = tmp('tb-cxa-moved-');
+  const h = await open({ cwd: a });
+  t.after(() => h.session.end({ hard: true }));
+  const start = await h.conn.request('thread/start');
+  assert.equal(start.params.cwd, a);
+  const result = threadResult('th-1');
+  h.conn.respond(start.id, { ...result, cwd: a, thread: { ...result.thread, cwd: a } });
+  await waitFor(() => h.rec.kinds().includes('session'));
+
+  h.session.send({ id: 'at-a', text: 'First turn', images: [] });
+  const first = await turnStarts(h, 'u1');
+  assert.equal(first.params.cwd, undefined);
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  assert.equal(h.rec.results()[0].outcome, 'completed');
+
+  await h.session.setCwd(b);
+  h.session.send({ id: 'rejected-at-b', text: 'Rejected turn', images: [] });
+  const rejected = await h.conn.request('turn/start');
+  assert.equal(rejected.params.cwd, b);
+  h.conn.fail(rejected.id, -32602, 'Cannot use that working directory');
+  await waitFor(() => h.rec.results().length === 2);
+  assert.equal(h.rec.results()[1].outcome, 'failed');
+  assert.equal(h.rec.results()[1].error, 'Cannot use that working directory');
+  assert.equal(h.conn.sent('turn/start').length, 2);
+
+  h.session.send({ id: 'next-at-b', text: 'A new authorized turn', images: [] });
+  const next = await h.conn.request('turn/start');
+  assert.equal(next.params.clientUserMessageId, 'next-at-b', 'the rejected input is not replayed');
+  assert.equal(next.params.cwd, b, 'a rejected start did not apply the move');
+  h.conn.respond(next.id, { turn: { id: 'u2', status: 'inProgress' } });
+  complete(h, 'u2');
+  await waitFor(() => h.rec.results().length === 3);
+  assert.equal(h.rec.results()[2].outcome, 'completed');
+
+  h.session.send({ id: 'still-at-b', text: 'Stay in this folder', images: [] });
+  const afterMove = await h.conn.request('turn/start');
+  assert.equal(afterMove.params.cwd, undefined, 'a successful start applied the move');
+});
+
+test('a delayed folder move reply acknowledges its own cwd, not a newer setCwd', async (t) => {
+  const h = await open();
+  t.after(() => h.session.end({ hard: true }));
+  await started(h);
+  const b = tmp('tb-cxa-moved-');
+  const c = tmp('tb-cxa-moved-again-');
+
+  await h.session.setCwd(b);
+  h.session.send({ id: 'at-b', text: 'Run in the second folder', images: [] });
+  const firstMove = await h.conn.request('turn/start');
+  assert.equal(firstMove.params.cwd, b);
+  await h.session.setCwd(c);
+  h.conn.respond(firstMove.id, { turn: { id: 'u1', status: 'inProgress' } });
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  assert.equal(h.rec.results()[0].outcome, 'completed');
+
+  h.session.send({ id: 'at-c', text: 'Run in the third folder', images: [] });
+  const secondMove = await h.conn.request('turn/start');
+  assert.equal(secondMove.params.cwd, c, 'the earlier reply did not apply the newer folder');
+  h.conn.fail(secondMove.id, -32602, 'Cannot use that working directory');
+  await waitFor(() => h.rec.results().length === 2);
+
+  await h.session.setCwd(b);
+  h.session.send({ id: 'back-at-b', text: 'Stay in the confirmed folder', images: [] });
+  const back = await h.conn.request('turn/start');
+  assert.equal(back.params.cwd, undefined, 'the earlier reply applied its own folder');
 });
 
 test('Plan first: plan mode goes on turn/start as the plan collaboration mode, and default goes once after', async () => {
@@ -1231,6 +1436,28 @@ test('/<skill> adds the skill to the turn; other commands and paths go as words'
   const words = await h.conn.request('turn/start');
   assert.deepEqual(words.params.input, [{ type: 'text', text: '/Users/alex/x.md looks off', text_elements: [] }]);
   await h.session.end();
+});
+
+test('a queued Group input rechecks its folder after Codex looks up a skill', async t => {
+  const h = await open();
+  t.after(() => h.session.end({ hard: true }));
+  await started(h);
+  let current = true;
+  h.session.send({ id: 'stale', text: '/review-group the file', images: [], beforeDispatch: () => {
+    if (!current) throw new Error('Group folder changed');
+  } });
+  const skills = await h.conn.request('skills/list');
+  current = false;
+  h.conn.respond(skills.id, { data: [] });
+  await waitFor(() => h.rec.results().length === 1);
+  assert.equal(h.rec.results()[0].error, 'Group folder changed');
+  assert.deepEqual(h.conn.sent('turn/start'), []);
+  h.session.send({ id: 'current', text: 'Continue in this folder', images: [] });
+  const turn = await turnStarts(h, 'u1');
+  assert.equal(turn.params.clientUserMessageId, 'current');
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 2);
+  assert.equal(h.rec.results()[1].outcome, 'completed');
 });
 
 test('a folder move waits past /compact for the next turn/start, and a Stop during a compaction goes once its turn starts', async () => {

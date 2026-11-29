@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData } from '../../../src/bots/format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT, BOT_EXACT_SCHEDULE_FORMAT, BOT_EXECUTION_SETTINGS_FORMAT, BOT_GROUP_DELEGATION_FORMAT, BOT_GROUP_FORMAT, BOT_GROUP_READING_FORMAT, BOT_GROUP_STEP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_REQUEST_FORMAT, BOT_REVIEW_FORMAT, BOT_TEAM_LAYER_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData } from '../../../src/bots/format.ts';
 import { test, type TestContext } from 'node:test';
 
 const launch = await import(pathToFileURL(join(import.meta.dirname, '../../../launch.mjs')).href);
@@ -196,6 +196,17 @@ process.disconnect();
 for (const [previous, next, feature] of [
   [BOT_ABANDON_FORMAT, BOT_ERASE_FORMAT, 'permanent erasure'],
   [BOT_ERASE_FORMAT, BOT_CREATION_FORMAT, 'Bot creation reservations'],
+  [BOT_CREATION_FORMAT, BOT_REVIEW_FORMAT, 'Bot review batches'],
+  [BOT_REVIEW_FORMAT, BOT_GROUP_DELEGATION_FORMAT, 'Group delegation receipts'],
+  [BOT_GROUP_DELEGATION_FORMAT, BOT_TEAM_LAYER_FORMAT, 'Team note layers'],
+  [BOT_TEAM_LAYER_FORMAT, BOT_GROUP_STEP_FORMAT, 'Group intermediate speech'],
+  [BOT_GROUP_STEP_FORMAT, BOT_GROUP_READING_FORMAT, 'Group reading receipts'],
+  [BOT_GROUP_READING_FORMAT, BOT_MEMORY_MOVE_FORMAT, 'moves between Bot memories'],
+  [BOT_MEMORY_MOVE_FORMAT, BOT_EXACT_SCHEDULE_FORMAT, 'exact Bot schedules'],
+  [BOT_EXACT_SCHEDULE_FORMAT, BOT_EXECUTION_SETTINGS_FORMAT, 'Bot execution settings receipts'],
+  [BOT_EXECUTION_SETTINGS_FORMAT, 21, 'Bot memory-tool write receipts'],
+  [21, 22, 'Groups without an admin'],
+  [26, 27, 'bodyless Group keeper change proofs'],
 ] as const) test(`the previous supervisor refuses ${feature} and cannot roll the protected data back`, async t => {
   const { home, dir, marker } = fixture(t);
   for (const [id, last] of [['previous', previous], ['current', next]] as const) {

@@ -7,7 +7,13 @@ export type RailView = 'scheduled' | 'projects' | 'runners' | 'usage';
 // one (Daybreak finding 141). An address with the id alone, from before,
 // has no runnerId, and its page says the project's gone.
 // machines: the backend's state machines (machines.tsx), for the deployment's owner.
-export type Route = { page: 'list' } | { page: 'new' } | { page: 'machines' } | { page: 'bots' } | { page: 'thread'; threadId: string } | { page: 'share'; slug: string } | { page: RailView; id?: string; runnerId?: string };
+export type GroupLocator = { runnerId: string; workspaceId: string; epoch: number; groupId: string };
+export type GroupRoute = { page: 'group'; locator: GroupLocator; panel?: 'detail' };
+export type Route = { page: 'list' } | { page: 'new' } | { page: 'machines' } | { page: 'bots' } | GroupRoute | { page: 'thread'; threadId: string; panel?: 'bot' } | { page: 'share'; slug: string } | { page: RailView; id?: string; runnerId?: string };
+
+export function sameGroup(a: GroupLocator, b: GroupLocator): boolean {
+  return a.runnerId === b.runnerId && a.workspaceId === b.workspaceId && a.epoch === b.epoch && a.groupId === b.groupId;
+}
 
 // A path part as text, or undefined for a bad % escape (/s/%zz): that's the
 // list, as decodeURIComponent throwing there stopped the app loading at all.
@@ -25,13 +31,22 @@ export function parsePath(pathname: string): Route {
     const slug = decode(s[1]);
     return slug === undefined ? { page: 'list' } : { page: 'share', slug };
   }
-  const m = pathname.match(/^\/t\/([^/]+)\/?$/);
+  const m = pathname.match(/^\/t\/([^/]+)(\/bot)?\/?$/);
   if (m) {
     const threadId = decode(m[1]);
-    return threadId === undefined ? { page: 'list' } : { page: 'thread', threadId };
+    if (threadId === undefined) return { page: 'list' };
+    return m[2] ? { page: 'thread', threadId, panel: 'bot' } : { page: 'thread', threadId };
   }
   if (/^\/new\/?$/.test(pathname)) return { page: 'new' };
   if (/^\/bots\/?$/.test(pathname)) return { page: 'bots' };
+  const group = pathname.match(/^\/bots\/groups\/([^/]+)\/([^/]+)\/([1-9]\d*)\/([^/]+)(\/detail)?\/?$/);
+  if (group) {
+    const [runnerId, workspaceId, groupId] = [group[1], group[2], group[4]].map(decode);
+    const epoch = Number(group[3]);
+    if (!runnerId || !workspaceId || !groupId || !Number.isSafeInteger(epoch)) return { page: 'list' };
+    const locator = { runnerId, workspaceId, epoch, groupId };
+    return group[5] ? { page: 'group', locator, panel: 'detail' } : { page: 'group', locator };
+  }
   if (/^\/machines\/?$/.test(pathname)) return { page: 'machines' };
   const p = pathname.match(/^\/projects\/([^/]+)\/([^/]+)\/?$/);
   if (p) {

@@ -4,9 +4,9 @@ import { z } from 'zod';
 import { atomicWriteFileSync, removeTempFiles } from '../fsutil.ts';
 import { archive, MAX_SEALED_BYTES, sha256, unarchive, unpackedSize, type PackEntry } from '../move-pack.ts';
 import { botOperationId, workspaceTransferConversations, type BotWorkspaceIdentity, type Conversation } from './repository.ts';
-import { scrubArchivedReviewErasure } from './review-checkpoints.ts';
+import { groupReviewIdFromPath, inspectArchivedGroupReview, scrubArchivedGroupReviewErasure, scrubArchivedReviewErasure } from './review-checkpoints.ts';
 import { cleanTopic, entryId, MAIN, parseMemory } from './ported/memory-entries.js';
-import { assertWorkspaceMemoryErased, eraseMemoryCopies, type RequiredNoteErasure } from './memory-erasure.js';
+import { assertWorkspaceMemoryErased, eraseMemoryCopies, memoryScopeFolder, type RequiredNoteErasure } from './memory-erasure.js';
 import type { BackupMemoryNote, MemoryChange, PersonalMemory } from './ported/personal-memory.js';
 
 const backupScope = z.strictObject({ kind: z.enum(['bot', 'group']), id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
@@ -35,11 +35,11 @@ type Manifest = z.infer<typeof backupManifest>;
 type Scope = Manifest['scope'];
 type CapturedBackup = { identity: BotWorkspaceIdentity; manifest: Manifest; files: PackEntry[] };
 
-function prefixFor(scope: Scope): string {
-  return `bots/memory/${scope.kind === 'group' ? 'group-' : ''}${scope.id}/`;
+function prefixFor(scope: RequiredNoteErasure['scope']): string {
+  return `bots/memory/${memoryScopeFolder(scope)}/`;
 }
 
-function sameScope(a: Scope, b: Scope): boolean { return a.kind === b.kind && a.id === b.id; }
+function sameScope(a: Scope, b: RequiredNoteErasure['scope']): boolean { return a.kind === b.kind && a.id === b.id; }
 
 function allowedNoteFile(file: string): boolean {
   const topic = cleanTopic(file);
@@ -165,13 +165,21 @@ export function openManagedMemoryBackup(home: string, input: { backupId: string;
   }
 }
 
-function legacyReviewLinks(files: PackEntry[], state: string, workspaceId: string): Map<string, Conversation> {
+type ReviewLink = { kind: 'bot'; link: Conversation } | { kind: 'group'; groupId: string };
+
+function legacyReviewLinks(files: PackEntry[], state: string, workspaceId: string): Map<string, ReviewLink> {
   const { ownerRunnerId, ownerEpoch } = z.object({ ownerRunnerId: z.string().min(1), ownerEpoch: z.int().positive() }).parse(JSON.parse(state));
   const links = workspaceTransferConversations(state, { workspaceId, ownerRunnerId, epoch: ownerEpoch });
-  const byPath = new Map(links.map(link => ['bots/reviews/' + link.id + '.json', link]));
+  const byPath = new Map<string, ReviewLink>(links.map(link => ['bots/reviews/' + link.id + '.json', { kind: 'bot', link }]));
+  const entries = new Map(files.map(entry => [entry.path, entry.data]));
   const paths = new Set<string>();
-  for (const { path } of files) {
+  for (const { path, data } of files) {
     const key = path.normalize('NFC').toLowerCase();
+    const groupId = groupReviewIdFromPath(path);
+    if (groupId) {
+      inspectArchivedGroupReview(groupId, data.toString('utf8'), entries.get(`bots/groups/${groupId}.jsonl`)?.toString('utf8'));
+      byPath.set(path, { kind: 'group', groupId });
+    }
     if (!path.startsWith('bots/') || paths.has(key) || (key.startsWith('bots/reviews/') && !byPath.has(path))) {
       throw new Error('The backup has an unrecognized Bot review or file path.');
     }
@@ -180,10 +188,14 @@ function legacyReviewLinks(files: PackEntry[], state: string, workspaceId: strin
   return byPath;
 }
 
-function scrubBackupFiles(files: PackEntry[], required: RequiredNoteErasure, receipt: MemoryChange, links?: Map<string, Conversation>): PackEntry[] {
+function scrubBackupFiles(files: PackEntry[], required: RequiredNoteErasure, receipt: MemoryChange, links?: Map<string, ReviewLink>): PackEntry[] {
   const prefix = prefixFor(required.scope);
   const journalPath = prefix + 'journal.jsonl';
-  const reviews = (path: string) => required.scope.kind === 'bot' && links?.get(path)?.botId === required.scope.id ? links.get(path) : undefined;
+  const reviews = (path: string) => {
+    const saved = links?.get(path);
+    const id = saved?.kind === 'bot' ? saved.link.botId : saved?.groupId;
+    return saved?.kind === required.scope.kind && id === required.scope.id ? saved : undefined;
+  };
   const memory = files.filter(file => file.path.normalize('NFC').toLowerCase().startsWith(prefix.toLowerCase()));
   if (links && !memory.length && !files.some(file => reviews(file.path))) return files;
   for (const file of memory) {
@@ -204,7 +216,8 @@ function scrubBackupFiles(files: PackEntry[], required: RequiredNoteErasure, rec
   const bodies = new Map(steps.map(step => [prefix + step.path, Buffer.from(step.text)]));
   const result = files.map(file => {
     const link = reviews(file.path);
-    const data = link ? Buffer.from(scrubArchivedReviewErasure(file.data.toString('utf8'), link, rows, required.entryId))
+    const data = link?.kind === 'bot' ? Buffer.from(scrubArchivedReviewErasure(file.data.toString('utf8'), link.link, rows, required.entryId))
+      : link?.kind === 'group' ? Buffer.from(scrubArchivedGroupReviewErasure(file.data.toString('utf8'), link.groupId, rows, required.entryId))
       : file.path === journalPath ? rewrittenJournal.data : bodies.get(file.path);
     return data && !file.data.equals(data) ? { ...file, data } : file;
   });

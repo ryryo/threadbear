@@ -9,7 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Runner, Notification, CliControl } from './runner.ts';
 import type { Logger } from './log.ts';
 import { ARCHIVE_VERDICTS, UNARCHIVE_VERDICTS, CLI_POLICIES, EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
-import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, AskAnswer, CliPolicy, EffortLevel, ImageRef, PermissionMode, Provider, ShareAccess, ThreadStartedBy, ThreadSummary } from './protocol.ts';
+import type { Account, ArchiveVerdict, UnarchiveVerdict, ApprovalDecision, AskAnswer, CliPolicy, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Provider, ShareAccess, ThreadStartedBy, ThreadSummary } from './protocol.ts';
 import { MAX_BYLINE } from './needs.ts';
 import { isMoved, mergeSummaries, type Bucket } from './handover.ts';
 import { AUTH_VERSION, authProof, isNonce, isThreadId, newNonce, proofMatches, threadKey, type AuthChannel } from './rpc-auth.ts';
@@ -32,6 +32,9 @@ type Conn = {
   clientPid?: number;
   since: number;
   browserPanel?: boolean;
+  profilePanelOwner?: symbol;
+  supportsGroupTaskFolderApproval?: boolean;
+  groupTaskFolderApprovals?: Map<string, { threadId: string; approvalId: string; turnId: string; id: string; receipt?: string }>;
   authTimer?: AwakeTimer;
   // This connection's auth.challenge nonce (docs/protocol/connection.md, "Auth").
   challenge?: string;
@@ -170,8 +173,12 @@ export type RpcServerOptions = {
   methods?: Record<string, (params: Record<string, unknown>) => unknown>;
   botProfilePanel?: {
     open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-      creation: (notice: ProfileCreationNotice) => void) => Promise<{ id: string; url: string }>;
-    close: (params: Record<string, unknown>) => unknown;
+      creation: (notice: ProfileCreationNotice) => void, owner?: symbol) => Promise<{ id: string; url: string }>;
+    close: (params: Record<string, unknown>, owner?: symbol) => unknown;
+    disconnectSchedule?: (owner: symbol) => void;
+    taskApprovals?: (params: Record<string, unknown>, connected: () => boolean, owner: symbol) => unknown;
+    revealGroup?: (params: Record<string, unknown>, connected: () => boolean) => unknown;
+    groupWorkFolder?: (params: Record<string, unknown>, connected: () => boolean, owner: symbol) => unknown;
   };
   helloNotices?: () => { level: 'info' | 'warning' | 'error'; message: string }[];
   // E's CliUpdates, for clis.*. Without it they answer -32601, as an older
@@ -321,6 +328,10 @@ export class RpcServer {
   appConnected(browserPanel = false): boolean {
     for (const c of this.conns) if (c.authed && (c.client === 'threadbear-mac' || c.client === 'threadbear-desktop') && (!browserPanel || c.browserPanel) && c.ws.readyState === WebSocket.OPEN) return true;
     return false;
+  }
+
+  groupTaskFolderApprovalDesktop(): boolean {
+    return [...this.conns].some(conn => conn.supportsGroupTaskFolderApproval && this.localDesktop(conn));
   }
 
   private tokenOk(candidate: unknown): boolean {
@@ -531,6 +542,7 @@ export class RpcServer {
       conn.authTimer?.clear();
       conn.queue.length = 0;
       this.conns.delete(conn);
+      this.disconnectSchedulePanel(conn);
       // The app gone (quit, or reconnecting): the CLI it had started ahead
       // of a new thread isn't left running.
       if (conn.authed) this.opts.runner.dropSpare?.('app disconnected', conn.id);
@@ -544,6 +556,13 @@ export class RpcServer {
       conn.authTimer?.clear();
       ws.terminate();
     });
+  }
+
+  private disconnectSchedulePanel(conn: Conn): void {
+    const owner = conn.profilePanelOwner;
+    if (owner === undefined) return;
+    conn.profilePanelOwner = undefined;
+    this.opts.botProfilePanel?.disconnectSchedule?.(owner);
   }
 
   private send(conn: Conn, obj: unknown): void {
@@ -575,6 +594,8 @@ export class RpcServer {
       // Not while the process lookup runs, nor after it refused (Gemini's
       // review of finding 175): it hasn't been placed yet.
       if (!c.authed || c.identifying || c.dropped || c.ws.readyState !== WebSocket.OPEN) continue;
+      if (n.method === 'bots.reviews.updated' && (!c.owner || c.caller !== undefined)) continue;
+      if ((n.method === 'bots.groups.activity' || n.method === 'bots.groups.memoryUpdated') && !this.localDesktop(c)) continue;
       if (c.caller !== undefined) {
         const thread = n.method === 'thread.updated' ? n.params.thread : undefined;
         if (thread && !this.opts.gate?.canReadThread(c.caller, thread.id, thread.privateBotId)) continue;
@@ -585,8 +606,31 @@ export class RpcServer {
       if (n.method === 'schedules.updated' && c.caller !== undefined) {
         const params = this.visibleMethodResult(c.caller, 'schedules.list', n.params);
         this.write(c, JSON.stringify({ jsonrpc: '2.0', method: n.method, params }), false);
+      } else if (n.method === 'thread.updated' && localTaskId(n.params.thread) && !this.localDesktop(c)) {
+        const params = { ...n.params, thread: taskSummaryOutsideDesktop(n.params.thread) };
+        this.write(c, JSON.stringify({ jsonrpc: '2.0', method: n.method, params }), transient);
+      } else if (n.method === 'thread.event' && n.params.event.type === 'user.message' && !this.localDesktop(c)) {
+        const event = this.taskEventOutsideDesktop(n.params.event);
+        if (event === n.params.event) this.write(c, msg, transient);
+        else this.send(c, { jsonrpc: '2.0', method: n.method, params: { ...n.params, event } });
       } else this.write(c, msg, transient);
     }
+  }
+
+  private localDesktop(conn: Conn): boolean {
+    const address = conn.peer?.remoteAddress;
+    return !this.opts.onlyOwn && conn.owner === true && conn.caller === undefined && conn.client === 'threadbear-desktop' &&
+      (address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1') &&
+      !conn.dropped && conn.ws.readyState === WebSocket.OPEN && this.conns.has(conn);
+  }
+
+  private taskEventOutsideDesktop(event: PersistedEvent): PersistedEvent {
+    if (event.type !== 'user.message' || event.botInput?.task?.role !== 'work') return event;
+    const taskId = localTaskId(this.opts.runner.threads.get(event.threadId)?.rec);
+    const ref = event.botInput;
+    if (!taskId || ref.task?.id !== taskId || ref.conversationId !== taskId ||
+        ref.id !== 'bot-task-input:' + taskId || ref.source.kind !== 'thread') return event;
+    return { ...event, text: 'Task instructions are kept on the owning desktop.', images: [] };
   }
 
   private visibleMethodResult(caller: string, method: string, result: unknown): unknown {
@@ -801,6 +845,11 @@ export class RpcServer {
     // -32030 for one it let go, which the primary acts on.
     if (tid !== undefined && SHOWN_ON_METHODS.has(method) && !this.opts.onlyOwn) this.mustReachShown(tid, p.runnerId);
     if (tid !== undefined && THREAD_METHODS.has(method) && !r.has(tid)) {
+      // A peer (including an older draining release) may drop the ID or
+      // see our credential in place of the original caller's. Never forward it.
+      if (method === 'threads.send' && p.submissionId !== undefined && (this.opts.remote?.owns(tid) || this.opts.relay?.owns(tid))) {
+        throw new RpcError(ErrorCode.busy, 'This Runner does not hold the Thread for a keyed submission.');
+      }
       if (this.opts.remote?.owns(tid)) return this.forward(conn, method, p, tid);
       if (this.opts.onlyOwn) throw new RpcError(ErrorCode.moved, 'This runner has handed that thread over to the new one.');
       if (this.opts.relay?.owns(tid)) {
@@ -811,19 +860,80 @@ export class RpcServer {
       }
     }
     switch (method) {
+      case 'bots.groups.taskFolderApproval': {
+        const threadId = reqString(p, 'threadId');
+        const approvalId = reqString(p, 'approvalId');
+        const connected = () => conn.supportsGroupTaskFolderApproval === true && this.localDesktop(conn) && conn.subs.has(threadId);
+        if (!connected()) throw new RpcError(ErrorCode.notAllowed, 'Open the Group Task approval in the owning Threadbear desktop.');
+        const connection = conn.profilePanelOwner ??= Symbol();
+        const selections = conn.groupTaskFolderApprovals ??= new Map();
+        if (p.action === 'read') {
+          const turnId = r.threads.get(threadId)?.rt.turn?.turnId;
+          if (!turnId) throw new RpcError(ErrorCode.notAllowed, 'The Group Task folder approval has ended.');
+          for (const [id, selected] of selections) {
+            if (!r.threads.get(selected.threadId)?.rt.approvals.has(id)) selections.delete(id);
+          }
+          const selection = { threadId, approvalId, turnId, id: crypto.randomUUID(), receipt: undefined as string | undefined };
+          selections.set(approvalId, selection);
+          try {
+            const { details, receipt } = r.readGroupTaskFolderApproval(selection, {
+              connection, selectionId: selection.id,
+              current: () => connected() && selections.get(approvalId) === selection,
+            });
+            selection.receipt = receipt;
+            return { input: details, receipt };
+          } catch (error) {
+            selections.delete(approvalId);
+            throw error;
+          }
+        }
+        const selection = selections.get(approvalId);
+        if (p.action === 'close') {
+          if (selection?.threadId === threadId && selection.receipt && selection.receipt === p.receipt) {
+            selections.delete(approvalId);
+          }
+          return {};
+        }
+        if (p.action !== 'respond' || (p.decision !== 'allow' && p.decision !== 'deny')) {
+          throw bad('Choose read, allow or deny for the Group Task folder approval');
+        }
+        if (selection?.threadId !== threadId) {
+          throw new RpcError(ErrorCode.notAllowed, 'Read this Group Task folder approval again.');
+        }
+        return r.respondGroupTaskFolderApproval({ ...selection, decision: p.decision, receipt: optString(p, 'receipt') }, {
+          connection, selectionId: selection.id,
+          current: () => connected() && selections.get(approvalId) === selection,
+        });
+      }
       case 'bots.profilePanel.open':
-      case 'bots.profilePanel.close': {
+      case 'bots.profilePanel.close':
+      case 'bots.groups.reveal':
+      case 'bots.groups.workFolder':
+      case 'bots.taskApprovals': {
         const panel = this.opts.botProfilePanel;
         if (!panel) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
         const connected = () => conn.owner === true && conn.caller === undefined && conn.client === 'threadbear-desktop' &&
           (conn.peer?.remoteAddress === '127.0.0.1' || conn.peer?.remoteAddress === '::1' || conn.peer?.remoteAddress === '::ffff:127.0.0.1') &&
           !conn.dropped && conn.ws.readyState === WebSocket.OPEN && this.conns.has(conn);
         if (!connected()) throw new RpcError(ErrorCode.notAllowed, 'Open this profile from the local Threadbear app.');
+        if (method === 'bots.groups.reveal') {
+          if (this.opts.onlyOwn || !panel.revealGroup) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
+          return panel.revealGroup(p, connected);
+        }
+        const owner = conn.profilePanelOwner ??= Symbol();
+        if (method === 'bots.groups.workFolder') {
+          if (this.opts.onlyOwn || !panel.groupWorkFolder) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
+          return panel.groupWorkFolder(p, connected, owner);
+        }
+        if (method === 'bots.taskApprovals') {
+          if (this.opts.onlyOwn || !panel.taskApprovals) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
+          return panel.taskApprovals(p, connected, owner);
+        }
         return method === 'bots.profilePanel.open' ? panel.open(p, connected, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memory', params });
         }, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.creation', params });
-        }) : panel.close(p);
+        }, owner) : panel.close(p, owner);
       }
       case 'auth':
         return {};
@@ -833,6 +943,9 @@ export class RpcServer {
         // A thread's connection isn't the Mac app, whatever it says: presence
         // and "the app is on this build" go by what it claims here.
         conn.client = conn.caller === undefined ? optString(p, 'client') : 'thread';
+        conn.supportsGroupTaskFolderApproval = conn.client === 'threadbear-desktop' && p.groupTaskFolderApproval === true;
+        if (!conn.supportsGroupTaskFolderApproval) conn.groupTaskFolderApprovals?.clear();
+        if (conn.client !== 'threadbear-desktop') this.disconnectSchedulePanel(conn);
         conn.clientVersion = typeof p.version === 'string' ? p.version : undefined;
         conn.clientPid = typeof p.pid === 'number' ? p.pid : undefined;
         conn.browserPanel = conn.caller === undefined && p.browserPanel === true;
@@ -863,17 +976,21 @@ export class RpcServer {
         const local = r.list(include as Bucket[] | undefined, ids).filter(visible);
         const only = ids && new Set(ids);
         const remote = this.opts.remote?.summaries((include as Bucket[] | undefined) ?? ['inbox']).filter((t) => (!only || only.has(t.id)) && visible(t));
-        return { threads: remote?.length ? mergeSummaries(local, remote) : local };
+        const threads = remote?.length ? mergeSummaries(local, remote) : local;
+        return { threads: this.localDesktop(conn) ? threads : threads.map(taskSummaryOutsideDesktop) };
       }
       case 'threads.search': {
         const query = reqString(p, 'query');
         const limit = optInt(p, 'limit');
         const caller = conn.caller;
         const gate = this.opts.gate;
-        const local = r.search(query, limit, t => caller === undefined || gate?.canReadThread(caller, t.id, t.privateBotId) === true);
+        const desktop = this.localDesktop(conn);
+        const local = r.search(query, limit, t => (desktop || !localTaskId(t)) &&
+          (caller === undefined || gate?.canReadThread(caller, t.id, t.privateBotId) === true));
         const remote = this.opts.remote;
         if (!remote) return { threads: local };
-        return remote.search(query, limit ?? 50).then((more) => ({ threads: mergeSummaries(local, more.filter(t => caller === undefined || gate?.canReadThread(caller, t.id, t.privateBotId))).slice(0, limit ?? 50) }));
+        return remote.search(query, limit ?? 50).then(more => ({ threads: mergeSummaries(local, more.filter(t =>
+          (desktop || !localTaskId(t)) && (caller === undefined || gate?.canReadThread(caller, t.id, t.privateBotId)))).slice(0, limit ?? 50) }));
       }
       case 'threads.create': {
         // On a virtual runner (docs/protocol/keys.md, Virtual runners, "Starting from the Mac").
@@ -956,9 +1073,21 @@ export class RpcServer {
       case 'threads.send': {
         // `ceiling`: set by the RPC gate for a thread's own key (runner/ceiling.ts).
         const origin = optSendOrigin(p);
+        const submissionId = p.submissionId;
+        if (submissionId !== undefined) {
+          if (typeof submissionId !== 'string' || submissionId.length !== 36 ||
+              !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submissionId)) throw bad('submissionId must be a UUID v4');
+          if (!conn.owner || conn.caller !== undefined || origin.origin || this.opts.onlyOwn) {
+            throw new RpcError(ErrorCode.notAllowed, 'Only the direct owner can send a keyed submission.');
+          }
+          if (p.ceiling !== undefined) throw bad('submissionId cannot be used with a ceiling');
+        }
         return r.send(reqString(p, 'threadId'), optString(p, 'text') ?? '', optImages(p) ?? [], {
-          ...optAnswers(p), ...origin, ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}),
-          botSource: conn.caller ? { kind: 'thread', threadId: conn.caller } : { kind: origin.origin ?? 'owner' },
+          ...optAnswers(p), ...origin, ...(submissionId !== undefined && { submissionId: submissionId.toLowerCase() }),
+          ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}),
+          // A drainer authenticates our forwarding connection, not the
+          // original caller. Never promote that source to direct owner.
+          botSource: conn.caller ? { kind: 'thread', threadId: conn.caller } : { kind: origin.origin ?? (this.opts.onlyOwn ? 'unknown' : 'owner') },
         });
       }
       case 'threads.edit':
@@ -1032,12 +1161,14 @@ export class RpcServer {
       }
       case 'threads.delete':
         return r.delete(reqString(p, 'threadId'));
-      case 'threads.events':
-        return r.events(reqString(p, 'threadId'), {
+      case 'threads.events': {
+        const page = r.events(reqString(p, 'threadId'), {
           afterSeq: optInt(p, 'afterSeq'),
           beforeSeq: optInt(p, 'beforeSeq'),
           limit: optInt(p, 'limit'),
         });
+        return this.localDesktop(conn) ? page : { ...page, events: page.events.map(event => this.taskEventOutsideDesktop(event)) };
+      }
       case 'threads.subagent':
         return r.subagent(reqString(p, 'threadId'), reqString(p, 'subagentId'));
       case 'threads.subscribe': {
@@ -1047,11 +1178,16 @@ export class RpcServer {
         // Opened: the done card's loose ends may have moved since (a land
         // from a terminal, another thread's turn).
         r.recheckLooseEnds(r.threads.get(threadId), true);
-        return backlog;
+        return this.localDesktop(conn) ? backlog : { ...backlog, events: backlog.events.map(event => this.taskEventOutsideDesktop(event)) };
       }
-      case 'threads.unsubscribe':
-        conn.subs.delete(reqString(p, 'threadId'));
+      case 'threads.unsubscribe': {
+        const threadId = reqString(p, 'threadId');
+        conn.subs.delete(threadId);
+        for (const [id, selection] of conn.groupTaskFolderApprovals ?? []) {
+          if (selection.threadId === threadId) conn.groupTaskFolderApprovals?.delete(id);
+        }
         return {};
+      }
       case 'threads.markSeen':
         return r.markSeen(reqString(p, 'threadId'), reqNumber(p, 'seq'));
       case 'threads.highlights':
@@ -1273,7 +1409,11 @@ export class RpcServer {
         }
         const methods = this.opts.methods;
         if (methods && Object.hasOwn(methods, method)) {
-          const result = methods[method](p);
+          const localTaskView = method.startsWith('bots.tasks.') || method === 'bots.groups.read' || method === 'bots.groups.resume';
+          const input = localTaskView ? { ...p, localTaskDetails: this.localDesktop(conn) }
+            : method === 'bots.groups.list' && p.activity !== undefined && !this.localDesktop(conn)
+            ? { ...p, activity: undefined } : p;
+          const result = methods[method](input);
           if (conn.caller === undefined || (method !== 'schedules.list' && method !== 'runner.status')) return result;
           const caller = conn.caller;
           return result instanceof Promise ? result.then(value => this.visibleMethodResult(caller, method, value)) : this.visibleMethodResult(caller, method, result);
@@ -1282,6 +1422,20 @@ export class RpcServer {
       }
     }
   }
+}
+
+function localTaskId(record: Pick<ThreadSummary, 'botLink' | 'localGroupFolder' | 'localGroupTask'> | undefined): string | undefined {
+  const id = record?.botLink?.taskId;
+  return (record?.localGroupFolder || record?.localGroupTask) && id === record.botLink?.conversationId ? id : undefined;
+}
+
+function taskSummaryOutsideDesktop(summary: ThreadSummary): ThreadSummary {
+  if (!localTaskId(summary)) return summary;
+  // Preview and asked come from the normal transcript fold, which excludes
+  // the runner-origin opening from the owner's last message.
+  return { ...summary, title: 'Group Task', cwd: '',
+    keywords: undefined, panels: undefined, actions: undefined, hooks: undefined,
+    patches: undefined, projects: undefined, worktree: undefined };
 }
 
 function reqProvider(p: Record<string, unknown>): Provider {

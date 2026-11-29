@@ -5,12 +5,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { lstatSync, readFileSync } from 'node:fs';
 import type { EffortLevel, PermissionMode } from '../protocol.ts';
+import { protectBotData, supervisorGuardsBotData } from './format.ts';
 import type { GroupInput } from './group-threads.ts';
 import type { KeptResult } from './handoff-result.ts';
 
 const TITLE_MAX = 80
 const BRIEF_KEPT = 500
 const SUMMARY_MAX = 300
+// A format-23 reader only recognizes localGroupFolder and could expose these tasks.
+export const LOCAL_GROUP_TASK_FORMAT = 26;
 const oneLine = (text: string, max: number) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 export type StartTask = {
@@ -43,9 +46,13 @@ export type SavedTask = Omit<StartTask, 'brief'> & {
   revision: number;
   startedAt: string;
   updatedAt: string;
+  localGroupFolder?: true;
+  // The owning desktop allowed the structured task_start action, not a cwd binding.
+  localGroupTask?: true;
   state: TaskState;
 };
 type Writer = (file: string, body: string, mode: number) => void;
+export type TaskFolderReceipt = { identity: string; requestedFolder?: string };
 
 export const BOT_WORKSPACE_CONCURRENCY = 4;
 
@@ -66,14 +73,20 @@ export function readTaskJournal(raw: string): Map<string, SavedTask> {
 }
 
 export class TaskJournal {
+  private readonly home: string;
   private readonly file: string;
+  private readonly localFoldersFile: string;
   private readonly saveFile: Writer;
   private rows: Map<string, SavedTask>;
-  private readonly protect: () => void;
+  private readonly protect: (localGroupFolder?: true) => void;
   private readonly otherActive: () => number;
 
-  constructor(root: string, saveFile: Writer, protect: () => void, otherActive = () => 0) {
+  constructor(root: string, saveFile: Writer, protect: (localGroupFolder?: true) => void, otherActive = () => 0) {
+    this.home = join(root, '..');
     this.file = join(root, 'tasks.json');
+    // The workspace pack includes the entire bots tree. These Group-only
+    // receipts describe files on this Runner, not portable task history.
+    this.localFoldersFile = join(root, '..', 'bot-group-task-folders.json');
     this.saveFile = saveFile;
     this.protect = protect;
     this.otherActive = otherActive;
@@ -90,9 +103,19 @@ export class TaskJournal {
     }
   }
 
+  protectLocalGroupTask(): void {
+    if (!supervisorGuardsBotData(this.home, LOCAL_GROUP_TASK_FORMAT)) {
+      throw new Error('This Bot feature needs the updated Bot supervisor to be running');
+    }
+    // Keep the caller's ownership/write check before raising the on-disk fence.
+    this.protect();
+    protectBotData(this.home, LOCAL_GROUP_TASK_FORMAT);
+  }
+
   private save(row: SavedTask): SavedTask {
     const next = new Map(this.rows).set(row.id, row);
-    this.protect();
+    if (row.localGroupTask === true) this.protectLocalGroupTask();
+    else this.protect();
     this.saveFile(this.file, JSON.stringify([...next.values()]) + '\n', 0o600);
     this.rows = next;
     return structuredClone(row);
@@ -115,21 +138,60 @@ export class TaskJournal {
     return [...this.rows.values()].filter(running).length;
   }
 
-  reserve(input: StartTask, at: string): SavedTask {
+  private localFolders(): Record<string, TaskFolderReceipt> {
+    const entry = lstatSync(this.localFoldersFile, { throwIfNoEntry: false });
+    if (!entry) return {};
+    if (!entry.isFile()) throw new Error('The local Group task folders must be a regular file.');
+    const folders = JSON.parse(readFileSync(this.localFoldersFile, 'utf8')) as Record<string, TaskFolderReceipt>;
+    if (!folders || typeof folders !== 'object' || Array.isArray(folders)) throw new Error('Invalid local Group task folders.');
+    return folders;
+  }
+
+  groupFolder(id: string): TaskFolderReceipt | undefined {
+    const folders = this.localFolders();
+    if (!Object.hasOwn(folders, id)) return undefined;
+    const receipt = folders[id];
+    if (!receipt || typeof receipt.identity !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.identity) ||
+        (receipt.requestedFolder !== undefined && typeof receipt.requestedFolder !== 'string')) {
+      throw new Error('Invalid local Group task folder.');
+    }
+    return receipt;
+  }
+
+  reserve(input: StartTask, at: string, groupFolder?: TaskFolderReceipt, localGroupTask?: true): SavedTask {
     const { brief, title, operationId, ...scope } = input;
+    if (localGroupTask && !input.group) throw new Error('A local Group task needs a Group call.');
     const clean = oneLine(title, TITLE_MAX).toWellFormed();
     if (!clean || !brief.trim()) throw new Error('A task needs both a title and a brief.');
     const fingerprint = taskFingerprint(title, brief, input.requestedFolder, input.retryOf);
     const all = [...this.rows.values()];
     const known = this.operation(input.sourceThreadId, operationId, title, brief, input.requestedFolder, input.retryOf);
-    if (known) return known;
+    if (known) {
+      if (localGroupTask && known.group && !known.localGroupTask && known.state.status === 'reserved') {
+        return this.save({ ...known, localGroupTask, updatedAt: at, revision: known.revision + 1 });
+      }
+      return known;
+    }
     const active = all.filter(running);
     if (active.length + this.otherActive() >= BOT_WORKSPACE_CONCURRENCY || active.filter(row => row.botId === input.botId).length >= 2) {
       throw new Error('The workspace or Bot has reached its background task limit');
     }
+    const id = randomUUID();
+    if (groupFolder) {
+      if (!input.group) throw new Error('A local Group task folder needs a Group call.');
+      // Save it first: a failed reservation cannot leave an executable row
+      // without its receipt, and an unreferenced receipt does not start work.
+      if (localGroupTask) this.protectLocalGroupTask();
+      else this.protect(true);
+      this.saveFile(this.localFoldersFile, JSON.stringify({ ...this.localFolders(), [id]: groupFolder }) + '\n', 0o600);
+      delete scope.folder;
+      delete scope.requestedFolder;
+    }
     return this.save({
       ...scope, title: clean, operationId, fingerprint, briefPreview: oneLine(brief, BRIEF_KEPT).toWellFormed(),
-      id: randomUUID(), threadId: randomUUID(), nativeSessionId: randomUUID(), startedAt: at, updatedAt: at, revision: 1, state: { status: 'reserved' },
+      ...(groupFolder && { localGroupFolder: true }),
+      ...(localGroupTask && { localGroupTask }),
+      id, threadId: randomUUID(), nativeSessionId: randomUUID(), startedAt: at, updatedAt: at, revision: 1, state: { status: 'reserved' },
     });
   }
 
@@ -170,6 +232,11 @@ export class TaskJournal {
   groupTasks(groupId: string, roundId?: string): SavedTask[] {
     return structuredClone([...this.rows.values()].filter(row =>
       row.group?.groupId === groupId && (roundId === undefined || row.group.roundId === roundId)));
+  }
+
+  conversationTasks(botId: string, conversationId: string, threadId: string): SavedTask[] {
+    return structuredClone([...this.rows.values()].filter(row => !row.group &&
+      row.botId === botId && row.sourceConversationId === conversationId && row.sourceThreadId === threadId));
   }
 
   hasActive(botId: string): boolean {

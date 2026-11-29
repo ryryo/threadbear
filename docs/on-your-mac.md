@@ -905,11 +905,16 @@ the owning runner.
   `git clone` its repo from `origin` if this machine has no copy.
 - **Bots** (`runner/src/bots/`, `nativeBots`): the owning Runner stores the
   roster and conversation links in `<home>/bots/state.json` and each Bot's
-  notes, pending change and history under `<home>/bots/memory/`. Ordinary
+  notes, pending change and history under `<home>/bots/memory/`. The owning
+  Runner keeps operation and snapshot digests for the Bot memory tools in
+  `<home>/bots/memory-writes.json`. Note text stays in the scope's files
+  and journal. Ordinary
   thread records and transcripts keep the conversations. The first Bot data
   write adds `<home>/bots-format.json` so a managed release without support
   for that data cannot start. Bot notes go to the CLI of a linked conversation
-  as context. A Bot's own note adds its Bot, Thread, turn and input event to
+  as context. Explicit recall reads only the note files the current Bot turn
+  is allowed to search. The Runner keeps parsed copies in memory and rereads
+  a file when its inode, size or timestamps change. A Bot's own note adds its Bot, Thread, turn and input event to
   the memory journal. The owning Runner writes the notes files. It can mirror
   public Bot profiles, visible notes and work status to paired devices
   through Convex. The old process forwards active Bot tool calls to the
@@ -1070,7 +1075,10 @@ the owning runner.
   your Convex deployment (`runner/src/secret-values.ts`). Looked at when a
   folder first turns up, when a thread has just touched a file of secrets
   (including a `.env` in a folder of its choosing), and otherwise at most
-  every 5 minutes. Kept in memory, never logged, written down or sent anywhere.
+  every 5 minutes. A scan that hits an I/O error or doesn't finish in time
+  keeps previously known values and is retried. Paired Group history waits
+  for a complete scan before using that redaction policy. Values stay in
+  memory, never logged, written down or sent anywhere.
 
 ## Who it talks to
 

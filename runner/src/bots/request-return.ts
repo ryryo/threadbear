@@ -2,7 +2,7 @@
 // DS-Bot's answerSender (Apache-2.0, see ported/NOTICE), the durable
 // request and recipient identify a delivery across normal completion and recovery.
 import { keepResult, resultText, type KeptResult } from './handoff-result.ts';
-import type { AbandonedRequest, RequestRow, RequestStateStore } from './request-state.ts';
+import type { AbandonedRequest, CancelledRequest, RequestRow, RequestStateStore } from './request-state.ts';
 
 import type { InputEvidence } from './request-events.ts';
 
@@ -15,6 +15,7 @@ type Ports = {
   readResult: (source: KeptResult['source']) => string | undefined;
   removeQueuedInput: (row: RequestRow) => void;
   waitingParent: (row: RequestRow) => boolean;
+  canProtectCancelledResult?: () => boolean;
 };
 
 export class BotRequestReturn {
@@ -28,6 +29,7 @@ export class BotRequestReturn {
   settle(id: string, recovery = false): RequestRow {
     const { requests, inspectInput } = this.ports;
     let row = requests.get(id);
+    if (row.state.status === 'cancelled') return this.settleCancelled(row, row.state);
     if (row.state.status === 'abandoned') return this.settleAbandoned(row, row.state);
     if (row.state.status === 'returning') return this.returnReply(row);
     if (row.state.status === 'uncertain' && row.state.reply) {
@@ -108,9 +110,27 @@ export class BotRequestReturn {
       : requests.advance(row.id, row.revision, { ...state, notice, late });
   }
 
+  private settleCancelled(row: RequestRow, state: CancelledRequest): RequestRow {
+    if (state.reply) return row;
+    const { requests, inspectInput } = this.ports;
+    const input = inspectInput(row);
+    // Only keep a successful answer for reading. Never inspect or queue a
+    // return, reopen the request, or promote a failed turn's partial text.
+    if (input.kind !== 'complete') return row;
+    const result = keepResult({ threadId: row.targetThreadId, seq: input.seq }, input.text);
+    return requests.advance(row.id, row.revision, { ...state, reply: { turnId: input.turnId, replyId: `bot-reply:${row.id}`, result } });
+  }
+
   cancel(id: string, revision: number): RequestRow {
     const { requests, removeQueuedInput } = this.ports;
-    const row = requests.advance(id, revision, { status: 'cancelled', reason: 'Cancelled by the owner' });
+    const current = requests.get(id);
+    if (current.revision === revision && current.state.status === 'cancelled') throw new Error('This Bot request cannot enter that state');
+    // Capability is checked before saving, without catching protection or
+    // write errors. On an older supervisor the original cancellation still
+    // commits, but without embedding the previously recorded reply.
+    const hasReply = current.state.status === 'returning' || (current.state.status === 'uncertain' && current.state.reply !== undefined);
+    const keepRecordedReply = hasReply && this.ports.canProtectCancelledResult?.() !== false;
+    const row = requests.advance(id, revision, { status: 'cancelled', reason: 'Cancelled by the owner' }, { keepRecordedReply });
     // Use the stored cancellation even if thread.json could not be saved.
     // The queue checks this state again before CLI input.
     removeQueuedInput(row);

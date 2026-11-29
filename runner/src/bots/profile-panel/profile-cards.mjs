@@ -77,13 +77,14 @@ function MemoryCard({ bot, actions, t }) {
       h('span', { className: 'bt-mem-row-go' }, t('Manage'), h(ChevronRightIcon))))
 }
 
-export function BotProfileCards({ bot, actions, appearance, t, run }) {
+export function BotProfileCards({ bot, actions, appearance, execution, t, run }) {
   const save = patch => actions.updateBot(bot.id, patch);
   return h('div', { className: 'bt-bs' },
     appearance ? h(AvatarHeader, { bot, actions, run }) : null,
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, onSave: name => save({ name }) })),
       h(Row, { label: t('Label'), hint: t('Optional. Shown under the name.') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, onSave: role => save({ role }) }))),
+    execution,
     h(Card, { title: t('Instructions') },
       h(Row, { label: t('What this Bot does'), hint: t('Its job on the team. Part of the Bot\'s system prompt.'), stack: true },
         h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, placeholder: t('What this Bot is responsible for…'), onSave: instructions => save({ instructions }) }))),

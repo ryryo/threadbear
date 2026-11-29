@@ -309,6 +309,62 @@ test('unreadMessage: a message sent into a turn is unread until the CLI starts o
   state.close!();
 });
 
+test('inputAccepted: only the CLI starting an input sent on this query is acceptance', async (t) => {
+  const { session, state, outputs } = start([], { resume: true });
+  t.after(() => session.end({ hard: true }));
+  const group = 'bot-group:4ecdc2df-640c-4df5-96bf-e5d6256d568a';
+  const life = (stage: string, uuid: string, parent: string | null = null) =>
+    state.frame!({ type: 'command_lifecycle', command_uuid: uuid, state: stage, parent_tool_use_id: parent });
+  const receipts = () => outputs.filter((o) => o.kind === 'inputAccepted');
+
+  await life('started', group); // e.g. a replay on resume, before this query sends it
+  session.send({ id: group, text: '@Writer 继续', images: [] });
+  await life('queued', group);
+  assert.equal(state.sent[0].uuid, group);
+  assert.equal(state.sent[0].message.content, '@Writer 继续');
+  await life('started', `${group}-other`);
+  await life('started', group, 'child-tool');
+  await state.frame!({ type: 'command_lifecycle', command_uuid: group, state: 'started', session_id: 'another-session' });
+  assert.deepEqual(receipts(), []);
+  await state.frame!({ type: 'command_lifecycle', command_uuid: group, state: 'started', session_id: state.options.resume });
+  await life('started', group);
+  assert.deepEqual(receipts(), [{ kind: 'inputAccepted', inputId: group }]);
+  const acceptedAt = outputs.indexOf(receipts()[0]);
+  assert.deepEqual(outputs[acceptedAt - 1], { kind: 'messageState', id: group, state: 'started' });
+
+  session.send({ id: 'cancelled', text: 'cancel me', images: [] });
+  await life('queued', 'cancelled');
+  await life('cancelled', 'cancelled');
+  await life('started', 'cancelled');
+  session.send({ id: 'stopped', text: 'stop me', images: [] });
+  await session.interrupt();
+  await life('started', 'stopped');
+  assert.deepEqual(receipts(), [{ kind: 'inputAccepted', inputId: group }]);
+
+  session.send({ id: 'normal', text: 'hello again', images: [] });
+  await life('started', 'normal');
+  assert.deepEqual(receipts(), [{ kind: 'inputAccepted', inputId: group }, { kind: 'inputAccepted', inputId: 'normal' }]);
+  session.send({ id: 'ended', text: 'close the query', images: [] });
+  const ended = session.end({ hard: true });
+  await life('started', 'ended');
+  await ended;
+  assert.equal(receipts().length, 2);
+});
+
+test('inputAccepted: Claude result IDs alone, including errors, are not acceptance', async (t) => {
+  const { session, state, outputs } = start();
+  t.after(() => session.end({ hard: true }));
+  const sessionId = state.options.sessionId;
+  for (const [id, subtype, isError] of [['old-cli', 'success', false], ['failed', 'error_during_execution', true]] as const) {
+    session.send({ id, text: 'hello', images: [] });
+    await state.frame!({ type: 'system', subtype: 'init', session_id: sessionId });
+    await state.frame!({ type: 'result', subtype, is_error: isError, duration_ms: 1, session_id: sessionId, user_message_uuid: id, user_message_uuids: [id] });
+  }
+  assert.deepEqual(outputs.filter((o) => o.kind === 'result').map((o) => o.result.outcome), ['completed', 'failed']);
+  await state.frame!({ type: 'command_lifecycle', command_uuid: 'failed', state: 'started', session_id: sessionId });
+  assert.deepEqual(outputs.filter((o) => o.kind === 'inputAccepted'), []);
+});
+
 // Thread 46de9389 (7 Nov 2026): a background `tb land` finished just before
 // end_turn, and the agent read its notification with end_turn's result. The
 // work after that is past the card it gave, so Stop asks for another.
@@ -714,6 +770,22 @@ test('Plan first: ExitPlanMode becomes a plan card, and approving it switches th
 // suffix"): a card's input was cut at 16 KB, so Allow on a harmless start
 // ran whatever came after it. A command, and every argument of an MCP tool,
 // now goes on the card whole; one too long for that is refused unasked.
+test('Claude defers the Group Task tool permission to the scoped Runner tool handler', async () => {
+  const name = 'mcp__threadbear__task_start';
+  const args = { folder: '/synthetic/group-directory', title: 'Check the outline', brief: 'Review the headings.' };
+  for (const groupTaskTool of [name, undefined]) {
+    const { state, approvals } = start([], { groupTaskTool });
+    try {
+      await state.options.canUseTool(name, args, {
+        signal: new AbortController().signal, toolUseID: 'group-start', agentID: 'synthetic-worker',
+      });
+      assert.deepEqual(approvals.map(card => card.input), groupTaskTool ? [] : [args]);
+    } finally {
+      state.close!();
+    }
+  }
+});
+
 test('a command goes on its card whole, and one too long to show is refused with no card', async () => {
   const { state, approvals } = start();
   const opts = (id: string) => ({ signal: new AbortController().signal, toolUseID: id, agentID: 'a' });

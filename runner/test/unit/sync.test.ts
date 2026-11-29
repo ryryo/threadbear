@@ -218,6 +218,14 @@ test('view follows hibernate and den; cost is to the cent; working comes from ba
     { title: 'App Store Connect', url: 'https://appstoreconnect.apple.com/apps' },
   ]);
   assert.ok(!('links' in inbox));
+  const localFolder = toThreadDoc({
+    ...base, cwd: '/isolated/Group work ',
+    botLink: { botId: 'bot', conversationId: 'chat', groupId: 'group' },
+    localGroupFolder: true,
+  }, 'r', now);
+  assert.equal(localFolder.cwd, '');
+  assert.equal(localFolder.botLink?.groupId, 'group');
+  assert.equal('localGroupFolder' in localFolder, false);
   assert.ok(!('links' in forBackend(linked, LINKS_API_VERSION - 1, now)));
   assert.equal(forBackend(linked, LINKS_API_VERSION, now), linked);
   // What Alex last said goes up for the phone's row, to a backend that takes it.
@@ -1119,6 +1127,36 @@ test('approvals: the row carries what the thread waits on until it is answered',
   await tick();
   last = docs().filter((d) => d.threadId === t.id).at(-1)!;
   assert.deepEqual(last.pendingApproval, { approvalId: 'q1', kind: 'question', questions: [{ question: 'Which?', multiSelect: false, options: [{ label: 'A' }, { label: 'B', description: 'the other' }] }] });
+});
+
+test('a Group Task folder approval reaches sync as a fixed deny-only notice without local contents', async t => {
+  const { h, calls, sync } = setupFull();
+  t.after(async () => {
+    await sync.stop();
+    await h.runner.shutdown();
+  });
+  sync.start();
+  await sync.flushNow();
+  const { thread, turnId } = h.runner.create({ text: 'Start the synthetic round.', accountId: 'claude-3' });
+  session(h, thread.id).init();
+  const pending = h.runner.requestGroupTaskFolderApproval(thread.id, {
+    title: 'Hidden /synthetic-group/title',
+    brief: 'Full text /synthetic-group/alias',
+    cwd: '/synthetic-group/next ', parentCwd: '/synthetic-group/previous',
+    groupFolder: { cwd: '/synthetic-group/root', confined: true }, permissionMode: 'ask',
+    turnId, canPresent: () => true, current: () => true,
+  });
+  h.clock.advance(SYNC_COALESCE_MS);
+  await tick();
+  const sent = calls.filter(call => call.fn === 'sync:upsertThreads').flatMap(call => call.args.threads as ThreadDoc[]);
+  const card = sent.filter(row => row.threadId === thread.id).at(-1)?.pendingApproval;
+  assert.ok(card && card.kind === 'approval');
+  assert.equal(card.name, 'group_task_work_folder');
+  assert.deepEqual(card.options, ['deny']);
+  assert.equal(card.title, 'Review the Group Task working directory on the owning desktop.');
+  assert.doesNotMatch(JSON.stringify(calls), /synthetic-group/);
+  h.runner.respondApproval({ threadId: thread.id, approvalId: card.approvalId, decision: 'deny', remote: true });
+  assert.deepEqual(await pending, { decision: 'deny' });
 });
 
 test("handover: a draining runner's open card stays on its thread's row", async () => {

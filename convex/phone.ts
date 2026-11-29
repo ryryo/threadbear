@@ -14,7 +14,7 @@ import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, runnerStatsRow
 import { API_VERSION } from './version';
 import { pushLocale } from './pushText';
 import { botDeviceAction, botNoteTarget, botProfileEdit, botWorkspaceProjection } from './botWorkspaceValues';
-import { botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, safeBotNoteResult } from './botWorkspaceAuthority';
+import { botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, groupPostReceipt, isBotGroupPost, safeBotNoteResult } from './botWorkspaceAuthority';
 import { pushOff } from './pushHealth';
 import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, readEventBody, runnerName } from './sync';
@@ -162,11 +162,52 @@ async function stripThread(doc: Doc<'threads'>, owners: ProjectOwners): Promise<
 // none (an older backend) uses a cloud deployment's .convex.site twin.
 export const me = query({
   args: { token: v.string() },
-  returns: v.object({ name: v.string(), expiresAt: v.string(), apiVersion: v.number(), pushOff: v.optional(v.boolean()), site: v.optional(v.string()) }),
+  returns: v.object({ name: v.string(), expiresAt: v.string(), apiVersion: v.number(), pushOff: v.optional(v.boolean()), site: v.optional(v.string()), threadBotDetail: v.optional(v.literal(1)), groupDetail: v.optional(v.literal(1)) }),
   handler: async (ctx, { token }) => {
     const t = await checkPhoneToken(ctx, token);
     const site = siteUrl();
-    return { name: t.name, expiresAt: new Date(t.expiresAt).toISOString(), apiVersion: API_VERSION, ...(pushOff(process.env) ? { pushOff: true } : {}), ...(site ? { site } : {}) };
+    return { name: t.name, expiresAt: new Date(t.expiresAt).toISOString(), apiVersion: API_VERSION, threadBotDetail: 1 as const, groupDetail: 1 as const, ...(pushOff(process.env) ? { pushOff: true } : {}), ...(site ? { site } : {}) };
+  },
+});
+
+export const threadBotDetail = query({
+  args: { token: v.string(), threadId: v.string(), requestId: v.string() },
+  returns: v.union(
+    v.object({ status: v.literal('unavailable'), requestId: v.string() }),
+    v.object({
+      status: v.literal('ready'), requestId: v.string(), threadId: v.string(), runnerId: v.string(),
+      botId: v.string(), conversationId: v.string(), workspaceId: v.string(), epoch: v.number(),
+      checkedAt: v.number(), expiresAt: v.number(), profile: botWorkspaceProjection.fields.profiles.element,
+    }),
+  ),
+  handler: async (ctx, { token, threadId, requestId }) => {
+    const { expiresAt } = await checkPhoneToken(ctx, token);
+    const unavailable = { status: 'unavailable', requestId } as const;
+    if (!threadId || requestId.length !== 36 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) return unavailable;
+
+    // The exact mirrored Thread supplies the conversation identity. Private
+    // Threads stay local, and their former public profiles are withdrawn.
+    const threads = await ctx.db.query('threads').withIndex('by_threadId', q => q.eq('threadId', threadId)).take(2);
+    if (threads.length !== 1) return unavailable;
+    const { runnerId, botLink } = threads[0];
+    if (!botLink?.botId || !botLink.conversationId || botLink.groupId !== undefined || botLink.taskId !== undefined) return unavailable;
+
+    const rows = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).take(2);
+    if (rows.length !== 1) return unavailable;
+    const { workspace } = rows[0];
+    const { workspaceId, epoch } = workspace;
+    if (workspace.ownerRunnerId !== runnerId || !workspaceId || !Number.isSafeInteger(epoch) || epoch < 1) return unavailable;
+    const owner = await botWorkspaceOwner(ctx, workspaceId);
+    if (!owner || owner.ownerRunnerId !== runnerId || owner.epoch !== epoch || owner.transfer?.state === 'staged') return unavailable;
+
+    const { botId, conversationId } = botLink;
+    const profiles = workspace.profiles.filter(profile => profile.id === botId);
+    if (profiles.length !== 1) return unavailable;
+    const { id, name, role, instructions, revision } = profiles[0];
+    return {
+      status: 'ready' as const, requestId, threadId, runnerId, botId, conversationId, workspaceId, epoch,
+      checkedAt: Date.now(), expiresAt, profile: { id, name, role, instructions, revision },
+    };
   },
 });
 
@@ -533,11 +574,13 @@ export const command = query({
   args: { token: v.string(), commandId: v.id('commands') },
   // result (API 62): a slashCommands command's answer, the thread's list;
   // (API 86) a designReviews command's, as JSON text.
-  returns: v.object({ state: v.union(v.literal('pending'), v.literal('taken'), v.literal('done'), v.literal('failed')), note: v.optional(v.string()), threadId: v.optional(v.string()), result: v.optional(v.any()) }),
+  returns: v.object({ state: v.union(v.literal('pending'), v.literal('taken'), v.literal('done'), v.literal('failed')), note: v.optional(v.string()), threadId: v.optional(v.string()), result: v.optional(v.any()),
+    delivery: v.optional(v.union(v.literal('uncertain'), v.literal('not-delivered'))) }),
   handler: async (ctx, { token, commandId }) => {
     await checkPhoneToken(ctx, token);
     const c = await ctx.db.get(commandId);
     if (!c) throw new ConvexError({ kind: 'notFound', message: 'no such command' });
+    const groupPost = isBotGroupPost(c);
     let result: unknown;
     // A design review (API 86) goes as the runner's JSON text, for the phone
     // to parse: its notes are keyed by option id, which can be any text, and
@@ -545,13 +588,20 @@ export const command = query({
     if (c.kind === 'designReviews' && c.result) result = c.result;
     else if ((c.kind === 'slashCommands' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction') && c.result) {
       try {
-        result = JSON.parse(c.kind === 'botDeviceAction' ? await safeBotNoteResult(ctx, c, c.result) : c.result);
+        if (groupPost) {
+          if (c.state === 'done') result = groupPostReceipt(c.result);
+        } else {
+          result = JSON.parse(c.kind === 'botDeviceAction' ? await safeBotNoteResult(ctx, c, c.result) : c.result);
+        }
       } catch {
         result = undefined;
       }
     }
     const note = c.note && await erasedBotNoteCommand(ctx, c) ? 'This Bot memory note was permanently erased.' : c.note;
-    return { state: c.state, ...(note ? { note } : {}), ...(c.resultThreadId ? { threadId: c.resultThreadId } : {}), ...(result !== undefined ? { result } : {}) };
+    const delivery = groupPost && c.state === 'failed' ? {
+      delivery: c.takenAt !== undefined || c.commandState.kind === 'lapsed' ? 'uncertain' as const : 'not-delivered' as const,
+    } : {};
+    return { state: c.state, ...delivery, ...(note ? { note } : {}), ...(!groupPost && c.resultThreadId ? { threadId: c.resultThreadId } : {}), ...(result !== undefined ? { result } : {}) };
   },
 });
 
@@ -718,6 +768,79 @@ export const removePocketCard = mutation({
   },
 });
 
+const groupLocator = v.object({ runnerId: v.string(), workspaceId: v.string(), epoch: v.number(), groupId: v.string() });
+const groupPreview = botWorkspaceProjection.fields.groups.element;
+const groupMemory = botWorkspaceProjection.fields.notes.element;
+const groupStatuses = new Set(['idle', 'running', 'finalizing', 'done', 'stopped']);
+
+// Both callers resolve the exact public Group inside their own transaction.
+// A mirror row is not evidence of ownership after a move.
+async function currentPairedGroup(ctx: QueryCtx, { runnerId, workspaceId, epoch, groupId }: Infer<typeof groupLocator>) {
+  if (!runnerId || !workspaceId || !groupId || !Number.isSafeInteger(epoch) || epoch < 1) return null;
+  const owners = await ctx.db.query('botWorkspaceOwners').withIndex('by_workspaceId', q => q.eq('workspaceId', workspaceId)).take(2);
+  if (owners.length !== 1) return null;
+  const [owner] = owners;
+  const move = owner.transfer?.state;
+  if (owner.ownerRunnerId !== runnerId || owner.epoch !== epoch ||
+      (owner.transfer !== undefined && move !== 'claimed' && move !== 'cancelled')) return null;
+
+  const rows = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).take(2);
+  if (rows.length !== 1) return null;
+  const { workspace } = rows[0];
+  if (workspace?.ownerRunnerId !== runnerId || workspace.workspaceId !== workspaceId || workspace.epoch !== epoch ||
+      !Array.isArray(workspace.groups)) return null;
+  const matches = workspace.groups.filter(group => group?.id === groupId);
+  if (matches.length !== 1) return null;
+  const { title, status, queued, events } = matches[0];
+  if (typeof title !== 'string' || !groupStatuses.has(status) || !Number.isSafeInteger(queued) || queued < 0 || !Array.isArray(events) || events.length > 20) return null;
+
+  // Copy only the existing preview fields. Never infer a Thread identity or
+  // pass on any unrelated fields that may be present on a mirror row.
+  const preview: Infer<typeof groupPreview>['events'] = [];
+  const ids = new Set<string>();
+  for (const event of events) {
+    if (typeof event?.id !== 'string' || !event.id || ids.has(event.id) || typeof event.text !== 'string') return null;
+    ids.add(event.id);
+    preview.push({ id: event.id, text: event.text });
+  }
+  return { group: { id: groupId, title, status, queued, events: preview }, notes: workspace.notes };
+}
+
+function pairedGroupMemory(notes: Infer<typeof groupMemory>[], groupId: string): Infer<typeof groupMemory> | undefined {
+  if (!Array.isArray(notes)) return;
+  const scopes = notes.filter(note => note?.scope === 'group' && note.scopeId === groupId);
+  if (scopes.length !== 1) return;
+  const { revision, rows } = scopes[0];
+  if (typeof revision !== 'string' || !Array.isArray(rows)) return;
+  const ids = new Set<string>();
+  const picked: Infer<typeof groupMemory>['rows'] = [];
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !row.id || ids.has(row.id) || typeof row.text !== 'string' || typeof row.pinned !== 'boolean') return;
+    ids.add(row.id);
+    picked.push({ id: row.id, text: row.text, pinned: row.pinned });
+  }
+  return { scope: 'group', scopeId: groupId, revision, rows: picked };
+}
+
+export const groupDetail = query({
+  args: { token: v.string(), requestId: v.string(), ...groupLocator.fields },
+  returns: v.union(
+    v.object({ status: v.literal('unavailable'), requestId: v.string() }),
+    v.object({ status: v.literal('ready'), requestId: v.string(), ...groupLocator.fields,
+      checkedAt: v.number(), expiresAt: v.number(), group: groupPreview, memory: v.optional(groupMemory) }),
+  ),
+  handler: async (ctx, { token, requestId, ...locator }) => {
+    const { expiresAt } = await checkPhoneToken(ctx, token);
+    const unavailable = { status: 'unavailable', requestId } as const;
+    if (requestId.length !== 36 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) return unavailable;
+    const current = await currentPairedGroup(ctx, locator);
+    if (!current) return unavailable;
+    const memory = pairedGroupMemory(current.notes, locator.groupId);
+    return { status: 'ready' as const, requestId, ...locator, checkedAt: Date.now(), expiresAt, group: current.group,
+      ...(memory && { memory }) };
+  },
+});
+
 export const botWorkspaceAvailable = query({
   args: { token: v.string() },
   returns: v.boolean(),
@@ -838,16 +961,28 @@ export const actOnBotWorkspace = mutation({
   returns: v.id('commands'),
   handler: async (ctx, { token, runnerId, input }) => {
     await checkPhoneToken(ctx, token);
-    const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
-    const workspace = row?.workspace;
-    if (!workspace || workspace.workspaceId !== input.workspaceId || workspace.epoch !== input.epoch) {
-      throw new ConvexError({ kind: 'notFound', message: 'The Bot workspace changed. Reload it before sending.' });
-    }
     const action = input.action;
-    const visible = action.kind === 'group.post' ? workspace.groups.some(group => group.id === action.groupId)
-      : action.kind === 'task.stop' ? workspace.tasks.some(task => task.id === action.taskId)
-      : workspace.notes.some(note => note.scopeId === action.scope.id && note.scope === action.scope.kind);
-    if (!visible) throw new ConvexError({ kind: 'notFound', message: 'That work is unavailable on this device.' });
+    const { workspaceId, epoch } = input;
+    if (action.kind === 'group.post') {
+      if (!await currentPairedGroup(ctx, { runnerId, workspaceId, epoch, groupId: action.groupId })) {
+        throw new ConvexError({ kind: 'notFound', message: 'This Group is unavailable. Reload it before sending.' });
+      }
+    } else if ('scope' in action && action.scope.kind === 'group') {
+      const groupId = action.scope.id;
+      const current = await currentPairedGroup(ctx, { runnerId, workspaceId, epoch, groupId });
+      if (!current || !pairedGroupMemory(current.notes, groupId)) {
+        throw new ConvexError({ kind: 'notFound', message: 'This Group memory is unavailable. Reload it before editing.' });
+      }
+    } else {
+      const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
+      const workspace = row?.workspace;
+      if (!workspace || workspace.workspaceId !== input.workspaceId || workspace.epoch !== input.epoch) {
+        throw new ConvexError({ kind: 'notFound', message: 'The Bot workspace changed. Reload it before sending.' });
+      }
+      const visible = action.kind === 'task.stop' ? workspace.tasks.some(task => task.id === action.taskId)
+        : workspace.notes.some(note => note.scopeId === action.scope.id && note.scope === action.scope.kind);
+      if (!visible) throw new ConvexError({ kind: 'notFound', message: 'That work is unavailable on this device.' });
+    }
     if ((action.kind === 'note.edit' || action.kind === 'note.remove') &&
         await botNoteErased(ctx, input.workspaceId, action.scope, action.entryId)) {
       throw new ConvexError({ kind: 'notFound', message: 'This Bot memory note was permanently erased.' });
@@ -1557,7 +1692,8 @@ async function queue(ctx: MutationCtx, runnerId: string, kind: 'send' | 'respond
     if (++n >= WAITING_PER_RUNNER || bytes > WAITING_BYTES_PER_RUNNER) throw new ConvexError({ kind: 'tooMany', message: 'Too much is waiting for that runner: it takes it when it next comes online.' });
   }
   const commandId = await queued(ctx, { runnerId, ...(threadId ? { threadId } : {}), kind, args, createdAt: Date.now(),
-    ...(kind === 'botDeviceAction' ? { botDeviceReceiptVersion: 1 } : {}), ...(botNote ? { botNote } : {}) });
+    ...(kind === 'botDeviceAction' ? { botDeviceReceiptVersion: 1 } : {}), ...(botNote ? { botNote } : {}),
+    ...(isBotGroupPost({ kind, args }) ? { botGroupPost: true } : {}) });
   for (const image of Array.isArray(args.images) ? (args.images as { storageId: Id<'_storage'> }[]) : []) await ctx.db.insert('commandFiles', { storageId: image.storageId, commandId });
   return commandId;
 }

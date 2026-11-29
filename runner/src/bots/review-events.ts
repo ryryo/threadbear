@@ -2,7 +2,7 @@ import type { EventBody } from '../protocol.ts';
 
 export type ReviewLine = { who: 'user' | 'you'; text: string; seq: number };
 
-function unquoted(text: string): string {
+export function unquoted(text: string): string {
   let fence: string | undefined;
   const lines: string[] = [];
   for (const line of text.split(/\r?\n/)) {

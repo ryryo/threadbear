@@ -16,12 +16,14 @@ export type AbandonedRequest = {
   text: string;
   late?: RequestResult;
 };
+export type CancelledRequest = { status: 'cancelled'; reason: string; reply?: RequestResult };
 type RequestState =
   | { status: 'admitted' }
   | { status: 'queued' | 'running'; turnId: string }
   | ({ status: 'returning' | 'returned' } & RequestResult)
   | { status: 'uncertain'; reason: string; reply?: RequestResult }
-  | { status: 'failed' | 'cancelled'; reason: string }
+  | { status: 'failed'; reason: string }
+  | CancelledRequest
   | AbandonedRequest;
 export type RequestRow = RequestNode & {
   revision: number;
@@ -48,13 +50,14 @@ const transitions: Record<RequestState['status'], ReadonlySet<RequestState['stat
   returned: new Set(),
   failed: new Set(),
   uncertain: new Set(['queued', 'running', 'returned', 'cancelled', 'abandoned']),
-  cancelled: new Set(),
+  cancelled: new Set(['cancelled']),
   abandoned: new Set(['abandoned']),
 };
 
 const key = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 128 && !value.includes('\u0000');
 
 function validResult(row: RequestRow, reply: RequestResult): boolean {
+  if (!reply) return false;
   const { result, replyId, turnId, failed } = reply;
   return replyId === `bot-reply:${row.id}` && key(turnId) && (failed === undefined || typeof failed === 'boolean') &&
     result?.source?.threadId === row.targetThreadId && Number.isSafeInteger(result.source.seq) && result.source.seq > 0 &&
@@ -70,8 +73,8 @@ function validState(row: RequestRow): boolean {
     case 'admitted': return true;
     case 'queued':
     case 'running': return key(state.turnId);
-    case 'failed':
-    case 'cancelled': return typeof state.reason === 'string' && state.reason.length > 0 && state.reason.length <= 1_000;
+    case 'failed': return typeof state.reason === 'string' && state.reason.length > 0 && state.reason.length <= 1_000;
+    case 'cancelled':
     case 'uncertain':
       return typeof state.reason === 'string' && state.reason.length > 0 && state.reason.length <= 1_000 &&
         (state.reply === undefined || validResult(row, state.reply));
@@ -129,11 +132,11 @@ export function readRequestJournal(text: string): Map<string, RequestRow> {
 
 export class RequestStateStore {
   private readonly file: string;
-  private readonly protect: (abandoned: boolean) => void;
+  private readonly protect: (abandoned: boolean, retainedCancellation: boolean) => void;
   private readonly write: typeof atomicWriteFileSync;
   private rows: Map<string, RequestRow>;
 
-  constructor(root: string, protect: (abandoned: boolean) => void, write = atomicWriteFileSync) {
+  constructor(root: string, protect: RequestStateStore['protect'], write = atomicWriteFileSync) {
     this.file = join(root, 'requests.json');
     this.protect = protect;
     this.write = write;
@@ -143,7 +146,7 @@ export class RequestStateStore {
   private save(row: RequestRow): RequestRow {
     if (!validRow(row)) throw new Error('Invalid Bot request row');
     const next = new Map(this.rows).set(row.id, row);
-    this.protect(row.state.status === 'abandoned');
+    this.protect(row.state.status === 'abandoned', row.state.status === 'cancelled' && row.state.reply !== undefined);
     this.write(this.file, JSON.stringify([...next.values()]) + '\n', 0o600);
     this.rows = next;
     return structuredClone(row);
@@ -196,7 +199,7 @@ export class RequestStateStore {
     return this.save({ ...row, when, revision: row.revision + 1, state: { status: when === 'now' ? 'running' : 'queued', turnId } });
   }
 
-  advance(id: string, expectedRevision: number, state: RequestState): RequestRow {
+  advance(id: string, expectedRevision: number, state: RequestState, cancellation?: { keepRecordedReply: boolean }): RequestRow {
     const row = this.get(id);
     if (row.revision !== expectedRevision) throw new Error('This Bot request changed');
     if (!transitions[row.state.status].has(state.status)) throw new Error('This Bot request cannot enter that state');
@@ -213,6 +216,19 @@ export class RequestStateStore {
       }
     }
     const expected = row.state.status === 'returning' ? row.state : row.state.status === 'uncertain' ? row.state.reply : undefined;
+    if (state.status === 'cancelled') {
+      if (row.state.status === 'cancelled') {
+        if (row.state.reason !== state.reason || row.state.reply || !state.reply || state.reply.failed) {
+          throw new Error('The cancelled request can only keep its first late answer');
+        }
+      } else {
+        if (state.reply) throw new Error('A cancellation can only keep the already saved reply');
+        if (expected && cancellation?.keepRecordedReply !== false) {
+          const { turnId, replyId, result, failed } = expected;
+          state = { ...state, reply: { turnId, replyId, result, ...(failed !== undefined && { failed }) } };
+        }
+      }
+    }
     if (state.status === 'returned' && (!expected || expected.replyId !== state.replyId ||
         expected.turnId !== state.turnId || expected.failed !== state.failed || JSON.stringify(expected.result) !== JSON.stringify(state.result))) {
       throw new Error('The result delivery does not match its saved receipt');

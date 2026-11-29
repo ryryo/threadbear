@@ -33,7 +33,8 @@ export class BotTeams {
     }
     const bot = repo.get(link.botId);
     if (bot.archivedAt || bot.privacy) throw new RpcError(ErrorCode.notAllowed, 'This Bot cannot use team management tools.');
-    return { bot, team: repo.team(repo.teamIdForBot(bot.id)), ceiling: lowerMode(st.rec.permissionMode, runner.accessOf(threadId)) };
+    return { bot, team: repo.team(repo.teamIdForBot(bot.id)), ceiling: lowerMode(st.rec.permissionMode, runner.accessOf(threadId)),
+      turn: st.rt.turn };
   }
 
   private nonPrivateMember(team: Team, id: string): Bot {
@@ -92,16 +93,22 @@ export class BotTeams {
     });
   }
 
-  editBot(threadId: string, revision: number, botId: string, botRevision: number, update: Profile) {
+  async editBot(threadId: string, revision: number, botId: string, botRevision: number, update: Profile, signal?: AbortSignal) {
     const { repo, runner, protect } = this.ports;
-    const { bot, team } = this.actor(threadId);
-    const grant = chiefGrant(team, bot, 'updateOtherBot', revision);
-    if (!grant.botIds.includes(botId) || Object.keys(update).some(field => !grant.fields.some(allowed => allowed === field))) {
-      throw new RpcError(ErrorCode.notAllowed, 'This Chief cannot update those settings on that Bot.');
-    }
-    this.nonPrivateMember(team, botId);
-    protect();
-    return repo.updateManagedBot(team.id, revision, bot.id, botId, botRevision, update, runner.isoNow());
+    const { turn } = this.actor(threadId);
+    return repo.writeAfterHistoryRevoked(() => {
+      if (signal?.aborted || runner.threads.get(threadId)?.rt.turn !== turn) {
+        throw new RpcError(ErrorCode.notAllowed, 'Update the Bot from the same Bot turn.');
+      }
+      const { bot, team } = this.actor(threadId);
+      const grant = chiefGrant(team, bot, 'updateOtherBot', revision);
+      if (!grant.botIds.includes(botId) || Object.keys(update).some(field => !grant.fields.some(allowed => allowed === field))) {
+        throw new RpcError(ErrorCode.notAllowed, 'This Chief cannot update those settings on that Bot.');
+      }
+      this.nonPrivateMember(team, botId);
+      protect();
+      return repo.updateManagedBot(team.id, revision, bot.id, botId, botRevision, update, runner.isoNow());
+    });
   }
 
   async stopBot(threadId: string, revision: number, botId: string, reason: string) {

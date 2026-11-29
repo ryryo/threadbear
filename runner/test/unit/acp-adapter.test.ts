@@ -109,6 +109,7 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
 }
 
 const results = (out: AdapterOutput[]) => out.filter((o): o is Extract<AdapterOutput, { kind: 'result' }> => o.kind === 'result').map((o) => o.result);
+const inputReceipts = (out: AdapterOutput[]) => out.filter((o) => o.kind === 'inputAccepted');
 const events = (out: AdapterOutput[], type: string) => out.flatMap((o) => (o.kind === 'event' && o.event.type === type ? [o.event as never] : []));
 
 async function turn(r: ReturnType<typeof rig>, s: AcpSession, text: string, id = 'turn-1'): Promise<void> {
@@ -374,6 +375,7 @@ test('resume goes through session/resume, with no first-message preamble', async
   await turn(r, s, 'hello');
   assert.ok(r.log().some((l) => l.resumed === 'ses-old'));
   assert.ok(!r.log().some((l) => String(l.prompt ?? '').includes('SECRET BRIEF')));
+  assert.deepEqual(inputReceipts(r.outputs), [{ kind: 'inputAccepted', inputId: 'turn-1' }]);
 });
 
 // ---- Turns
@@ -400,11 +402,78 @@ test('the reply, its usage and cost come through; messages sent during a turn ru
   assert.equal(first.answers, 'a');
   assert.equal(first.queuedTurns, 1);
   assert.equal(first.totalCostUsd, 0.25);
+  assert.deepEqual(inputReceipts(r.outputs), [{ kind: 'inputAccepted', inputId: 'a' }]);
+  assert.equal(r.outputs[r.outputs.findIndex((o) => o.kind === 'result') - 1]?.kind, 'inputAccepted');
   await until(() => results(r.outputs).length === 2);
   assert.equal(results(r.outputs)[1].answers, 'b');
+  assert.deepEqual(inputReceipts(r.outputs), [{ kind: 'inputAccepted', inputId: 'a' }, { kind: 'inputAccepted', inputId: 'b' }]);
   assert.equal((events(r.outputs, 'assistant.text')[0] as { text: string }).text, 'all done');
   assert.ok(r.outputs.some((o) => o.kind === 'context' && o.contextTokens === 1000 && o.contextWindow === 200000));
   assert.ok(r.outputs.some((o) => o.kind === 'cliVersion' && o.version === '9.9.9'));
+});
+
+// Use the existing fake agent's held prompt, delivering only the chosen fault
+// frames at the line reader boundary (still using its real pending RPC).
+function promptWire(s: AcpSession) {
+  const { proc } = s as unknown as { proc: { pending: Map<number, { method: string }>; onLine(line: Buffer): void } };
+  const id = [...proc.pending].find(([, p]) => p.method === 'session/prompt')?.[0];
+  assert.notEqual(id, undefined);
+  return { id: id!, frame: (msg: object) => proc.onLine(Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, ...msg }))) };
+}
+
+test('inputAccepted: ACP rejects other requests, malformed or error replies, and wrong sessions', async () => {
+  const r = rig({ opts: { resume: true, sessionId: 'ses-old' } });
+  const s = r.start();
+  const cases = [
+    { result: {} },
+    { result: { stopReason: 'other' } },
+    { result: { stopReason: 'cancelled' } },
+    { result: { stopReason: 'refusal' } },
+    { result: { stopReason: 'error' } },
+    { error: { code: -32603, message: 'test failure' }, result: { stopReason: 'end_turn' } },
+    { jsonrpc: '1.0', result: { stopReason: 'end_turn' } },
+    { error: null, result: { stopReason: 'end_turn' } },
+    { result: { stopReason: 'end_turn', sessionId: 'not-ses-old' } },
+    { result: { stopReason: 'end_turn' } },
+  ];
+  for (const [i, frame] of cases.entries()) {
+    const done = r.nextResult();
+    const id = i === cases.length - 1 ? 'normal' : `negative-${i}`;
+    const text = `続ける ${i}\nhang`;
+    s.send({ id, text, images: [] });
+    await until(() => r.log().some((l) => l.prompt === text));
+    const wire = promptWire(s);
+    wire.frame({ id: wire.id + 999, result: { stopReason: 'end_turn' } });
+    wire.frame({ id: undefined, method: 'session/update', params: { sessionId: 'ses-old', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'not a receipt' } } } });
+    assert.deepEqual(inputReceipts(r.outputs), []);
+    assert.equal(results(r.outputs).length, i);
+    wire.frame(frame);
+    await done;
+    assert.equal(results(r.outputs).at(-1)?.answers, id);
+    assert.deepEqual(inputReceipts(r.outputs), id === 'normal' ? [{ kind: 'inputAccepted', inputId: 'normal' }] : []);
+  }
+});
+
+test('inputAccepted: ACP ignores an apparent success after Stop or from a closed connection', async () => {
+  const r = rig();
+  const s = r.start();
+  const done = r.nextResult();
+  s.send({ id: 'stopped', text: 'hang', images: [] });
+  await until(() => r.log().some((l) => l.prompt === 'hang'));
+  const stopped = promptWire(s);
+  await s.interrupt();
+  stopped.frame({ result: { stopReason: 'end_turn' } });
+  await done;
+  assert.equal(results(r.outputs).at(-1)?.outcome, 'interrupted');
+  assert.deepEqual(inputReceipts(r.outputs), []);
+
+  s.send({ id: 'closed', text: 'other input\nhang', images: [] });
+  await until(() => r.log().some((l) => l.prompt === 'other input\nhang'));
+  const closed = promptWire(s);
+  s.kill();
+  closed.frame({ result: { stopReason: 'end_turn' } });
+  await r.exited();
+  assert.deepEqual(inputReceipts(r.outputs), []);
 });
 
 test('Plan first: the last reply is proposed as the plan', async () => {

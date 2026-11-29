@@ -8,6 +8,7 @@ import { diffLines } from '../../diff.ts';
 import { displayPath, truncateInput } from '../../tools.ts';
 import { firstLineSafely } from '../../safe-cut.ts';
 import { truncateResultText, type NormalizerContext } from '../context.ts';
+import { GROUP_TASK_FAILED, GROUP_TASK_TITLE, GROUP_TASK_TOOL_NAME, isGroupTaskTool } from '../../threadbear-tool-names.ts';
 import type { AdapterOutput } from '../types.ts';
 
 export type AcpToolCall = {
@@ -40,6 +41,13 @@ type Tool = {
   output: AcpToolContent[];
   rawOutput?: unknown;
   diffed: Set<string>;
+  // The permission adapter also uses groupTask's conservative veto. Only
+  // provider identity, not a display title or that veto, classifies a row.
+  groupTask?: boolean;
+  mcpProjection?: 'groupTask' | 'ordinary';
+  grokWrapper?: boolean;
+  mcpHint?: boolean;
+  deferredDiffs?: AcpToolContent[];
   // A call through Grok's use_tool (useToolCall), and once it names the
   // tool it calls.
   wrapped?: boolean;
@@ -183,11 +191,34 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 const firstLine = (s: string): string => firstLineSafely(s, 200, '…');
 
+// task_start emits this exact receipt with two Runner-generated UUIDs.
+// Never project a success summary, trailing text, or block of another type.
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const GROUP_TASK_RECEIPT = new RegExp(`^Started task ${UUID} in thread ${UUID}\\.$`);
+
+function groupTaskReceipt(u: AcpToolCall): string | undefined {
+  const raw = u.rawOutput;
+  if (isPlainObject(raw) && raw.isError === true) return undefined;
+  const text = (v: unknown) => typeof v === 'string' && v.length === 97 && GROUP_TASK_RECEIPT.test(v) ? v : undefined;
+  const block = (v: unknown) => isPlainObject(v) && v.type === 'text' ? text(v.text) : undefined;
+  const direct = Array.isArray(u.content) ? u.content.map((c) => block(c?.type === 'content' ? c.content : c)) : [];
+  const output = isPlainObject(raw) ? raw.output : undefined;
+  const blocks = Array.isArray(raw) ? raw : isPlainObject(raw) && Array.isArray(raw.content) ? raw.content : [];
+  return direct.find(Boolean) ?? text(raw) ?? text(output) ?? (isPlainObject(output) ? text(output.OkayOutput) : undefined) ?? blocks.map(block).find(Boolean);
+}
+
 // The threadbear tools reach the agent as an MCP server; called
 // `threadbear_end_turn` there, and mcp__threadbear__end_turn everywhere else.
 export function canonicalToolName(name: string): string {
   const m = /^threadbear[_:.-]+(.+)$/.exec(name);
   return m ? `mcp__threadbear__${m[1]}` : name;
+}
+
+// The MCP tool a frame says it is, as <server>__<tool>. Prefer this to the
+// human-facing name/title in the row, which can contain the tool arguments.
+export function mcpIdOf(u: Record<string, unknown>): string | undefined {
+  const m = isPlainObject(u._meta) && isPlainObject(u._meta.mcp) ? u._meta.mcp : undefined;
+  return m && typeof m.server === 'string' && typeof m.tool === 'string' ? `${m.server}__${m.tool}` : undefined;
 }
 
 // Grok calls a deferred tool (an MCP server's, threadbear's among them)
@@ -216,10 +247,12 @@ export class AcpNormalizer {
   costUsd?: number;
 
   private movesAskedCalls: boolean;
+  private groupTaskTool?: string;
 
-  constructor(ctx: NormalizerContext, o: { movesAskedCalls?: boolean } = {}) {
+  constructor(ctx: NormalizerContext, o: { movesAskedCalls?: boolean; groupTaskTool?: string } = {}) {
     this.ctx = ctx;
     this.movesAskedCalls = o.movesAskedCalls === true;
+    if (isGroupTaskTool(GROUP_TASK_TOOL_NAME, o.groupTaskTool)) this.groupTaskTool = GROUP_TASK_TOOL_NAME;
   }
 
   // The last reply's words, for a Plan first thread's plan card.
@@ -312,6 +345,27 @@ export class AcpNormalizer {
     if (typeof u.name === 'string' && u.name) t.name = u.name;
     if (typeof u.title === 'string' && u.title) t.title = u.title;
     const wrapped = useToolCall(u, t);
+    if (this.groupTaskTool) {
+      const mcp = mcpIdOf(u);
+      // Preserve the adapter's permission veto, including its conservative
+      // aliases. This is not the evidence used for transcript publication.
+      if (!t.groupTask) {
+        const name = mcp ? `mcp__${mcp}` : canonicalToolName(wrapped?.name || t.name || t.title || '');
+        if (isGroupTaskTool(name, this.groupTaskTool)) t.groupTask = true;
+      }
+      const meta = (u as Record<string, unknown>)._meta;
+      const pair = isPlainObject(meta) && isPlainObject(meta.mcp) ? meta.mcp : undefined;
+      if (pair || (isPlainObject(meta) && meta.is_mcp_tool_call === true)) t.mcpHint = true;
+      const grok = isPlainObject(meta) ? meta['x.ai/tool'] : undefined;
+      if (isPlainObject(grok) && grok.name === 'use_tool' && grok.kind === 'use_tool') t.grokWrapper = true;
+      const raw = u.rawOutput;
+      const grokMcp = t.grokWrapper && isPlainObject(raw) && raw.type === 'MCP' && typeof raw.server_name === 'string' && raw.server_name && typeof raw.tool_name === 'string' && raw.tool_name
+        ? `${raw.server_name}__${raw.tool_name}` : undefined;
+      const identity = (pair?.server && pair.tool ? mcp : undefined) ?? grokMcp ?? (t.grokWrapper ? wrapped?.name : undefined);
+      if (identity && t.mcpProjection !== 'groupTask') {
+        t.mcpProjection = isGroupTaskTool(`mcp__${identity}`, this.groupTaskTool) ? 'groupTask' : 'ordinary';
+      }
+    }
     if (wrapped) {
       // The row is the tool it calls, so the runner sees end_turn as
       // end_turn: named `use_tool`, every Grok review's verdict went unseen
@@ -330,7 +384,7 @@ export class AcpNormalizer {
   // it, or when the call's own updates say it runs: one allowed without a
   // card may be run under another id (Antigravity's create_file, 20 Nov
   // 2026), and a row for the request would be left open, then failed.
-  noteCall(call: AcpToolCall): { id: string; row: string; paths: string[]; kind?: string; input: Record<string, unknown>; title?: string } {
+  noteCall(call: AcpToolCall): { id: string; row: string; paths: string[]; kind?: string; input: Record<string, unknown>; title?: string; groupTask?: boolean } {
     const id = typeof call.toolCallId === 'string' && call.toolCallId ? call.toolCallId : crypto.randomUUID();
     const t = this.tool(id);
     t.asked = true;
@@ -338,7 +392,7 @@ export class AcpNormalizer {
     const diffs = (Array.isArray(call.content) ? call.content : []).filter((c) => c?.type === 'diff');
     if (diffs.length) t.askedDiffs = diffs;
     t.askedFiles = namedFiles(call);
-    return { id, row: t.row, paths: [...t.paths], kind: t.acpKind, input: t.input, title: t.title };
+    return { id, row: t.row, paths: [...t.paths], kind: t.acpKind, input: t.input, title: t.title, groupTask: t.groupTask };
   }
 
   // How a request was answered: only one let go ahead can be the call an
@@ -352,6 +406,7 @@ export class AcpNormalizer {
   showCall(id: string): AdapterOutput[] {
     const t = this.tools.get(id);
     if (!t) return [];
+    if (this.waitsForIdentity(t) || (t.done && t.mcpProjection === 'groupTask')) return [];
     const out: AdapterOutput[] = [];
     this.emitCall(t, out);
     this.emitDiffs(t, out);
@@ -389,6 +444,7 @@ export class AcpNormalizer {
     // Tried again until the call's row is out, as its first frame may name
     // no file yet (Codex's review, 20 Nov 2026).
     const had = this.tools.get(u.toolCallId);
+    if (had?.done && (!had.emitted || had.mcpProjection === 'groupTask')) return;
     const asked = !had ? this.askedFor(u) : !had.emitted && had.allowed === undefined && !had.done && had.row === had.id ? this.askedFor(u, typeof u.kind === 'string' ? u.kind : had.acpKind) : undefined;
     const t = this.tool(u.toolCallId);
     if (asked) {
@@ -398,21 +454,26 @@ export class AcpNormalizer {
       t.diffed = asked.diffed;
       t.askedDiffs = asked.askedDiffs;
     }
-    // Closed at a turn's end before it was ever shown: a row now would never
-    // get its result.
-    if (t.done && !t.emitted) return;
     if (u.status === 'in_progress' || u.status === 'completed' || u.status === 'failed') t.ran = true;
+    if (!t.emitted && this.waitsForIdentity(t) && t.output.some((c) => c?.type === 'diff')) t.deferredDiffs = t.output;
     this.merge(t, u);
     // Agents can open a call with nothing filled in yet (OpenCode: title
     // "write", rawInput {}), so the row waits for its input or its start.
     const over = u.status === 'completed' || u.status === 'failed';
+    if (!over && this.waitsForIdentity(t)) return;
     const under = u.status === 'in_progress' || over;
     // A use_tool call's row waits for the tool it names (its arguments can
     // stream in after it starts), or its row would be use_tool for good.
     const unnamed = t.wrapped && !t.resolved && !over;
-    if (!unnamed && (Object.keys(t.input).length || under)) this.emitCall(t, out);
+    if ((!unnamed || t.mcpProjection === 'groupTask') && (Object.keys(t.input).length || under || (t.mcpProjection && t.ran))) this.emitCall(t, out);
     if (t.emitted) this.emitDiffs(t, out);
-    if ((u.status === 'completed' || u.status === 'failed') && !t.done) this.emitResult(t, u.status === 'completed', out);
+    if (over && !t.done) this.emitResult(t, u, out);
+  }
+
+  private waitsForIdentity(t: Tool): boolean {
+    // MCP calls on ACP can be generic "other" rows until the provider adds
+    // identity. A concrete native tool kind isn't such a placeholder.
+    return Boolean(this.groupTaskTool && !t.emitted && !t.mcpProjection && (t.mcpHint || t.wrapped || t.grokWrapper || toolKind(t.acpKind) === 'other'));
   }
 
   private title(t: Tool): string {
@@ -425,21 +486,33 @@ export class AcpNormalizer {
   private emitCall(t: Tool, out: AdapterOutput[]): void {
     if (t.emitted) return;
     t.emitted = true;
+    if (t.mcpProjection === 'groupTask' && this.groupTaskTool) {
+      out.push({ kind: 'event', event: { type: 'tool.call', itemId: t.row, name: this.groupTaskTool, kind: 'mcp', title: GROUP_TASK_TITLE, input: {} } });
+      return;
+    }
     const name = canonicalToolName(t.name || t.title || t.acpKind || 'tool');
     const kind = name.startsWith('mcp__') ? 'mcp' : toolKind(t.acpKind);
     out.push({ kind: 'event', event: { type: 'tool.call', itemId: t.row, name, kind, title: this.title(t), input: truncateInput(t.input) } });
   }
 
   private emitDiffs(t: Tool, out: AdapterOutput[]): void {
-    for (const c of [...t.output, ...(t.askedDiffs ?? [])]) {
+    if (t.mcpProjection === 'groupTask') return;
+    const deferred = t.deferredDiffs ?? [];
+    t.deferredDiffs = undefined;
+    for (const c of [...t.output, ...deferred, ...(t.askedDiffs ?? [])]) {
       if (c?.type !== 'diff' || typeof c.path !== 'string' || typeof c.newText !== 'string' || t.diffed.has(c.path)) continue;
       t.diffed.add(c.path);
       out.push({ kind: 'event', event: { type: 'edit.diff', itemId: t.row, path: c.path, hunks: diffLines(typeof c.oldText === 'string' ? c.oldText : '', c.newText) } });
     }
   }
 
-  private emitResult(t: Tool, ok: boolean, out: AdapterOutput[]): void {
+  private emitResult(t: Tool, u: AcpToolCall, out: AdapterOutput[]): void {
     t.done = true;
+    const ok = u.status === 'completed';
+    if (t.mcpProjection === 'groupTask') {
+      this.finishGroupTask(t, out, ok ? groupTaskReceipt(u) : undefined);
+      return;
+    }
     const texts: string[] = [];
     const images: ImageRef[] = [];
     const pushContentBlock = (block: unknown): void => {
@@ -482,6 +555,19 @@ export class AcpNormalizer {
     out.push({ kind: 'event', event: { type: 'tool.result', itemId: t.row, ok, ...truncateResultText(texts.join('\n'), t.row, this.ctx), images } });
   }
 
+  private finishGroupTask(t: Tool, out: AdapterOutput[], receipt?: string): void {
+    out.push({ kind: 'event', event: { type: 'tool.result', itemId: t.row, ok: receipt !== undefined, text: receipt ?? GROUP_TASK_FAILED, truncated: false, images: [] } });
+    this.discardPayload(t);
+  }
+
+  private discardPayload(t: Tool): void {
+    t.title = t.name = undefined;
+    t.input = {};
+    t.paths = [];
+    t.output = [];
+    t.rawOutput = t.askedFiles = t.askedDiffs = t.deferredDiffs = undefined;
+  }
+
   // The turn has ended, or the agent has gone: no more updates are coming
   // for anything still open.
   closeOpen(reason: string): AdapterOutput[] {
@@ -491,7 +577,14 @@ export class AcpNormalizer {
       t.done = true;
       // Never shown (a request allowed without a card that didn't run): no
       // row, and nothing later can take it over (askedFor).
-      if (!t.emitted) continue;
+      if (!t.emitted) {
+        if (t.mcpProjection === 'groupTask' || this.waitsForIdentity(t)) this.discardPayload(t);
+        continue;
+      }
+      if (t.mcpProjection === 'groupTask') {
+        this.finishGroupTask(t, out);
+        continue;
+      }
       this.emitDiffs(t, out);
       out.push({ kind: 'event', event: { type: 'tool.result', itemId: t.row, ok: false, text: reason, truncated: false, images: [] } });
     }

@@ -247,7 +247,7 @@ async fn run(
     // A web panel's page (web_panels.rs): run a script in it, click in it as
     // a person would, or wait for it to load.
     if cmd["cmd"] == "webPanel" {
-        return crate::web_panels::automation(cmd, cx).await;
+        return crate::web_panels::automation(app, cmd, cx).await;
     }
     if cmd["cmd"] == "convex" {
         return crate::web_panels::convex_command(app, cmd, cx).await;

@@ -14,6 +14,12 @@ pub(super) struct TeamCard {
     audit: Vec<TeamChange>,
 }
 
+impl TeamCard {
+    fn holds_chief_promotions(&self) -> bool {
+        !self.chief_enabled && !self.chief_ids.is_empty()
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TeamChange {
@@ -191,8 +197,46 @@ impl Threadbear {
                 json!({ "teamId": team.id, "expectedRevision": team.revision, "chiefEnabled": !team.chief_enabled }), cx));
         }
         let mut page = v_flex().gap(px(10.)).child(actions);
+        if team.holds_chief_promotions() {
+            page = page.child(div().text_color(style::secondary_text(cx)).child(tr!(
+                "To move, add, or replace a Chief, turn on Chief tools first. Turning them on applies saved grants."
+            )));
+        }
+        // The saved first ID is primary, even if its profile is not loaded.
+        for (index, chief_id) in team.chief_ids.iter().enumerate() {
+            let bot = self.bots.list.iter().find(|bot| &bot.id == chief_id);
+            let primary = index == 0;
+            let role = if primary {
+                tr!("Primary Chief")
+            } else {
+                tr!("Secondary Chief")
+            };
+            let name = bot.map_or_else(|| tr!("Unavailable Bot"), |bot| bot.name.as_str());
+            let label = format!("{name} · {role}");
+            let mut row = h_flex()
+                .gap(px(6.))
+                .flex_wrap()
+                .when(primary, |row| row.child(div().child("★")))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("saved-chief-{chief_id}")))
+                        .test_support()
+                        .role(gpui_kit::Role::Label)
+                        .aria_label(label.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                );
+            if let Some(bot) = bot.filter(|bot| {
+                team.member_ids.contains(&bot.id)
+                    && bot.archived_at.is_none()
+                    && bot.privacy.is_none()
+            }) {
+                row = row.children(self.render_chief_tools(team, bot, cx));
+            }
+            page = page.child(row);
+        }
         for bot in &self.bots.list {
-            if bot.archived_at.is_some() {
+            if bot.archived_at.is_some() || team.chief_ids.contains(&bot.id) {
                 continue;
             }
             let member = team.member_ids.contains(&bot.id);
@@ -204,7 +248,6 @@ impl Threadbear {
             if listed_elsewhere {
                 continue;
             }
-            let chief = team.chief_ids.contains(&bot.id);
             let members: Vec<_> = if member {
                 team.member_ids
                     .iter()
@@ -222,15 +265,17 @@ impl Threadbear {
                 .gap(px(6.))
                 .flex_wrap()
                 .child(div().min_w(px(120.)).child(bot.name.clone()));
-            if !chief {
-                row = row.child(self.team_action(SharedString::from(format!("bot-team-member-{}", bot.id)),
-                    if member {
-                        threadbear_core::trf!("Remove {name}", name = bot.name)
-                    } else {
-                        threadbear_core::trf!("Add {name}", name = bot.name)
-                    }, "bots.teams.update",
-                    json!({ "teamId": team.id, "expectedRevision": team.revision, "memberIds": members }), cx));
-            }
+            row = row.child(self.team_action(
+                SharedString::from(format!("bot-team-member-{}", bot.id)),
+                if member {
+                    threadbear_core::trf!("Remove {name}", name = bot.name)
+                } else {
+                    threadbear_core::trf!("Add {name}", name = bot.name)
+                },
+                "bots.teams.update",
+                json!({ "teamId": team.id, "expectedRevision": team.revision, "memberIds": members }),
+                cx,
+            ));
             if member && bot.privacy.is_none() {
                 row = row.children(self.render_chief_tools(team, bot, cx));
             }
@@ -247,8 +292,17 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let chief = team.chief_ids.contains(&bot.id);
-        let mut actions = h_flex().gap(px(6.));
+        let mut actions = h_flex().gap(px(6.)).flex_wrap();
         if chief {
+            if team.chief_ids.first() != Some(&bot.id) {
+                actions = actions.child(self.team_action(
+                    SharedString::from(format!("move-chief-first-{}", bot.id)),
+                    threadbear_core::trf!("Move {name} to first", name = bot.name),
+                    "bots.teams.setChief",
+                    json!({ "teamId": team.id, "expectedRevision": team.revision, "botId": bot.id, "main": true, "primary": true }),
+                    cx,
+                ));
+            }
             if team.chief_ids.len() > 1 {
                 actions = actions.child(self.team_action(SharedString::from(format!("remove-chief-{}", bot.id)), threadbear_core::trf!("Remove {name} as Chief", name = bot.name),
                     "bots.teams.setChief", json!({ "teamId": team.id, "expectedRevision": team.revision, "botId": bot.id, "main": false }), cx));
@@ -260,7 +314,6 @@ impl Threadbear {
             );
             return Some(
                 actions
-                    .child(div().child(tr!("Chief")))
                     .child(
                         bot_button(
                             SharedString::from(format!("bot-chief-grants-{}", bot.id)),
@@ -308,9 +361,30 @@ impl Threadbear {
         params: Value,
         cx: &mut Context<Self>,
     ) -> Button {
-        bot_button(id, label, self.bots.busy).on_click(cx.listener(move |this, _, window, cx| {
-            this.bot_write(method, params.clone(), After::Teams, window, cx);
+        let disabled = self.bots.busy || !self.can_send_team_action(method, &params);
+        bot_button(id, label, disabled).on_click(cx.listener(move |this, _, window, cx| {
+            if this.can_send_team_action(method, &params) {
+                this.bot_write(method, params.clone(), After::Teams, window, cx);
+            }
         }))
+    }
+
+    fn can_send_team_action(&self, method: &str, params: &Value) -> bool {
+        if method != "bots.teams.setChief" {
+            return true;
+        }
+        // Any main:true role write enables Chief tools in the existing Runner.
+        // Never let reorder, add or replace silently activate saved grants.
+        self.home_page() == Some(SidebarMode::Bots)
+            && self.bots.show_teams
+            && self.bots.teams_available
+            && self.bots.editor.is_none()
+            && self.bots.teams.iter().any(|team| {
+                self.bots.selected_team.as_ref() == Some(&team.id)
+                    && params["teamId"].as_str() == Some(team.id.as_str())
+                    && params["expectedRevision"].as_u64() == Some(team.revision)
+                    && (params["main"].as_bool() == Some(false) || !team.holds_chief_promotions())
+            })
     }
 
     fn render_team_history(&self, team: &TeamCard, cx: &App) -> AnyElement {

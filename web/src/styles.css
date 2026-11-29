@@ -336,6 +336,13 @@ button.fold:hover > svg:last-child, button.fold:focus-visible > svg:last-child {
 
 .thread { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%; }
 .thread-head { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 20px; border-bottom: 1px solid var(--line); min-height: 44px; }
+.thread-bot-detail { box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 16px; }
+.thread-bot-detail::backdrop { background: color-mix(in srgb, var(--bg) 94%, var(--text)); }
+.thread-bot-detail > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; justify-content: space-between; }
+.thread-bot-detail h2 { margin: 0; font-size: 16px; }
+.thread-bot-detail dl { margin: 16px 0 0; }
+.thread-bot-detail dt { color: var(--muted); }
+.thread-bot-detail dd { margin: 2px 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .crumbs { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
 .crumbs .folder { color: var(--muted); font-size: 14px; flex: none; }
 .crumbs .sep { color: var(--faint); }
@@ -602,3 +609,11 @@ a.lab-review-head:hover { color: var(--muted); }
 .bot-device-profile form { gap: .75rem; }
 .bot-device-profile input, .bot-device-profile textarea { width: 100%; font: inherit; padding: .45rem; }
 .bot-device-profile button { justify-self: start; }
+.group-conversation .group-heading { font: inherit; }
+.group-history { position: relative; }
+.group-events { max-height: 55dvh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.group-events[data-protected-history] { overflow-anchor: none; }
+.group-events .group-earlier { display: block; margin-inline: auto; }
+.group-events .group-earlier[aria-disabled="true"] { cursor: wait; opacity: .7; }
+.group-latest { position: absolute; right: 14px; bottom: 10px; min-height: 36px; border-radius: 18px; gap: 6px; }
+.group-outgoing { white-space: pre-wrap; overflow-wrap: anywhere; opacity: .75; }

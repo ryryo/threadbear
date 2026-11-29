@@ -79,6 +79,9 @@ impl Threadbear {
         if self.threads_collapsed() == collapsed {
             return;
         }
+        if collapsed {
+            self.cancel_roster_navigation();
+        }
         self.settings.saved.threads_collapsed = collapsed.then_some(true);
         self.save_settings_soon(cx);
         // The dock asks what's available as it draws, so a redraw is all it
@@ -127,6 +130,9 @@ impl Threadbear {
     /// transcript with it, and the main panel goes to a new thread. One
     /// that's in a panel already comes to the front.
     pub(crate) fn open_thread_in_panel(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.cancel_bot_navigation() {
+            cx.notify();
+        }
         let panel = thread_panel(&id);
         if self.has_thread_panel(&id, cx) {
             self.dock.update(cx, |m, cx| {

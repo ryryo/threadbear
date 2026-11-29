@@ -53,6 +53,9 @@ export function botRequestMethods(requests: () => BotRequests): Record<string, (
 
 const privacy = identity.extend({ expectedRevision: z.int().positive(), folder: z.string().trim().min(1), operationId: botOperationId });
 const rosterMarks = z.object({ includeRosterMarks: z.boolean().optional() });
+const navigationTarget = z.object({ conversationId: z.uuid(), threadId: z.uuid() });
+const navigationIntent = z.discriminatedUnion('kind', [z.object({ kind: z.literal('resolve') }),
+  z.object({ kind: z.literal('confirm'), stamp: z.string().regex(/^[a-f0-9]{64}$/) })]);
 const withRosterMark = (bot: Bot) => ({ ...bot, rosterMark: rosterMark(bot) });
 
 export function botMethods(workspace: () => { repo: BotRepository; conversations: BotConversations }, reviews?: () => BotReviews, makePrivate?: (p: z.infer<typeof privacy>) => unknown, protectFormat?: () => void, requestsAvailable?: () => boolean): Record<string, (p: Record<string, unknown>) => unknown> {
@@ -80,14 +83,30 @@ export function botMethods(workspace: () => { repo: BotRepository; conversations
     'bots.create': method(settings, p => ({ bot: repo().create(p) })),
     'bots.duplicate': method(identity.extend({ expectedRevision: z.int().positive(), operationId: botOperationId }),
       async ({ botId, expectedRevision, operationId }) => ({ bot: await conversations().duplicate(botId, expectedRevision, operationId) })),
-    'bots.update': method(settings.partial().extend({ botId, expectedRevision: z.int().positive() }), ({ botId, expectedRevision, ...p }) => ({ bot: repo().update(botId, expectedRevision, p) })),
-    'bots.archive': method(identity.extend({ expectedRevision: z.int().positive() }), p => ({ bot: conversations().archive(p.botId, p.expectedRevision) })),
+    'bots.update': method(settings.partial().extend({ ...identity.shape, expectedRevision: z.int().positive() }), ({ botId, expectedRevision, ...p }) => {
+      const store = repo();
+      return store.writeAfterHistoryRevoked(() => {
+        if (repo() !== store) throw new Error('The Bot workspace changed.');
+        return { bot: store.update(botId, expectedRevision, p) };
+      });
+    }),
+    'bots.archive': method(identity.extend({ expectedRevision: z.int().positive() }), p => {
+      const store = repo();
+      return store.writeAfterHistoryRevoked(() => {
+        if (repo() !== store) throw new Error('The Bot workspace changed.');
+        return { bot: conversations().archive(p.botId, p.expectedRevision) };
+      });
+    }),
     'bots.settings.conversationModel': method(identity.extend({ expectedRevision: z.int().positive(), threadId: z.uuid().nullable() }), p => ({ bot: conversations().conversationModel(p.botId, p.expectedRevision, p.threadId) })),
     'bots.conversations.create': method(identity.extend({ operationId: z.string().min(1).max(128) }), p => {
       const service = conversations();
       const conversation = service.create(p.botId, p.operationId);
       return { conversation, thread: service.summary(conversation.threadId) };
     }),
+    'bots.conversations.navigate': method(identity.extend({ target: navigationTarget.optional() }),
+      ({ botId, target }) => conversations().navigate(botId, target)),
+    'bots.conversations.open': method(identity.extend({ target: navigationTarget.optional(), intent: navigationIntent }),
+      ({ botId, target, intent }) => conversations().navigate(botId, target, intent)),
     'bots.conversations.attach': method(memoryTarget.extend({ expectedRevision: z.int().positive(), operationId: botOperationId }), p => {
       const service = conversations();
       const conversation = service.attach(p.botId, p.expectedRevision, p.threadId, p.operationId);

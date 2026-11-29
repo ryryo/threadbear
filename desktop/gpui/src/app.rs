@@ -1028,6 +1028,9 @@ impl Threadbear {
         match seen {
             Seen::Status(status) => {
                 let connected = matches!(status, Status::Connected { .. });
+                if !connected && self.cancel_bot_navigation() {
+                    cx.notify();
+                }
                 if let Status::Connected { hello, .. } = &status {
                     self.logins = RunnerLogins::from_hello(hello);
                     self.remote.experiments = hello["experiments"]
@@ -1069,6 +1072,7 @@ impl Threadbear {
                 }
                 let event = self.connection_event(&status);
                 self.advance_connection(event, cx);
+                self.sync_visible_bot_reviews(cx);
                 // Each time it's connected, the whole list again, and the
                 // open thread read again: thread.updated only says what changed.
                 if !connected
@@ -1108,6 +1112,9 @@ impl Threadbear {
             Seen::Note(method, params) => match method.as_str() {
                 "bots.profilePanel.memory" => self.manage_profile_memory(&params, cx),
                 "bots.profilePanel.creation" => self.finish_bot_creation(&params, cx),
+                "bots.reviews.updated" => self.bot_reviews_updated(params, cx),
+                "bots.groups.activity" => self.note_group_activity(cx),
+                "bots.groups.memoryUpdated" => self.note_group_memory_updated(&params, cx),
                 "thread.updated" => {
                     if let Some(mut t) =
                         threadbear_core::wire::read::<ThreadSummary>(params["thread"].clone())
@@ -1418,14 +1425,18 @@ impl Threadbear {
 
     pub(crate) fn load_list(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
+        let session = client.connected_session();
         cx.spawn(async move |this, cx| {
             let res = call(
-                client,
+                client.clone(),
                 "threads.list",
                 json!({ "include": ["inbox", "snoozed", "archived"] }),
             )
             .await;
             this.update(cx, |this, cx| {
+                if !Arc::ptr_eq(&this.client, &client) || client.connected_session() != session {
+                    return;
+                }
                 match res {
                     Ok(v) => {
                         let list = match threadbear_core::inbox::ThreadList::decode(&v) {
@@ -1828,6 +1839,9 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_bot_navigation() {
+            cx.notify();
+        }
         // How it comes in (open_motion.rs): taken now, so an open that goes
         // nowhere doesn't leave it for the next one. One brought back from a
         // panel of its own was on screen a moment ago.
@@ -2018,6 +2032,9 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_bot_navigation() {
+            cx.notify();
+        }
         if self.selected.as_deref() != Some(thread_id.as_str()) || self.shows_home {
             self.open(thread_id.clone(), window, cx);
         }
@@ -2054,6 +2071,7 @@ impl Threadbear {
     /// Back to the thread from one of its sub-agents.
     pub(crate) fn close_subagent(&mut self, cx: &mut Context<Self>) {
         if self.subagent.take().is_some() {
+            self.cancel_bot_navigation();
             self.subagent_pane = None;
             self.subagent_events = None;
             cx.notify();

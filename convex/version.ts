@@ -517,4 +517,6 @@
 // 110: durable scoped note erasure in the mirror and retention of receipt provenance.
 // 111: retired Bot workspace sources must acknowledge local copies of note erasures.
 // 112: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
-export const API_VERSION = 112;
+// 113: exact Bot schedule claims and rows for the active workspace. The
+//    runner also requires exactBotSchedules: 1 in sync:heartbeat.
+export const API_VERSION = 113;

@@ -754,6 +754,9 @@ test('every request about a thread reaches the draining runner that has it', asy
   }
   // Only this connection's own subscription list; nothing to pass on.
   named.delete('threads.unsubscribe');
+  // This approval is issued and consumed on the same desktop connection
+  // to the primary Runner. A remote Thread alone cannot authorize it.
+  named.delete('bots.groups.taskFolderApproval');
   assert.ok(named.has('patches.trust') && named.has('actions.run'), [...named].join(', '));
   const calls: string[] = [];
   const remote = { owns: (id: string) => id === 'away-3', call: async (_id: string, method: string) => { calls.push(method); return {}; }, summaries: () => [], search: async () => [] };

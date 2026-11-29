@@ -14,6 +14,7 @@
 import { CheckRefused, type CheckCard } from './patch-trust.ts';
 import { type KeptCheck, CHECK_TIMEOUT_MS, checkLimitMs, checkOutcome, checkRunningElsewhere, checksRunningElsewhere, clearCheckRunning, dropKeptCheck, HELD_EXTRA, HELD_SKIP, heldToldAbout, keepCheck, markCheckRunning, MAX_CHECK_CHARS, MAX_CHECK_TIMEOUT_SECS, noteHeldTold, readKeptCheck, runCheck, type CheckResult } from './schedule-check.ts';
 import { forbiddenText } from './sync.ts';
+import type { ExactScheduleBackend, ExactScheduleLease, ExactScheduleReceipt, ExactScheduleRow } from './sync.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -30,6 +31,7 @@ import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { CEILING_REFUSED, ceilingMode, lowerMode } from './runner/ceiling.ts';
 import { raises } from './threadbear-mcp.ts';
 import type { BotScheduleTargets } from './bots/schedule-target.ts';
+import { decodeBotTiming, firstBotRunAt, isBotRunAt, normalizeBotTiming, resolveBotOccurrence, sameBotTiming, type BotTiming } from './bots/ported/schedule-timing.js';
 import type { WorkspaceScheduleRevision } from './bots/workspace-transfer.ts';
 
 // What a check printed, carried by a run: kept (when it was kept) and the
@@ -39,11 +41,41 @@ type Carried = { extra: string; kept?: string; check?: string; held?: string };
 
 // What schedules.json holds for each: everything but whenText, which is
 // worked out when it's sent, and runnerName, from the backend's runners.
-type ScheduleRecord = Omit<Schedule, 'whenText' | 'runnerName' | 'runnerIcon'>;
+type ManualBinding = { operationId: string; binding: string };
+type BotRunChoice = { runId: string; kind: 'due' | 'manual'; occurrenceAt: string; nextRunAt?: string; manual?: ManualBinding };
+export type BotScheduleRunOperation = { operationId: string; expectedUpdatedAt: string; target?: BotScheduleTarget };
+export type BotScheduleRunReceipt = Pick<BotRunChoice, 'runId' | 'kind' | 'occurrenceAt'> & {
+  acceptedAt: string; outcome: 'sent'; threadId?: string; turnId: string;
+};
+type StoredBotRun = { receipt: BotScheduleRunReceipt; manual?: ManualBinding };
+type RunNowResult = { schedule: Schedule; threadId?: string; turnId?: string; queued?: boolean; receipt?: BotScheduleRunReceipt };
+type ScheduleRecord = Omit<Schedule, 'whenText' | 'runnerName' | 'runnerIcon' | 'botTimingUnavailable'> & {
+  pendingBotRun?: BotRunChoice;
+  // Newest first, in commit order. No title, source text, or error payloads.
+  botRunHistory?: StoredBotRun[];
+  botWithdrawal?: 'paused' | 'deleted';
+  // Even when sync is later disabled, a backend row isn't a local reservation.
+  botBackendCopy?: true;
+};
 
 // A schedule as the backend stores it: the record with its runner and its
 // words (the phone shows whenText; the backend has no cron code).
 export type StoredSchedule = ScheduleRecord & { runnerId: string; whenText: string };
+
+type ExactAttempt = { row: ExactScheduleRow; lease: ExactScheduleLease; receipt?: ExactScheduleReceipt; acked?: boolean };
+type ExactScope = {
+  backend: ExactScheduleBackend;
+  rows: Map<string, ExactScheduleRow>;
+  seen: Map<string, ExactScheduleRow>;
+  removed: Set<string>;
+  attempts: Map<string, ExactAttempt>;
+  revision: number;
+  ready: boolean;
+  hasRows: boolean;
+  reading: boolean;
+  stop?: () => void;
+  timer?: TimerHandle;
+};
 
 // What a runner the backend knows of looks like, and what runners.list
 // answers with (docs/protocol.md, RunnerInfo).
@@ -128,7 +160,7 @@ const ONLINE_MS = 3 * 60_000;
 // offered in runners.list: an old install, or a test's.
 const FORGET_MS = 30 * 86_400_000;
 
-export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
+export type ScheduleRunner = Pick<Runner, 'createAfterModelProbe' | 'send' | 'sendScheduled' | 'dropScheduled' | 'get' | 'list' | 'hello' | 'onNotification' | 'publish' | 'patchTrust'> & Partial<Pick<Runner, 'accessOf' | 'scheduleHeld' | 'resumeSavedBotSchedules'>> & { cfg?: Pick<Runner['cfg'], 'defaults'> };
 
 export type CreateScheduleParams = {
   // A card's approval of `check` (patch-trust.ts, approveCheck). Not from a client.
@@ -136,6 +168,7 @@ export type CreateScheduleParams = {
   text: string;
   title?: string;
   botTarget?: BotScheduleTarget;
+  botTiming?: unknown;
   at?: string;
   cron?: string;
   timezone?: string;
@@ -178,6 +211,7 @@ export type UpdateScheduleParams = {
   at?: string;
   cron?: string;
   timezone?: string | null;
+  botTiming?: unknown;
   paused?: boolean;
   cwd?: string;
   accountId?: string;
@@ -208,6 +242,17 @@ export type UpdateScheduleParams = {
 // The Mac sleeps and timers stop with it, so check often rather than
 // trusting one long timer to wake up on time.
 const TICK_MS = 30_000;
+const EXACT_SYNC = 'Exact Bot timing is unavailable while schedule sync is configured or for a backend schedule.';
+const EXACT_READ_ONLY = 'Synced exact Bot schedules are read-only here; changes and Run now are unavailable.';
+// The backend starts its two-minute lease during the claim RPC. Use the
+// request start as a conservative bound, not the time its reply arrives.
+const EXACT_CLAIM_MS = 120_000;
+const EXACT_FORMAT = 'Exact Bot timing requires a protected schedule data format.';
+const KEEP_BOT_RUNS_MS = 30 * 86_400_000;
+const MAX_BOT_RUNS = 200;
+// A full page of 200 canonical receipts fits, including the binding and
+// input references for every manual run.
+const MAX_BOT_RUN_BYTES = 80 * 1024;
 // A one-off that has run stays in the list this long, then goes.
 const KEEP_FINISHED_MS = 7 * 86_400_000;
 // How soon a save that failed is tried again.
@@ -259,6 +304,7 @@ export class Scheduler {
   // left out was deleted. One this runner has just saved may not be in the
   // next snapshot yet.
   private shown = new Set<string>();
+  private liveScheduleSnapshot = false;
   // Schedules deleted while this runner ran: here, or gone from the
   // backend's rows after it had shown them. The runner drops any of their
   // messages still queued before a turn starts (Runner.scheduleDeleted).
@@ -301,7 +347,21 @@ export class Scheduler {
   // One file a run, so two runner processes in a handover never write over
   // each other's (a list in one file would need a lock).
   private runsDir: string;
-  private readonly botSchedules?: { targets: () => BotScheduleTargets; protect: () => void; moving?: () => boolean };
+  private readonly botSchedules?: {
+    targets: () => BotScheduleTargets;
+    protect: () => void;
+    moving?: () => boolean;
+    // The owning runtime must fence older processes before enabling exact writes or delivery.
+    exact?: { available: () => boolean; protect: () => void };
+  };
+  private unknownFileVersion?: number;
+  private exactFileUnreadable = false;
+  // An unsuccessful migration isn't permission to execute a local copy.
+  private exactSyncHeld = false;
+  private exactScope?: ExactScope;
+  private exactScopeWasAttached = false;
+  private readonly scopedExactIds = new Set<string>();
+  private readonly scopedExactRunning = new Set<string>();
 
   constructor(deps: {
     runner: ScheduleRunner;
@@ -526,16 +586,24 @@ export class Scheduler {
   start(): void {
     if (this.refuse) return;
     const saved = readJsonSync<{ version?: number; schedules?: ScheduleRecord[] }>(this.file);
-    if (!saved && fs.existsSync(this.file)) this.log.error('schedules.json could not be read; starting with none', { file: this.file });
+    this.exactFileUnreadable = fs.existsSync(this.file) && (!saved || !Array.isArray(saved.schedules));
+    if (this.exactFileUnreadable) this.log.error('schedules.json could not be read; starting with none', { file: this.file });
     // Version 2 is the backend's copy. With sync on it stays one (nothing is
     // sent until the backend is attached and says so); with sync turned off
     // since, this runner's own come back as its own file.
     const copy = saved?.version === 2;
+    if (saved?.version !== undefined && saved.version !== 1 && !copy) this.unknownFileVersion = saved.version;
     if (copy && this.syncOn) this.mode = 'backend';
-    for (const s of saved?.schedules ?? []) {
+    for (const s of Array.isArray(saved?.schedules) ? saved.schedules : []) {
       if (!s || typeof s.id !== 'string') continue;
+      if (copy && !this.syncOn && s.runnerId && s.runnerId !== this.self.id) continue;
+      if ((copy && hasScopedExactMarker(s)) || s.botBackendCopy) {
+        // Older releases could write an exact projection into this cache.
+        // Remember its identity, never its contents or authority.
+        this.scopedExactIds.add(s.id);
+        continue;
+      }
       if (copy && !this.syncOn) {
-        if (s.runnerId && s.runnerId !== this.self.id) continue;
         delete s.runnerId;
         delete s.runRequestedAt;
       }
@@ -549,7 +617,7 @@ export class Scheduler {
       if (n.method !== 'thread.deleted') return;
       let gone = false;
       for (const s of [...this.items.values()]) {
-        if (s.threadId !== n.params.threadId || !this.mine(s)) continue;
+        if (s.threadId !== n.params.threadId || hasExactTiming(s) || !this.mine(s)) continue;
         this.items.delete(s.id);
         this.dropKept(s.id);
         gone = true;
@@ -564,6 +632,29 @@ export class Scheduler {
     if (this.mode === 'local') this.bindAllOld();
     this.log.info('schedules loaded', { count: this.items.size, mode: this.mode, ...(this.unrecorded.size ? { unrecordedRuns: this.unrecorded.size } : {}) });
     this.tick();
+    this.runner.resumeSavedBotSchedules?.();
+  }
+
+  canResumeBotSchedule(id: string, threadId: string): boolean {
+    const scope = this.exactScope;
+    const exact = scope?.ready ? scope.rows.get(id) : undefined;
+    const row = exact ?? (this.scopedExactIds.has(id) ? undefined : this.items.get(id));
+    const target = row?.botTarget;
+    const authorityReady = exact || (this.mode === 'local' ? !this.syncOn && !this.exactFileUnreadable
+      : this.liveScheduleSnapshot && this.backend?.supportsBotTargets);
+    if (this.stopped || !row || !target || target.kind === 'group' || row.paused || (!exact && (this.wasDeleted(id) || this.items.get(id)?.botWithdrawal)) ||
+        !authorityReady || !this.mine(row) || this.botSchedules?.moving?.()) return false;
+    try {
+      const link = this.runner.get(threadId).botLink;
+      if (!link || link.groupId || link.taskId || link.botId !== target.botId ||
+          (target.kind === 'conversation' && (target.threadId !== threadId || target.conversationId !== link.conversationId))) return false;
+      if (!exact && hasExactTiming(row)) this.requireExact(row);
+      const policy = this.botTargets().verify({ kind: 'conversation', botId: target.botId, conversationId: link.conversationId, threadId });
+      if (exact && policy.private) return false;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Resolves once the checks under way have finished (and kept what they printed), or after limitMs (by default the longest one's own time limit). */
@@ -596,6 +687,7 @@ export class Scheduler {
 
   stop(): void {
     this.stopped = true;
+    this.setExactBackend();
     this.timer?.cancel();
     this.saveRetry?.cancel();
     for (const id of [...this.holds.keys()]) this.letGo(id);
@@ -611,6 +703,165 @@ export class Scheduler {
     return this.mode === 'backend';
   }
 
+  // Sync provides a port already fenced to one process and workspace epoch.
+  // Its subscription is a change signal, never a source of dispatch authority.
+  setExactBackend(backend?: ExactScheduleBackend): void {
+    if (this.exactScope?.backend === backend || (backend && (this.refuse || this.stopped))) return;
+    const previous = this.exactScope;
+    const scope: ExactScope | undefined = backend && {
+      backend, rows: new Map(), seen: new Map(), removed: new Set(), attempts: new Map(), revision: 0, ready: false, hasRows: false, reading: false,
+    };
+    this.exactScope = scope; // invalidate old callbacks before unsubscribing
+    previous?.timer?.cancel();
+    previous?.stop?.();
+    if (!scope) return;
+    this.exactSyncHeld = true;
+    this.exactScopeWasAttached = true;
+    const invalidate = () => {
+      if (this.exactScope !== scope) return false;
+      scope.revision++;
+      scope.ready = false;
+      return true;
+    };
+    try {
+      const stop = scope.backend.subscribe(() => {
+        if (invalidate()) void this.refreshExactScope(scope);
+      }, () => { if (invalidate()) this.armExactScope(scope); });
+      if (this.exactScope === scope) scope.stop = stop;
+      else stop();
+    } catch {
+      // The scoped port may be between connections. A fresh read can retry.
+    }
+    void this.refreshExactScope(scope);
+  }
+
+  private async refreshExactScope(scope: ExactScope): Promise<void> {
+    if (this.exactScope !== scope || scope.reading) return;
+    scope.reading = true;
+    const revision = scope.revision;
+    try {
+      const rows = await scope.backend.read();
+      if (this.exactScope !== scope || scope.revision !== revision) return;
+      const current = new Map<string, ExactScheduleRow>();
+      const present = new Set(rows.map(row => row.id));
+      for (const [id, row] of scope.seen) {
+        if (present.has(id) || scope.removed.has(id)) continue;
+        scope.removed.add(id);
+        scope.attempts.delete(id);
+        this.dropQueued(row);
+      }
+      for (const row of rows) {
+        if (row.runnerId !== this.self.id || !row.botTarget || !row.botTiming || !Number.isSafeInteger(row.botGeneration) || row.botGeneration < 1) continue;
+        this.scopedExactIds.add(row.id);
+        if (scope.removed.has(row.id)) continue;
+        const prior = scope.seen.get(row.id);
+        if (prior && (row.botGeneration < prior.botGeneration || !sameExactRevision(row, prior) &&
+            (row.botGeneration === prior.botGeneration || row.updatedAt <= prior.updatedAt))) continue;
+        const attempt = scope.attempts.get(row.id);
+        if (attempt && !sameExactRevision(row, attempt.row)) {
+          // A changed row is not evidence that our ambiguous finish landed.
+          // Only the recorded choice (both identity and UTC slot) clears it.
+          // A later authorized edit can change the next slot without changing the last run.
+          if (!attempt.acked && (!attempt.receipt || row.lastRun?.runId !== attempt.lease.runId ||
+              row.lastRun.occurrenceAt !== attempt.lease.occurrenceAt)) continue;
+          scope.attempts.delete(row.id);
+        }
+        if (row.paused && !prior?.paused) this.dropQueued(row, 'paused');
+        scope.seen.set(row.id, row);
+        current.set(row.id, row);
+      }
+      scope.rows = current;
+      scope.hasRows = rows.length > 0;
+      scope.ready = true;
+      this.runner.resumeSavedBotSchedules?.();
+      for (const row of current.values()) {
+        if (!this.canTakeScopedExact(scope, row) || this.scopedExactRunning.has(row.id)) continue;
+        this.scopedExactRunning.add(row.id);
+        const work = this.runScopedExact(scope, row).catch(() => {
+          if (this.exactScope === scope) this.log.warn('Synced exact Bot schedule did not settle', { scheduleId: row.id });
+        }).finally(() => {
+          this.scopedExactRunning.delete(row.id);
+          this.inFlight.delete(work);
+        });
+        this.inFlight.set(work, EXACT_CLAIM_MS);
+      }
+    } catch {
+      if (this.exactScope === scope && scope.revision === revision) scope.ready = false;
+    } finally {
+      scope.reading = false;
+      if (this.exactScope === scope) {
+        this.armExactScope(scope);
+        if (scope.revision !== revision) void this.refreshExactScope(scope);
+      }
+    }
+  }
+
+  private armExactScope(scope: ExactScope): void {
+    scope.timer?.cancel();
+    const now = this.clock.now();
+    let wait = scope.ready && scope.stop ? Infinity : TICK_MS;
+    if (scope.ready) for (const row of scope.rows.values()) {
+      const due = row.nextRunAt ? Date.parse(row.nextRunAt) : NaN;
+      if (!row.paused && Number.isFinite(due)) wait = Math.min(wait, due > now ? due - now : TICK_MS, TICK_MS);
+    }
+    scope.timer = Number.isFinite(wait) ? this.clock.setTimeout(() => { void this.refreshExactScope(scope); }, wait) : undefined;
+  }
+
+  private canTakeScopedExact(scope: ExactScope, row: ExactScheduleRow): boolean {
+    const current = scope.rows.get(row.id);
+    return this.exactScope === scope && scope.ready && !!current && sameExactRevision(row, current) &&
+      !this.stopped && !row.paused && !row.finishedAt && !!row.nextRunAt && Date.parse(row.nextRunAt) <= this.clock.now() &&
+      !this.botSchedules?.moving?.();
+  }
+
+  private async runScopedExact(scope: ExactScope, row: ExactScheduleRow): Promise<void> {
+    const { backend } = scope;
+    const attempt = scope.attempts.get(row.id);
+    if (attempt?.acked) return;
+    const policy = this.botTargets().verify(row.botTarget);
+    if (policy.private) return;
+    this.botSchedules?.protect();
+    const target = row.botTarget;
+    // Recover an already accepted receipt even when access has increased,
+    // but don't reserve an occurrence that the target would certainly refuse.
+    const mayPropose = target.kind !== 'conversation' || !raises(this.accessNow(target.threadId), lowerMode(policy.ceiling, row.botCeiling ?? 'ask'));
+    const intent = !attempt && mayPropose ? { kind: 'due' as const } : undefined;
+    let since = this.clock.now();
+    let elapsedFrom = performance.now();
+    let lease: ExactScheduleLease | false;
+    try {
+      lease = await backend.claim(row, intent);
+    } catch (e) {
+      // A lost claim reply might have committed its choice. Ask only for
+      // that choice; never make a second proposal on this attempt.
+      if (!intent || !this.canTakeScopedExact(scope, row)) throw e;
+      since = this.clock.now();
+      elapsedFrom = performance.now();
+      lease = await backend.claim(row);
+    }
+    const now = this.clock.now();
+    if (!lease || !this.canTakeScopedExact(scope, row) || now < since || now - since >= EXACT_CLAIM_MS || performance.now() - elapsedFrom >= EXACT_CLAIM_MS ||
+        !validDueLease(row, lease, now) || (attempt && !sameExactLease(attempt.lease, lease))) return;
+    const taken = attempt ?? { row, lease };
+    scope.attempts.set(row.id, taken);
+    if (!taken.receipt) {
+      if (this.botTargets().verify(row.botTarget).private) return;
+      const delivery: ScheduleRecord = { ...row };
+      // The Bot branch of send admits the input and obtains its durable
+      // ThreadStore/Group receipt synchronously, with no await after this check.
+      const sent = await this.send(delivery, false, undefined, undefined, undefined, { ...lease, kind: 'due' });
+      if (sent.outcome !== 'sent' || !sent.turnId || delivery.lastRun?.outcome !== 'sent') return;
+      taken.receipt = { ...delivery.lastRun, outcome: 'sent' };
+    }
+    if (!this.canTakeScopedExact(scope, row)) return;
+    try { taken.acked = await backend.finish(lease, taken.receipt); }
+    finally {
+      // On a lost/false finish the projection must prove the run ID and slot.
+      // Keep the in-flight guard through the confirming read.
+      await this.refreshExactScope(scope);
+    }
+  }
+
   // Called by sync.ts after each heartbeat from a backend of API 9 or later.
   // The first time, this runner's own schedules.json goes up (if it wasn't
   // already the backend's copy), then the live copy starts. A failure is
@@ -619,6 +870,7 @@ export class Scheduler {
   async attach(backend: ScheduleBackend): Promise<void> {
     if (this.refuse || this.backend || this.attaching || this.stopped) return;
     this.attaching = true;
+    this.exactSyncHeld = true;
     try {
       if (this.mode === 'local') await this.moveUp(backend);
       if (this.stopped) return;
@@ -629,7 +881,10 @@ export class Scheduler {
       this.changed();
       this.unsubscribe = backend.subscribe(
         (rows) => this.onRows(rows),
-        (e) => this.log.warn('the schedules subscription failed', { error: String(e) }),
+        (e) => {
+          this.liveScheduleSnapshot = false;
+          this.log.warn('the schedules subscription failed', { error: String(e) });
+        },
       );
       void this.refreshNames();
     } catch (e) {
@@ -659,6 +914,8 @@ export class Scheduler {
     let first = true;
     for (;;) {
       const now = [...this.items.values()];
+      const exact = now.filter(row => hasExactTiming(row) || row.botRunHistory !== undefined);
+      if (exact.length) throw new HeldLocal(exact.map(({ id }) => ({ id, why: EXACT_SYNC })));
       const fresh = now.filter((r) => !sent.has(r.id));
       const changed = now.filter((r) => sent.has(r.id) && sent.get(r.id) !== JSON.stringify(r));
       const gone = [...sent.keys()].filter((id) => !this.items.has(id));
@@ -700,6 +957,7 @@ export class Scheduler {
     const before = new Map(this.items);
     this.items.clear();
     for (const r of rows) {
+      if (hasScopedExactMarker(r) || this.scopedExactIds.has(r.id)) continue;
       const { whenText: _w, ...rec } = r;
       // Another schedule under the same id (gone and made again, or moved
       // to another runner): what the old one's check printed isn't this
@@ -716,18 +974,21 @@ export class Scheduler {
     const now = this.clock.now();
     for (const was of before.values()) {
       const current = this.items.get(was.id);
-      if (was.botTarget && this.mine(was) && !was.paused && current?.paused) this.dropQueued(was);
+      if (this.scopedExactIds.has(was.id) || hasExactTiming(was) || (current && hasExactTiming(current))) continue;
+      if (was.botTarget && this.mine(was) && !was.paused && current?.paused) this.dropQueued(was, 'paused');
       if (this.shown.has(was.id) && !this.items.has(was.id) && !(was.finishedAt && now - Date.parse(was.finishedAt) > KEEP_FINISHED_MS)) {
         this.deleted.add(was.id);
         this.dropQueued(was);
       }
     }
-    this.shown = new Set(rows.map((r) => r.id));
+    this.shown = new Set(this.items.keys());
+    this.liveScheduleSnapshot = true;
     this.bindAllOld();
     this.overlayUnrecorded();
     if (this.namesDue) void this.refreshNames();
     this.changed();
     this.tick();
+    this.runner.resumeSavedBotSchedules?.();
   }
 
   // The runners' names, for runnerName on each schedule: every runner the
@@ -801,7 +1062,8 @@ export class Scheduler {
   }
 
   private stored(rec: ScheduleRecord & { runnerId: string }): StoredSchedule {
-    return { ...rec, whenText: this.whenText(rec) };
+    const { botRunHistory: _history, ...row } = rec;
+    return { ...row, whenText: this.whenText(rec) };
   }
 
   // Writes a made or changed schedule: to the backend, which answers once
@@ -856,6 +1118,7 @@ export class Scheduler {
   private listRecords(threadId?: string): ScheduleRecord[] {
     const rank = (s: ScheduleRecord): number => (s.nextRunAt && !s.paused ? 0 : s.finishedAt ? 2 : 1);
     return [...this.items.values()]
+      .filter(s => !this.scopedExactIds.has(s.id))
       .filter((s) => !threadId || s.threadId === threadId || s.createdBy === threadId)
       .sort((a, b) => {
         const r = rank(a) - rank(b);
@@ -867,10 +1130,28 @@ export class Scheduler {
   }
 
   botScheduleList(): Schedule[] {
-    return this.listRecords().filter(row => row.botTarget && this.mine(row)).map(row => this.view(row));
+    const scope = this.exactScope;
+    const synced = scope?.ready ? [...scope.rows.values()].filter(row => this.visibleScopedExact(row)) : [];
+    return [...this.listRecords().filter(row => row.botTarget && this.mine(row)), ...synced].map(row => this.view(row));
+  }
+
+  private visibleScopedExact(row: ExactScheduleRow): boolean {
+    try { return !this.botTargets().verify(row.botTarget).private; }
+    catch { return false; }
+  }
+
+  // The caller must first authenticate the owner and, for a panel, derive
+  // the target from its lease, never from an operation's request body.
+  botScheduleHistory(scheduleId: string, target?: BotScheduleTarget): BotScheduleRunReceipt[] {
+    const row = this.localBotRunRow(scheduleId, target);
+    return this.keptBotRuns(row).map(({ receipt }) => ({ ...receipt }));
   }
 
   workspaceScheduleRevisions(): WorkspaceScheduleRevision[] {
+    const scope = this.exactScope;
+    if ((scope ? !scope.ready || scope.hasRows || scope.attempts.size : this.exactScopeWasAttached || this.scopedExactIds.size) || this.scopedExactRunning.size) {
+      throw bad('Moving synced exact Bot schedules is not supported yet.');
+    }
     const own = this.listRecords().filter(row => row.botTarget && this.mine(row));
     if (!own.length) return [];
     if (this.mode !== 'backend') throw bad('Wait for all Bot reservations to sync before moving the workspace.');
@@ -906,14 +1187,19 @@ export class Scheduler {
     this.refused();
     const text = p.text?.trim();
     if (!text) throw bad('text is required');
-    if ((p.cron === undefined) === (p.at === undefined)) throw bad('Give either at (once) or cron (repeating).');
+    if (p.botTiming !== undefined && !p.botTarget) throw bad('Only a Bot schedule can use botTiming.');
+    if (timingCount(p) !== 1) throw bad('Give exactly one of at (once), cron (repeating), or botTiming (Bot recurrence).');
+    if (p.botTiming !== undefined && p.timezone !== undefined) throw bad('Put the time zone inside botTiming.');
+    const botTiming = p.botTiming === undefined ? undefined : inputBotTiming(p.botTiming);
+    if (botTiming) this.requireExact();
     const runnerId = p.runnerId?.trim() ? await this.resolveRunner(p.runnerId) : this.self.id;
     const away = runnerId !== this.self.id;
     if (p.accountId && p.poolId) throw bad('Give accountId or poolId, not both: a pool picks the login.');
     if (p.provider && !p.poolId) throw bad('provider is for a schedule with a poolId: a login has its own.');
     if (away && p.threadId) throw bad("A schedule that sends to a thread runs on that thread's runner; leave runnerId out.");
     if (p.threadId && p.starThreads) throw bad("starThreads is for a schedule that starts a new thread each time; star the thread itself instead.");
-    const now = this.iso();
+    const acceptedAt = this.clock.now();
+    const now = new Date(acceptedAt).toISOString();
     const rec: ScheduleRecord = {
       id: crypto.randomUUID(),
       title: p.title?.trim() ? cutSafely(p.title.trim(), 200) : firstLine(text),
@@ -933,9 +1219,10 @@ export class Scheduler {
     }
     if (p.timezone) rec.timezone = this.checkedZone(p.timezone);
     if (p.at !== undefined) rec.at = new Date(this.parseAt(p.at)).toISOString();
+    else if (botTiming) rec.botTiming = botTiming;
     else rec.cron = this.parsedCron(p.cron!).source;
     if (rec.botTarget) {
-      if (rec.at && Date.parse(rec.at) <= this.clock.now()) throw bad('Pick a time in the future.');
+      if (rec.at && (!isBotRunAt(rec.at) || Date.parse(rec.at) <= acceptedAt)) throw bad('Pick a four-digit-year UTC time in the future.');
     } else if (p.threadId) {
       // Throws thread not found for a bad id.
       rec.threadId = this.elsewhere(p.threadId) ? p.threadId : this.runner.get(p.threadId).id;
@@ -964,15 +1251,29 @@ export class Scheduler {
     if (p.checkTimeoutSecs !== undefined) rec.checkTimeoutSecs = checkedTimeout(p.checkTimeoutSecs);
     if (p.createdBy) rec.createdBy = p.createdBy;
     if (this.mode === 'backend') rec.runnerId = runnerId;
-    this.plan(rec);
+    if (botTiming) this.planExact(rec, botTiming, acceptedAt);
+    else this.plan(rec);
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
-    if (rec.botTarget) this.botSchedules?.protect();
-    await this.put(rec);
+    if (botTiming) this.putExact(rec);
+    else {
+      if (rec.botTarget) this.botSchedules?.protect();
+      await this.put(rec);
+    }
     // An `at` that's already passed runs now rather than on the next tick.
     this.tick();
     return this.view(this.items.get(rec.id) ?? rec);
+  }
+
+  canOpenLocalSchedulePanel(): boolean {
+    if (this.mode !== 'local' || this.syncOn || this.refuse || this.botSchedules?.moving?.()) return false;
+    try {
+      this.requireExact();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // One at a time: each copies the record as it stands, so two at once
@@ -980,23 +1281,38 @@ export class Scheduler {
   // rename landing after a lowering would raise the mode back).
   private updating: Promise<unknown> = Promise.resolve();
 
-  update(p: UpdateScheduleParams): Promise<Schedule> {
+  update(p: UpdateScheduleParams, authorize?: () => void): Promise<Schedule> {
     if (this.refuse) return Promise.reject(new RpcError(ErrorCode.badParams, this.refuse));
-    const run = this.updating.then(() => this.updateNow(p));
+    const run = this.updating.then(() => {
+      authorize?.();
+      return this.updateNow(p);
+    });
     this.updating = run.catch(() => undefined);
     return run;
   }
 
   private async updateNow(p: UpdateScheduleParams): Promise<Schedule> {
     // A copy, so a write the backend turns down changes nothing here.
-    const rec: ScheduleRecord = structuredClone(this.mustGet(p.scheduleId));
+    const was = this.mustGet(p.scheduleId);
+    const rec = structuredClone(was);
+    const wasExact = hasExactTiming(was);
+    const exactEdit = wasExact || p.botTiming !== undefined || was.botRunHistory !== undefined;
+    if (p.botTiming !== undefined && !rec.botTarget) throw bad('Only a Bot schedule can use botTiming.');
     if (rec.botTarget) {
       if (!p.botEdit || !this.mine(rec)) throw bad('Open the Bot schedule to make this change.');
       if (rec.updatedAt !== p.botEdit.expectedUpdatedAt) throw bad('This Bot schedule changed. Reload it before saving.');
+      if (exactEdit) {
+        this.requireExact(was);
+        if (was.botWithdrawal && p.paused === true && was.botWithdrawal === 'paused' && timingCount(p) === 0 &&
+            p.timezone === undefined && p.title === undefined && p.text === undefined) {
+          return this.view(this.finishExactWithdrawal(was));
+        }
+        this.notMidExactRun(was);
+      }
       if (p.paused === true && rec.at && Date.parse(rec.at) <= this.clock.now() && !rec.finishedAt) throw bad('This task is due now and cannot be paused.');
       if (p.paused === false) {
         this.botTargets().verify(rec.botTarget);
-        if (rec.at && !p.at && !p.cron && (rec.finishedAt || Date.parse(rec.at) <= this.clock.now())) throw bad('Pick a time in the future.');
+        if (rec.at && timingCount(p) === 0 && (rec.finishedAt || Date.parse(rec.at) <= this.clock.now())) throw bad('Pick a time in the future.');
       }
     } else if (p.botEdit) {
       throw bad('That schedule has no Bot target.');
@@ -1009,7 +1325,17 @@ export class Scheduler {
       if (!p.text.trim()) throw bad('text cannot be empty');
       rec.text = p.text.trim();
     }
-    if (p.at !== undefined && p.cron !== undefined) throw bad('Give at or cron, not both.');
+    if (timingCount(p) > 1) throw bad('Give only one of at, cron, or botTiming.');
+    const timing = p.botTiming === undefined ? undefined : inputBotTiming(p.botTiming);
+    const exactRuleChanged = timing !== undefined && (!was.botTiming || !sameBotTiming(was.botTiming, timing));
+    if (p.timezone !== undefined && (timing || (wasExact && timingCount(p) === 0))) throw bad('Put the time zone inside botTiming.');
+    if (exactRuleChanged) {
+      rec.botTiming = timing;
+      delete rec.at;
+      delete rec.cron;
+      delete rec.timezone;
+      delete rec.finishedAt;
+    }
     if (p.timezone !== undefined) {
       if (p.timezone === null || p.timezone === '') delete rec.timezone;
       else rec.timezone = this.checkedZone(p.timezone);
@@ -1017,12 +1343,15 @@ export class Scheduler {
     }
     if (p.at !== undefined) {
       rec.at = new Date(this.parseAt(p.at)).toISOString();
+      if (rec.botTarget && (!isBotRunAt(rec.at) || Date.parse(rec.at) <= this.clock.now())) throw bad('Pick a four-digit-year UTC time in the future.');
+      delete rec.botTiming;
       delete rec.cron;
       delete rec.finishedAt;
       replan = true;
     }
     if (p.cron !== undefined) {
       rec.cron = this.parsedCron(p.cron).source;
+      delete rec.botTiming;
       delete rec.at;
       delete rec.finishedAt;
       replan = true;
@@ -1079,10 +1408,19 @@ export class Scheduler {
       throw bad("This schedule sends to a thread, so it has no folder, account or model of its own; change the thread's.");
     }
     rec.updatedAt = rec.botTarget ? new Date(Math.max(this.clock.now(), Date.parse(rec.updatedAt) + 1)).toISOString() : this.iso();
-    if (replan) this.plan(rec);
+    if (rec.botTiming) {
+      const acceptedAt = this.clock.now();
+      if (exactRuleChanged) this.planExact(rec, rec.botTiming, acceptedAt);
+      else if (was.paused && !rec.paused) {
+        if (rec.finishedAt) throw bad('Set a new timing before resuming this finished schedule.');
+        if (rec.nextRunAt && Date.parse(rec.nextRunAt) <= acceptedAt) {
+          setExactNext(rec, this.resolveExact(rec.botTiming, rec.nextRunAt, acceptedAt).nextRunAt);
+          if (!rec.nextRunAt) rec.finishedAt = this.iso();
+        }
+      }
+    } else if (replan) this.plan(rec);
     // New words, or resuming it, are the changer's: Mike's lift its ceiling,
     // a thread's lower it to its own if that's less ("Ceilings").
-    const was = this.items.get(rec.id);
     // A new check too: what it prints goes into each run's message.
     const reworded = (p.text !== undefined && p.text.trim() !== was?.text) || (p.title !== undefined && rec.title !== was?.title) || (p.paused === false && was?.paused === true) || (p.check !== undefined && rec.check !== was?.check);
     const ceiling = rec.threadId && reworded && p.ceiling !== undefined && !p.keepCeiling ? (p.ceiling === 'full' ? 'full' : lowerMode(this.ceilingOf(rec), ceilingMode(p.ceiling))) : undefined;
@@ -1097,17 +1435,37 @@ export class Scheduler {
     // A lowered one before the save, a lifted one after it: a run in
     // between goes by the lower.
     if (ceiling !== undefined && raises(this.ceilingOf(rec), ceiling)) this.setCeiling(rec, ceiling);
-    await this.put(rec, p.botEdit?.expectedUpdatedAt);
-    if (rec.botTarget && rec.paused && !was?.paused) this.dropQueued(rec);
+    if (exactEdit) {
+      if ((rec.botTiming || rec.botRunHistory) && rec.paused && !was.paused) rec.botWithdrawal = 'paused';
+      this.putExact(rec);
+      if (rec.botWithdrawal) return this.view(this.finishExactWithdrawal(rec));
+    } else await this.put(rec, p.botEdit?.expectedUpdatedAt);
+    if (rec.botTarget && rec.paused && !was.paused) this.dropQueued(rec, 'paused');
     if (ceiling !== undefined && ceiling !== this.ceilingOf(rec)) this.setCeiling(rec, ceiling);
     this.tick();
     return this.view(rec);
   }
 
-  async delete(scheduleId: string, botEdit = false): Promise<Record<string, never>> {
+  async delete(scheduleId: string, botEdit = false, selection?: { expectedUpdatedAt: string; authorize: () => void }): Promise<Record<string, never>> {
     this.refused();
     const rec = this.mustGet(scheduleId);
     if (Boolean(rec.botTarget) !== botEdit || (botEdit && !this.mine(rec))) throw bad('Open the Bot schedule to make this change.');
+    if (selection) {
+      selection.authorize();
+      if (rec.updatedAt !== selection.expectedUpdatedAt) throw new RpcError(ErrorCode.busy, 'This Bot schedule changed. Review it before deleting.');
+    }
+    if (hasExactTiming(rec) || rec.botRunHistory !== undefined) {
+      this.requireExact(rec);
+      if (rec.botWithdrawal === 'deleted') {
+        this.finishExactWithdrawal(rec);
+        return {};
+      }
+      this.notMidExactRun(rec);
+      const deleting: ScheduleRecord = { ...rec, paused: true, botWithdrawal: 'deleted' };
+      this.putExact(deleting);
+      this.finishExactWithdrawal(deleting);
+      return {};
+    }
     if (this.mode === 'backend') {
       try {
         await this.mustHaveBackend().remove(rec.id, rec.botTarget ? rec.updatedAt : undefined);
@@ -1126,14 +1484,14 @@ export class Scheduler {
   }
 
   wasDeleted(scheduleId: string): boolean {
-    return this.deleted.has(scheduleId);
+    return !this.scopedExactIds.has(scheduleId) && this.deleted.has(scheduleId);
   }
 
   // A deleted schedule's messages still waiting behind a busy turn go
   // with it, rather than arriving after delete_schedule said Deleted.
-  private dropQueued(rec: ScheduleRecord): void {
+  private dropQueued(rec: ScheduleRecord, cause: 'deleted' | 'paused' = 'deleted'): void {
     if (rec.botTarget) {
-      try { this.botTargets().withdraw(rec.botTarget, rec.id); }
+      try { this.botTargets().withdraw(rec.botTarget, rec.id, cause); }
       catch { this.log.warn('could not withdraw a pending Bot schedule', { scheduleId: rec.id }); }
       return;
     }
@@ -1157,17 +1515,77 @@ export class Scheduler {
   // the words as theirs, so this run goes by the higher of that and the
   // schedule's own. Left out, Mike (full), as from the app or tb; the RPC
   // gate says a thread's own.
-  async runNow(scheduleId: string, by: PermissionMode = 'full', botEdit = false): Promise<{ schedule: Schedule; threadId?: string; turnId?: string; queued?: boolean }> {
+  async runNow(scheduleId: string, by: PermissionMode = 'full', botEdit = false, operation?: BotScheduleRunOperation): Promise<RunNowResult> {
     this.refused();
+    if (operation !== undefined) {
+      if (!botEdit) throw bad('Open the Bot schedule to run it.');
+      return this.runManualOperation(scheduleId, operation);
+    }
     const row = this.mustGet(scheduleId);
     if (Boolean(row.botTarget) !== botEdit || (botEdit && !this.mine(row))) throw bad('Open the Bot schedule to run it.');
     if (row.botTarget && this.botSchedules?.moving?.()) throw new RpcError(ErrorCode.busy, 'The Bot workspace is moving.');
+    if (hasExactTiming(row)) {
+      this.requireExact(row);
+      if (row.paused || row.finishedAt) throw bad('Resume this Bot schedule or set a new timing before running it.');
+      if (this.checking.has(row.id) || this.runningNow.has(row.id) || row.pendingBotRun?.kind === 'due' || row.pendingBotRun?.manual) throw exactBusy();
+      this.runningNow.add(row.id);
+      try {
+        return await this.runExact(row, 'manual');
+      } finally {
+        this.runningNow.delete(row.id);
+      }
+    }
     if (this.runningNow.has(scheduleId)) throw new RpcError(ErrorCode.busy, 'This schedule is already being run; try again in a moment.');
     this.runningNow.add(scheduleId);
     try {
       return await this.runNowOnce(scheduleId, by);
     } finally {
       this.runningNow.delete(scheduleId);
+    }
+  }
+
+  private localBotRunRow(scheduleId: string, target?: BotScheduleTarget): ScheduleRecord {
+    this.refused();
+    if (this.scopedExactIds.has(scheduleId)) throw new RpcError(ErrorCode.notAllowed, EXACT_READ_ONLY);
+    const row = this.items.get(scheduleId);
+    if (!row?.botTarget || this.wasDeleted(scheduleId) || (target && targetKey(row.botTarget) !== targetKey(target))) {
+      throw new RpcError(ErrorCode.scheduleNotFound, 'No schedule for this Bot target.');
+    }
+    this.requireExact(row);
+    if (this.stopped || this.botSchedules?.moving?.()) throw exactBusy();
+    this.botTargets().verify(row.botTarget);
+    return row;
+  }
+
+  private async runManualOperation(scheduleId: string, operation: BotScheduleRunOperation): Promise<RunNowResult> {
+    if (!operation || !isOperationId(operation.operationId) || !isBotRunAt(operation.expectedUpdatedAt)) {
+      throw bad('Give an operation ID and the Bot schedule version used for Run now.');
+    }
+    const row = this.localBotRunRow(scheduleId, operation.target);
+    const operationId = operation.operationId.toLowerCase();
+    const binding = manualRunBinding(row, operation.expectedUpdatedAt);
+    const committed = this.keptBotRuns(row).find(run => run.manual?.operationId === operationId);
+    if (committed) {
+      if (committed.manual?.binding !== binding) throw changedManualOperation();
+      const receipt = { ...committed.receipt };
+      return { schedule: this.view(row), threadId: receipt.threadId, turnId: receipt.turnId, receipt };
+    }
+    // A retained ID cannot be rebound to a different schedule. An expired
+    // receipt still cannot run again with the original (now stale) version.
+    for (const other of this.items.values()) {
+      if (other.id === row.id) continue;
+      if (other.pendingBotRun?.manual?.operationId === operationId ||
+          this.keptBotRuns(other).some(run => run.manual?.operationId === operationId)) throw changedManualOperation();
+    }
+    if (row.updatedAt !== operation.expectedUpdatedAt) throw changedManualOperation();
+    if (row.paused || row.finishedAt || row.botWithdrawal) throw bad('Resume this Bot schedule or set a new timing before running it.');
+    if (this.runningNow.has(row.id) || this.checking.has(row.id) ||
+        (row.pendingBotRun && row.pendingBotRun.manual?.operationId !== operationId)) throw exactBusy();
+    this.runningNow.add(row.id);
+    try {
+      return await this.runExact(row, 'manual', { operationId, binding });
+    } finally {
+      this.runningNow.delete(row.id);
     }
   }
 
@@ -1435,6 +1853,11 @@ export class Scheduler {
     // Any from before ceilings whose thread couldn't be read at start.
     this.bindAllOld();
     for (const rec of [...this.items.values()]) {
+      if (this.scopedExactIds.has(rec.id)) continue;
+      if (hasExactTiming(rec)) {
+        this.tickExact(rec, now);
+        continue;
+      }
       if (rec.paused || !rec.nextRunAt || Date.parse(rec.nextRunAt) > now) continue;
       if (rec.botTarget && this.botSchedules?.moving?.()) continue;
       if (this.checking.has(rec.id)) continue;
@@ -1460,12 +1883,72 @@ export class Scheduler {
     if (changed) this.changed();
     let next = Infinity;
     for (const rec of this.items.values()) {
-      if (!rec.paused && rec.nextRunAt) next = Math.min(next, Date.parse(rec.nextRunAt));
+      const due = hasExactTiming(rec) ? rec.pendingBotRun?.occurrenceAt ?? rec.nextRunAt : rec.nextRunAt;
+      if (!rec.paused && due && Number.isFinite(Date.parse(due))) next = Math.min(next, Date.parse(due));
     }
     // Something still due (waiting out a restart) is tried again on the
     // next regular check, not straight away over and over.
-    const wait = next <= now ? TICK_MS : Math.min(next - now, TICK_MS);
+    const wait = !Number.isFinite(now) || next <= now ? TICK_MS : Math.min(next - now, TICK_MS);
     this.timer = this.clock.setTimeout(() => this.tick(), wait);
+  }
+
+  // Exact timing uses the existing local timer and target receipt, but never
+  // the legacy path which advances a slot based on the time the send finishes.
+  private tickExact(rec: ScheduleRecord, now: number): void {
+    if (this.checking.has(rec.id) || this.runningNow.has(rec.id) || this.botSchedules?.moving?.()) return;
+    const due = rec.pendingBotRun?.occurrenceAt ?? rec.nextRunAt;
+    if (!rec.botWithdrawal && (rec.paused || rec.finishedAt || !due || Date.parse(due) > now)) return;
+    if (rec.botWithdrawal) {
+      try { this.finishExactWithdrawal(rec); }
+      catch (e) { this.log.warn('Bot schedule withdrawal is pending', { scheduleId: rec.id, error: (e as Error).message }); }
+      return;
+    }
+    this.checking.add(rec.id);
+    void this.runExact(rec, rec.pendingBotRun?.kind ?? 'due').then(() => {
+      // Reschedule the timer before releasing this ID. Even if its committed
+      // next slot is overdue, recovery only settles this one choice per sweep.
+      this.tick();
+      this.checking.delete(rec.id);
+    }).catch(e => {
+      this.checking.delete(rec.id);
+      this.log.warn('Exact Bot schedule did not settle', { scheduleId: rec.id, error: (e as Error).message });
+    });
+  }
+
+  private async runExact(row: ScheduleRecord, kind: BotRunChoice['kind'], manual?: ManualBinding): Promise<RunNowResult> {
+    this.requireExact(row);
+    if (this.stopped || this.botSchedules?.moving?.()) throw exactBusy();
+    const now = this.clock.now();
+    let choice = row.pendingBotRun;
+    if (!choice) {
+      const decision = kind === 'manual'
+        ? { occurrenceAt: this.iso(), nextRunAt: row.at ? undefined : row.nextRunAt }
+        : this.resolveExact(row.botTiming!, row.nextRunAt!, now);
+      choice = { ...decision, kind, runId: `${kind}:${crypto.randomUUID()}`, ...(manual && { manual }) };
+      row = { ...row, pendingBotRun: choice };
+      this.putExact(row);
+    }
+    // A clock rollback must not send a run earlier than its committed instant.
+    if (Date.parse(choice.occurrenceAt) > this.clock.now()) throw exactBusy();
+    this.authorizeExact(row);
+    const result = { ...row };
+    const sent = await this.send(result, choice.kind === 'manual', undefined, undefined, undefined, choice);
+    if (sent.outcome !== 'sent' || !sent.turnId) throw new RpcError(ErrorCode.other, sent.note ?? 'Could not confirm this Bot schedule delivery.');
+    if (this.stopped || this.items.get(row.id) !== row) throw exactBusy();
+    delete result.pendingBotRun;
+    setExactNext(result, choice.nextRunAt);
+    if (!result.nextRunAt) this.finish(result);
+    result.updatedAt = new Date(Math.max(this.clock.now(), Date.parse(row.updatedAt) + 1)).toISOString();
+    result.lastRun = { ...result.lastRun!, runId: choice.runId, occurrenceAt: choice.occurrenceAt };
+    const receipt: BotScheduleRunReceipt = {
+      runId: choice.runId, kind: choice.kind, occurrenceAt: choice.occurrenceAt, acceptedAt: result.lastRun.at,
+      outcome: 'sent', turnId: sent.turnId, ...(sent.threadId && { threadId: sent.threadId }),
+    };
+    result.botRunHistory = retainBotRuns([{ receipt, ...(choice.manual && { manual: choice.manual }) }, ...this.keptBotRuns(row)], this.clock.now());
+    // The target has admitted its input. If this write fails, the next try
+    // asks for the same input receipt rather than selecting another occurrence.
+    this.putExact(result);
+    return { schedule: this.view(result), threadId: sent.threadId, turnId: sent.turnId, ...(choice.manual && { receipt: { ...receipt } }) };
   }
 
   // An edit replaces the local record while a send waits for its reply.
@@ -1504,7 +1987,7 @@ export class Scheduler {
       const now = this.clock.now();
       for (const row of [...this.items.values()]) {
         let rec = row;
-        if (!this.mine(rec)) continue;
+        if (this.scopedExactIds.has(rec.id) || hasExactTiming(rec) || !this.mine(rec)) continue;
         if (rec.botTarget && this.botSchedules?.moving?.()) continue;
         if (this.dispatching.has(rec.id) || this.sending.has(rec.id)) continue;
         if (rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
@@ -1605,7 +2088,7 @@ export class Scheduler {
     let next = Infinity;
     const now = this.clock.now();
     for (const rec of this.items.values()) {
-      if (!this.mine(rec)) continue;
+      if (this.scopedExactIds.has(rec.id) || hasExactTiming(rec) || !this.mine(rec)) continue;
       if (!rec.paused && rec.nextRunAt) next = Math.min(next, Date.parse(rec.nextRunAt));
       if (rec.runRequestedAt) next = now;
     }
@@ -1673,7 +2156,7 @@ export class Scheduler {
   // with our runnerId) and the same schedule (createdAt, which update
   // keeps). Its kept check output went with the old one (onRows).
   private stillClaimed(backend: ScheduleBackend, claimed: ScheduleRecord): ScheduleRecord | undefined {
-    const now = this.items.get(claimed.id);
+    const now = this.scopedExactIds.has(claimed.id) ? undefined : this.items.get(claimed.id);
     if (now && this.mine(now) && now.createdAt === claimed.createdAt) return now;
     // Let go, in case the claim is still on a row of ours (moved away keeps
     // it): only the holder's is cleared.
@@ -1844,12 +2327,13 @@ export class Scheduler {
   }
 
   // `by`: Run now's presser (runNow).
-  private async send(rec: ScheduleRecord, manual: boolean, checked?: { skip: string } | Carried, requestedRun?: string, by?: PermissionMode): Promise<{ outcome: 'sent' | 'skipped' | 'failed' | 'retry'; threadId?: string; turnId?: string; note?: string }> {
+  private async send(rec: ScheduleRecord, manual: boolean, checked?: { skip: string } | Carried, requestedRun?: string, by?: PermissionMode, exact?: BotRunChoice): Promise<{ outcome: 'sent' | 'skipped' | 'failed' | 'retry'; threadId?: string; turnId?: string; note?: string }> {
+    if (!exact && this.scopedExactIds.has(rec.id)) return { outcome: 'retry' };
     if (rec.botTarget && this.botSchedules?.moving?.()) return { outcome: 'retry', note: 'The Bot workspace is moving.' };
     // Run now consumes an unfinished one-off's due slot too. A cron's
     // explicit runs have their own identity and leave the next slot alone.
-    const run = rec.at && !rec.finishedAt ? `due:${rec.at}#${rec.runs}` : requestedRun ?? (manual ? `manual:${crypto.randomUUID()}` : `due:${rec.nextRunAt}`);
-    const since = rec.at ? Date.parse(rec.createdAt) : requestedRun ? Date.parse(requestedRun.slice('request:'.length)) : manual ? this.clock.now() : Date.parse(rec.nextRunAt!);
+    const run = exact?.runId ?? (rec.at && !rec.finishedAt ? `due:${rec.at}#${rec.runs}` : requestedRun ?? (manual ? `manual:${crypto.randomUUID()}` : `due:${rec.nextRunAt}`));
+    const since = exact ? 0 : rec.at ? Date.parse(rec.createdAt) : requestedRun ? Date.parse(requestedRun.slice('request:'.length)) : manual ? this.clock.now() : Date.parse(rec.nextRunAt!);
     const at = this.iso();
     // Only the generated suffix carries new check data, never quoted text
     // in the reminder body. Held notices are delivered only once as well.
@@ -1963,6 +2447,7 @@ export class Scheduler {
         this.heldForCeiling(rec, note);
         return { outcome: 'skipped', note };
       }
+      if (exact) return { outcome: 'failed', note: 'Could not confirm this Bot schedule delivery.' };
       const note = (e as Error).message ?? String(e);
       record('failed', rec.threadId, note);
       this.log.warn('schedule could not run', { scheduleId: rec.id, error: note });
@@ -2030,6 +2515,51 @@ export class Scheduler {
     if (t !== undefined) rec.nextRunAt = new Date(t).toISOString();
   }
 
+  private planExact(rec: ScheduleRecord, rule: BotTiming, acceptedAt: number): void {
+    try {
+      setExactNext(rec, firstBotRunAt(rule, acceptedAt));
+    } catch (e) {
+      throw new RpcError(ErrorCode.other, `Exact Bot clock is unavailable: ${(e as Error).message}`);
+    }
+    if (!rec.nextRunAt) throw bad('This Bot rule has no future occurrence in the supported calendar.');
+  }
+
+  private resolveExact(rule: BotTiming, saved: string, now: number) {
+    try { return resolveBotOccurrence(rule, saved, now); }
+    catch (e) { throw new RpcError(ErrorCode.other, `Exact Bot clock is unavailable: ${(e as Error).message}`); }
+  }
+
+  private requireExact(rec?: ScheduleRecord) {
+    if (rec && this.scopedExactIds.has(rec.id)) throw new RpcError(ErrorCode.notAllowed, EXACT_READ_ONLY);
+    if (this.syncOn || this.exactSyncHeld || this.mode !== 'local' || rec?.botBackendCopy || rec?.runnerId !== undefined) throw new RpcError(ErrorCode.notAllowed, EXACT_SYNC);
+    const capability = this.botSchedules?.exact;
+    if (this.exactFileUnreadable || this.unknownFileVersion !== undefined || !capability?.available()) throw new RpcError(ErrorCode.notAllowed, EXACT_FORMAT);
+    const now = this.clock.now();
+    if (!Number.isSafeInteger(now) || now < Date.parse('0001-01-01T00:00:00.000Z') || now > Date.parse('9999-12-31T23:59:59.999Z')) {
+      throw new RpcError(ErrorCode.other, 'Exact Bot clock requires a four-digit-year UTC time.');
+    }
+    if (rec && hasExactTiming(rec)) validateExactRecord(rec);
+    return capability;
+  }
+
+  private notMidExactRun(rec: ScheduleRecord): void {
+    if (rec.botWithdrawal || rec.pendingBotRun || this.checking.has(rec.id) || this.runningNow.has(rec.id)) throw exactBusy();
+  }
+
+  // The paused row is the withdrawal intent until the target's reports and
+  // queue agree. A failed withdrawal is not a successful pause or delete.
+  private finishExactWithdrawal(rec: ScheduleRecord): ScheduleRecord {
+    this.authorizeExact(rec);
+    const cause = rec.botWithdrawal!;
+    try { this.botTargets().withdraw(rec.botTarget!, rec.id, cause); }
+    catch { throw new RpcError(ErrorCode.other, 'Could not withdraw the pending Bot schedule inputs.'); }
+    const done = { ...rec };
+    delete done.botWithdrawal;
+    this.putExact(done, cause === 'deleted');
+    if (cause === 'deleted') this.deleted.add(rec.id);
+    return done;
+  }
+
   private finish(rec: ScheduleRecord): void {
     rec.finishedAt = this.iso();
     delete rec.nextRunAt;
@@ -2040,7 +2570,14 @@ export class Scheduler {
   private prune(now: number): boolean {
     let gone = false;
     for (const rec of this.items.values()) {
-      if (rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
+      if (rec.botRunHistory && !rec.pendingBotRun && !rec.botWithdrawal && !this.checking.has(rec.id) && !this.runningNow.has(rec.id)) {
+        const kept = this.keptBotRuns(rec);
+        if (kept.length !== rec.botRunHistory.length) {
+          try { this.putExact({ ...rec, botRunHistory: kept }); }
+          catch { /* The owner can retry pruning when protected writes resume. */ }
+        }
+      }
+      if (!hasExactTiming(rec) && rec.botRunHistory === undefined && rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
         this.items.delete(rec.id);
         this.dropKept(rec.id);
         this.dropCeiling(rec.id);
@@ -2050,10 +2587,41 @@ export class Scheduler {
     return gone;
   }
 
+  private keptBotRuns(row: ScheduleRecord): StoredBotRun[] {
+    return retainBotRuns(Array.isArray(row.botRunHistory) ? row.botRunHistory : [], this.clock.now());
+  }
+
   // -------------------------------------------------------------- helpers
 
   private changed(): void {
     this.save();
+    this.publish();
+  }
+
+  private writeFile(items: Map<string, ScheduleRecord>): void {
+    const version = this.unknownFileVersion ?? (this.mode === 'backend' ? 2 : 1);
+    atomicWriteFileSync(this.file, `${JSON.stringify({ version, schedules: [...items.values()] }, null, 2)}\n`, 0o600);
+  }
+
+  // Unlike ordinary schedules, exact mutations can't expose an unsaved row
+  // and a retry cannot publish a choice that wasn't durably committed.
+  private authorizeExact(rec?: ScheduleRecord): void {
+    const capability = this.requireExact(rec);
+    if (this.stopped || this.botSchedules?.moving?.()) throw exactBusy();
+    capability.protect();
+  }
+
+  private putExact(rec: ScheduleRecord, remove = false): void {
+    this.authorizeExact(hasExactTiming(rec) ? rec : undefined);
+    const items = new Map(this.items);
+    if (remove) items.delete(rec.id);
+    else items.set(rec.id, rec);
+    try { this.writeFile(items); }
+    catch { throw new RpcError(ErrorCode.other, 'Could not save exact Bot timing to schedules.json.'); }
+    this.items = items;
+    this.saveRetry?.cancel();
+    this.saveRetry = undefined;
+    this.saveFailed = false;
     this.publish();
   }
 
@@ -2064,10 +2632,8 @@ export class Scheduler {
   private save(): void {
     this.saveRetry?.cancel();
     this.saveRetry = undefined;
-    const stored = [...this.items.values()];
-    const version = this.mode === 'backend' ? 2 : 1;
     try {
-      atomicWriteFileSync(this.file, `${JSON.stringify({ version, schedules: stored }, null, 2)}\n`);
+      this.writeFile(this.items);
       this.saveFailed = false;
     } catch (e) {
       // Said once until it saves, as it reaches Sentry.
@@ -2082,7 +2648,15 @@ export class Scheduler {
   }
 
   private view(rec: ScheduleRecord): Schedule {
-    const v: Schedule = { ...rec, whenText: this.whenText(rec) };
+    const { pendingBotRun: _run, botWithdrawal: _withdrawal, botBackendCopy: _copy, botRunHistory: _history,
+      botGeneration: _generation, ...row } = rec as ScheduleRecord & { botGeneration?: number };
+    const v: Schedule = { ...row, whenText: this.whenText(rec) };
+    if (hasExactTiming(rec)) {
+      try {
+        this.requireExact(rec);
+        if (rec.botWithdrawal) v.botTimingUnavailable = 'Pending Bot schedule inputs are still being withdrawn.';
+      } catch (e) { v.botTimingUnavailable = (e as Error).message; }
+    }
     // What one with no mode of its own runs with, as new-threads.ts picks it
     // when it runs: so raising it is checked against that, not a guess of
     // full (Daybreak, 10 Nov: on an Ask-default runner, an Ask thread set
@@ -2101,6 +2675,15 @@ export class Scheduler {
   }
 
   private whenText(rec: ScheduleRecord): string {
+    if (hasExactTiming(rec) && !hasLegacyBotRule(rec)) {
+      try {
+        const timing = decodeBotTiming(rec.botTiming);
+        if (timing.kind === 'every') return `Every ${timing.everySeconds} seconds`;
+        const time = timing.time.replace(/\.000$/, '');
+        if (timing.kind === 'daily') return `Daily at ${time} (${timing.timeZone})`;
+        return `${timing.weekdays.map(day => ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day - 1]).join(', ')} at ${time} (${timing.timeZone})`;
+      } catch { return 'Unsupported Bot timing'; }
+    }
     if (rec.at) return describeAt(Date.parse(rec.at), rec.timezone ?? this.zone(), this.clock.now());
     try {
       return describeCron(parseCron(rec.cron ?? ''), rec.timezone);
@@ -2110,9 +2693,10 @@ export class Scheduler {
   }
 
   private mustGet(idOrPrefix: string): ScheduleRecord {
-    const exact = this.items.get(idOrPrefix);
+    const scoped = this.exactScope?.ready ? [...this.exactScope.rows.values()].filter(row => this.visibleScopedExact(row)) : [];
+    const exact = scoped.find(row => row.id === idOrPrefix) ?? (this.scopedExactIds.has(idOrPrefix) ? undefined : this.items.get(idOrPrefix));
     if (exact) return exact;
-    const hits = idOrPrefix ? [...this.items.values()].filter((s) => s.id.startsWith(idOrPrefix)) : [];
+    const hits = idOrPrefix ? [...this.listRecords(), ...scoped].filter((s) => s.id.startsWith(idOrPrefix)) : [];
     if (hits.length === 1) return hits[0];
     if (hits.length > 1) throw bad(`${idOrPrefix} matches ${hits.length} schedules; use more of the id.`);
     throw new RpcError(ErrorCode.scheduleNotFound, `No schedule ${idOrPrefix}`);
@@ -2165,6 +2749,123 @@ export class Scheduler {
   }
 }
 
+function hasExactTiming(row: ScheduleRecord): boolean {
+  // Null or a partial stored rule is still exact state, not a legacy cron.
+  return row.botTiming !== undefined || row.pendingBotRun !== undefined || row.botWithdrawal !== undefined || row.botBackendCopy === true;
+}
+
+function hasScopedExactMarker(row: ScheduleRecord): boolean {
+  return hasExactTiming(row) || row.botRunHistory !== undefined || row.lastRun?.runId !== undefined || row.lastRun?.occurrenceAt !== undefined ||
+    ['botGeneration', 'botExactWorkspace', 'botExactReceipt'].some(field => Object.hasOwn(row, field) && (row as Record<string, unknown>)[field] !== undefined);
+}
+
+function sameExactRevision(a: ExactScheduleRow, b: ExactScheduleRow): boolean {
+  return a.id === b.id && a.runnerId === b.runnerId && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt &&
+    a.botGeneration === b.botGeneration && a.nextRunAt === b.nextRunAt && a.paused === b.paused &&
+    targetKey(a.botTarget) === targetKey(b.botTarget) && a.text === b.text && a.title === b.title &&
+    a.botCeiling === b.botCeiling && sameBotTiming(a.botTiming, b.botTiming);
+}
+
+function validDueLease(row: ExactScheduleRow, lease: ExactScheduleLease, now: number): boolean {
+  return lease.kind === 'due' && lease.scheduleId === row.id && lease.expectUpdatedAt === row.updatedAt &&
+    lease.botGeneration === row.botGeneration && lease.runId.startsWith('due:') && isOperationId(lease.runId.slice(4)) &&
+    lease.runId !== row.lastRun?.runId && !!row.nextRunAt && isBotRunAt(lease.occurrenceAt) &&
+    lease.occurrenceAt >= row.nextRunAt && Date.parse(lease.occurrenceAt) <= now &&
+    (lease.nextRunAt === undefined || (isBotRunAt(lease.nextRunAt) && lease.nextRunAt > lease.occurrenceAt));
+}
+
+function sameExactLease(a: ExactScheduleLease, b: ExactScheduleLease): boolean {
+  return a.runId === b.runId && a.occurrenceAt === b.occurrenceAt && a.nextRunAt === b.nextRunAt;
+}
+
+function validateExactRecord(row: ScheduleRecord): void {
+  const malformed = () => new RpcError(ErrorCode.other, 'Unsupported stored Bot timing format.');
+  const legacy = hasLegacyBotRule(row);
+  if (!legacy) {
+    try { decodeBotTiming(row.botTiming); }
+    catch (e) { throw new RpcError(ErrorCode.other, `Unsupported stored Bot timing: ${(e as Error).message}`); }
+  }
+  if (!row.botTarget || (!legacy && (row.at !== undefined || row.cron !== undefined || row.timezone !== undefined)) ||
+      row.threadId !== undefined || row.check !== undefined ||
+      (row.finishedAt ? row.nextRunAt !== undefined : !isBotRunAt(row.nextRunAt) && !(legacy && row.paused)) ||
+      (row.botWithdrawal !== undefined && (!row.paused || (row.botWithdrawal !== 'paused' && row.botWithdrawal !== 'deleted')))) throw malformed();
+  const pending = row.pendingBotRun;
+  if (legacy && !(pending?.manual || (row.botWithdrawal && row.botRunHistory))) throw malformed();
+  if (pending !== undefined && (!pending || row.finishedAt || row.paused ||
+      (pending.kind !== 'manual' && pending.kind !== 'due') || typeof pending.runId !== 'string' || !pending.runId.startsWith(`${pending.kind}:`) ||
+      (pending.manual !== undefined && (pending.kind !== 'manual' || !isOperationId(pending.manual?.operationId) ||
+        pending.manual?.binding !== manualRunBinding(row, row.updatedAt))) ||
+      !isBotRunAt(pending.occurrenceAt) || (pending.nextRunAt !== undefined && !isBotRunAt(pending.nextRunAt)) ||
+      (pending.kind === 'manual' ? pending.nextRunAt !== (row.at ? undefined : row.nextRunAt) :
+        (!row.nextRunAt || pending.occurrenceAt < row.nextRunAt || (pending.nextRunAt !== undefined && pending.nextRunAt <= pending.occurrenceAt))))) throw malformed();
+}
+
+function hasLegacyBotRule(row: ScheduleRecord): boolean {
+  return row.botTiming === undefined && ((isBotRunAt(row.at) && row.cron === undefined) || (row.at === undefined && typeof row.cron === 'string'));
+}
+
+const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isOperationId(value: unknown): value is string { return typeof value === 'string' && uuidShape.test(value); }
+
+function targetKey(target: BotScheduleTarget): string {
+  return JSON.stringify(target.kind === 'conversation' ? [target.kind, target.botId, target.conversationId, target.threadId] :
+    target.kind === 'group' ? [target.kind, target.groupId] : [target.kind, target.botId]);
+}
+
+function manualRunBinding(row: ScheduleRecord, expectedUpdatedAt: string): string {
+  return crypto.createHash('sha256').update(JSON.stringify([row.id, row.createdAt, expectedUpdatedAt, targetKey(row.botTarget!)])).digest('base64url');
+}
+
+function changedManualOperation(): RpcError {
+  return bad('This Bot schedule or Run now operation changed. Reload the schedule before starting a new operation.');
+}
+
+function retainBotRuns(history: StoredBotRun[], now: number): StoredBotRun[] {
+  let bytes = 2; // The enclosing JSON array.
+  const kept: StoredBotRun[] = [];
+  for (const entry of history) {
+    if (kept.length === MAX_BOT_RUNS) break;
+    const r = entry?.receipt;
+    if (!r || (r.kind !== 'due' && r.kind !== 'manual') || r.outcome !== 'sent' ||
+        typeof r.runId !== 'string' || !r.runId.startsWith(`${r.kind}:`) || !isOperationId(r.runId.slice(r.kind.length + 1)) ||
+        !isBotRunAt(r.occurrenceAt) || !isBotRunAt(r.acceptedAt) || !isOperationId(r.turnId) ||
+        (r.threadId !== undefined && !isOperationId(r.threadId))) continue;
+    if (kept.length && now - Date.parse(r.acceptedAt) > KEEP_BOT_RUNS_MS) continue;
+    const { runId, kind, occurrenceAt, acceptedAt, outcome, turnId, threadId } = r;
+    const clean: StoredBotRun = { receipt: { runId, kind, occurrenceAt, acceptedAt, outcome, turnId, ...(threadId && { threadId }) } };
+    if (entry.manual) {
+      const { operationId, binding } = entry.manual;
+      if (kind !== 'manual' || !isOperationId(operationId) || typeof binding !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(binding)) continue;
+      clean.manual = { operationId, binding };
+    }
+    bytes += (kept.length ? 1 : 0) + Buffer.byteLength(JSON.stringify(clean));
+    if (bytes > MAX_BOT_RUN_BYTES) break;
+    kept.push(clean);
+  }
+  return kept;
+}
+
+function timingCount(p: { at?: string; cron?: string; botTiming?: unknown }): number {
+  return [p.at, p.cron, p.botTiming].filter(value => value !== undefined).length;
+}
+
+function inputBotTiming(value: unknown): BotTiming {
+  try { return normalizeBotTiming(value); }
+  catch (e) {
+    if (e instanceof RangeError) throw bad(e.message);
+    throw new RpcError(ErrorCode.other, `Exact Bot clock is unavailable: ${(e as Error).message}`);
+  }
+}
+
+function setExactNext(rec: ScheduleRecord, next: string | undefined): void {
+  if (next !== undefined) rec.nextRunAt = next;
+  else delete rec.nextRunAt;
+}
+
+function exactBusy(): RpcError {
+  return new RpcError(ErrorCode.busy, 'Wait for the current Bot schedule operation to settle.');
+}
+
 function bad(message: string): RpcError {
   return new RpcError(ErrorCode.badParams, message);
 }
@@ -2197,6 +2898,7 @@ export function scheduleMethods(s: Scheduler): Record<string, (p: Record<string,
     'runners.list': async () => ({ runners: await s.runners() }),
     'schedules.create': async (p) => ({
       schedule: await s.create({
+        botTiming: p.botTiming,
         text: str(p, 'text') ?? '',
         title: str(p, 'title'),
         at: str(p, 'at'),
@@ -2225,7 +2927,7 @@ export function scheduleMethods(s: Scheduler): Record<string, (p: Record<string,
     'schedules.update': async (p) => {
       const scheduleId = str(p, 'scheduleId');
       if (!scheduleId) throw bad('scheduleId must be a string');
-      const upd: UpdateScheduleParams = { scheduleId };
+      const upd: UpdateScheduleParams = { scheduleId, botTiming: p.botTiming };
       for (const k of ['title', 'text', 'at', 'cron', 'cwd', 'accountId'] as const) {
         const v = str(p, k);
         if (v !== undefined) upd[k] = v;

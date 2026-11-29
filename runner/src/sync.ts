@@ -15,6 +15,7 @@ import { MEMORY_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRo
 import { wellFormedJson } from './well-formed-json.ts';
 import { moveInfoFrom, type MoveInfo, type MovePreview, type MoveRow, type MovesBackend } from './moves.ts';
 import { START_CARD } from './cross-runner.ts';
+import { GROUP_TASK_FOLDER_APPROVAL, GROUP_TASK_FOLDER_TITLE } from './runner/approvals.ts';
 import { asPushFailing, pushFailingText, type PushFailing } from './push-failing.ts';
 import { wakeNote } from './wake-note.ts';
 import type { PoolBackend } from './shared-pools.ts';
@@ -35,12 +36,15 @@ import { extForMediaType, sniffImage } from './media.ts';
 import { makeFunctionReference } from 'convex/server';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
-import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, remoteCreateModeOf } from './protocol.ts';
+import { agentsStillWorking, ARCHIVE_VERDICTS, ErrorCode, isEffortLevel, PERMISSION_MODES, remoteCreateModeOf } from './protocol.ts';
 import type { Account, ArchiveVerdict, ApprovalDecision, ApprovalOption, AskAnswer, DesignReview, EffortLevel, ReviewDraft, ImageRef, LabReviewLedger, OpenAsk, PermissionMode, PersistedEvent, Pool, Project, Question, ReplyButton, Schedule, ThreadSummary } from './protocol.ts';
 import { REMOTE_ALLOW_REFUSED, remoteAllowRefused, remoteCardShowsAll, summaryField } from './tools.ts';
 import type { Notification } from './runner.ts';
 import type { ScheduleBackend, StoredSchedule } from './schedules.ts';
-import { followSchedules } from './schedule-follow.ts';
+import { followSchedules, type ScheduleAnswer } from './schedule-follow.ts';
+import { z } from 'zod';
+import type { BotWorkspaceIdentity } from './bots/repository.ts';
+import { decodeBotTiming, firstBotRunAt, isBotRunAt, resolveBotOccurrence, sameBotTiming, type BotTiming } from './bots/ported/schedule-timing.js';
 import { ThreadIndex, type RemoteThreads } from './thread-index.ts';
 import { forbiddenText } from './backend-errors.ts';
 export { forbiddenText };
@@ -173,13 +177,17 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 112;
+export const BACKEND_API_VERSION = 113;
 export const BOT_SCHEDULE_API_VERSION = 107;
 export const BOT_WORKSPACE_API_VERSION = 108;
 export const BOT_WORKER_API_VERSION = 109;
 export const BOT_NOTE_ERASURE_API_VERSION = 110;
 const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 111;
 const BOT_DRAFT_ERASURE_API_VERSION = 112;
+const EXACT_BOT_SCHEDULE_API_VERSION = 113;
+const exactScheduleHeartbeat = z.object({
+  apiVersion: z.int().min(EXACT_BOT_SCHEDULE_API_VERSION), exactBotSchedules: z.literal(1),
+});
 export const INDEX_POOL_API_VERSION = 101;
 export const COORDINATORS_API_VERSION = 102;
 export const NEXT_PICK_API_VERSION = 103;
@@ -771,6 +779,7 @@ export type SyncDeps = {
   botWorkers?: () => import('./bots/worker.ts').BotWorkers | undefined;
   resumeBotNoteErasures?: () => Promise<void>;
   botWorkspace?: (scrub: (text: string) => string, excluded?: ReadonlySet<string>) => ReturnType<import('./bots/device-workspace.ts').DeviceBotWorkspace['snapshot']> | null;
+  exactScheduleWorkspace?: ExactScheduleCapability['activeWorkspace'];
   // The runner's key pair for secrets the phone answers (secrets.ts).
   // Absent in small tests: then a secret card isn't mirrored.
   secretBox?: { publicKey(): string; open(sealed: Sealed, approvalId: string): string };
@@ -786,7 +795,12 @@ export type SyncDeps = {
   // The scheduler (schedules.ts), given the backend's schedules table once
   // a heartbeat says it has one; while inBackend(), schedules.updated isn't
   // mirrored. Absent in small tests.
-  schedules?: { attach(backend: ScheduleBackend): void | Promise<void>; inBackend(): boolean; heldLocal?(): { id: string; why: string }[] };
+  schedules?: {
+    attach(backend: ScheduleBackend): void | Promise<void>;
+    inBackend(): boolean;
+    setExactBackend?(backend?: ExactScheduleBackend): void;
+    heldLocal?(): { id: string; why: string }[];
+  };
   // Follows the shared pools once the backend has them (API 38).
   pools?: { attach(backend: PoolBackend): void };
   // Shares the main Mac's memory with the others (API 84, memory-sync.ts).
@@ -1068,7 +1082,30 @@ export function phoneNeedsYou(t: Pick<ThreadSummary, 'needsYou' | 'archivedAt' |
   return t.needsYou && !t.archivedAt && !(t.snoozedUntil && Date.parse(t.snoozedUntil) > now);
 }
 
+const LOCAL_GROUP_TASK_LABEL = 'Group Task';
+
+function localGroupTaskId(t: ThreadSummary): string | undefined {
+  const id = t.botLink?.taskId;
+  // A dedicated approval can also be required without a saved Group folder.
+  // localGroupTask is a separate, local-only creation marker for that case.
+  const tagged = t.localGroupFolder === true || t.localGroupTask === true;
+  return tagged && id && t.botLink?.conversationId === id ? id : undefined;
+}
+
+// Both the phone row (also the push source) and the other Runners' sidebar
+// start from this view, never changing the title/brief on the owning Runner.
+function remoteThreadSummary(t: ThreadSummary): ThreadSummary {
+  if (localGroupTaskId(t)) {
+    // The librarian's search words can be derived from the local opening.
+    // Preview is an agent reply; asked is the owner's last input, never a
+    // runner-origin message (askedLine). Keep both as ordinary transcript text.
+    return { ...t, title: LOCAL_GROUP_TASK_LABEL, cwd: '', keywords: undefined };
+  }
+  return t.localGroupFolder ? { ...t, cwd: '' } : t;
+}
+
 export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pending?: PendingApproval, earliestSeq?: number, next?: string[], scrub?: (text: string) => string, review?: LabReviewLedger, cardTurn?: string, nextPick?: 'one', nextSuggested?: number): ThreadDoc {
+  t = remoteThreadSummary(t);
   const doc: ThreadDoc = {
     threadId: t.id,
     runnerId,
@@ -1292,6 +1329,17 @@ function rawChars(b: RawBody): number {
   return (b.text?.length ?? 0) + (b.reasoning?.length ?? 0) + (b.input ? JSON.stringify(b.input).length : 0) + (b.diffs ? JSON.stringify(b.diffs).length : 0);
 }
 
+function initialTaskInput(e: PersistedEvent): string | undefined {
+  if (e.type !== 'user.message' || e.origin !== 'runner') return undefined;
+  const ref = e.botInput;
+  if (!ref) return undefined;
+  const task = ref.task;
+  // BotTaskThreads.enqueue reserves this exact ID for the opening message.
+  // The role alone is not enough: later Task notes also have role "work".
+  return task?.role === 'work' && ref.source.kind === 'thread' &&
+    ref.conversationId === task.id && ref.id === `bot-task-input:${task.id}` ? task.id : undefined;
+}
+
 // A persisted user.message or assistant.text as a message row; anything
 // else is undefined.
 // Scrubbed before it's cut, the one place a value could be split in two and
@@ -1497,6 +1545,113 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
   return out;
 }
 
+// The exact schedule RPCs are a separate capability. A heartbeat API number
+// does not prove the deployment accepts these frames or the workspace owns them.
+export type ExactScheduleCapability = Readonly<{
+  version: 1;
+  // Return only a proven, active local workspace; absent during a freeze/drain.
+  activeWorkspace(): Readonly<BotWorkspaceIdentity> | undefined;
+}>;
+
+const exactScheduleId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+const exactRunId = z.string().refine(id => {
+  const [kind, uuid, extra] = id.split(':');
+  return (kind === 'due' || kind === 'manual') && extra === undefined && exactScheduleId.safeParse(uuid).success;
+});
+const exactUtc = z.string().refine(isBotRunAt);
+const exactCount = z.number().int().nonnegative();
+const exactTarget = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('conversation'), botId: z.string().min(1), conversationId: z.string().min(1), threadId: z.string().min(1) }),
+  z.object({ kind: z.literal('newConversation'), botId: z.string().min(1) }),
+  z.object({ kind: z.literal('group'), groupId: z.string().min(1) }),
+]);
+const exactRule = z.custom<BotTiming>(value => {
+  try { decodeBotTiming(value); return true; }
+  catch { return false; }
+}).transform(decodeBotTiming);
+const exactDraft = z.object({
+  id: exactScheduleId, runnerId: z.string().min(1), title: z.string(), text: z.string(), whenText: z.string(), paused: z.boolean(),
+  createdAt: exactUtc, updatedAt: exactUtc, botTarget: exactTarget, botTiming: exactRule,
+  botCeiling: z.enum(PERMISSION_MODES).optional(), createdBy: z.string().optional(),
+});
+const exactReceipt = z.object({ at: exactUtc, outcome: z.literal('sent'), threadId: z.string().optional(), note: z.string().optional(),
+  botSettingsRevision: exactCount.optional() });
+const exactRow = exactDraft.extend({
+  botGeneration: exactCount.positive(), runs: exactCount, nextRunAt: exactUtc.optional(), finishedAt: exactUtc.optional(),
+  lastRun: exactReceipt.extend({ runId: exactRunId, occurrenceAt: exactUtc }).optional(),
+  updatedMs: exactCount.optional(),
+});
+const exactGrant = z.object({ runId: exactRunId, kind: z.enum(['due', 'manual']), occurrenceAt: exactUtc,
+  nextRunAt: exactUtc.optional(), botGeneration: exactCount.positive() });
+const exactDelta = z.object({ rows: z.array(z.unknown()), gone: z.array(z.string().min(1)), at: exactCount, more: z.boolean().optional() });
+const scheduleListIdentity = z.object({ id: z.string().min(1), runnerId: z.string().min(1) });
+
+type ExactScheduleScope = { version: 1; runnerId: string; startedAt: string; workspaceId: string; epoch: number };
+export type ExactScheduleDraft = z.input<typeof exactDraft>;
+export type ExactScheduleRow = Readonly<Omit<z.output<typeof exactRow>, 'updatedMs'>>;
+export type ExactScheduleIntent = { kind: 'due' } | { kind: 'manual'; operationId: string };
+export type ExactScheduleLease = Readonly<z.output<typeof exactGrant> & { scheduleId: string; expectUpdatedAt: string }>;
+export type ExactScheduleReceipt = z.input<typeof exactReceipt>;
+export type ExactScheduleBackend = {
+  save(draft: ExactScheduleDraft, previous?: ExactScheduleRow): Promise<void>;
+  remove(row: ExactScheduleRow): Promise<boolean>;
+  read(): Promise<ExactScheduleRow[]>;
+  // The backend's gone list can also contain legacy IDs. Apply it only to
+  // the current scoped rows; never publish the raw delta as a user-facing list.
+  readSince(since?: number): Promise<ScheduleAnswer<ExactScheduleRow>>;
+  subscribe(onRows: (rows: ExactScheduleRow[]) => void, onError: (error: Error) => void): () => void;
+  // No intent means recover only. With an intent, an older pending grant can
+  // win; compare kind and runId before reporting success for a manual request.
+  claim(row: ExactScheduleRow, intent?: ExactScheduleIntent): Promise<ExactScheduleLease | false>;
+  // Null on the wire acknowledges the call, not a change in lease state.
+  release(lease: ExactScheduleLease): Promise<void>;
+  finish(lease: ExactScheduleLease, receipt: ExactScheduleReceipt): Promise<boolean>;
+};
+
+function exactScheduleMarker(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  const run = row.lastRun as Record<string, unknown> | undefined;
+  return ['botTiming', 'botGeneration', 'pendingBotRun', 'botExactWorkspace', 'botExactReceipt', 'botBackendCopy', 'botWithdrawal']
+    .some(field => row[field] !== undefined) || run?.runId !== undefined || run?.occurrenceAt !== undefined;
+}
+
+function exactScheduleReply(fn: string): Error {
+  return new Error(`Invalid exact schedule reply from ${fn}.`);
+}
+
+function decodeExactSchedules(value: unknown, scope: ExactScheduleScope, fn: string): z.output<typeof exactRow>[] {
+  if (!Array.isArray(value)) throw exactScheduleReply(fn);
+  const out: z.output<typeof exactRow>[] = [];
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (!scheduleListIdentity.safeParse(row).success) throw exactScheduleReply(fn);
+    if (!exactScheduleMarker(row)) continue; // the server's scoped read also includes legacy schedules
+    const decoded = exactRow.safeParse(row);
+    if (!decoded.success || decoded.data.runnerId !== scope.runnerId || seen.has(decoded.data.id) ||
+        ['at', 'cron', 'timezone', 'threadId', 'check', 'checkTimeoutSecs', 'runRequestedAt', 'pendingBotRun', 'claim', 'botExactWorkspace', 'botExactReceipt']
+          .some(field => row[field] !== undefined)) throw exactScheduleReply(fn);
+    const sc = decoded.data;
+    if (sc.updatedAt < sc.createdAt || (sc.nextRunAt === undefined) === (sc.finishedAt === undefined) ||
+        (sc.runs > 0) !== (sc.lastRun !== undefined) || (sc.lastRun && sc.lastRun.occurrenceAt > sc.lastRun.at)) throw exactScheduleReply(fn);
+    seen.add(sc.id);
+    out.push(sc);
+  }
+  return out;
+}
+
+function decodeExactScheduleDelta(value: unknown, scope: ExactScheduleScope, since?: number): ScheduleAnswer<ExactScheduleRow> {
+  const fn = 'sync:schedulesSince';
+  const parsed = exactDelta.safeParse(value);
+  if (!parsed.success) throw exactScheduleReply(fn);
+  const { rows, ...rest } = parsed.data;
+  if ((since === undefined && (rest.gone.length || rest.more)) || (rest.more && (rows.length || rest.gone.length))) throw exactScheduleReply(fn);
+  const exact = decodeExactSchedules(rows, scope, fn);
+  const gone = new Set(rest.gone);
+  if (exact.some(row => gone.has(row.id))) throw exactScheduleReply(fn);
+  return { ...rest, rows: exact };
+}
+
 export function toAccountDoc(a: Account, apiVersion = 0) {
   const out: Record<string, unknown> = { id: a.id, provider: a.provider, title: a.title };
   for (const k of ['note', 'email', 'plan', 'defaultModel'] as const) if (a[k] !== undefined) out[k] = a[k];
@@ -1586,6 +1741,9 @@ export class ConvexSync {
   private cacheTimer?: TimerHandle;
   private cacheChanged = false;
   private backendHeard = false;
+  private exactHeartbeat = 0;
+  private exactConnection?: symbol;
+  private exactScheduler?: { connection: symbol; identity: Readonly<BotWorkspaceIdentity> };
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -1792,6 +1950,7 @@ export class ConvexSync {
       if (kind === 'mutation' && deps.use) deps.use.record(Buffer.byteLength(JSON.stringify(args)), fn === 'sync:appendBodies');
       return out;
     };
+    this.postExactSchedule = (fn, args, fence) => this.exactScheduleMutation(send, fn, args, fence);
     this.post = async (kind, fn, args) => {
       if (kind !== 'mutation') return send(kind, fn, args);
       // A command for another runner, like one from the phone: that runner has
@@ -1860,7 +2019,12 @@ export class ConvexSync {
         key: deps.key,
         runnerId: this.runnerId,
         home: deps.home,
-        host: deps.runner,
+        host: {
+          list: include => deps.runner.list(include).map(remoteThreadSummary),
+          onNotification: fn => deps.runner.onNotification(n => {
+            fn(n.method === 'thread.updated' ? { ...n, params: { ...n.params, thread: remoteThreadSummary(n.params.thread) } } : n);
+          }),
+        },
         publish: deps.publish,
         clock: deps.clock,
         log: deps.log,
@@ -1937,6 +2101,9 @@ export class ConvexSync {
   async stop(opts: { bye?: boolean } = {}): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    this.exactHeartbeat++;
+    this.exactConnection = undefined;
+    this.bindExactScheduler();
     this.deps.use?.save();
     this.unsub?.();
     this.unsubCommands?.();
@@ -2737,7 +2904,7 @@ export class ConvexSync {
       }
       return;
     }
-    const m = toMessageDoc(threadId, e, this.scrubber.safeText);
+    const m = this.messageDoc(threadId, e);
     if (m) {
       this.messages.push(this.woke.take(m, e));
       this.scheduleFlush();
@@ -2758,7 +2925,10 @@ export class ConvexSync {
   // A card the thread now waits on, or one that's been answered, onto what
   // its row shows. False for an event that's neither.
   private noteCard(threadId: string, e: PersistedEvent, cwd = this.threadCwd(threadId)): boolean {
-    if (e.type === 'approval.requested' && e.name === START_CARD) {
+    if (e.type === 'approval.requested' && e.name === GROUP_TASK_FOLDER_APPROVAL) {
+      this.addCard(threadId, { approvalId: e.approvalId, kind: 'approval', seq: e.seq,
+        name: GROUP_TASK_FOLDER_APPROVAL, title: GROUP_TASK_FOLDER_TITLE, options: ['deny'] });
+    } else if (e.type === 'approval.requested' && e.name === START_CARD) {
       // A request for a thread on another runner (cross-runner.ts) is
       // answered only on the main Mac, whose runner starts it: the phone's
       // card has no buttons and says so, as one too big for the row does.
@@ -2934,6 +3104,25 @@ export class ConvexSync {
     } catch {
       return this.deps.elsewhereThread?.(threadId)?.cwd;
     }
+  }
+
+  private messageDoc(threadId: string, e: PersistedEvent, thread?: ThreadSummary): MessageDoc | undefined {
+    const taskId = initialTaskInput(e);
+    if (taskId) {
+      // Only a candidate opening needs a lookup on the live path. Replay and
+      // paging use the same saved identities, not an in-memory first-message flag.
+      if (!thread) {
+        try { thread = this.deps.runner.get(threadId); }
+        catch { thread = this.deps.elsewhereThread?.(threadId); }
+      }
+      // If the thread is between processes, don't send an unclassified brief.
+      if (!thread || thread.id !== threadId || e.threadId !== threadId) return undefined;
+      if (taskId === localGroupTaskId(thread)) {
+        return { threadId, seq: e.seq, at: e.ts, role: 'user', origin: 'runner', text: LOCAL_GROUP_TASK_LABEL,
+          ...(e.turnId && { turn: e.turnId.slice(0, 8) }) };
+      }
+    }
+    return toMessageDoc(threadId, e, this.scrubber.safeText);
   }
 
   private mark(t: ThreadSummary, now_ = false): void {
@@ -4255,7 +4444,7 @@ export class ConvexSync {
           }
           continue;
         }
-        const m = toMessageDoc(t.id, e, this.scrubber.safeText);
+        const m = this.messageDoc(t.id, e, t);
         if (m && e.type === 'plan.proposed') plans.set(e.itemId, out.length);
         if (m) out.push(woke.take(m, e));
       }
@@ -4415,8 +4604,14 @@ export class ConvexSync {
       ...(this.deps.box?.machineId ? { machineId: this.deps.box.machineId } : {}),
     };
     const sentAt = performance.now();
+    const exactBeat = ++this.exactHeartbeat;
     void this.post('mutation', 'sync:heartbeat', { key: this.deps.key, runner, ...(this.deps.box?.held?.() ? { held: true } : {}) }).then(
       (r) => {
+        if (this.running && exactBeat === this.exactHeartbeat) {
+          const offered = exactScheduleHeartbeat.safeParse(r).success;
+          this.exactConnection = offered && !this.deps.box && !this.holding && !this.superseded
+            ? this.exactConnection ?? Symbol('exact schedules') : undefined;
+        }
         const boxState = (r as { box?: { state?: unknown } } | null)?.box?.state;
         if (typeof boxState === 'string') this.deps.box?.heard?.(boxState, sentAt);
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
@@ -4436,7 +4631,14 @@ export class ConvexSync {
         }
         this.publishBotWorkerResults();
         this.advertiseBotWorker();
-        if ((this.backendApiVersion ?? 0) >= SCHEDULES_API_VERSION && this.running) void this.deps.schedules?.attach(this.scheduleBackend());
+        if ((this.backendApiVersion ?? 0) >= SCHEDULES_API_VERSION && this.running && this.deps.schedules) {
+          const schedules = this.deps.schedules;
+          const attached = schedules.attach(this.scheduleBackend());
+          if (schedules.setExactBackend) {
+            this.bindExactScheduler();
+            if (attached && !schedules.inBackend()) void attached.then(() => this.bindExactScheduler(), () => {});
+          }
+        } else this.bindExactScheduler();
         if ((this.backendApiVersion ?? 0) >= SHARED_POOLS_API_VERSION && this.running) this.deps.pools?.attach(this.poolBackend());
         if ((this.backendApiVersion ?? 0) >= MEMORY_API_VERSION && this.running) this.deps.memory?.attach(this.memoryBackend());
         if ((this.backendApiVersion ?? 0) >= SHARED_USAGE_API_VERSION && this.running) this.followSharedUsage();
@@ -4444,6 +4646,10 @@ export class ConvexSync {
         if ((this.backendApiVersion ?? 0) >= RUNNER_STATS_API_VERSION && this.running) this.startStats();
       },
       (e) => {
+        if (exactBeat === this.exactHeartbeat) {
+          this.exactConnection = undefined;
+          this.bindExactScheduler();
+        }
         // A box's key turned down: superseded, said once already (boxSuperseded).
         if (this.superseded) return;
         // A key that isn't this runner's (runner.json's sync.runnerId isn't
@@ -4502,6 +4708,8 @@ export class ConvexSync {
   reconnectNow(reason: string): void {
     if (!this.running || this.superseded) return;
     this.deps.log.info('convex reconnecting', { reason });
+    this.exactConnection = undefined;
+    this.bindExactScheduler();
     this.subscriber?.reconnect?.();
     this.heartbeatTimer?.cancel();
     this.heartbeat();
@@ -4694,6 +4902,218 @@ export class ConvexSync {
   // ------------------------------------------------------------ schedules
 
   private schedulesTable?: ScheduleBackend;
+  private postExactSchedule: (fn: string, args: Record<string, unknown>, fence: () => void) => Promise<unknown>;
+
+  private async exactScheduleMutation(send: Post, fn: string, args: Record<string, unknown>, fence: () => void): Promise<unknown> {
+    if (!(await this.scrubber.known.settled())) throw new Error('still reading what to take out of text before sending it');
+    // Keep identities (including workspaceId, runId and the target) untouched.
+    // Only these allowlisted frames call this path; all free text is scrubbed.
+    const { schedule, lastRun, ...control } = args;
+    const sc = schedule as undefined | (ExactScheduleDraft & { runs: number; nextRunAt?: string });
+    const receipt = lastRun as undefined | z.output<typeof exactReceipt>;
+    const clean = { ...control,
+      ...(sc && { schedule: { ...sc, ...this.scrubber.doc({ title: sc.title, text: sc.text, whenText: sc.whenText }) } }),
+      ...(receipt && { lastRun: { ...receipt, ...(receipt.note !== undefined && { note: this.scrubber.safeText(receipt.note) }) } }),
+    };
+    fence(); // after the async scrubber readiness check, immediately before send
+    return send('mutation', fn, clean);
+  }
+
+  private bindExactScheduler(): void {
+    const { schedules, exactScheduleWorkspace } = this.deps;
+    if (!schedules?.setExactBackend) return;
+    const connection = this.exactConnection;
+    const identity = connection && schedules.inBackend() ? exactScheduleWorkspace?.() : undefined;
+    const previous = this.exactScheduler;
+    if (!connection || !identity || !exactScheduleWorkspace || identity.ownerRunnerId !== this.runnerId) {
+      if (previous) {
+        this.exactScheduler = undefined;
+        schedules.setExactBackend();
+      }
+      return;
+    }
+    if (previous?.connection === connection && previous.identity.workspaceId === identity.workspaceId &&
+        previous.identity.epoch === identity.epoch) return;
+    const backend = this.exactScheduleBackend({ version: 1, activeWorkspace: exactScheduleWorkspace });
+    this.exactScheduler = { connection, identity };
+    schedules.setExactBackend(backend);
+  }
+
+  // Opt-in and bound to one owner generation, not the legacy Scheduler table.
+  // The parent must unsubscribe/discard this port on freeze, drain or transfer.
+  exactScheduleBackend(capability: ExactScheduleCapability): ExactScheduleBackend {
+    const connection = this.exactConnection;
+    if (!connection) throw new Error('Exact schedules require a compatible backend heartbeat.');
+    const readIdentity = capability?.version === 1 && typeof capability.activeWorkspace === 'function'
+      ? capability.activeWorkspace.bind(capability) : undefined;
+    const { key, startedAt, box, clock } = this.deps;
+    const runnerId = this.runnerId;
+    const workspaceError = () => new Error('Exact schedules require this process and its active Bot workspace.');
+    const identity = readIdentity?.();
+    if (!identity || identity.ownerRunnerId !== runnerId || typeof identity.workspaceId !== 'string' || !identity.workspaceId || !exactCount.positive().safeParse(identity.epoch).success ||
+        !isBotRunAt(startedAt) || !key || box || this.off || !this.running || this.holding || this.superseded) throw workspaceError();
+    const exact: ExactScheduleScope = { version: 1, runnerId, startedAt, workspaceId: identity.workspaceId, epoch: identity.epoch };
+    const holder = `${runnerId}:${process.pid}:${startedAt}`;
+    let revoked = false;
+    const fence = () => {
+      const current = readIdentity?.();
+      if (revoked || connection !== this.exactConnection || !this.running || this.holding || this.superseded || current?.workspaceId !== exact.workspaceId ||
+          current.ownerRunnerId !== runnerId || current.epoch !== exact.epoch) {
+        revoked = true;
+        throw workspaceError();
+      }
+    };
+    const invoke = async (kind: 'query' | 'mutation', fn: string, args: Record<string, unknown> = {}) => {
+      fence();
+      const frame = { ...args, key, exact };
+      const reply = await (kind === 'query' ? this.backend(kind, fn, frame) : this.postExactSchedule(fn, frame, fence));
+      fence();
+      return reply;
+    };
+    const ack = (value: unknown, fn: string) => {
+      if (value !== null) throw exactScheduleReply(fn);
+    };
+    const decision = (value: unknown, fn: string): boolean => {
+      if (typeof value !== 'boolean') throw exactScheduleReply(fn);
+      return value;
+    };
+    const checkedRow = (row: ExactScheduleRow) => {
+      const decoded = decodeExactSchedules([row], exact, 'scoped schedule row')[0];
+      if (!decoded) throw new Error('Use a current exact schedule row, not a legacy schedule.');
+      return decoded;
+    };
+    const leaseFrame = ({ scheduleId, runId, botGeneration, expectUpdatedAt }: ExactScheduleLease) => {
+      if (!exactScheduleId.safeParse(scheduleId).success || !exactRunId.safeParse(runId).success ||
+          !exactCount.positive().safeParse(botGeneration).success || !isBotRunAt(expectUpdatedAt)) throw new Error('Invalid exact schedule lease.');
+      return { scheduleId, runId, botGeneration, expectUpdatedAt, holder };
+    };
+    return {
+      save: async (draft, previous) => {
+        const input = exactDraft.safeParse(draft);
+        if (!input.success || input.data.runnerId !== runnerId || input.data.updatedAt < input.data.createdAt ||
+            ['at', 'cron', 'timezone', 'threadId', 'check', 'checkTimeoutSecs', 'runRequestedAt'].some(field => Object.hasOwn(draft, field))) {
+          throw new Error('Invalid exact schedule save.');
+        }
+        const sc = input.data;
+        const before = previous && checkedRow(previous);
+        const now = clock.now();
+        let nextRunAt = before?.nextRunAt;
+        const keepRule = !!before && sameBotTiming(before.botTiming, sc.botTiming);
+        if (before && (before.id !== sc.id || before.createdAt !== sc.createdAt || sc.updatedAt <= before.updatedAt ||
+            JSON.stringify(before.botTarget) !== JSON.stringify(sc.botTarget) || before.botCeiling !== sc.botCeiling)) {
+          throw new Error('An exact schedule edit must keep its ID, creation time, target and ceiling, and advance its revision.');
+        }
+        const resuming = before?.paused && !sc.paused;
+        if (!before || !keepRule) nextRunAt = firstBotRunAt(sc.botTiming, now);
+        else if (resuming && nextRunAt && Date.parse(nextRunAt) <= now) nextRunAt = resolveBotOccurrence(before.botTiming, nextRunAt, now).nextRunAt;
+        if (!nextRunAt && (!before || !keepRule || resuming)) throw new Error('This exact schedule needs a representable future slot.');
+        const fn = 'sync:saveSchedule';
+        ack(await invoke('mutation', fn, {
+          schedule: { ...sc, botTiming: keepRule ? before.botTiming : sc.botTiming, runs: before?.runs ?? 0, ...(nextRunAt !== undefined && { nextRunAt }) },
+          ...(before && { expectedUpdatedAt: before.updatedAt, botGeneration: before.botGeneration }),
+        }), fn);
+      },
+      remove: async row => {
+        const sc = checkedRow(row);
+        const fn = 'sync:deleteSchedule';
+        return decision(await invoke('mutation', fn, { scheduleId: sc.id, expectedUpdatedAt: sc.updatedAt, botGeneration: sc.botGeneration }), fn);
+      },
+      read: async () => {
+        const fn = 'sync:schedules';
+        return decodeExactSchedules(await invoke('query', fn), exact, fn).map(({ updatedMs: _ignored, ...row }) => row);
+      },
+      readSince: async since => {
+        if (since !== undefined && !Number.isSafeInteger(since)) throw new Error('Invalid exact schedule cursor.');
+        return decodeExactScheduleDelta(await invoke('query', 'sync:schedulesSince', since === undefined ? { fresh: Date.now() } : { since }), exact, since);
+      },
+      subscribe: (onRows, onError) => {
+        const subscriber = this.subscriber;
+        if (!subscriber) { onError(new Error('sync is off')); return () => {}; }
+        let stop: (() => void) | undefined;
+        const current = () => {
+          try { fence(); return true; }
+          catch (error) {
+            stop?.();
+            onError(error as Error);
+            return false;
+          }
+        };
+        stop = followSchedules<ExactScheduleRow>((fn, args, update, failed) => {
+          if (!current()) return () => {};
+          let listening = true;
+          const unsub = subscriber.subscribe(fn, { ...args, exact }, value => {
+            if (!listening || !current()) return;
+            let answer: ScheduleAnswer<ExactScheduleRow>;
+            try { answer = decodeExactScheduleDelta(value, exact, typeof args.since === 'number' ? args.since : undefined); }
+            catch (error) { failed(error as Error); return; }
+            update(answer);
+          }, error => { if (listening && current()) failed(error); });
+          return () => { listening = false; unsub(); };
+        }, key, onRows, onError);
+        if (revoked) stop(); // a synchronous callback may have invalidated it
+        return stop;
+      },
+      claim: async (row, intent) => {
+        fence();
+        const sc = checkedRow(row);
+        if (intent?.kind === 'manual' && (!exactScheduleId.safeParse(intent.operationId).success || intent.operationId === sc.id)) {
+          throw new Error('Use a separate operation ID for a manual exact schedule run.');
+        }
+        const floor = sc.nextRunAt;
+        if (!floor || sc.paused || sc.finishedAt) return false;
+        const fn = 'sync:claimSchedule';
+        const frame = { runnerId, holder, scheduleId: sc.id, expect: floor, expectUpdatedAt: sc.updatedAt, botGeneration: sc.botGeneration };
+        const take = async (kind: 'due' | 'manual', choice?: { runId: string; occurrenceAt: string; nextRunAt?: string }): Promise<ExactScheduleLease | false> => {
+          const value = await invoke('mutation', fn, { ...frame, kind, ...(choice && { choice }) });
+          if (value === false) return false;
+          const result = exactGrant.safeParse(value);
+          if (!result.success) throw exactScheduleReply(fn);
+          const grant = result.data;
+          if (grant.botGeneration !== sc.botGeneration || !grant.runId.startsWith(`${grant.kind}:`) || grant.runId.endsWith(`:${sc.id}`) ||
+              grant.runId === sc.lastRun?.runId) throw exactScheduleReply(fn);
+          const occurrence = Date.parse(grant.occurrenceAt);
+          if (grant.kind === 'manual') {
+            if (grant.nextRunAt !== floor) throw exactScheduleReply(fn);
+          } else {
+            if (grant.occurrenceAt < floor || (grant.nextRunAt !== undefined && grant.nextRunAt <= grant.occurrenceAt)) throw exactScheduleReply(fn);
+            if (sc.botTiming.kind === 'every') {
+              const step = sc.botTiming.everySeconds * 1000;
+              if ((occurrence - Date.parse(floor)) % step !== 0 || (grant.nextRunAt === undefined
+                ? occurrence + step <= Date.parse('9999-12-31T23:59:59.999Z') : Date.parse(grant.nextRunAt) !== occurrence + step)) throw exactScheduleReply(fn);
+            } else if (grant.nextRunAt === undefined) throw exactScheduleReply(fn); // v1 cannot finish a calendar rule at exhaustion
+            if (choice?.runId === grant.runId && (choice.occurrenceAt !== grant.occurrenceAt || choice.nextRunAt !== grant.nextRunAt)) throw exactScheduleReply(fn);
+          }
+          if (occurrence > clock.now()) throw new Error('Wait for the accepted exact schedule occurrence.');
+          return { ...grant, scheduleId: sc.id, expectUpdatedAt: sc.updatedAt };
+        };
+        // A read projection deliberately has no pending choice. Ask the server
+        // before calculating anything, including after a clock change or restart.
+        const recovered = await take('due');
+        if (recovered || !intent) return recovered;
+        const now = clock.now();
+        if (intent.kind === 'manual') {
+          const runId = `manual:${intent.operationId}`;
+          if (runId === sc.lastRun?.runId) return false;
+          const occurrenceAt = new Date(now).toISOString();
+          if (!isBotRunAt(occurrenceAt)) throw new Error('Invalid clock for a manual exact schedule occurrence.');
+          return take('manual', { runId, occurrenceAt, nextRunAt: floor });
+        }
+        if (Date.parse(floor) > now) return false;
+        const choice = resolveBotOccurrence(sc.botTiming, floor, now);
+        return take('due', { runId: `due:${crypto.randomUUID()}`, ...choice });
+      },
+      release: async lease => {
+        const fn = 'sync:releaseSchedule';
+        ack(await invoke('mutation', fn, leaseFrame(lease)), fn);
+      },
+      finish: async (lease, receipt) => {
+        const run = exactReceipt.safeParse(receipt);
+        if (!run.success || !isBotRunAt(lease.occurrenceAt) || run.data.at < lease.occurrenceAt) throw new Error('Invalid exact schedule delivery receipt.');
+        const fn = 'sync:scheduleRan';
+        return decision(await invoke('mutation', fn, { ...leaseFrame(lease), lastRun: run.data, sent: true }), fn);
+      },
+    };
+  }
 
   // The backend's schedules table for the scheduler (SCHEDULES_API_VERSION).
   // `holder` names this runner process, so a claim taken by the release
@@ -4713,19 +5133,24 @@ export class ConvexSync {
           return () => {};
         }
         const subscriber = this.subscriber;
+        const legacyRows = (rows: StoredSchedule[]) => onRows(rows.filter(row => !exactScheduleMarker(row)));
         if ((this.backendApiVersion ?? 0) >= SCHEDULES_FOLLOW_API_VERSION) {
-          return followSchedules<StoredSchedule>((fn, args, onUpdate, fail) => subscriber.subscribe(fn, args, onUpdate, fail), key, onRows, onError);
+          return followSchedules<StoredSchedule>((fn, args, onUpdate, fail) => subscriber.subscribe(fn, args, onUpdate, fail), key, legacyRows, onError);
         }
-        return subscriber.subscribe('sync:schedules', { key }, (v) => onRows(Array.isArray(v) ? (v as StoredSchedule[]) : []), onError);
+        return subscriber.subscribe('sync:schedules', { key }, (v) => legacyRows(Array.isArray(v) ? (v as StoredSchedule[]) : []), onError);
       },
       save: async (sc, expectedUpdatedAt) => {
+        if (exactScheduleMarker(sc)) throw new Error('Cannot save an exact schedule through the legacy backend.');
         await call('mutation', 'sync:saveSchedule', { schedule: toOwnedScheduleDoc(sc, this.backendApiVersion ?? 0),
           ...(expectedUpdatedAt !== undefined && { expectedUpdatedAt }) });
       },
       remove: async (scheduleId, expectedUpdatedAt) => {
         await call('mutation', 'sync:deleteSchedule', { scheduleId, ...(expectedUpdatedAt !== undefined && { expectedUpdatedAt }) });
       },
-      adopt: async (rows) => (await call('mutation', 'sync:adoptSchedules', { runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendApiVersion ?? 0)) })) as { held?: { id: string; why: string }[] } | null ?? undefined,
+      adopt: async (rows) => {
+        if (rows.some(exactScheduleMarker)) throw new Error('Cannot adopt exact schedules through the legacy backend.');
+        return (await call('mutation', 'sync:adoptSchedules', { runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendApiVersion ?? 0)) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
+      },
       claim: async (scheduleId, kind, expect) => (await call('mutation', 'sync:claimSchedule', { runnerId, scheduleId, holder, kind, expect })) === true,
       release: async (scheduleId) => {
         await call('mutation', 'sync:releaseSchedule', { scheduleId, holder });
@@ -5107,7 +5532,33 @@ export class ConvexSync {
     kind: 'query' | 'mutation', method: import('./bots/workspace-wire.ts').WorkspaceMoveCall, params: Record<string, unknown>,
   ): Promise<unknown> {
     if (!this.botWorkersAvailable()) throw new Error('Sync needs an updated backend to move Bot workspaces.');
-    return this.post(kind, method, { ...params, ...this.workerProcess() });
+    const frame = { ...params, ...this.workerProcess() };
+    if (kind !== 'mutation' || method !== 'botWorkspaceMoves:begin') return this.post(kind, method, frame);
+
+    const { workspaceId, epoch, moveId } = params;
+    // Begin deletes the source projection in the same transaction that stages
+    // the move. Order it with mirror writes so an older ack cannot recache it.
+    return this.orderBotWorkspace(async () => {
+      if (!this.botWorkersAvailable()) throw new Error('Sync stopped before it could begin the Bot workspace move.');
+      let reply: unknown;
+      try {
+        reply = await this.post(kind, method, frame);
+      } catch (error) {
+        // The mutation might have landed despite a lost reply. Forget only the
+        // matching mirror; a request for an old epoch cannot delete a new one.
+        const mirrored = this.botProjection?.identity;
+        if (mirrored && mirrored.workspaceId === workspaceId && mirrored.epoch === epoch) this.botProjection = undefined;
+        throw error;
+      }
+      const proof = reply as { state: string; workspaceId: string; epoch: number; moveId: string; ownerRunnerId: string } | null;
+      if (proof?.state === 'staged' && proof.workspaceId === workspaceId && proof.epoch === epoch &&
+          proof.moveId === moveId && proof.ownerRunnerId === this.runnerId) {
+        this.botProjection = { signature: 'null' };
+      }
+      // Cancel and historical receipts don't install a projection. The next
+      // normal snapshot, after the local move fence settles, decides what to write.
+      return reply;
+    });
   }
 
   async botWorkerTarget(workspaceId: string, epoch: number, targetRunnerId: string): Promise<string> {
@@ -5176,7 +5627,7 @@ export class ConvexSync {
     }
   }
 
-  private botProjection?: string;
+  private botProjection?: { signature: string; identity?: Pick<BotWorkspaceIdentity, 'workspaceId' | 'epoch'> };
   private botProjectionInFlight?: Promise<unknown>;
   private readonly botProfilesWithdrawing = new Map<string, number>();
 
@@ -5184,11 +5635,11 @@ export class ConvexSync {
     if (!this.running) throw new Error('The Runner must reach sync to withdraw the shared Bot profile.');
     const visible = this.deps.botWorkspace?.(text => this.scrubber.safeText(text), new Set(this.botProfilesWithdrawing.keys())) ?? null;
     const signature = JSON.stringify(visible);
-    if (signature === this.botProjection) return;
+    if (signature === this.botProjection?.signature) return;
     await this.post('mutation', 'sync:setBotWorkspace', {
       key: this.deps.key, runnerId: this.runnerId, startedAt: this.deps.startedAt, workspace: visible,
     });
-    this.botProjection = signature;
+    this.botProjection = { signature, ...(visible && { identity: { workspaceId: visible.workspaceId, epoch: visible.epoch } }) };
   }
 
   private orderBotWorkspace<Result>(apply: () => Promise<Result>): Promise<Result> {
@@ -5507,7 +5958,7 @@ export class ConvexSync {
         const cuts = this.deps.runner.cuts?.(id) ?? [];
         const page = events
           .filter((e) => !cuts.some((c) => e.seq >= c.from && e.seq <= c.to))
-          .map((e) => toMessageDoc(id, e, this.scrubber.safeText))
+          .map((e) => this.messageDoc(id, e))
           .filter((m): m is MessageDoc => Boolean(m) && m!.role !== 'tool' && m!.role !== 'note')
           .slice(-PAGE_SIZE)
           .map((m) => ({ ...m, pagedAt: now }));

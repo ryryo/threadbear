@@ -167,7 +167,7 @@ export class AcpProcess {
   private pid?: number;
   private abort?: AbortController;
   private nextId = 1;
-  private pending = new Map<RequestId, { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }>();
+  private pending = new Map<RequestId, { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout; onValidResult?: () => void }>();
   private stderrTail: string[] = [];
   private exited = true;
   private exitWaiters: (() => void)[] = [];
@@ -292,7 +292,12 @@ export class AcpProcess {
       this.pending.delete(msg.id as RequestId);
       if (p.timer) clearTimeout(p.timer);
       if (msg.error) p.reject(new AcpRpcError(p.method, msg.error as { code?: unknown; message?: unknown; data?: unknown }));
-      else p.resolve(msg.result);
+      else {
+        // Keep ordinary RPC results tolerant of older agents. A receipt
+        // needs an unambiguous JSON-RPC success on this request ID.
+        if (msg.jsonrpc === '2.0' && Object.hasOwn(msg, 'result') && !Object.hasOwn(msg, 'method') && !Object.hasOwn(msg, 'error')) p.onValidResult?.();
+        p.resolve(msg.result);
+      }
     }
   }
 
@@ -328,7 +333,7 @@ export class AcpProcess {
 
   // timeoutMs null: no timeout (session/prompt, which lasts as long as the
   // turn does). Left out: requestMs, or sessionMs for the session/ starters.
-  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number | null): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number | null, onValidResult?: () => void): Promise<T> {
     const id = this.nextId++;
     const starts = method === 'session/new' || method === 'session/load' || method === 'session/resume';
     const ms = timeoutMs === undefined ? (starts ? this.t.sessionMs : this.t.requestMs) : timeoutMs;
@@ -342,7 +347,7 @@ export class AcpProcess {
         }, ms);
         timer.unref();
       }
-      this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer });
+      this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer, onValidResult });
       const msg: Record<string, unknown> = { id, method };
       if (params !== undefined) msg.params = params;
       if (!this.write(msg)) {

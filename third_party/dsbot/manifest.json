@@ -51,9 +51,9 @@
       "sha256": "64063b5a6f70bd547d7115673cbcdcedf017d61fa5cb9050525cd295df92caa9",
       "baselinePath": "third_party/dsbot/baseline/ds-bot/src/host/memory-entries.js",
       "phase": 1,
-      "portMode": "A",
+      "portMode": "B",
       "portPath": "runner/src/bots/ported/memory-entries.js",
-      "changes": "Implementation preserved byte-for-byte after the attribution header."
+      "changes": "Retain the source functions. Bound review entry-index coercion to number or string so one malformed object does not discard the rest of the response."
     },
     {
       "upstreamPath": "ds-bot/src/host/memory-pending.js",
@@ -87,7 +87,23 @@
       "additionalPorts": [
         {
           "portPath": "runner/src/bots/ported/personal-memory.js",
-          "changes": "Ported manual add, replace, remove and line-checked restore for the Bot's main memory file. Topic and shared-scope operations remain in the baseline."
+          "changes": "Port manual add, replace, remove and line-checked restore. Use the same journal to publish changes across the Team resident file and topics."
+        },
+        {
+          "portPath": "runner/src/bots/ported/memory-layer.js",
+          "changes": "Extract memoryLayer, makeRoom and roomInTopic. Resolve the displayed row by its file and fingerprint, and preserve an Index link when overflow reuses the selected note's emptied topic."
+        },
+        {
+          "portPath": "runner/src/bots/ported/memory-move.js",
+          "changes": "Extract addEntryNow, removeEntryNow and memoryMove as a plan over the two settled memory scopes. Compare exact lines before adopting, retain the original ID and metadata, and use the Runner journals to publish destination first."
+        },
+        {
+          "portPath": "runner/src/bots/ported/memory-recall.js",
+          "changes": "Extract the original recall query, ranking and formatting over authorized snapshots. The Runner settles scopes before reading and reuses the original inode, size, mtime and ctime cache stamp for each Markdown file."
+        },
+        {
+          "portPath": "runner/src/bots/ported/memory-write.js",
+          "changes": "Extract addEntryNow, replaceEntry, removeEntryNow and topic planning as an atomic journal plan. A scoped Runner supplies the active caller, note provenance, authorization and durable operation binding. Refuse ambiguous exact selectors and limit last-topic unlink to the Index."
         }
       ]
     },
@@ -99,7 +115,13 @@
       "phase": 1,
       "portMode": "B",
       "portPath": "runner/test/ported-dsbot/memory-entries.test.js",
-      "changes": "Copied the four standalone memory format and sensitive-string tests. Updated imports and kept their assertions unchanged."
+      "changes": "Copied the four standalone memory format and sensitive-string tests. Updated imports and kept their assertions unchanged.",
+      "additionalPorts": [
+        {
+          "portPath": "runner/test/unit/bots/memory-move-port.test.ts",
+          "changes": "Adapt the original memoryMove cases to the scoped planning API and cover exact adoption, preserved metadata and source topic cleanup with Threadbear fixtures."
+        }
+      ]
     },
     {
       "upstreamPath": "ds-bot/test/memory-pending.test.js",
@@ -278,8 +300,18 @@
       "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/bot-tasks.js",
       "phase": 4,
       "portMode": "B",
-      "portPath": "runner/src/bots/task-service.ts",
-      "changes": "Adapt admission and follow-up to a distinct Threadbear Thread with a pinned execution scope."
+      "portPath": "runner/src/bots/profile-panel/task-island-port/bot-tasks.mjs",
+      "changes": "Reuse the original Task pod, deck, Reader and their styles in the local Task view. The view controller resolves the currently selected Task with Runner authority."
+    },
+    {
+      "upstreamPath": "ds-bot/src/host/parts.js",
+      "upstreamBlob": "109ec2241197c50a327d2629dfa089cad2bc8ba6",
+      "sha256": "d0c762e46a00d053220eda242efaf503d24e15dbcff65ea6ac39c42f3d5234a6",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/host/parts.js",
+      "phase": 4,
+      "portMode": "B",
+      "portPath": "runner/src/bots/profile-panel/task-reader.ts",
+      "changes": "Adapt taskPage, displayItems and applySteps to ThreadStore events. Keep an exact, authorized Task page with older pages in chronological order and an optional step display, using fixed safe labels and recorded outcomes."
     },
     {
       "upstreamPath": "ds-bot/src/host/bot-tasks.js",
@@ -319,7 +351,7 @@
       "phase": 6,
       "portMode": "B",
       "portPath": "runner/src/bots/groups.ts",
-      "changes": "Port callIn/startable into group-round.ts. Adapt Group session ownership, result batches and stop/recovery to durable native Thread identities and the existing Runner approval and task lifecycle."
+      "changes": "Port callIn/startable into group-round.ts and unseenLines with the original history windows into group-history.ts. Adapt intermediate speech, the read position and result batches to committed native Thread events and matching adapter receipts."
     },
     {
       "upstreamPath": "ds-bot/src/host/tasks.js",
@@ -359,7 +391,7 @@
       "phase": 6,
       "portMode": "B",
       "portPath": "runner/test/unit/bots/group-native.test.ts",
-      "changes": "Adapt the concurrent batch, partial result, approval, restart, next post, summary and stop fixtures to the native Runner."
+      "changes": "Adapt the concurrent batch, partial result, approval, restart, next post, summary and stop fixtures to the native Runner. Intermediate speech and unread history cases use the original sequence in runner/test/unit/bots/group-batch-parity.test.ts."
     },
     {
       "upstreamPath": "ds-bot/test/group-host-model.test.js",
@@ -469,7 +501,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/profile-cards.css",
-      "changes": "Copy the light and dark theme variables and the unchanged shared card rules. Further rules come from BOT_SETTINGS_CSS at the pinned bot-settings.js. Copy the memory action row icon and label layout. Copy the original avatar CSS and evaluate its original inks and spring values in the asset build."
+      "changes": "Copy the light and dark theme variables and the unchanged shared card rules. Further rules come from BOT_SETTINGS_CSS at the pinned bot-settings.js. Copy the memory action row icon and label layout. Copy the original avatar CSS and evaluate its original inks and spring values in the asset build. Copy memory-dialog.css with the original spring values."
     },
     {
       "upstreamPath": "ds-bot/src/client/locales/ja.js",
@@ -479,7 +511,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/profile-ja.json",
-      "changes": "Copy the original Japanese translations of the profile controls and their hints. Copy the original memory card labels. Reuse available Japanese translations of avatar controls and colors. Copy the labels and available host errors for the Avatar Library."
+      "changes": "Copy the original Japanese translations of the profile controls and their hints. Copy the original memory card labels. Reuse available Japanese translations of avatar controls and colors. Copy the labels and available host errors for the Avatar Library. Reuse the original Japanese memory summary, response and question labels."
     },
     {
       "upstreamPath": "ds-bot/src/client/memory-panel.js",
@@ -489,7 +521,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/memory-count.mjs",
-      "changes": "Copy the count cache, subscription and React useMemoryCount hook. The Threadbear adapter exposes only the selected Bot count."
+      "changes": "Copy the count cache, subscription and React useMemoryCount hook. The Threadbear adapter exposes only the selected Bot count. Reuse the original summary, reply, polling, entry list and history in memory-dialog.mjs with the Threadbear scope lease, entry IDs, revisions and operation IDs. Topic layering and cross-scope move require the separate storage integration."
     },
     {
       "upstreamPath": "ds-bot/src/client/icons.js",
@@ -499,7 +531,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/profile-cards.mjs",
-      "changes": "Copy the original ChevronRightIcon used by the Memory card. Use the original pencil icon and its lineIcon helper in the Avatar editor. Copy the original TrashIcon for the Library."
+      "changes": "Copy the original ChevronRightIcon used by the Memory card. Use the original pencil icon and its lineIcon helper in the Avatar editor. Copy the original TrashIcon for the Library. Reuse the original Memory, Close, Send and Check icons."
     },
     {
       "upstreamPath": "ds-bot/src/host/avatar.js",
@@ -586,18 +618,20 @@
       "upstreamBlob": "1807c572826e59808de54f2fc96bf0ee7a01976f",
       "sha256": "8e329b3b864614f17914a98ee4b6473a15fc98166717d850058ebc4977ca0166",
       "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/text.js",
-      "phase": 1,
-      "portMode": "A",
-      "changes": "Keep the original creation form dependency byte-for-byte."
+      "phase": 10,
+      "portMode": "B",
+      "portPath": "runner/src/bots/profile-panel/memory-summary-text.mjs",
+      "changes": "Copy summaryBlocks unchanged."
     },
     {
       "upstreamPath": "ds-bot/src/client/overlay-hooks.js",
       "upstreamBlob": "32bbe5b3f207938c74b5439095e7fa7c3ded2f14",
       "sha256": "3c09c889cb07503bf6f1560b76ab8216eb4db6bebdbeabaab6e36450610face5",
       "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/overlay-hooks.js",
-      "phase": 1,
-      "portMode": "A",
-      "changes": "Keep the original creation form dependency byte-for-byte."
+      "phase": 10,
+      "portMode": "B",
+      "portPath": "runner/src/bots/profile-panel/memory-escape.mjs",
+      "changes": "Copy useEscape and its priority stack unchanged."
     },
     {
       "upstreamPath": "app/ui/src/primitives.js",

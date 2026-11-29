@@ -176,9 +176,23 @@ public struct PhoneBotWorkspace: Decodable, Sendable, Identifiable {
 }
 
 public struct PhoneBotEditStatus: Decodable, Sendable {
+    public enum Delivery: String, Decodable, Sendable { case notDelivered = "not-delivered", uncertain }
+
     public let state: CommandState
     public let note: String?
     public let result: Result?
+    public let delivery: Delivery?
+
+    private enum CodingKeys: String, CodingKey { case state, note, result, delivery }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        state = try fields.decode(CommandState.self, forKey: .state)
+        note = try fields.decodeIfPresent(String.self, forKey: .note)
+        result = try fields.decodeIfPresent(Result.self, forKey: .result)
+        // Older backends and unknown delivery values cannot prove a refusal.
+        delivery = try? fields.decode(Delivery.self, forKey: .delivery)
+    }
 
     public struct Result: Decodable, Sendable {
         public let outcome: String
@@ -186,6 +200,7 @@ public struct PhoneBotEditStatus: Decodable, Sendable {
         public let current: PhoneBotProfile?
         public let revision: String?
         public let rows: [PhoneBotWorkspace.Note]?
+        public let eventId: String?
     }
 }
 

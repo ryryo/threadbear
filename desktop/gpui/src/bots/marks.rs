@@ -52,7 +52,7 @@ pub(super) fn roster_picture(bot: &Profile, dark: bool) -> Option<AnyElement> {
         &bot.avatar,
         bot.roster_mark.as_ref(),
         dark,
-        18.,
+        36.,
     )
 }
 

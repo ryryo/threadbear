@@ -29,7 +29,44 @@ require the revision the editor began with. An archived Bot's settings and
 history stay readable. `bots.conversations.create` takes `botId` and
 `operationId` and returns the persisted conversation link and its `thread`
 summary. A local `ThreadSummary` may carry `botLink` so the conversation header
-can open the Bot page. `bots.memory.read`,
+can open the Bot page.
+
+The local owner can call `bots.conversations.navigate` with `botId` to open
+the remembered regular conversation, or the only open regular conversation
+when no remembered one is available. If there is no unambiguous target the
+reply has `selectionRequired: true` and the saved links remain available
+through `bots.get`. An explicit choice supplies `target` with both
+`conversationId` and `threadId`. The Runner verifies that those IDs still describe the same saved
+Bot conversation on this Runner. Moved, uncommitted, copied, Group and Task
+Threads cannot stand in for it. A successful reply carries the selected link
+and the Thread summary and remembers that choice independently of the Bot's
+profile revision. This call never creates a Thread or sends a message.
+`bots.status` advertises this entry point as `conversationNavigation`.
+An owner client that sees `conversationNavigationConfirmation: true` may
+resolve and confirm the navigation with `bots.conversations.open`. With
+`intent: {kind: "resolve"}`, the same selection rules apply without writing
+the remembered choice. A selected target includes a `navigationStamp` for
+its exact Bot, conversation and Thread on the current owner incarnation.
+`selectionRequired` has no stamp. Once the current native view accepts that
+exact local row, it can send the same `target` with
+`intent: {kind: "confirm", stamp}`. The Runner rechecks ownership and the
+exact link, then saves the choice and consumes its navigation generation.
+An implicit choice must still be the current eligible default at confirmation.
+It cannot become an explicit historical open if the Thread is archived while
+the client is waiting.
+Any successful open, including a legacy call or a repeat choice of the
+same conversation, invalidates earlier stamps for that Bot. A declined,
+replaced or closed view drops its pending resolution before confirmation.
+An owner conflict requires a fresh choice. A transport failure during
+confirmation leaves the outcome unknown and the client does not resend
+automatically. The stamp stays with the native owner client. The separate
+request name makes both phases fail without saving if a Runner reconnects
+to a version that only supports one-step navigation.
+The regular Bot conversation's summary can also include `botForegroundPrompt`
+(`approval` or `question`) while a foreground card needs an answer. The field
+contains no card contents and is absent from Group and Task conversation summaries.
+
+`bots.memory.read`,
 `bots.memory.search`, `bots.memory.add`, `bots.memory.edit`, `bots.memory.remove`, `bots.memory.history`
 and `bots.memory.restore` take `botId` and `threadId`; the thread must belong to
 that Bot. Edit and remove take `entryId`, restore takes the history `changeId`,
@@ -44,10 +81,132 @@ panel reads only the selected profile and sends one of `name`, `role` or
 same profile revision check as `bots.update`. Switching Bots or closing
 the view sends `bots.profilePanel.close` with that `id`. Disconnecting or
 opening another profile also invalidates the old capability. Its memory
-card can read only the selected Bot's note count. Clicking **Manage**
-sends `bots.profilePanel.memory` with the capability `id` and `botId`
-only to the desktop connection that opened it. The desktop matches both
-against the open view before switching to that Bot's Memory tab. The panel
+card counts the entries that the selected Bot's dialog can show, including
+expired notes. **Manage** opens the original
+memory summary and composer in the same view. The Runner uses the Bot's saved
+login and model through the existing review queue. It reads only that Bot's
+own memory and its team, and only its own memory for a Private Bot. It checks
+ownership, the selected Bot and memory revisions again before delivering a
+reply or applying an update. The local request ID deduplicates retries for the
+open view. Neither the generated summary nor the answer is saved to disk.
+**All entries** and **Change history** can read the selected Bot's entries
+and scoped history through the same lease. Each entry carries its scope and
+current revision. Pin, ordinary removal and history restore require that
+revision and an operation ID. The route resolves scopes from the lease,
+excluding other Bots' memory, and returns display text rather than raw journal
+lines. Permanent deletion still uses the separately confirmed native operation.
+When `bots.status` advertises `groupMemoryPanel`, the local owner desktop can
+open `bots.profilePanel.open { groupId }` for the selected, active Group. This
+memory-only lease allows the same scoped operations against that Group alone.
+It cannot use Bot profile, creation, or photo APIs. The Group's current admin,
+or its first remaining eligible member, handles model questions. Group entries
+and history remain available without a keeper. Closing it inside the panel
+revokes the lease and sends `bots.profilePanel.memory { id, groupId }` back to
+the opening desktop so it can return to that same Group.
+
+The local owner desktop can open the separate Group settings view with
+`bots.profilePanel.open { groupSettings: { groupId } }` when `bots.status`
+advertises `groupSettingsPanel`. Its loopback lease
+is bound to the opening connection, the selected Group, and the workspace
+ownership generation. It is revoked when replaced, closed or disconnected.
+Returning to the Group list from its settings closes the old native view
+and revokes its lease before opening another Group's editor.
+The browser can read the selected settings, count and manage that Group's
+memory, and submit a one-field change with `expectedRevision` and
+`operationId`. The Runner checks the lease and current ownership at the
+write. The same operation replays its saved receipt; a conflicting revision
+returns the current settings. The lease cannot select another Group or use
+Bot profile, creation, photo or arbitrary RPC routes.
+The saved notice is included in the selected Group's next member input.
+Changing it does not rewrite an already admitted input or any saved post.
+The owning local desktop can restore a Group from a name search with
+`bots.groups.reveal { groupId, expectedRevision, operationId }`. This
+clears only the saved hidden flag using the same revision and receipt
+contract as settings. The Group opens only after the change is confirmed.
+Archived Groups can still be read without changing their archive state.
+
+The local owner desktop may request `activity: true` with
+`bots.groups.list` to receive each Group's optional `activityAtMs`.
+This is the latest saved user post in ledger order, or the recorded creation
+time for a new Group with no user posts. A legacy Group may have neither.
+Scheduled posts and Bot results do not affect the value. The primary
+notifies the local owner desktop of a saved creation or user post with
+`bots.groups.activity { groupId }`.
+
+Format 23 protects a local Group folder binding in the Group book. The
+binding records the canonical directory, its filesystem identity, and the
+owning Runner generation. The store checks the current native selection and
+ownership before persisting the binding and settings receipt together. The
+binding is private to the owning Runner and is absent from the Group
+projection. A persistent marker also protects later writes to the Group
+book and blocks workspace transfers after the binding has been cleared.
+Creating a Private Bot folder also checks saved Group folders, including
+Groups that have not yet run a member Thread.
+The existing browser settings and generic Group update accept no folder input.
+
+For Groups with a folder binding or a recorded clear, the Runner resolves the
+working directory before preparing a queued member input. It checks the
+current Group call and the folder identity again before opening a CLI or
+handing over the input. A queued input stays queued when the directory cannot
+be verified. Editing a folder never changes the directory of an already
+running reply. Clearing a folder takes the member's current Bot folder or
+the Runner default on the next input in that Group.
+For a managed Group member input, the saved queue entry proves it has not
+crossed the adapter's send boundary. The Runner retains it through CLI
+startup and removes it durably just before the adapter sends. A restart
+reuses the same input ID and transcript row when the queue entry survives.
+Once the entry is removed, an interrupted or ambiguous send is reported as
+unknown and the input is never automatically replayed.
+
+The local owning desktop can read the selected Group's folder using
+`bots.groups.workFolder { action: "read", groupId, editor }`. The editor must
+be the active Group settings lease for the same desktop connection and
+workspace owner. That connection can submit
+`{ action: "set", groupId, editor, expectedRevision, operationId, folder }` from
+the native directory picker. `null` clears the binding. The result contains
+the authoritative revision and folder, plus the saved or conflict status.
+The host exposes this control through the `groupFolderNative` capability.
+A member or Task that has used this local binding keeps its existing Bot
+link in the synchronized thread projection. The native directory is omitted.
+Group and Task results continue through their existing routes.
+When a Group has never set a work folder, an explicit Task directory still
+uses the locally approved filesystem identity. The Runner preserves the path
+through symbolic links and trailing spaces and protects its local receipt with
+format 23 before starting the Task. A workspace carrying that receipt cannot
+move to another Runner.
+
+For a `group_task_work_folder` approval, the ordinary saved card has a
+fixed explanation and no task arguments. Its parent Thread is the Thread
+that requested the Task. A GPUI client advertises `groupTaskFolderApproval:
+true` on `hello`. The subscribed, owning local GPUI connection asks
+`bots.groups.taskFolderApproval { action: "read", threadId, approvalId }`
+for `{ receipt, input }`. It shows all of `input` before responding with
+`{ action: "respond", threadId, approvalId, receipt, decision }`, where
+`decision` is `"allow"` or `"deny"`. The receipt is limited to this
+connection, subscription, live parent turn and card. The desktop reads
+automatically when an eligible card is visible. Unsubscribing,
+disconnecting, expiration or reading the same card again invalidates
+its previous receipt. Other pending cards have their own receipts.
+If the card leaves the visible pane while a subscription is cached, the
+desktop sends `{ action: "close", threadId, approvalId, receipt }` for its
+own receipt. This also drops a receipt for a late read of a closed card.
+No ordinary approval response can grant this request.
+Outside the owning local desktop, the Thread list and updates show a generic
+title for a locally approved Group Task and omit its working directory and
+metadata derived from the title or brief. Replay and live events omit the
+brief of the exact initial Task input. Later user messages and Task results
+remain available through the ordinary Thread access checks.
+A Task approved on the desktop can use the Group's existing working
+directory without a saved Group folder. The actual one-use approval is
+kept with the Task and its execution Thread in Bot data format 26 so that
+the same projection rules apply after a restart. The original contents
+remain on the owning desktop. Task lists, result reads and the paired device
+workspace apply the same projection to the Task title, including a Task
+listed in the Group. Task reads also project the request preview. Workspace
+transfer refuses an owning-desktop-only Task or a
+local Group Task folder before freezing the source or staging the target.
+
+The panel
 can also update that Bot's avatar or color using the same profile revision.
 It keeps the character's original defaults and lets the owner reset either
 appearance field with `null`. Uploaded photos are validated as bounded raster
@@ -166,6 +325,54 @@ owning Runner. A local copy of real threads keeps them as a read-only transcript
 When given a linked conversation, its login, model and effort
 become the Bot's defaults for new conversations. A null `threadId` restores
 the Runner defaults. Existing conversations retain their own settings.
+These unreceipted edits, including an initial picker change, refuse while a
+linked conversation has a protected message waiting to be sent. Finish or
+cancel that message before retrying. The initial picker invalidates the
+previous execution-settings selection, not its historical save receipt.
+
+The original execution settings panel uses the local owner lease for the
+selected Bot. `GET /api/execution-settings` returns the Bot's current safe
+view and the lease's model catalog. `PATCH` requires a same-origin
+request, a catalog generation, the Bot revision and an operation UUID.
+It accepts a model choice on the same login and execution route, or an
+effort change with the expected model. With no saved choice, establish the
+route in the first conversation or use a conversation's settings as defaults.
+The catalog's default login is not proof of a Bot's route: the workspace
+or folder may choose a pool instead. The profile does not switch a Bot to
+another CLI, execution mode or login; `changeEngine` cannot authorize a
+new save on another route. The response returns the operation
+UUID and the current view, even when the accepted operation is older
+than that view. A conflict never saves the submitted draft. The server
+resolves an opaque model choice against that
+lease's current catalog and captures the Bot revision and operation UUID.
+A later retry with the original operation, generation and valid lease
+can acknowledge the finalized choice even if the model has since left
+the catalog. The reply distinguishes the saved model and effort from
+the selection observed in an actual conversation run. An
+explicit model default clears an earlier effort override. The chosen
+login, executable, local folder and owner credential are not sent to the
+panel or connected devices. For a used, direct Claude conversation with
+the same login and a known inherited selection, the owner Runner prepares
+the next unsent inputs at dispatch. A new bot setting does not start a
+turn. The unchanged Thread and native session keep their earlier turns.
+New conversations use the saved settings when they are created. Older
+conversations without inheritance evidence, attached Threads and direct
+conversation settings keep their own settings. The used-conversation
+route does not yet cover Group, Task, phone or changes to an executable
+or login. A mismatched login leaves the managed input queued.
+Only an input still known to be unsent can resume from its saved slot.
+The owning Runner holds workspace transfer while one of these inputs is
+queued or underway.
+For that direct owner path, `threads.send` accepts an optional version-4
+`submissionId`. Reusing it with the same input returns the same accepted
+turn. It cannot be used with a Thread key, a forwarded client, an
+explicit origin or an authority ceiling. A managed `turn.completed`
+event can report `botInputDelivery` as `notDispatched`, `acknowledged`
+or `unknown`. An unknown delivery remains visible and is never
+automatically replayed.
+Storage format 20 protects the saved settings receipts and the
+corresponding workspace bundle uses format 11. The receiving supervisor
+must support that storage format before staging the bundle.
 
 The owner-only `bots.duplicate` takes `botId`, `expectedRevision` and an
 `operationId`. It creates a fresh Bot with DS-Bot’s copy naming and profile
@@ -201,6 +408,15 @@ read, model call or save can retry that range. A malformed reply advances the
 checkpoint with a diagnostic code and retains no raw answer. A result with
 proposed changes waits for the owner to decide. Its evidence includes the
 Thread, conversation, Bot settings revision, model and sequence range.
+The model is asked for up to eight changes. If it returns more, the Runner
+checks the whole bounded response and saves valid proposals in cards of up
+to eight. All cards for that response and the cursor are saved together.
+The automatic review can read again from the same starting point once every
+proposal in that response has been decided, at least eight were kept, and
+at least one changed the notes. A verified existing note counts as kept for
+a matching add, without modifying the note. The next read can also include
+still-unassigned later events. The Runner saves the new cursor and the next
+set of proposals together and checks the original input before reading again.
 `bots.settings.automaticReview` takes `botId`, `expectedRevision`, `operationId`
 and `enabled`.
 `bots.reviews.list` takes `botId` and a linked `threadId`; `bots.reviews.reject`
@@ -214,6 +430,9 @@ decision after a restart if the history write completed first.
 `bots.reviews.retry` takes `botId`, `threadId`, `reportId` and `operationId`
 to review the same event range again with the Bot's current binding. It adds
 a report linked to the previous one and leaves the automatic cursor alone.
+`bots.reviews.updated {botId, threadId}` is sent to authenticated local
+owner connections after saving a new report. It carries no proposals or
+account data. A matching open review view can reload `bots.reviews.list`.
 
 Memory access uses the actor established by the Runner and current scope
 membership. A Bot's own scope, a team, a group and a project are distinct
@@ -230,10 +449,21 @@ Scope reads report the current `revision`. Scope writes require that revision
 as `expectedRevision` and an `operationId`. Repeating an accepted operation
 returns its recorded result. A different payload with that ID or a stale
 revision is refused before touching any notes.
+The Bot's recall tool reads its own memory, the Group it is currently
+speaking in, then its Team. An explicit scope selects only one memory.
+Names resolve against active, visible peers in that Team. A Private
+peer, a different Team or Group, or a Project with no current grant
+cannot be searched or suggested. A rejected request cannot recover
+another scope's pending journal. Project membership alone does not
+grant access to the separate Project memory journal.
+
 `bots.memory.scope.tidy` uses a Bot's selected login and model for a changed
 scope. It takes the scope write fields and `botId`. It reports merged, moved
-and retired counts. Pinned notes are out of scope. The journal retains the
-affected files and can undo the batch if none of those files has changed.
+and retired counts. It numbers all eligible unpinned notes, including topic
+notes in the scope. An unusable nonempty reply leaves out model changes but
+still retires eligible expired notes. A failed or blank model call leaves the
+notes as they were. The model ledger records each call without its text. The
+journal can undo the latest batch if none of its affected files has changed.
 `bots.settings.automaticTidy` uses the same settings fields as automatic
 review. When enabled, accepting a new proposal queues a tidy for that Bot's
 changed scope. It shares the Runner's single model queue with reviews.
@@ -291,6 +521,35 @@ state and revision. `bots.requests.cancel` takes these IDs and
 `expectedRevision`. The durable cancellation stops queued input and
 prevents later returns, including if the recipient is in a turn that is
 doing other work. It does not stop unrelated work in that turn.
+The Runner rechecks the request ledger immediately before it hands a
+preparing input to the CLI. If the request can no longer be delivered,
+its saved input is withheld from recovery and never becomes a receipt.
+The same check runs when a missing CLI session would replay an input.
+A desktop whose cancellation reply fails reads the same request from its
+original, still-selected conversation on the same connection. It uses the
+saved state to update the card without sending another cancellation.
+A cancelled request can keep an already recorded reply. It may also keep
+its first successful late answer, but only when the recipient's saved history
+proves which input and any child or Task continuation the answers belong to.
+A queued input, a shared or steered turn without per-input evidence, a cut-out
+event, or an interim answer while a child has no delivered result is not
+proof. Completion and recovery never send a reply or restart the request.
+
+The owner can read a retained reply through `bots.requests.get` from the
+exact originating Thread. The Runner checks current ownership, both saved
+conversation links and both Private classifications. If the link or ownership
+no longer matches, or the retained result was cut out of the recipient's
+history, request responses omit the reply itself, including its preview. The
+saved cancellation and revision do not change. If those checks pass but the
+long text cannot be verified against its saved length and hash, `get` returns
+only the saved preview with `whole: false`.
+
+Saving a cancelled request with a `reply` reference requires Bot data format
+24. A supervisor that cannot protect that format still records the cancellation
+without the reply and stops its queued delivery. Storage failures are not a
+compatibility fallback. A workspace with a retained reference uses envelope
+version 14; the receiver checks the envelope and protects format 24 before
+staging it.
 When `bots.status` reports `requestAbandonment`, the owner can call
 `bots.requests.abandon` with the same IDs and revision for a child of a waiting
 Bot request. It records that single child as `abandoned` and queues one
@@ -309,6 +568,16 @@ Bot creation reserves its first Thread using data format 12. Published creation
 receipts travel in workspace envelope version 4. The receiver must protect
 format 12 before accepting that envelope. Unfinished creations stay at the
 source until they are recovered.
+A checkpoint with automatic review batches or input fingerprints requires
+Bot data format 13. A workspace carrying those checkpoints uses envelope
+version 5. The receiving Runner validates each checkpoint against its
+conversation, Bot and Thread before protecting format 13 and staging the pack.
+A Group review checkpoint belongs to one Group ledger. Its reviewed ranges
+and source post IDs must match that ledger. A workspace containing a Group
+review checkpoint needs Bot data format 25 and envelope version 15, protected
+before staging and again before accepting the transfer. Erasing a Group note
+replaces the corresponding review copies in that Group's checkpoint and in
+managed legacy backups with bodyless decisions. Unrelated reviews stay intact.
 `bots.requests.retry` takes the same fields and reconciles delivery state.
 `bots.requests.rerun` takes those fields, a new or edited `text` and an
 `operationId`. The owner creates a new attempt linked by `rerunOf` to the
@@ -355,8 +624,13 @@ and two per Bot. A task cannot start another background task.
 
 `bots.tasks.list` returns pages for a Bot, including completed tasks.
 `bots.tasks.read` takes a `taskId` and resolves it to the saved Thread.
-`bots.tasks.send` gives an active task a new instruction. Task questions and
-approvals still belong to its execution Thread. `bots.tasks.cancel` takes
+`bots.tasks.send` gives an active task a new instruction. An exact replay of
+an already accepted `operationId` for that Task returns the original
+`turnId`, even if the Task ended while the reply was missing. The owning
+Runner still checks the execution Thread's Task and Bot identity. A new
+instruction after completion, or new text under a saved operation ID, is
+refused. Task questions and approvals still belong to its execution Thread.
+`bots.tasks.cancel` takes
 `expectedRevision`, stops the task's queue, CLI and outstanding work, and
 reports whether the stop was saved. These operations never stop the source
 conversation. `bots.tasks.retry` creates a separate execution attempt and
@@ -364,9 +638,55 @@ retains its link to the earlier task.
 
 The terminal record preserves a reference to the full answer and any reply
 still due to the original conversation in one write. An unavailable
-transcript leaves a preview. The Runner keeps completed history, checks the
-native queue, approvals, job state, handover and child requests on recovery,
-and marks interrupted tasks when nothing still owns them.
+transcript leaves a preview. On cold restart the Runner keeps Task inputs
+still in the native queue when the complete log has neither a dispatch
+record nor evidence that the input was in flight. Before sending, it
+rechecks the Task journal and the exact work or reply Thread. A recorded
+reply that was still queued can reach the original conversation after
+restart. The Runner checks approvals, job state, handover and child
+requests on recovery and marks interrupted tasks when nothing still owns
+them.
+
+The local desktop can open a Task view with
+`bots.profilePanel.open {taskTarget}`. The target is
+`{kind:"conversation",botId,conversationId,threadId}` or
+`{kind:"group",groupId}`. The selection binds to its Owner connection
+and the current workspace generation. The first-party page reads that
+selection's Tasks and their persisted history. It never accepts an
+arbitrary execution Thread ID from the page. A history cursor is bound
+to the open selection, exact Task, step-display choice and log boundary.
+Each page also carries an opaque visibility epoch bound to the same
+selection and to withheld and rewound rows. While the Reader remains
+open it refreshes the head, including after the Task has finished. An
+epoch change replaces older displayed pages until they are read again.
+A refresh of the head may present both its last epoch and ending log
+position. When both still match, the Runner returns an unchanged reply
+without serializing the already displayed transcript again.
+Closing the view, changing the connection or losing ownership invalidates
+it. Its follow-up uses a stable operation UUID for an exact retry. Its
+stop action checks the displayed Task revision and distinguishes a
+saved stop from a failed save. Both resolve the selected Task on the
+Runner before acting. These local views do not add any relay or
+paired-device operations.
+
+`bots.taskApprovals` is a separate native-only RPC for the local owner
+desktop. `{action:"select", target}` takes the same conversation or Group
+target as the Task view and replaces the connection's earlier native
+selection. The result contains a selection ID. `{action:"read",selectionId}`
+reads current Task approval cards. To answer an eligible single-tool card,
+send `{action:"respond",selectionId,taskId,executionThreadId,approvalId,decision}`
+with `allow` or `deny`. The Runner rechecks the current source, execution
+Thread and live approval and uses the existing approval response handler.
+`{action:"inspect",selectionId}` returns the same direct cards and brief
+navigation rows for Tasks that still need an answer in their own Thread.
+Each row contains only the Task ID, name, and prompt kind. An
+`{action:"open",selectionId,taskId}` request resolves the execution Thread
+from that selection after checking that an outstanding prompt still needs it.
+The desktop opens the existing Thread card to answer; the response carries
+no approval ID, question content, or secret.
+`{action:"clear",selectionId}` clears only that selection. A disconnected or
+replaced selection cannot read or answer. Task Reader HTTP does not receive
+approval cards, IDs or a response operation.
 
 ## Teams and Chiefs
 
@@ -396,9 +716,22 @@ the last saved limit and restore the affected Thread settings when safe.
 ## Groups and rounds
 
 A Group belongs to one Bot team. Its saved roster includes an admin, mode,
-permission ceiling and configuration revision. A Bot has its own Thread
-in each Group. Creating the Group starts no model. A Group message is
-recorded with its resolved member IDs before the first model call.
+permission ceiling and configuration revision. Creating the Group still
+requires an admin and starts no model. A capable local desktop sends
+`optionalAdmin: true` on `bots.groups.list`, `bots.groups.read` and
+`bots.groups.update` and `bots.groups.archive`. The list reports
+`canClearAdmin` when the primary Runner and supervisor can write the new
+state. The desktop can then send `changes.adminId: null` to clear the role.
+The saved mode remains unchanged. An ordinary new post without mentions
+then goes to the eligible members in their saved order. This does not
+appoint a replacement or authorize admin-only calls. Removing the admin
+without naming a successor in a capable update also clears the role.
+Legacy views do not receive Group records without an admin and cannot
+change a Group to that state. The Runner writes Bot format 22 before
+first saving this state or an extended Group setting or settings receipt.
+A transfer containing any of those records requires workspace bundle 13.
+A Bot has its own Thread in each Group. A Group
+message saves its resolved member IDs before the first model call.
 
 A round owns its queued calls, replies and summaries. Explicit mentions
 can start in parallel. The everyone mode preserves the ordered calls.
@@ -408,8 +741,11 @@ round is active are kept in order for the next round.
 The Group book records a durable sequence and event identity. A result
 points to the Thread and event that hold the complete reply. On a
 restart the Runner checks admitted inputs and terminal events before
-scheduling new work. The owner can stop a Group, which freezes the
-active round before cancelling any of its calls.
+scheduling new work. A summary wakes only when at least one child left
+a completed result. The summary receives each finished result in Group
+sequence order and marks any reply whose full text can no longer be read.
+The owner can stop a Group, which freezes the active round before
+cancelling any of its calls.
 
 
 Group replies and background task replies keep their producing Thread event
@@ -424,13 +760,109 @@ An owner can review a reply as a Group note.
 approved text through the memory journal with the source event and a retry
 receipt. Posting and replying alone do not add notes.
 
+The automatic Group review reads a snapshot of the owning Runner's saved Group
+book after its current round and queued posts settle. Human posts supply
+evidence. Scheduled posts do not. Group replies can supply context only when
+their source is still visible in a matching Group Thread. The input selector
+uses the effective administrator or the first eligible member in saved order.
+The primary Runner queues one review after two seconds with the keeper's saved
+login and model, unless the keeper has turned automatic review off. Its first
+window is fixed before the model call. An explicit desktop language can be
+saved with a human post as `reviewLanguage: "en" | "ja"`. It supplies a
+fallback when the post does not identify the language. An older client or
+the system setting leaves language inference to the review. A retry of a
+saved post retains the language first accepted. Matching changes are saved directly in
+that Group's memory journal. Team notes can supply context and cannot be changed
+by this review. Repeated adds are kept without a duplicate. A full batch that
+saved changes can read the same verified input again, within the original pass
+limit. The checkpoint keeps operation progress across interruption, discards
+copied proposal text when it settles, and cannot travel with a workspace while
+the Group journal writes are in progress. After saving, the owning local
+desktop receives `bots.groups.memoryUpdated {groupId, changed}` without note
+text. A connected desktop keeps each Group's latest notice for 3.2 seconds,
+including while the owner is looking at another view. The notice is visible
+only in that Group and opens its existing memory view on click. Notices belong
+to the current connection. After a reconnect, the saved notes remain available
+in the memory view.
+
+An interrupted first window is an unread start position. Replacements must
+start reading from that same position, prove every owner post through the
+replacement's end, and use only visible, fully verified replies. The original
+window remains until a matching result is committed. Neither an inaccessible
+reply nor a stored preview is proof of deletion. A compatible owning Runner
+can replace a mismatched window after a verified local keeper change or an
+explicit retry authorized by the current Group memory lease. A keeper change
+can only replace the proven page. Newer posts stay unread for subsequent
+pages. A missing ledger sequence prevents a replacement from skipping it.
+This check never releases an existing review batch or bypasses an erasure
+hold. If the write response is lost after a manual retry commits its batch,
+the existing queue resumes that write with its original receipt and the
+same bounded retries as an automatic review. It does not call the model again.
+
+The Group book saves the keeper-change proof in the same write as the membership
+change. The proof names the old and new keepers, Group revision and owning
+workspace generation, and contains hashes only. It is checked against the
+original reservation and the proposed replacement on every attempt. A later
+owner cannot reuse that authority. Books with this proof require Bot data
+format 27 and workspace transfer envelope 16, including when the proof is
+historical.
+
 Group creation and posting use caller-provided operation IDs to recover the
 same receipt when a connection drops.
 
 A member can use `call_group_members` within its own current native Group
 call. The group, member, parent call and permissions are resolved from that
-Thread. A background Task started in a Group is linked to that call,
+Thread. A later delegation can reuse a waiting reservation or queue a follow-up
+for a member who already received their first input. Each operation keeps its
+own receipt, and an existing active input is kept intact. Saving the added
+delegation relationships requires Bot data format 14 and workspace envelope
+version 6. A background Task started in a Group is linked to that call,
 retains its own Thread and approvals, and records its result in the Group.
+
+Intermediate member replies are projected from committed Thread events.
+Their sequence references and per-call delivery state require Bot format 16
+and workspace envelope version 8. The references are only accepted for
+the active call of the matching Group participant and turn.
+
+A Group member's prompt separates earlier references from current round
+messages. The selected history and its upper sequence belong to the same
+call as the queued input. The cursor advances only when the primary Runner
+has a positive adapter receipt for that exact input and native Thread. A
+queued input or an unknown response after reconnect leaves it in place.
+The receipt is internal and carries no message text. A plain owner post can
+join a running round. A post during finalization waits for the next round.
+These receipts and cursors require Bot format 17 and workspace envelope
+version 9.
+
+Within the owner-only Bot memory panel, Team notes can switch between the
+resident layer and a topic. The change names the selected file, note ID,
+raw-line fingerprint, current revision, and operation ID. Recovery applies
+the existing journal intent before serving the same receipt. The journal's
+move row does not appear in change history or support Undo. The Runner must
+protect Bot format 15 before accepting a layer change. A workspace with
+these rows uses envelope version 7 and cannot be packed with an unfinished
+layer change.
+
+A move between memories uses the selected file, note fingerprint and both
+memory revisions. The owner saves an intent with its workspace generation
+before publishing either journal change. It confirms the destination add
+receipt or the unchanged matching destination before removing the source.
+The add and remove stay separate for change history. The intent holds no
+note text. The Runner must protect format 18 before writing the intent.
+An erasure that follows a confirmed or pending move cannot use the legacy
+single-scope erasure operation. It must account for all verified linked
+scopes, their managed copies, and current ownership before reporting success.
+An unrelated scope with the same note ID is not linked by that ID alone.
+Workspace envelope 10 carries the completed receipts and refuses to stage
+while either memory still has an unfinished move.
+
+The owner-only memory panel issues move choices for its current memory.
+A choice names an allowed destination in the selected Bot or Group's
+Team and binds its current revision to the panel lease. The Runner
+rechecks the source, destination and permissions on submission. It
+holds reads and writes on either memory while an interrupted move is
+being recovered, so the temporary second copy is not presented as two
+independent notes.
 
 ### Scheduled Bot work
 
@@ -439,14 +871,74 @@ a specific Bot on each fire, or a Group. Its target is saved in the existing
 schedule record. The owning Runner resolves the same target at fire time.
 It keeps the Schedule's run ID as the conversation reservation or Group
 post receipt. This lets a Runner retry without generating another input or
-a second conversation for the same fire.
+a second conversation for the same fire. Bot conversation inputs are saved
+to the native queue before the Runner acknowledges delivery, including
+while the conversation is busy.
 
 A scheduled delivery uses the lower of the recorded permission ceiling
 and the current Bot or Group limit. A schedule still points to the same
 conversation if the user opens another one. When the configured Bot or
 Group is archived, the schedule cannot create or start work. Pause and
-delete withdraw pending inputs. A turn that has already started can be
-stopped separately in its Thread or Group.
+delete withdraw pending inputs. A Group pause can retry withdrawal of a
+queued member input after its Group round has stopped. It records a pause
+for that input without retiring the whole schedule. Resuming can deliver a
+new run with its own receipt. A turn that has already started can be stopped
+separately in its Thread or Group.
+
+Bot timing stores exactly one of the existing one-off UTC time, a legacy
+cron rule, or a Bot timing rule. The new rule is an elapsed interval in
+seconds, or a local clock time and IANA zone for each day or selected ISO
+weekdays. The Scheduler uses the saved UTC next run as the floor. It saves
+the chosen due occurrence and its next slot before delivery. A retry of
+the same occurrence keeps the same run ID. Daily and weekly rules skip a
+missing local time and use the earlier UTC instant for a repeated time.
+Before storing an exact timing rule or its pending occurrence, the owner
+Runner verifies that its supervisor can protect Bot format 19 and writes
+that format requirement. An older Runner may interpret an unknown rule as
+ordinary due work, so the supervisor refuses such a rollback.
+
+On the owning local desktop, `bots.status.schedulePanel` advertises the
+original Scheduled Tasks view when exact timing is supported locally. The
+existing owner-only `bots.profilePanel.open` accepts `{ scheduleTarget }`
+with either the selected saved conversation's `kind`, `botId`,
+`conversationId` and `threadId`, or the selected Group's `kind` and `groupId`.
+This route does not accept a new-conversation target. The loopback web view
+gets only a short-lived lease for that exact target. It can list, create,
+edit, pause, run and delete only that target's reservations; it cannot call
+other Runner methods or choose a destination. Each authenticated local
+desktop connection has its own selection. Closing or replacing that
+view, disconnecting or losing target/workspace authority revokes its
+lease independently of the other connections.
+The desktop's second delete click confirms the same schedule revision
+shown by the first click. If another connection changes the schedule,
+the desktop asks for a fresh confirmation and the Runner rejects a
+request carrying the old revision.
+For Run now, the view supplies an operation UUID and the displayed
+schedule revision. The target comes from the lease. An uncertain response
+leaves the same UUID and revision in the open view for retry. A committed
+local receipt survives Runner restart and does not spend the next
+recurring slot. Local history keeps the latest receipt and up to 200
+receipts within 30 days and an 80 KiB compact storage budget.
+The view does not retry a mutation with different timing or fall back after
+an uncertain result. Without a supported web runtime or Runner, the
+existing native editor still creates ordinary schedules for that same
+selection. It cannot rewrite an existing exact recurrence.
+
+The synchronization backend advertises exact Bot schedules on the existing
+runner heartbeat with `apiVersion` 113 or later and `exactBotSchedules: 1`.
+The version alone is insufficient. Boxes do not receive this capability.
+The Runner waits for a fresh acknowledgement before opening the exact
+schedule connection. A failed or incompatible heartbeat revokes that
+connection. A later acknowledgement allows a new connection and does not
+make an interrupted request from the old connection current again.
+Each exact request also names the registered Bot workspace, ownership
+epoch and current Runner process. A backend schedule cannot fall back to
+running from an old local copy.
+The existing Scheduler refreshes the separate scoped rows and takes an
+exact claim before dispatch. Its saved Thread or Group receipt uses the
+same run ID if the claim or finish response is lost. The scoped read and
+automatic delivery path does not accept an edit, removal, manual run or
+workspace transfer until the corresponding backend operation is ready.
 
 ### Connected devices
 
@@ -471,6 +963,26 @@ row sent to that backend carries `botLink` with its existing Bot,
 conversation, and optional task and Group IDs. Older backends receive
 the usual Thread row. Private Bot threads and their links stay local.
 
+A backend that advertises `threadBotDetail: 1` in `phone:me` supports
+`phone:threadBotDetail { token, threadId, requestId }`. The exact Thread,
+its Bot conversation, and the current owning workspace come from the same
+server read. The client supplies no Bot or workspace ID. Only an ordinary,
+public Bot conversation with a unique eligible profile on the owning Runner
+can be shown. A missing, withdrawn, ambiguous or moving target returns
+`{ status: "unavailable", requestId }` with no title or profile. A successful
+reply returns `status: "ready"`, `requestId`, `threadId`, `runnerId`, `botId`,
+`conversationId`, `workspaceId`, `epoch`, `checkedAt`, `expiresAt` and the same
+five public `profile` fields as other paired Bot views. Times are in Unix
+milliseconds. Pending relocations may not show an old owner's profile.
+An invalid or expired pairing receives the ordinary authentication error.
+The typed capability is required even if the backend's API version is higher.
+For reconnects and foreground return, paired clients wait for the response
+to a new request ID and hide the previous detail until it has been approved.
+An open detail uses the workspace established by its first accepted reply.
+It can follow the same conversation to a new owner only after reauthorization.
+Opening or closing the detail neither creates a conversation nor posts a
+message. The original Thread ID remains the page's navigation identity.
+
 The same device command queue accepts a note change at its memory
 revision, a Group message under a stable operation ID, and a stop at
 the Task revision. The owning Runner checks that the target still
@@ -487,6 +999,158 @@ keeps delivery repeatable across a duplicate notice or later adoption.
 If the source is also still on the old Runner, delivery waits for its
 handover.
 
+#### Paired Group detail
+
+A backend advertising `groupDetail: 1` in `phone:me` supports
+`phone:groupDetail { token, runnerId, workspaceId, epoch, groupId, requestId }`.
+The capability, not the API version, enables the route. A paired browser or
+phone takes the exact Group locator from `phone:botWorkspaces`, using that list
+for discovery only. `requestId` is a fresh version-4 UUID for the read. The
+query does not accept a Thread ID, create anything, or grant access to any
+other scope.
+
+In the same read, the backend requires exactly one projection for `runnerId`
+whose `ownerRunnerId`, `workspaceId` and positive integer `epoch` match the
+locator, and exactly one matching current workspace owner with no staged move.
+The projection must contain one valid Group with that exact ID. Missing,
+withdrawn, ambiguous, malformed or moving targets return only
+`{ status: "unavailable", requestId }`. No old owner's projection, other Group,
+or name match substitutes for it. An invalid or expired pairing returns the
+ordinary authentication error. A move requires a newly selected locator from
+the current workspace list; the server does not redirect the old one.
+
+A ready reply is `{ status: "ready", requestId, runnerId, workspaceId, epoch,
+groupId, checkedAt, expiresAt, group }`. Times are Unix milliseconds, and
+`expiresAt` is the pairing expiry. `group` carries only the existing `id`,
+`title`, `status`, `queued` and `events`. Status is `idle`, `running`,
+`finalizing`, `done` or `stopped`. The queue count is a nonnegative integer.
+Events are the Runner's ordered preview rows with `id` and `text`, up to the
+latest 20 text events. There is no Group root Thread ID, author metadata,
+timestamp, history cursor or full reply in this projection. Never use a
+participant or Task Thread as the Group view or the destination of a Group post.
+If the exact Group has a unique valid memory scope in the same projection,
+the ready reply also includes `memory` with that Group's existing note rows
+and revision. Group note writes also require that exact scope and current
+owner, with no staged move. The inventory is not a fallback for memory in
+the Group view.
+
+Keep the paired Group route separate from personal Bot or Thread navigation.
+Render and enable the composer only for a valid, current `ready` reply matching
+all four selected locator fields and the outstanding request ID. On selection
+or pairing change, reconnect or foreground return, discard the old detail and
+wait for a fresh read. Missing capability, expired pairing, refusal, malformed
+or unknown replies must not reveal cached Group history or enable sending.
+
+Send plain text through the existing `phone:actOnBotWorkspace` with the same
+`runnerId`, `input.workspaceId`, `input.epoch` and `action: { kind: "group.post",
+groupId, text }`. The mutation repeats the detail authority check in the
+transaction that queues the command; it does not trust the earlier read. A
+refused target queues nothing. The Runner still checks the target before
+applying it. Keep the draft and the same `input.operationId` for an exact
+retry, not for sending to a different locator. A queued command is not a saved
+post: only a `done` command with `{ outcome: "saved", eventId }` confirms it.
+Malformed or unknown receipts are not success, and a command receipt does not
+supply a Thread or replace a fresh detail read. Ignore late replies that do not
+belong to the active selection and submission. Other paired workspace actions
+keep their existing contracts.
+
+The command keeps a content-free Group-post marker after removing its input.
+Both ordinary and late finish retain only a valid `{ outcome: "saved", eventId }`
+for these posts. A failed Group command reports `delivery: "uncertain"` if a
+Runner took it, or `delivery: "not-delivered"` if no Runner took it. An uncertain
+command can have committed a post. Retry it with the same exact payload and
+operation ID.
+
+On the Web, the draft and any saved post awaiting its visible event belong
+to the current pairing and exact Group locator. Unbound older drafts are
+not reloaded. Open the Group at the newest message or a still-present saved
+scroll anchor. Follow new messages at the bottom and let readers return
+to the newest message without leaving the conversation.
+
+The paired Group history candidate reads from the owning Runner's Group
+ledger and prepares one selected Group page. The existing 20-row mirror
+and paired phone contract are unchanged. The candidate is local to the
+Runner. A page includes the ordered public members, nullable admin,
+effective answer mode and notice. Only explicitly supported ledger rows
+are included, with the saved event ID and sequence. Status rows carry no
+tool text. The page includes no member Thread route, full reply or image.
+
+A first page fixes the ledger high-water sequence. Further pages use that
+watermark and an exclusive boundary identified by the previous page's
+oldest visible event ID and sequence. A changed or now-private boundary
+cannot resume the read. Appends past the watermark appear on a new head
+request. Pages are capped at 20 visible events and 64 KiB of UTF-8 JSON
+and displayed text passes through the paired-output scrubber.
+
+The selected history wire expects an independent `groupHistory: 1` capability.
+API 121 and the exact-schedule capability do not imply history support. It uses
+existing Convex connections for the paired client and its owning Runner.
+An in-flight read is bound to the pairing, exact Group locator, current primary
+process and its active visibility generation. A move, a process replacement or
+a withdrawal retires those reads before a waiting page can be collected.
+No page body is stored in a generic command, returned in status, or sent to a
+different owner. Clients discard replies for a closed or superseded read.
+An authority update processed at or after the client's previous local
+deadline cannot extend that same generation's already-closed read, even
+if its expiry timer has not run. A separately approved generation starts
+with a fresh page.
+Paired history checks the pairing deadline at admission. At the deadline
+it reports no active history authority and does not allocate a new ticket.
+
+A request for an older page reuses the authorized prior boundary, with a fresh
+request identity. The preceding page's request identity is not a public ledger
+position. Within that authority a boundary can be retried after a missing
+response. Each page agrees with the requested Group, has strictly ascending
+event sequences and unique event IDs, and contains only visible current-member
+rows or the explicitly allowed non-member forms. An older page has the same
+high-water mark and every returned sequence is before its boundary. Its optional
+next boundary is the earliest returned event. Missing next boundary means the
+start of history. Invalid cursor, temporary failure and lost access are distinct.
+A delayed result must pass the exact current authority check at collection.
+The Runner seeks an older boundary in sequence order, then checks its exact
+event ID and current visibility before reading the previous page.
+The local page renderer uses the selected saved book directly and returns
+only the detached page. A cold read still parses the full book.
+The cached Group book owns the recorded events and state. A writer retaining
+its editable draft or reusing its schedule input cannot change a saved page.
+After a Group book write throws, the next read checks the saved book again.
+This lets a retry recover a committed post without replacing it with a new
+event or reading a stale history snapshot.
+
+Within one live visibility generation, a refreshed head can append to the
+loaded window when it overlaps its latest visible row. When a valid head
+starts after that row and has an earlier boundary, the client keeps the
+loaded window and its earlier boundary. The latest-message control requests
+a fresh head on demand and replaces the window on success. The gap carries
+no rows and has no unread count. This does not resume a cursor after the
+visibility generation changes.
+
+The candidate uses `pairedGroupHistory:authority/request/status/consume/cancel` for
+pairings and `pairedGroupHistory:pending/take/finish/revoke` for the current
+non-Box primary Runner. The authority watch contains no body, and a request
+must name the generation it observed. It cannot join a newer generation
+when retried. A cancelled request leaves a short body-free receipt to stop a
+late retry reopening it. A ready status contains no body. Consume checks the
+authority, returns the page once and removes the body in the same mutation.
+Its optional continuation is an opaque reference bound to the authorized
+pairing and generation. The Runner-scoped revoke retires only the exact active
+workspace, epoch, process and generation. A body-free receipt makes the same
+revoke safe to retry after a lost reply. The receipt does not revoke another
+generation, and guessing an unrecorded grant does not count as withdrawal.
+A periodic sweep also removes expired receipts. Before issuing or renewing
+grants, the Publisher must reject replay of a revoked generation and bound
+request freshness to this receipt window. No lease issuance or capability is
+active until the local membership and visibility write paths enforce revocation
+before the change.
+
+The separate Runner-only full-reply reader requires the same Group
+authority and an exact event ID and sequence. It checks that the current
+member's saved call and complete turn match the Group event, including any
+missing or withheld sequence, before redacting the verified body. If the
+redacted result is over the response budget or the source cannot be
+verified, the original preview stays available. Group Task results need
+their own source proof. These local readers are not paired endpoints.
+
 `bot_remember` saves a note to the calling Bot's own memory, or to the
 current Group's memory during a Group turn. The Runner resolves the scope
 from the conversation and records the Bot, Thread, turn and input event.
@@ -495,6 +1159,25 @@ primary, which verifies the peer's active turn and saves the change in
 the scope's existing journal. It returns the stored receipt for a retry
 of that operation. If it cannot reach the primary, the old Runner does
 not write a copy.
+
+The owner Runner's original-style memory tools use a separate handover
+method, `drain.bots.writeMemory`. It accepts remember with an optional
+replacement or topic, and forget with an entry selector. Both require an
+operation ID. Legacy Runners handle the older add method, so an extended
+request cannot be interpreted as a new note. The primary checks the
+authenticated active input, current Bot and Group, and scope authority on
+every attempt. Team and Project writes require explicit current grants.
+
+The scope journal is the acceptance boundary for file mutations. The
+primary binds the operation to a digest of the workspace, Thread, turn,
+actor, exact authorized scope and payload, and saves the original
+snapshot digest. The binding contains no note or selector text. A retry
+uses the already authorized scope, returns a matching journal receipt,
+or proceeds against the same snapshot only. An unchanged result keeps
+its original revision. Forget journals an ordinary removal, including
+last-topic cleanup, and the owner can restore it from history. Permanent
+erasure remains a separate confirmed operation. The binding index
+requires Bot data format 21 and workspace envelope 12.
 
 With backend API 110, a Runner can submit a scoped note erasure to the mirror only while it owns
 an unfrozen workspace. The mirror remembers the workspace ID, scope kind,
@@ -666,3 +1349,38 @@ A missing ownership generation also keeps the erasure pending.
 The backend drops the sealed transport parts in bounded batches after a
 claim or cancellation. An active offer keeps its parts for restart and
 retry. A new offer cannot reuse the ID of a recorded completed move.
+
+### Local Group metadata before paired history authorization
+
+When a paired-history publisher has sent or is about to send a workspace
+visibility grant, the Runner tracks that exact grant before sending it.
+A local write which changes the Group's displayed name, ordered roster, admin,
+answer mode, notice, or archive status must revoke the tracked grant before
+the Group book changes. A pending revocation blocks new reads and grants.
+Concurrent writes share the outstanding acknowledgement, then run their own
+existing owner, settings selection, and revision checks against the re-read
+book. A Team create or membership update can also change Group eligibility
+without rewriting the Group book. These writes and the Owner profile, badge,
+archive and privacy updates and an explicit Chief profile grant share the
+same protection. A delegated edit rechecks the same active turn and grant
+after the wait. Instructions and
+photo-only changes do not change the public Group badge.
+Unrelated Group ledger appends and settings which do not appear in the
+paired history do not wait for that acknowledgement. An unknown acknowledgement
+keeps the write blocked and the grant unavailable locally. Retry uses the same
+grant and reads its recorded withdrawal if the first reply was lost.
+The basic local guard does not infer expiry or mark an offline write safe.
+
+Local history rendering uses one settled redaction policy for a page or
+whole reply. That policy is process-local and contains no serialized values.
+An in-progress or incomplete source scan, a new value, or a replacement rule
+invalidates the captured policy. Directory and file I/O errors keep the policy
+unavailable until a successful scan of that source. Work that finishes after
+a scan deadline cannot change the recovered policy. The owning Runner must check the same
+policy again before accepting or sending the prepared page. A publisher
+must close the old visibility generation and confirm its withdrawal before
+issuing a new one. Values and fingerprints of values are not authority.
+
+This local Group guard does not publish a grant. Before enabling the paired
+wire, apply the same ordering to paired Bot edits,
+redaction changes, workspace transfer, and the verified primary lifecycle.

@@ -9,6 +9,7 @@ import { HEADING, MAIN, addLink, cleanEntry, cleanTopic, entryId, formatEntry, i
 
 const SHARE_MAX = 5
 const NOTE_MAX = 120
+const textOf = value => typeof value === 'string' ? value : ''
 
 export function parseTidy(text) {
   const start = text.indexOf('{')
@@ -39,7 +40,7 @@ export function draftTidy({ files, offered, changes, numbered, ended, batch, tim
     if (current?.file.file === expected.file.file && current.file.lines[current.line] === expected.file.lines[expected.line]) return current
     return undefined
   }
-  const pick = at => unchanged(numbered[Number(at) - 1])
+  const pick = at => typeof at === 'number' || typeof at === 'string' ? unchanged(numbered[Number(at) - 1]) : undefined
   const used = new Set()
 
   for (const expected of ended) {
@@ -49,15 +50,15 @@ export function draftTidy({ files, offered, changes, numbered, ended, batch, tim
     retire(entry, 'ended')
     used.add(entry)
     counts.retired += 1
-    items.push({ op: 'retired', text: entry.text })
+    items.push({ op: 'retired', entryId: entryId(entry) })
   }
 
   for (const change of changes) {
-    const op = String(change?.op ?? '')
+    const op = change?.op
     if (op === 'about') {
-      const name = cleanTopic(change.topic)
+      const name = cleanTopic(textOf(change.topic))
       const lines = draft.get(`${name}.md`)
-      const text = cleanEntry(change.text).slice(0, NOTE_MAX)
+      const text = cleanEntry(textOf(change.text)).slice(0, NOTE_MAX)
       if (name === undefined || lines === undefined || text === '' || entryProblem(text) !== undefined) continue
       const title = lines.findIndex(line => HEADING.test(line))
       const kept = lines.filter(line => !/^>\s*\S/.test(line))
@@ -68,7 +69,7 @@ export function draftTidy({ files, offered, changes, numbered, ended, batch, tim
     if (op === 'merge') {
       const entries = [...new Set((Array.isArray(change.entries) ? change.entries : []).map(pick))]
       if (entries.some(entry => entry === undefined || used.has(entry))) continue
-      const text = cleanEntry(change.text)
+      const text = cleanEntry(textOf(change.text))
       if (entries.length < 2 || entries.length > budget.left || entryProblem(text) !== undefined) continue
       budget.left -= entries.length
       const [first, ...rest] = entries
@@ -77,20 +78,21 @@ export function draftTidy({ files, offered, changes, numbered, ended, batch, tim
       rest.forEach(take)
       entries.forEach(entry => { retire(entry, 'merged', { into: entryId(first) }); used.add(entry) })
       counts.merged += entries.length
-      items.push({ op: 'merged', text })
+      items.push({ op: 'merged', entryId: entryId(first) })
       continue
     }
-    const entry = pick(change?.entry)
+    if (op !== 'retire' && op !== 'move') continue
+    const entry = pick(change.entry)
     if (entry === undefined || used.has(entry) || budget.left < 1) continue
     if (op === 'retire') {
       budget.left -= 1
       take(entry)
-      retire(entry, scrub(String(change.why ?? '')).slice(0, NOTE_MAX) || 'retired')
+      retire(entry, scrub(textOf(change.why)).slice(0, NOTE_MAX) || 'retired')
       used.add(entry)
       counts.retired += 1
-      items.push({ op: 'retired', text: entry.text })
+      items.push({ op: 'retired', entryId: entryId(entry) })
     } else if (op === 'move' && entry.file.topic === undefined) {
-      const name = cleanTopic(change.topic)
+      const name = cleanTopic(textOf(change.topic))
       if (name === undefined) continue
       budget.left -= 1
       const line = entry.file.lines[entry.line]
@@ -100,7 +102,7 @@ export function draftTidy({ files, offered, changes, numbered, ended, batch, tim
       if (!parseMemory(joinLines(draft.get(MAIN))).links.includes(name)) draft.set(MAIN, addLink(draft.get(MAIN), name))
       used.add(entry)
       counts.moved += 1
-      items.push({ op: 'moved', text: entry.text, topic: name })
+      items.push({ op: 'moved', entryId: entryId(entry) })
     }
   }
 

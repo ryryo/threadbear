@@ -4,11 +4,12 @@
 import type { MutationCtx } from './_generated/server';
 import { isIsoTime } from './runnerAccess';
 
-type ScheduleFields = { id: string; runnerId: string; threadId?: string; nextRunAt?: string; paused: boolean; finishedAt?: string };
+type ScheduleFields = { id: string; runnerId: string; threadId?: string; nextRunAt?: string; paused: boolean; finishedAt?: string;
+  botTiming?: unknown; botExactWorkspace?: string; botGeneration?: number };
 
 export async function syncWake(ctx: { db: MutationCtx['db'] }, s: ScheduleFields): Promise<void> {
   const row = await ctx.db.query('scheduleWakes').withIndex('by_scheduleId', (q) => q.eq('scheduleId', s.id)).unique();
-  if (s.paused || s.finishedAt) {
+  if (s.paused || s.finishedAt || s.botTiming !== undefined || s.botExactWorkspace !== undefined || s.botGeneration !== undefined) {
     if (row) await ctx.db.delete(row._id);
     return;
   }

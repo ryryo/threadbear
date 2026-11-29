@@ -1,0 +1,8 @@
+body{background:var(--bt-main);color:var(--bt-ink);font:13px var(--bt-font,system-ui);margin:0;padding:16px;color-scheme:light}
+body[data-ds-dark-theme]{color-scheme:dark}
+#root{display:grid;gap:12px;max-width:820px;margin:auto}
+.schedule-target{font-size:16px;line-height:22px;overflow-wrap:anywhere;margin:0 4px}
+.bt-task-copy{color:inherit}
+.bt-task-form .bt-task-days{flex-wrap:wrap}
+.bt-task-form .bt-seg button{height:auto;min-height:30px}
+@media(max-width:540px){.bt-task{flex-wrap:wrap}.bt-task-copy{flex-basis:100%}.bt-task-when .bt-input{max-width:100%}}

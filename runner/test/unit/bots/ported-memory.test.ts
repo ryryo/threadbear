@@ -17,7 +17,7 @@ function runPorted(files: string[], count: number): void {
 }
 
 test('the ported DS-Bot memory format and recovery tests pass in the Runner', () => {
-  runPorted(['memory-entries.test.js', 'memory-journal.test.js', 'personal-memory.test.js', 'memory-erasure.test.js', 'review-lines.test.js', 'tidy-draft.test.js'], 29);
+  runPorted(['memory-entries.test.js', 'memory-journal.test.js', 'personal-memory.test.js', 'memory-erasure.test.js', 'review-lines.test.js', 'tidy-draft.test.js'], 30);
 });
 
 test('the ported DS-Bot request and delivery tests pass in the Runner', () => {
@@ -86,6 +86,20 @@ test('the profile cards, CSS and Japanese labels come from the pinned client sou
   const chevron = /^export const ChevronRightIcon = .*$/m;
   assert.ok(icons.match(chevron));
   assert.equal(cards.match(chevron)?.[0], icons.match(chevron)?.[0]);
+  const dialog = readFileSync(new URL('memory-dialog.mjs', port), 'utf8');
+  for (const name of ['function ago', 'function Skeleton', 'function changeLine', 'function Reply', 'function useMemoryView', 'function useNow']) {
+    assert.ok(extract(memory, name), name);
+    assert.equal(extract(dialog, name), extract(memory, name), name);
+  }
+  const summary = extract(memory, 'function Summary');
+  assert.ok(summary);
+  assert.equal(extract(dialog, 'function Summary'), summary.replace('view.entries.length === 0', 'view.activeCount === 0')
+    .replace('  const failed =', "  if (!view.canAsk) return h('p', { className: 'bt-mem-none' }, t('No Bot is left in this group chat'))\n  const failed ="));
+  for (const [module, name, component] of [['text.js', 'memory-summary-text.mjs', 'export function summaryBlocks'],
+    ['overlay-hooks.js', 'memory-escape.mjs', 'export function useEscape']]) {
+    assert.ok(extract(readFileSync(new URL(module, upstream), 'utf8'), component));
+    assert.equal(extract(readFileSync(new URL(name, port), 'utf8'), component), extract(readFileSync(new URL(module, upstream), 'utf8'), component));
+  }
 });
 
 test('the native editor uses the pinned DS-Bot avatar controls, assets and raster checks', () => {

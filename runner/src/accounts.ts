@@ -107,6 +107,16 @@ export function isCodexLogin(dir: string): boolean {
 export type DiscoveryConfig = Pick<Config, 'claudeMainDir' | 'claudeMainJson' | 'tokenStatsAccountsDir' | 'userHome' | 'pathEnv'> &
   Partial<Pick<Config, 'codexMainDir' | 'accountNotes' | 'hiddenLogins' | 'accountsDir' | 'home' | 'cursorPath' | 'opencodePath' | 'grokPath' | 'antigravityPath' | 'claudeMainEmail'>>;
 
+type NumberedAccountCandidate = { id: string; provider: 'claude' | 'codex'; dir: string };
+
+// Directory entry names only. Callers decide whether to inspect a candidate's
+// login and whether two paths with the same ID should be kept.
+export function numberedAccountCandidates(root: string): NumberedAccountCandidate[] {
+  return fs.readdirSync(root).flatMap(id => /^(claude|codex)-\d+$/.test(id)
+    ? [{ id, provider: id.startsWith('claude-') ? 'claude' : 'codex', dir: path.join(root, id) } satisfies NumberedAccountCandidate]
+    : []);
+}
+
 // claude-main is ~/.claude (its .claude.json sits at ~/.claude.json);
 // codex-main is ~/.codex. Token Stats' Accounts folder holds claude-N and
 // codex-N, each its own CLAUDE_CONFIG_DIR or CODEX_HOME. Claude accounts
@@ -120,23 +130,20 @@ export function discoverAccounts(cfg: DiscoveryConfig): Account[] {
   }
   // Token Stats' folder (Mike's app), then the data dir's own accounts
   // folder, which is how anyone else adds a login; the first with an id wins.
-  const dirOf = new Map<string, string>();
+  const byId = new Map<string, NumberedAccountCandidate>();
   for (const root of [cfg.tokenStatsAccountsDir, cfg.accountsDir]) {
     if (!root) continue;
-    let names: string[] = [];
     try {
-      names = fs.readdirSync(root);
+      for (const candidate of numberedAccountCandidates(root)) {
+        if (!byId.has(candidate.id)) byId.set(candidate.id, candidate);
+      }
     } catch {
-      names = [];
+      // Account discovery also works without either optional accounts folder.
     }
-    for (const n of names) if (!dirOf.has(n)) dirOf.set(n, path.join(root, n));
   }
-  const numbered = (prefix: string) =>
-    [...dirOf.keys()]
-      .map((n) => new RegExp(`^${prefix}-(\\d+)$`).exec(n))
-      .filter((m): m is RegExpExecArray => m !== null)
-      .sort((a, b) => Number(a[1]) - Number(b[1]))
-      .map((m) => ({ id: m[0], dir: dirOf.get(m[0])! }));
+  const numbered = (provider: NumberedAccountCandidate['provider']) =>
+    [...byId.values()].filter(candidate => candidate.provider === provider)
+      .sort((a, b) => Number(a.id.slice(provider.length + 1)) - Number(b.id.slice(provider.length + 1)));
   for (const { id, dir } of numbered('claude')) {
     if (isDirectory(dir)) out.push(claudeAccount(id, dir, readLoginProfile(path.join(dir, '.claude.json'))));
   }

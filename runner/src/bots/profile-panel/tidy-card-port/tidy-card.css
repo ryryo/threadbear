@@ -1,0 +1,5 @@
+/* Extracted unchanged from DS Bot d104d9ca18d69a35460f14e15dff4d553181433a, ds-bot/src/client/styles.js.
+   Copyright 2026 Fei2411 and the DS Bot contributors. SPDX-License-Identifier: Apache-2.0 */
+.bt-mem-tidy{margin-bottom:12px;font-size:12px;color:var(--bt-ink-3)}
+.bt-mem-tidy summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer}
+.bt-mem-tidy ul{margin:8px 0 0;padding-left:16px}

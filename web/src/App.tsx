@@ -11,7 +11,7 @@ import { InboxProvider, useInbox } from './inbox';
 import { useTranscript } from './transcript';
 import { ConvexError } from 'convex/values';
 import { api } from '../../convex/_generated/api';
-import { go, threadPath, useRoute } from './route';
+import { go, groupPath, openThreadBot, threadPath, useRoute } from './route';
 import { stillWorking } from './sections';
 import { useSignInNote, useSigningIn, useToken } from './token';
 import { EditedDrafts, MessageText, Pictures, PlanCard, picturesByRow, ToolRun, Worked, type PageMessage } from './messages';
@@ -30,12 +30,14 @@ import { Rail } from './rail';
 // Loaded only when it's opened: the viewer's diagrams are most of its size.
 const MachinesPage = lazy(() => import('./machines'));
 const BotsPage = lazy(() => import('./bots'));
+const GroupConversation = lazy(() => import('./group-conversation'));
 import { NewThread, ProjectPage, ProjectsList, RunnerPage, RunnersList, ScheduledList, SchedulePage, UsageList, UsagePage } from './pages';
 import { duration, fold, gapLabel, isNote, splitTurns, type Item } from './turns';
 import { folderName, sender } from './format';
 import * as Icon from './icons';
 import { ReviewRow } from './review-row';
 import { reviewSeq, type LabReviewLedger } from './lab-review';
+import { ThreadBotDetail } from './thread-bot-detail';
 
 type Approval = NonNullable<Row['pendingApproval']>;
 type Ask = NonNullable<Row['asks']>[number];
@@ -51,6 +53,14 @@ export function App() {
       <Catch key={token}>
         <Suspense fallback={<main className="signin"><p><T>Loading Bots…</T></p></main>}>
           <BotsPage token={token} />
+        </Suspense>
+      </Catch>
+    );
+  if (route.page === 'group')
+    return (
+      <Catch key={token}>
+        <Suspense fallback={<main className="signin"><p><T>Loading the Group…</T></p></main>}>
+          <GroupConversation key={groupPath(route.locator)} token={token} locator={route.locator} detail={route.panel === 'detail'} />
         </Suspense>
       </Catch>
     );
@@ -139,6 +149,7 @@ class Catch extends Component<{ children: ReactNode }, { error: unknown }> {
 
 function Shell({ token, route }: { token: string; route: ReturnType<typeof useRoute> }) {
   const selected = route.page === 'thread' ? route.threadId : undefined;
+  const botDetail = route.page === 'thread' && route.panel === 'bot';
   const id = route.page === 'scheduled' || route.page === 'projects' || route.page === 'runners' || route.page === 'usage' ? route.id : undefined;
   const [width, setWidth] = useSidebarWidth();
   const shell = useRef<HTMLDivElement>(null);
@@ -163,7 +174,7 @@ function Shell({ token, route }: { token: string; route: ReturnType<typeof useRo
       </aside>
       <main className="main">
         {selected ? (
-          <ThreadView key={selected} token={token} threadId={selected} />
+          <ThreadView key={selected} token={token} threadId={selected} botDetail={botDetail} />
         ) : route.page === 'new' ? (
           <NewThread token={token} />
         ) : route.page === 'scheduled' && id ? (
@@ -177,6 +188,7 @@ function Shell({ token, route }: { token: string; route: ReturnType<typeof useRo
         ) : (
           <Empty text={route.page === 'scheduled' ? 'Pick a schedule.' : route.page === 'projects' ? 'Pick a project.' : route.page === 'runners' ? 'Pick a runner.' : route.page === 'usage' ? 'Pick a login.' : 'Pick a thread.'} />
         )}
+        {selected && botDetail ? <ThreadBotDetail key={`bot-detail:${selected}`} token={token} threadId={selected} /> : null}
       </main>
     </div>
   );
@@ -193,9 +205,11 @@ function Empty({ text }: { text: string }) {
 
 // ------------------------------------------------------------ thread
 
-function ThreadView({ token, threadId }: { token: string; threadId: string }) {
+function ThreadView({ token, threadId, botDetail }: { token: string; threadId: string; botDetail: boolean }) {
   const translate = useMessages();
   const t = useLiveQuery(api.phone.threadRow, { token, threadId });
+  const personalBot = t?.botLink && !t.botLink.groupId && !t.botLink.taskId;
+  const me = useLiveQuery(api.phone.me, personalBot ? { token } : 'skip');
   const shown = useTranscript(token, threadId);
   // For thread: links, as agents may give only the start of an id.
   const inbox = useInbox();
@@ -207,10 +221,13 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
   const list = useRef<HTMLDivElement>(null);
   const keepFromBottom = useRef<number | null>(null);
   const seen = useRef(false);
+  const detailWasOpen = useRef(botDetail);
   const lastSeq = shown?.messages.at(-1)?.seq;
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' });
-  }, [lastSeq, t?.status]);
+    const restore = detailWasOpen.current;
+    detailWasOpen.current = botDetail;
+    if (!botDetail && !restore) bottom.current?.scrollIntoView({ block: 'end' });
+  }, [botDetail, lastSeq, t?.status]);
   // After loading earlier messages, stay where you were rather than jumping.
   useEffect(() => {
     const el = list.current;
@@ -327,6 +344,11 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
           <span className="sep">/</span>
           <h1>{t.title || translate(msg('Untitled'))}</h1>
         </div>
+        {personalBot && me?.threadBotDetail === 1 ? (
+          <button type="button" className="btn" onClick={() => openThreadBot(threadId)} title={translate(msg('Open the Bot profile'))}>
+            <T>Bot profile</T>
+          </button>
+        ) : null}
         <ShareControl token={token} threadId={threadId} share={t.share} preview={previewOf(t.title, messages, pictures.filter((p) => !p.src?.startsWith('picture:')))} />
         <MoreMenu
           items={[

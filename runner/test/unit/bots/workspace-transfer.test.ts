@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT } from '../../../src/bots/format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_GROUP_DELEGATION_FORMAT, BOT_GROUP_READING_FORMAT, BOT_GROUP_STEP_FORMAT, BOT_REVIEW_FORMAT, BOT_TEAM_LAYER_FORMAT } from '../../../src/bots/format.ts';
 import { RequestStateStore } from '../../../src/bots/request-state.ts';
+import { MemoryWriteIndex } from '../../../src/bots/memory-write-index.ts';
 import { archive, sha256, unarchive } from '../../../src/move-pack.ts';
 import { PersonalMemory } from '../../../src/bots/ported/personal-memory.js';
 import { BotRepository } from '../../../src/bots/repository.ts';
@@ -20,6 +21,279 @@ import { makeHarness, tmpDir } from '../../helpers/fakes.ts';
 const moveId = 'move-1';
 const source = 'source-mac';
 const target = 'target-mac';
+
+test('an owning-desktop-only Group task prevents a freeze before its local data can travel', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const owner = new BotRepository(root, source).workspaceIdentity();
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'tasks.json'), JSON.stringify([{
+    id: randomUUID(), threadId: randomUUID(), revision: 3,
+    state: { status: 'completed', outcome: { summary: 'Complete' } }, localGroupTask: true,
+  }]));
+  const from = new BotWorkspaceTransfer(home, source, () => assert.fail('not portable'));
+  assert.throws(() => from.prepare({ moveId, identity: owner, target, idle: () => true }), /approved only on the owning desktop/);
+  assert.equal(from.progress(), undefined);
+});
+
+test('an explicit Group without an admin rejects both an old receiver and a downgraded envelope', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const bot = repo.create({ name: 'Editor' });
+  const groups = new GroupStore(root, repo, () => {}, atomicWriteFileSync, () => true);
+  const group = groups.create({ title: 'Desk', teamId: repo.workspaceId(), memberIds: [bot.id], adminId: bot.id });
+  groups.update(group.id, group.revision, { adminId: null });
+  const identity = repo.workspaceIdentity();
+  const guarded: (number | undefined)[] = [];
+  const from = new BotWorkspaceTransfer(home, source, version => guarded.push(version));
+  const pack = from.freeze({ moveId, identity, target, idle: () => true, threadFiles: [] });
+  const [header, ...entries] = unarchive(pack.packed);
+  const description = JSON.parse(header.data.toString('utf8')) as { format: number };
+  assert.equal(description.format, 13);
+  assert.deepEqual(guarded.filter(version => version !== undefined), [22]);
+
+  const dest = tmpDir();
+  const old = new BotWorkspaceTransfer(dest, target, format => {
+    if (format === 22) throw new Error('Old supervisor');
+  });
+  assert.throws(() => old.stage({ moveId, ...pack }), /Old supervisor/);
+  assert.equal(old.progress(), undefined);
+  const downgraded = archive([{ ...header, data: Buffer.from(JSON.stringify({ ...description, format: 12 })) }, ...entries]);
+  assert.throws(() => old.stage({ moveId, packed: downgraded, checksum: sha256(downgraded) }), /required Bot workspace format/);
+  const incoming: (number | undefined)[] = [];
+  const receiver = new BotWorkspaceTransfer(dest, target, format => incoming.push(format));
+  assert.equal(receiver.stage({ moveId, ...pack }).format, 13);
+  assert.deepEqual(incoming.filter(version => version !== undefined), [22]);
+  receiver.accept({ state: 'claimed', workspaceId: identity.workspaceId, ownerRunnerId: target, epoch: identity.epoch + 1, moveId }, moveId);
+  const restoredRoot = join(dest, 'bots');
+  const restored = new GroupStore(restoredRoot, new BotRepository(restoredRoot, target), () => {});
+  assert.equal(restored.get(group.id).group.adminId, null);
+  assert.equal(restored.get(group.id).group.mode, 'admin');
+});
+
+test('a Group review moves with its exact ledger and requires envelope 15 before staging', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const bot = repo.create({ name: 'Keeper' });
+  const groups = new GroupStore(root, repo, () => {});
+  const group = groups.create({ title: 'Desk', teamId: repo.workspaceId(), memberIds: [bot.id], adminId: bot.id });
+  const at = '2026-11-29T00:00:00.000Z';
+  const post = groups.post(group.id, 'owner-post', 'Remember the release name.', at);
+  groups.startNext(group.id);
+  groups.change(group.id, book => { book.round!.status = 'done'; });
+  const groupId = group.id;
+  const identity = repo.workspaceIdentity();
+  const review = new ReviewCheckpoints(join(root, 'reviews'));
+  const evidence = {
+    purpose: 'group-memory-review' as const, groupId, groupName: group.title, scope: { kind: 'group' as const, id: groupId },
+    groupRevision: group.revision, keeperId: bot.id, configRevision: bot.revision, scopeRevision: 'empty', provider: 'claude' as const,
+    model: 'fixture-model', accountId: 'fixture-account', language: 'ja' as const, since: post.seq - 1, first: post.seq,
+    through: post.seq, settledThrough: post.seq, more: false, post: { id: post.eventId, seq: post.seq }, inputHash: 'a'.repeat(64),
+  };
+  review.recordGroup(groupId, 0, evidence, { rejected: 0, changes: [{ op: 'add', text: 'The release name is Desk.' }] },
+    { batchId: 'fixture-review', applyThrough: post.seq }, { verify: () => ({ evidence, notes: [] }), protect: () => true });
+  const fromGuards: (number | undefined)[] = [];
+  const from = new BotWorkspaceTransfer(home, source, version => fromGuards.push(version));
+  assert.throws(() => from.prepare({ moveId, target, identity, idle: () => true }), /finish the automatic Group review/i);
+  assert.equal(from.progress(), undefined);
+  review.applyGroupBatch(groupId, 'fixture-review', {
+    authorize: () => 'current', revision: () => 'empty', hasReceipt: () => false,
+    protect: () => true, apply: () => ({ outcome: 'changed', revision: 'saved' }),
+  });
+  const tempName = `.group-${groupId}.json.2147483647.1234abcd.tmp`;
+  const pending = join(root, 'reviews', tempName);
+  const live = join(root, 'reviews', `.group-${groupId}.json.${process.pid}.1234abcd.tmp`);
+  writeFileSync(live, 'another Runner may still be saving');
+  assert.throws(() => from.prepare({ moveId, target, identity, idle: () => true }), /writer that is still running/);
+  assert.equal(from.progress(), undefined);
+  unlinkSync(live);
+  writeFileSync(pending, 'candidate text left by an interrupted save');
+  const pack = from.freeze({ moveId, target, identity, idle: () => true, threadFiles: [] });
+  assert.ok(!existsSync(pending), 'a dead writer cannot permanently block an otherwise ready move');
+  assert.deepEqual(fromGuards.filter(version => version !== undefined), [25, 25]);
+  const [header, ...entries] = unarchive(pack.packed);
+  const manifest = JSON.parse(header.data.toString('utf8'));
+  assert.equal(manifest.format, 15);
+  const dest = tmpDir();
+  const old = new BotWorkspaceTransfer(dest, target, version => { assert.equal(version, 25); throw new Error('old supervisor'); });
+  assert.throws(() => old.stage({ moveId, ...pack }), /old supervisor/);
+  assert.equal(old.progress(), undefined);
+  const guarded: (number | undefined)[] = [];
+  const receiver = new BotWorkspaceTransfer(dest, target, version => guarded.push(version));
+  const tempEntry = { path: 'bots/reviews/' + tempName, data: Buffer.from('unexpected candidate text') };
+  const withTemp = archive([{ ...header, data: Buffer.from(JSON.stringify({ ...manifest,
+    files: [...manifest.files, { path: tempEntry.path, bytes: tempEntry.data.length, checksum: sha256(tempEntry.data) }],
+  })) }, ...entries, tempEntry]);
+  assert.throws(() => receiver.stage({ moveId, packed: withTemp, checksum: sha256(withTemp) }), /temporary Group review/);
+  assert.equal(receiver.progress(), undefined);
+  const downgrade = archive([{ ...header, data: Buffer.from(JSON.stringify({ ...manifest, format: 14 })) }, ...entries]);
+  assert.throws(() => receiver.stage({ moveId, packed: downgrade, checksum: sha256(downgrade) }), /required Bot workspace format/);
+  const changed = entries.map(entry => {
+    if (entry.path !== `bots/reviews/group-${groupId}.json`) return entry;
+    const checkpoint = JSON.parse(entry.data.toString('utf8'));
+    checkpoint.batches[0].source.post.id = randomUUID();
+    return { ...entry, data: Buffer.from(JSON.stringify(checkpoint)) };
+  });
+  const forged = archive([{ ...header, data: Buffer.from(JSON.stringify({ ...manifest,
+    files: changed.map(({ path, data }) => ({ path, bytes: data.length, checksum: sha256(data) })),
+  })) }, ...changed]);
+  assert.throws(() => receiver.stage({ moveId, packed: forged, checksum: sha256(forged) }), /Group review.*ledger/);
+  assert.equal(receiver.stage({ moveId, ...pack }).format, 15);
+  receiver.accept({ state: 'claimed', moveId, workspaceId: identity.workspaceId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
+  assert.deepEqual(guarded.filter(version => version !== undefined), [25, 25]);
+  assert.deepEqual(new ReviewCheckpoints(join(dest, 'bots', 'reviews')).groupCheckpoint(groupId), review.groupCheckpoint(groupId));
+});
+
+test('a historical Group keeper proof is protected in the bundle and cannot authorize the destination owner', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const a = repo.create({ name: 'Old keeper' });
+  const b = repo.create({ name: 'New keeper' });
+  const noLegacyWrite = () => true as const;
+  const options = { protect: noLegacyWrite, prove: () => ({ oldWindowHash: 'a'.repeat(64), replacementWindowHash: 'b'.repeat(64) }) };
+  const groups = new GroupStore(root, repo, () => {}, atomicWriteFileSync, noLegacyWrite, undefined, options);
+  const group = groups.create({ title: 'Desk', adminId: a.id, memberIds: [a.id, b.id], teamId: repo.workspaceId() });
+  groups.update(group.id, group.revision, { adminId: b.id, memberIds: [b.id] });
+  const identity = repo.workspaceIdentity();
+  const from = new BotWorkspaceTransfer(home, source, () => {});
+  const pack = from.freeze({ moveId, target, identity, idle: () => true, threadFiles: [] });
+  const [header, ...entries] = unarchive(pack.packed);
+  const manifest = JSON.parse(header.data.toString('utf8'));
+  assert.equal(manifest.format, 16);
+  const dest = tmpDir();
+  const refused = new BotWorkspaceTransfer(dest, target, format => { assert.equal(format, 27); throw new Error('old supervisor'); });
+  assert.throws(() => refused.stage({ moveId, ...pack }), /old supervisor/);
+  assert.equal(refused.progress(), undefined);
+  const writes: (number | undefined)[] = [];
+  const receiver = new BotWorkspaceTransfer(dest, target, format => writes.push(format));
+  const downgraded = archive([{ ...header, data: Buffer.from(JSON.stringify({ ...manifest, format: 15 })) }, ...entries]);
+  assert.throws(() => receiver.stage({ moveId, packed: downgraded, checksum: sha256(downgraded) }), /required Bot workspace format/);
+  receiver.stage({ moveId, ...pack });
+  const next = receiver.accept({ state: 'claimed', moveId, workspaceId: identity.workspaceId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
+  assert.deepEqual(writes.filter(format => format !== undefined), [27, 27]);
+  const restoredRoot = join(dest, 'bots');
+  const restored = new GroupStore(restoredRoot, new BotRepository(restoredRoot, target), () => {});
+  const copy = restored.get(group.id);
+  assert.equal(copy.reviewKeeperChange?.owner.ownerRunnerId, source);
+  assert.equal(restored.currentReviewKeeperChange(copy, next), undefined);
+});
+
+test('a Group erasure scrubs linked review copies on disk and in an archived workspace', async () => {
+  const { assertWorkspaceMemoryErased } = await import('../../../src/bots/memory-erasure.js');
+  const { scrubRetiredWorkspaceNote } = await import('../../../src/bots/retired-memory-erasure.ts');
+  const { readTree } = await import('../../../src/move-pack.ts');
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const bot = repo.create({ name: 'Keeper' });
+  const groups = new GroupStore(root, repo, () => {});
+  const group = groups.create({ title: 'Desk', teamId: repo.workspaceId(), memberIds: [bot.id], adminId: bot.id });
+  const other = groups.create({ title: 'Other', teamId: repo.workspaceId(), memberIds: [bot.id], adminId: bot.id });
+  const at = '2026-11-29T00:00:00.000Z';
+  const memory = new PersonalMemory(join(root, 'memory', 'group-' + group.id), { scope: 'group' });
+  const saved = memory.add('Synthetic erased Group review text.', {}, at);
+  memory.change({ op: 'pin', entryId: saved.id, pinned: false }, 'unpin-review-fixture', memory.revision(), at);
+  const [note] = memory.list(at.slice(0, 10));
+  assert.ok(note);
+  const store = new ReviewCheckpoints(join(root, 'reviews'));
+  for (const row of [group, other]) {
+    const post = groups.post(row.id, 'owner-post', 'Decide whether to keep the release name.', at);
+    const evidence = {
+      purpose: 'group-memory-review' as const, groupId: row.id, groupName: row.title, scope: { kind: 'group' as const, id: row.id },
+      groupRevision: row.revision, keeperId: bot.id, configRevision: bot.revision, scopeRevision: memory.revision(), provider: 'claude' as const,
+      model: 'fixture-model', accountId: 'fixture-account', language: 'ja' as const, since: post.seq - 1, first: post.seq,
+      through: post.seq, settledThrough: post.seq, more: false, post: { id: post.eventId, seq: post.seq }, inputHash: 'a'.repeat(64),
+    };
+    store.recordGroup(row.id, 0, evidence, { rejected: 0, changes: [{ op: 'remove', id: note.id, before: note.text }] },
+      { batchId: 'fixture-review' }, { verify: () => ({ evidence, notes: [note] }), protect: () => true });
+  }
+  const original = readTree(root, 'bots');
+  mkdirSync(join(home, 'bot-backups'));
+  const backup = join(home, 'bot-backups', randomUUID() + '.pack');
+  writeFileSync(backup, archive(original));
+  memory.erase(note.id, 'owner-erased', memory.revision(), at, () => {});
+  const requirement = { scope: { kind: 'group' as const, id: group.id }, entryId: note.id };
+  assert.throws(() => assertWorkspaceMemoryErased(readTree(root, 'bots'), [requirement]), /copy of an erased memory review/);
+  const guards: string[] = [];
+  scrubRetiredWorkspaceNote(home, repo.workspaceIdentity(), requirement, () => {}, () => guards.push('25'));
+  assert.deepEqual(guards, ['25']);
+  const exact = readTree(root, 'bots');
+  const archived = unarchive(readFileSync(backup));
+  const review = `bots/reviews/group-${group.id}.json`;
+  const canary = `bots/reviews/group-${other.id}.json`;
+  for (const files of [exact, archived]) {
+    assert.doesNotThrow(() => assertWorkspaceMemoryErased(files, [requirement]));
+    assert.doesNotMatch(files.find(file => file.path === review)!.data.toString(), /Synthetic erased Group review text/);
+    const unchanged = files.find(file => file.path === canary)!;
+    const previous = original.find(file => file.path === canary)!;
+    assert.deepEqual(unchanged.data, previous.data);
+    assert.equal((unchanged.mode ?? 0) & 0o777, (previous.mode ?? 0) & 0o777);
+  }
+});
+
+test('a bodyless memory write receipt protects the workspace even after rehoming', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repository = new BotRepository(root, source);
+  const bot = repository.create({ name: 'Editor' });
+  const identity = repository.workspaceIdentity();
+  const request = { ...identity, threadId: randomUUID(), turnId: 'fixture-turn', actor: bot.id, operationId: 'memory-fixture',
+    scope: { kind: 'bot' as const, id: bot.id }, mutation: { op: 'add' as const, text: 'Synthetic private note' } };
+  const index = new MemoryWriteIndex(root, identity.workspaceId);
+  index.bind(request, { snapshot: 'a'.repeat(64) }, () => {});
+  const pack = new BotWorkspaceTransfer(home, source, () => {}).freeze({ moveId, identity, target, idle: () => true, threadFiles: [] });
+  const [first, ...entries] = unarchive(pack.packed);
+  const description = JSON.parse(first.data.toString('utf8')) as { format: number };
+  assert.equal(description.format, 12);
+  const old = archive([{ ...first, data: Buffer.from(JSON.stringify({ ...description, format: 11 })) }, ...entries]);
+  const dest = tmpDir();
+  const protectedFormats: (number | undefined)[] = [];
+  const receiver = new BotWorkspaceTransfer(dest, target, stageFormat => protectedFormats.push(stageFormat));
+  assert.throws(() => receiver.stage({ moveId, checksum: sha256(old), packed: old }), /required Bot workspace format/);
+  assert.equal(receiver.stage({ moveId, ...pack }).format, 12);
+  assert.deepEqual(protectedFormats.filter(value => value !== undefined), [21]);
+  const epoch = identity.epoch + 1;
+  receiver.accept({ state: 'claimed', workspaceId: identity.workspaceId, moveId, ownerRunnerId: target, epoch }, moveId);
+  const reopened = new MemoryWriteIndex(join(dest, 'bots'), identity.workspaceId);
+  assert.throws(() => reopened.find({ ...request, epoch }), /different memory write/);
+  assert.doesNotMatch(readFileSync(join(dest, 'bots', 'memory-writes.json'), 'utf8'), /Synthetic private note/);
+});
+
+test('a saved execution settings receipt needs workspace bundle 11 and a format 20 receiver', () => {
+  const home = tmpDir();
+  const repository = new BotRepository(join(home, 'bots'), source);
+  const bot = repository.create({ name: 'Editor' });
+  const identity = repository.workspaceIdentity();
+  const operationId = randomUUID();
+  repository.setModelBindingWithReceipt({ owner: identity, botId: bot.id, expectedRevision: bot.revision, operationId,
+    generation: 'a'.repeat(64), modelRef: 'opaque-model' },
+  () => ({ accountId: 'fixture', provider: 'claude', model: 'sonnet', useModelDefaultEffort: true }), () => {});
+  const sourceFormats: (number | undefined)[] = [];
+  const pack = new BotWorkspaceTransfer(home, source, n => sourceFormats.push(n))
+    .freeze({ moveId, identity, target, idle: () => true, threadFiles: [] });
+  assert.deepEqual(sourceFormats.filter(n => n !== undefined), [20]);
+  const [first, ...entries] = unarchive(pack.packed);
+  const description = JSON.parse(first.data.toString('utf8')) as { format: number };
+  assert.equal(description.format, 11);
+  const old = archive([{ ...first, data: Buffer.from(JSON.stringify({ ...description, format: 10 })) }, ...entries]);
+  const dest = tmpDir();
+  const formats: (number | undefined)[] = [];
+  const receiver = new BotWorkspaceTransfer(dest, target, n => formats.push(n));
+  assert.throws(() => receiver.stage({ moveId, checksum: sha256(old), packed: old }), /required Bot workspace format/);
+  const unsupported = new BotWorkspaceTransfer(dest, target, () => { throw new Error('format unavailable'); });
+  assert.throws(() => unsupported.stage({ moveId, ...pack }), /format unavailable/);
+  assert.equal(unsupported.progress(), undefined);
+  assert.equal(receiver.stage({ moveId, ...pack }).format, 11);
+  assert.deepEqual(formats.filter(n => n !== undefined), [20]);
+  receiver.accept({ state: 'claimed', workspaceId: identity.workspaceId, moveId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
+  const reopened = new BotRepository(join(dest, 'bots'), target);
+  assert.equal(reopened.get(bot.id).modelBinding?.useModelDefaultEffort, true);
+  const state = JSON.parse(readFileSync(join(dest, 'bots', 'state.json'), 'utf8')) as { executionSettingsReceipts: { operationId: string }[] };
+  assert.equal(state.executionSettingsReceipts[0].operationId, operationId);
+});
 
 test('the source stays frozen across restart, stages the same archive, and cannot reopen after a claim', () => {
   const home = tmpDir();
@@ -211,6 +485,75 @@ test('a transfer preserves the saved conversation of a Group member', async () =
   assert.equal(received.stage({ moveId, ...pack }).files.some(file => file.path === `moves/${link.threadId}/files.pack`), true);
 });
 
+test('a Group with additional delegation receipts needs its compatibility guard before transfer staging', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const bot = repo.create({ name: 'Editor' });
+  const groups = new GroupStore(root, repo, () => {});
+  const group = groups.create({ title: 'Desk', teamId: repo.workspaceId(), memberIds: [bot.id], adminId: bot.id });
+  groups.change(group.id, book => { book.extraDelegation = true; });
+  const identity = repo.workspaceIdentity();
+  const from = new BotWorkspaceTransfer(home, source, () => {});
+  const pack = from.freeze({ moveId, identity, target, idle: () => true, threadFiles: [] });
+  const destination = tmpDir();
+  const old = new BotWorkspaceTransfer(destination, target, version => {
+    if (version === BOT_GROUP_DELEGATION_FORMAT) throw new Error('This supervisor cannot preserve additional delegations');
+  });
+  assert.throws(() => old.stage({ moveId, ...pack }), /cannot preserve additional delegations/);
+  assert.equal(old.progress(), undefined);
+  const [manifest, ...files] = unarchive(pack.packed);
+  const downgraded = archive([{ ...manifest, data: Buffer.from(JSON.stringify({ ...JSON.parse(manifest.data.toString()), format: 5 })) }, ...files]);
+  assert.throws(() => old.stage({ moveId, packed: downgraded, checksum: sha256(downgraded) }), /required Bot workspace format/);
+  const newer = new BotWorkspaceTransfer(destination, target, () => {});
+  assert.equal(newer.stage({ moveId, ...pack }).format, 6);
+  newer.accept({ state: 'claimed', workspaceId: identity.workspaceId, moveId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
+  const targetRoot = join(destination, 'bots');
+  const restored = new GroupStore(targetRoot, new BotRepository(targetRoot, target), () => {});
+  assert.equal(restored.get(group.id).extraDelegation, true);
+});
+
+for (const [format, guardedFormat] of [[7, BOT_TEAM_LAYER_FORMAT], [8, BOT_GROUP_STEP_FORMAT], [9, BOT_GROUP_READING_FORMAT]] as const) {
+  test(`workspace envelope ${format} rejects unfinished Team moves and refuses a legacy receiver`, () => {
+    const home = tmpDir();
+    const root = join(home, 'bots');
+    const repo = new BotRepository(root, source);
+    const bot = repo.create({ name: 'Editor' });
+    const identity = repo.workspaceIdentity();
+    const scope = join(root, 'memory', 'team-' + identity.workspaceId);
+    mkdirSync(scope, { recursive: true });
+    const pending = join(scope, 'pending.json');
+    writeFileSync(pending, JSON.stringify({ op: 'move' }));
+    const from = new BotWorkspaceTransfer(home, source, () => {});
+    const move = { moveId, identity, target, idle: () => true, threadFiles: [] };
+    assert.throws(() => from.freeze(move), /Finish recovering the Team memory layer/);
+    // Use a settled scope for the actual transfer.
+    unlinkSync(pending);
+    writeFileSync(join(scope, 'journal.jsonl'), JSON.stringify({ op: 'move', scope: 'team', id: randomUUID(),
+      file: 'shared.md', to: 'MEMORY.md', after: '- A Team note [id: abcd]', time: '2026-11-28T00:00:00Z' }) + '\n');
+    if (format >= 8) {
+      const groups = new GroupStore(root, repo, () => {});
+      const group = groups.create({ title: 'Desk', teamId: repo.workspaceId(), memberIds: [bot.id], adminId: bot.id });
+      groups.change(group.id, book => {
+        book.stepSpeechUsed = true;
+        if (format === 9) book.seen = {};
+      });
+    }
+    const pack = from.freeze(move);
+    const destination = tmpDir();
+    const old = new BotWorkspaceTransfer(destination, target, version => {
+      if (version === guardedFormat) throw new Error('Old format guard');
+    });
+    assert.throws(() => old.stage({ moveId, ...pack }), /Old format guard/);
+    assert.equal(old.progress(), undefined);
+    const [first, ...files] = unarchive(pack.packed);
+    const modified = archive([{ ...first, data: Buffer.from(JSON.stringify({ ...JSON.parse(first.data.toString()), format: format - 1 })) }, ...files]);
+    assert.throws(() => old.stage({ moveId, packed: modified, checksum: sha256(modified) }), /required Bot workspace format/);
+    const updated = new BotWorkspaceTransfer(destination, target, () => {});
+    assert.equal(updated.stage({ moveId, ...pack }).format, format);
+  });
+}
+
 test('workspace moves preserve materialized task Threads and leave stopped reservations as history only', async () => {
   const { home, runner } = makeHarness(tmpDir());
   const root = join(home, 'bots');
@@ -392,10 +735,52 @@ test('validation rejects old backup files and mixed snapshots while preserving o
   const reviewName = 'bots/reviews/' + link.id + '.json';
   const oldReview = current.map(file => file.path === reviewName ? old.find(item => item.path === reviewName)! : file);
   assert.throws(() => assertWorkspaceMemoryErased(oldReview, erased), /copy of an erased memory review/);
+  for (const linkField of ['matchedEntryId', 'retainedEntryId']) {
+    const staleReview = current.map(file => {
+      if (file.path !== reviewName) return file;
+      const saved = JSON.parse(file.data.toString('utf8'));
+      saved.reports[0].changes[0] = { op: 'add', text: sent.note!.text, [linkField]: sent.note!.id };
+      return { ...file, data: Buffer.from(JSON.stringify(saved)) };
+    });
+    assert.throws(() => assertWorkspaceMemoryErased(staleReview, erased), /copy of an erased memory review/);
+  }
   const interrupted = [...current, { path: 'bots/memory/' + bot.id + '/pending.json', data: Buffer.from('{}') }];
   assert.throws(() => assertWorkspaceMemoryErased(interrupted, erased), /Recover the memory journal/);
   assert.deepEqual(memory.change(input, 'original-write', 'empty', time), { revision: sent.revision });
   assert.equal(teammate.list('2026-11-27')[0]?.text, sent.note.text);
+});
+
+test('a retired Team erasure scrubs its historical workspace pack without touching a Bot with the same note ID', async () => {
+  const { assertWorkspaceMemoryErased } = await import('../../../src/bots/memory-erasure.js');
+  const { scrubRetiredWorkspaceNote } = await import('../../../src/bots/retired-memory-erasure.ts');
+  const { readTree } = await import('../../../src/move-pack.ts');
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const bot = repo.create({ name: 'Editor' });
+  const identity = repo.workspaceIdentity();
+  const team = new PersonalMemory(join(root, 'memory', 'team-' + identity.workspaceId), { scope: 'team' });
+  const personal = new PersonalMemory(join(root, 'memory', bot.id));
+  const at = '2026-11-27T00:00:00Z';
+  const note = team.add('Team only', {}, at);
+  personal.add('Bot only', {}, at);
+  writeFileSync(join(root, 'memory', bot.id, 'MEMORY.md'), `# Memory\n\n- Bot only [id: ${note.id}]\n`);
+  const requirement = { scope: { kind: 'team' as const, id: identity.workspaceId }, entryId: note.id };
+  const files = readTree(root, 'bots');
+  assert.throws(() => assertWorkspaceMemoryErased(files, [requirement]), /required memory erasure/);
+  const artifacts = join(home, 'bot-backups');
+  mkdirSync(artifacts);
+  const backup = join(artifacts, randomUUID() + '.pack');
+  writeFileSync(backup, archive(files));
+  scrubRetiredWorkspaceNote(home, identity, requirement, () => {});
+  const exact = readTree(root, 'bots');
+  const scrubbed = unarchive(readFileSync(backup));
+  assert.doesNotThrow(() => assertWorkspaceMemoryErased(exact, [requirement]));
+  assert.doesNotThrow(() => assertWorkspaceMemoryErased(scrubbed, [requirement]));
+  const botPath = `bots/memory/${bot.id}/MEMORY.md`;
+  for (const kept of [exact, scrubbed]) {
+    assert.equal(kept.find(row => row.path === botPath)?.data.toString(), files.find(row => row.path === botPath)?.data.toString());
+  }
 });
 
 test('a workspace with a saved Bot copy requires format 11 on receiving even without memory erasures', async () => {
@@ -443,4 +828,38 @@ test('workspace transfer refuses a pending creation and protects committed creat
   receiver.accept({ state: 'claimed', workspaceId: identity.workspaceId, moveId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
   const saved = new BotRepository(join(destination, 'bots'), target);
   assert.deepEqual(saved.creation('new', digest), repo.creation('new', digest));
+});
+
+test('a review checkpoint moves with its exact conversation and requires the new format before staging', async () => {
+  const { home, runner } = makeHarness(tmpDir());
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const service = new BotConversations(runner, repo, root);
+  const bot = repo.create({ name: 'Editor' });
+  const link = service.create(bot.id, 'review-chat');
+  const sourceReview = { purpose: 'bot-memory-review' as const, botId: bot.id, conversationId: link.id, threadId: link.threadId,
+    configRevision: bot.revision, scopeRevision: 'current', inputHash: 'b'.repeat(64), first: 3, through: 5,
+    provider: 'claude' as const, model: 'fixture-model', accountId: 'fixture-account' };
+  const reviews = new ReviewCheckpoints(join(root, 'reviews'));
+  const reports = { rejected: 0, changes: [{ op: 'add' as const, text: '合成の作業ルール' }] };
+  const saved = reviews.record(sourceReview, 0, reports, { batchId: randomUUID(), pass: 0, maxRereads: 5 });
+  const identity = repo.workspaceIdentity();
+  const sender = new BotWorkspaceTransfer(home, source, () => {});
+  sender.prepare({ moveId, identity, target, idle: () => true });
+  const thread = await packWorkspaceThread(runner, sender, identity, link.threadId, { moveId, target, projects: 'detach' },
+    candidate => candidate.conversationId === link.id);
+  const offer = sender.freeze({ moveId, identity, target, idle: () => true, threadFiles: workspaceThreadFiles(thread) });
+  const destination = tmpDir();
+  const old = new BotWorkspaceTransfer(destination, target, format => {
+    if (format === BOT_REVIEW_FORMAT) throw new Error('This supervisor does not understand review batches');
+  });
+  assert.throws(() => old.stage({ moveId, ...offer }), /does not understand review batches/);
+  assert.equal(old.progress(), undefined);
+  const [first, ...files] = unarchive(offer.packed);
+  const disguised = archive([{ ...first, data: Buffer.from(JSON.stringify({ ...JSON.parse(first.data.toString()), format: 4 })) }, ...files]);
+  assert.throws(() => old.stage({ moveId, packed: disguised, checksum: sha256(disguised) }), /required Bot workspace format/);
+  const receiver = new BotWorkspaceTransfer(destination, target, () => {});
+  assert.equal(receiver.stage({ moveId, ...offer }).format, 5);
+  receiver.accept({ state: 'claimed', workspaceId: identity.workspaceId, moveId, ownerRunnerId: target, epoch: identity.epoch + 1 }, moveId);
+  assert.deepEqual(new ReviewCheckpoints(join(destination, 'bots', 'reviews')).reports(link.id), [saved]);
 });

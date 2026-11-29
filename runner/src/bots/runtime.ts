@@ -9,17 +9,21 @@ import { PermissionChanges } from './permission-changes.ts';
 import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
+import { boundedPairedGroupReply, pairedGroupMembers, type PairedGroupCursor, type PairedGroupLocator } from './paired-group-page.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import type { BotExecutionSelection } from './execution-dispatch.ts';
+import { BOT_ABANDON_FORMAT, BOT_CANCELLED_RESULT_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_EXACT_SCHEDULE_FORMAT, BOT_EXECUTION_SETTINGS_FORMAT, BOT_GROUP_DELEGATION_FORMAT, BOT_GROUP_FORMAT, BOT_GROUP_READING_FORMAT, BOT_GROUP_STEP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_REQUEST_FORMAT, BOT_REVIEW_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TEAM_LAYER_FORMAT, BOT_TRANSFER_FORMAT, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
-import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
+import { BotRepository, botOperationId, initialModelTarget, type Bot, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
 import { rosterMark } from './roster-mark.mjs';
 import { modelRow } from '../runner/models.ts';
 import { BotReviews, type BotReviewOptions } from './reviews.ts';
 import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
 import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ProfileCreationNotice, type ProfileMemoryRequest } from './profile-panel.ts';
+import { bindProfileExecutionSettings } from './profile-panel/execution-settings.ts';
+import { MemoryPanel, type MemoryPanelLanguage, type MemoryPanelMoves } from './memory-panel.ts';
 import { install as installAvatarLibrary } from './ported/avatar-library.js';
 import { BotRequests } from './request-service.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
@@ -27,17 +31,35 @@ import { BotTeams } from './teams.ts';
 import { teamMethods } from './team-rpc.ts';
 import { TaskJournal } from './task-journal.ts';
 import { BotTaskThreads } from './task-threads.ts';
-import { botTaskMethods } from './task-rpc.ts';
+import { UnsafeGroupTaskFolder } from './task-service.ts';
+import { botTaskMethods, visibleTask } from './task-rpc.ts';
 import type { BotInputRef } from '../protocol.ts';
-import { GroupStore } from './group-store.ts';
+import { groupFolderCommand, GroupStore } from './group-store.ts';
+import type { GroupHistoryWriteFence } from './group-history-write-fence.ts';
+import type { StableScrub } from '../scrub.ts';
+import type { GroupSettingsSnapshot } from './profile-panel/group-settings-port/group-settings.mjs';
 import { BotGroups } from './groups.ts';
 import { groupMethods } from './group-rpc.ts';
 import { DeviceBotWorkspace, type BotNoteErasure, type BotNoteErasureReply } from './device-workspace.ts';
 import { BotNoteErasureQueue, noteErasureInput, noteErasureStatusInput, type ConfirmedNoteErasure, type NoteErasureIntent } from './memory-erasure-queue.ts';
+import { assertMemoryErasureIsIndependent, BotMemoryMoves } from './memory-moves.ts';
+import type { MemoryHistoryScope } from './memory-move-history.ts';
+import { memoryMovePlaces, type MemoryMoveTargets } from './memory-move-targets.ts';
 import { deviceAction } from './device-actions.ts';
 import type { BotScheduleScope } from './schedule-rpc.ts';
 import { BotScheduleTargets } from './schedule-target.ts';
-import type { RememberInput } from './memory-tool.ts';
+import type { Scheduler } from '../schedules.ts';
+import { bindSchedulePanel, type SchedulePanelTarget } from './profile-panel/schedule-panel.ts';
+import type { MemoryWriteInput, RecallInput, RememberInput } from './memory-tool.ts';
+import { MemoryWriteIndex } from './memory-write-index.ts';
+import type { MemoryWriteChange } from './ported/memory-write.js';
+import { BOT_GROUP_FOLDER_FORMAT, BOT_GROUP_KEEPER_CHANGE_FORMAT, BOT_GROUP_OPTIONAL_ADMIN_FORMAT, BOT_GROUP_REVIEW_FORMAT, BOT_MEMORY_WRITE_FORMAT } from './format.ts';
+import { bindTaskView, taskPanelTarget } from './profile-panel/task-view.ts';
+import { bindTaskApprovals } from './profile-panel/task-approvals.ts';
+import { TaskApprovalSelections } from './profile-panel/task-approval-selection.ts';
+import { MAIN, MEMORY_LIMITS } from './ported/memory-entries.js';
+import { memoryRecall } from './ported/memory-recall.js';
+import type { MemoryActor } from './memory-policy.ts';
 import { activeBotInput } from './turn-proof.ts';
 
 import { BotWorkspaceTransfer } from './workspace-transfer.ts';
@@ -61,13 +83,19 @@ type Options = {
   protectPrivacy?: () => void;
   withdrawShared?: (threadIds: readonly string[]) => Promise<void>;
   withdrawDeviceProfile?: (botId: string) => Promise<() => void>;
+  groupHistoryWrites?: GroupHistoryWriteFence;
   eraseNoteFromMirror?: (input: BotNoteErasure) => Promise<BotNoteErasureReply>;
   readyForNoteErasure?: () => boolean;
   archiveExporting?: () => boolean;
   peerOwns?: (threadId: string) => boolean;
   threadUnavailableForAttachment?: (threadId: string) => boolean;
 };
-type ReviewDeps = Pick<BotReviewOptions, 'redact' | 'askers' | 'privateFolder'> & { clock: Clock; onError: (id: string) => void };
+type ReviewGroup = NonNullable<BotReviewOptions['group']>;
+type ReviewDeps = Pick<BotReviewOptions, 'redact' | 'askers' | 'privateFolder'> & {
+  clock: Clock;
+  onError: (id: string) => void;
+  groupApply?: ReviewGroup['apply'];
+};
 
 export class BotRuntime {
   private readonly options: Options;
@@ -89,9 +117,12 @@ export class BotRuntime {
   private permissionChanges?: PermissionChanges;
   private readonly taskWake = new Set<string>();
   private requestListener?: () => void;
+  private inputAcceptedListener?: () => void;
   private readonly requestWake = new Set<string>();
   private reviewQueue?: ReviewQueue;
   private reviewDeps?: ReviewDeps;
+  private readonly groupReviewWatermarks = new Map<string, string>();
+  private readonly groupWriteRetries = new Map<string, number>();
   private stopListening?: () => void;
   private initialModelCatalog?: BotCreationCatalog;
 
@@ -99,7 +130,8 @@ export class BotRuntime {
     teamMethods(() => ({
       repo: this.getWorkspace().repo, teams: this.teams(), now: () => this.options.runner().isoNow(),
       protect: () => this.protectTeamData(), setCeiling: (bot, rev, cap) => this.setBotCeiling(bot, rev, cap),
-    })), groupMethods(() => this.groups(), (groupId, seq, operationId, text) => this.approveGroupNote(groupId, seq, operationId, text)), {
+    })), groupMethods(() => this.groups(), (groupId, seq, operationId, text) => this.approveGroupNote(groupId, seq, operationId, text),
+    () => this.groupsAvailable() && Boolean(this.options.canChangePrivacy?.()) && supervisorGuardsBotData(this.options.home, BOT_GROUP_OPTIONAL_ADMIN_FORMAT)), {
     'bots.status': (_params: Record<string, unknown>) => this.status(),
     'bots.conversations.retryKickoff': method(z.object({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid(), failedTurnId: z.uuid() }), input => {
       if (!this.creationAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot repair an initial Bot conversation.');
@@ -159,18 +191,115 @@ export class BotRuntime {
       models: available } };
   }
 
+  private schedulePanelScheduler?: Scheduler;
+
   status() {
     const reason = this.unavailable();
+    const tasks = this.tasksAvailable();
     return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
-      requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
+      requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks, taskView: tasks, taskApprovals: tasks, teams: this.teamsAvailable(),
       groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined,
+      schedulePanel: this.schedulePanelScheduler?.canOpenLocalSchedulePanel() === true,
+      groupMemoryPanel: reason === undefined && this.groupsAvailable(),
+      groupSettingsPanel: reason === undefined && this.groupSettingsAvailable(),
+      groupFolderNative: reason === undefined && this.groupFolderAvailable(),
+      conversationNavigation: reason === undefined,
+      conversationNavigationConfirmation: reason === undefined,
       createPanel: this.creationAvailable(), reason };
   }
 
-  profilePanelControl() {
+  profilePanelControl(scheduler?: Scheduler) {
+    if (scheduler) this.schedulePanelScheduler = scheduler;
+    const taskView = (target: z.infer<typeof taskPanelTarget>, runner: Runner) =>
+      bindTaskView({ target, runner, repo: this.repo(), tasks: this.tasks(),
+        groups: () => this.groups(), peerOwns: this.options.peerOwns });
+    const sameWorkspace = (identity: BotWorkspaceIdentity) => {
+      try {
+        const current = this.getWorkspace().repo.workspaceIdentity();
+        return current.workspaceId === identity.workspaceId &&
+          current.ownerRunnerId === identity.ownerRunnerId && current.epoch === identity.epoch;
+      } catch {
+        return false;
+      }
+    };
+    const approvals = new TaskApprovalSelections((target, connected) => {
+      const runner = this.options.runner();
+      const identity = this.getWorkspace().repo.workspaceIdentity();
+      const view = taskView(target, runner);
+      return {
+        ...bindTaskApprovals({ view, runner }),
+        current: () => {
+          if (!connected() || !this.tasksAvailable() || runner.draining || runner.stopping || !sameWorkspace(identity)) return false;
+          try { return view.view() !== undefined; }
+          catch { return false; }
+        },
+      };
+    });
+    const groupFolderTarget = { groupId: z.uuid(), editor: z.hash('sha256') };
+    const groupFolderInput = z.discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('read'), ...groupFolderTarget }),
+      groupFolderCommand.extend({ action: z.literal('set'), ...groupFolderTarget }),
+    ]);
     return {
+      taskApprovals: (params: Record<string, unknown>, connected: () => boolean, owner: symbol) =>
+        approvals.handle(params, connected, owner),
+      revealGroup: async (params: Record<string, unknown>, connected: () => boolean) => {
+        const input = z.strictObject({ groupId: z.uuid(), expectedRevision: z.int().positive(), operationId: botOperationId }).safeParse(params);
+        if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose the Group to restore from search.');
+        if (!connected() || !this.groupSettingsAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Group settings are unavailable.');
+        const { groupId, expectedRevision, operationId } = input.data;
+        const identity = this.getWorkspace().repo.workspaceIdentity();
+        const result = await this.groups().updateSettings(groupId, { expectedRevision, operationId, changes: { hidden: false } }, {
+          owner: identity, assertCurrent: id => {
+            if (id !== groupId || !connected() || !this.groupSettingsAvailable() || !sameWorkspace(identity)) {
+              throw new RpcError(ErrorCode.notAllowed, 'The Group settings selection expired.');
+            }
+            return true;
+          },
+        });
+        return { status: result.status, revision: result.group.revision, hidden: result.group.hidden === true };
+      },
+      groupWorkFolder: (params: Record<string, unknown>, connected: () => boolean, connection: symbol) => {
+        const input = groupFolderInput.safeParse(params);
+        if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose a Group and a native work folder.');
+        if (!connected() || !this.groupFolderAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Group work folders are unavailable.');
+        const { groupId, editor } = input.data;
+        if (!this.profilePanel?.groupSettingsOpen(editor, connection, groupId)) {
+          throw new RpcError(ErrorCode.notAllowed, 'Open this Group’s work folder settings again.');
+        }
+        const { store } = this.groups();
+        const { group, workFolderBinding } = store.get(groupId);
+        if (group.archivedAt) throw new RpcError(ErrorCode.notAllowed, 'This Group is archived.');
+        if (input.data.action === 'read') {
+          return { revision: group.revision, folder: workFolderBinding?.canonicalPath ?? null };
+        }
+        const identity = store.workspaceIdentity();
+        const { expectedRevision, operationId, folder } = input.data;
+        const runner = this.options.runner();
+        const assertCurrent = (id: string) => {
+          if (id !== groupId || !connected() || !this.profilePanel?.groupSettingsOpen(editor, connection, groupId) ||
+              !this.groupFolderAvailable() || !sameWorkspace(identity) || store.get(id).group.teamId !== group.teamId) {
+            throw new RpcError(ErrorCode.notAllowed, 'The Group folder selection expired.');
+          }
+          return true as const;
+        };
+        const result = store.setWorkFolder(groupId, { expectedRevision, operationId, folder }, {
+          owner: identity, assertCurrent, assertNativeFolder: id => assertCurrent(id),
+          assertWritable: () => {
+            if (runner.groupWorkFolderPreparing(groupId)) {
+              throw new RpcError(ErrorCode.busy, 'The Group is starting an input. Try changing its folder again in a moment.');
+            }
+          },
+          protectedRoots: () => runner.groupFolderProtectedRoots(),
+        });
+        if (result.status === 'saved') {
+          this.reconcileGroups();
+          this.reconcileTasks();
+        }
+        return { status: result.status, revision: result.group.revision, folder: store.get(groupId).workFolderBinding?.canonicalPath ?? null };
+      },
       open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-        notify?: (notice: ProfileCreationNotice) => void) => {
+        notify?: (notice: ProfileCreationNotice) => void, owner?: symbol) => {
         const input = openProfilePanelInput.safeParse(params);
         if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose the Bot whose profile to open.');
         const isCreation = 'create' in input.data;
@@ -185,19 +314,118 @@ export class BotRuntime {
           },
           countMemory: id => this.getWorkspace().conversations.scopedMemory.open({ kind: 'bot', id }, { kind: 'owner' }, 'read')
             .list(this.options.runner().isoNow().slice(0, 10)).length,
-          update: (id, revision, changes) => this.getWorkspace().repo.update(id, revision, changes),
-          updateAppearance: (id, revision, changes) => this.getWorkspace().repo.updateAppearance(id, revision, changes),
+          memoryPanel: (id, language, targets) => this.originalMemoryPanel(id, language, targets),
+          update: (id, revision, changes, current) => this.editPanelProfile(current, repo => repo.update(id, revision, changes)),
+          updateAppearance: (id, revision, changes, current) => this.editPanelProfile(current, repo => repo.updateAppearance(id, revision, changes)),
           avatarLibrary: installAvatarLibrary({ home: this.options.home }),
         });
-        const authorized = () => {
-          if (!connected()) return false;
-          try {
-            const current = this.getWorkspace().repo.workspaceIdentity();
-            return current.workspaceId === identity.workspaceId && current.ownerRunnerId === identity.ownerRunnerId && current.epoch === identity.epoch;
-          } catch {
-            return false;
-          }
-        };
+        const authorized = () => connected() && sameWorkspace(identity);
+        if ('taskTarget' in input.data) {
+          const view = taskView(input.data.taskTarget, this.options.runner());
+          return this.profilePanel.openTaskView(view, () => authorized() && this.tasksAvailable(), owner);
+        }
+        if ('scheduleTarget' in input.data) {
+          const scheduler = this.schedulePanelScheduler;
+          if (!scheduler) throw new RpcError(ErrorCode.notAllowed, 'Scheduled Tasks are unavailable.');
+          const { scheduleTarget } = input.data;
+          return this.profilePanel.openSchedule(bindSchedulePanel(scheduler, scheduleTarget, () =>
+            authorized() && scheduler.canOpenLocalSchedulePanel() ? this.schedulePanelTargetName(scheduleTarget) : undefined), authorized, owner);
+        }
+        if ('groupId' in input.data || 'groupSettings' in input.data) {
+          const settings = 'groupSettings' in input.data;
+          const groupId = 'groupSettings' in input.data ? input.data.groupSettings.groupId : input.data.groupId;
+          const current = () => {
+            if (!authorized() || !(settings ? this.groupSettingsAvailable() : this.groupsAvailable())) return undefined;
+            try {
+              const { group } = this.groups().store.get(groupId);
+              return group.archivedAt ? undefined : group;
+            } catch {
+              return undefined;
+            }
+          };
+          const panel = (language: MemoryPanelLanguage, targets: MemoryMoveTargets) => {
+            const group = current();
+            if (!group) throw new Error('This Group memory is unavailable.');
+            const store = this.groups().store;
+            const keeper = [group.adminId, ...group.memberIds].map(id => store.member(group, id)).find(bot => bot !== undefined);
+            const groupUnchanged = () => current()?.revision === group.revision;
+            const scope = { kind: 'group', id: groupId } as const;
+            return new MemoryPanel({ name: group.title, group: true, language, keeperIdentity: keeper && `${keeper.id}:${keeper.revision}`,
+              move: this.memoryMovePanel(targets, group.teamId, { group: scope }),
+              now: () => this.options.runner().isoNow(), redact: text => this.reviewDeps?.redact(text) ?? text,
+              open: access => {
+                if (!groupUnchanged()) throw new Error('The Group changed. Reopen its memory.');
+                const { conversations } = this.getWorkspace();
+                return { group: conversations.scopedMemory.open(scope, { kind: 'owner' }, access) };
+              },
+              ask: keeper && ((system, prompt, authorize) => this.reviews().memoryPanelReply(keeper.id, system, prompt, () => {
+                authorize();
+                const latest = current();
+                if (!latest || latest.revision !== group.revision || store.member(latest, keeper.id)?.revision !== keeper.revision) {
+                  throw new Error('The Group’s Bot changed while the model read the notes.');
+                }
+              })),
+            });
+          };
+          if (!settings) return this.profilePanel.openGroupMemory(groupId, authorized, () => current()?.title, panel, openMemory, owner, () => {
+            if (!current() || !this.groupReviewAvailable()) return;
+            const reviews = this.reviews();
+            const offer = reviews.groupFirstWindowRetry(groupId);
+            if (!offer) return;
+            return {
+              generation: createHash('sha256').update(JSON.stringify(offer)).digest('hex'),
+              run: async currentLease => {
+                const queue = this.reviewQueue;
+                const currentVersion = this.groupReviewWatermarks.get(groupId);
+                try {
+                  const { saved, again } = await reviews.retryGroupFirstWindow(groupId, { ...offer, current: currentLease });
+                  if (again && this.groupReviewAvailable()) {
+                    this.queueGroupReview(groupId, this.groups().reviewStatus(groupId));
+                    if (this.groupReviewWatermarks.has(groupId)) this.reviewQueue?.status(`group:${groupId}`, true);
+                  }
+                  return saved;
+                } catch (error) {
+                  this.retryPendingGroupWrite(groupId, reviews, queue, currentVersion);
+                  throw error;
+                }
+              },
+            };
+          });
+          const view = (): GroupSettingsSnapshot | undefined => {
+            const group = current();
+            if (!group) return undefined;
+            const store = this.groups().store;
+            const bots = group.memberIds.flatMap(id => {
+              const member = store.member(group, id);
+              return member ? [{ id, name: member.name }] : [];
+            });
+            const { id, revision, title, named, notice, mode, adminId, pinned, hidden } = group;
+            return {
+              room: { id, revision, name: title, named: named !== false, notice: notice ?? '', mode, admin: adminId,
+                members: bots.map(bot => bot.id), pinned: pinned === true, hidden: hidden === true },
+              roster: { bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])), memory: true },
+              adminOptional: true,
+              ...(this.groupFolderAvailable() && { nativeFolder: true }),
+            };
+          };
+          return this.profilePanel.openGroupSettings({
+            view, panel,
+            countMemory: () => this.getWorkspace().conversations.scopedMemory.open({ kind: 'group', id: groupId }, { kind: 'owner' }, 'read')
+              .list(this.options.runner().isoNow().slice(0, 10)).length,
+            save: async (command, live) => {
+              const result = await this.groups().updateSettings(groupId, command, { owner: identity, assertCurrent: id => {
+                if (id !== groupId || !live()) throw new Error('The Group settings lease is no longer current.');
+                return true;
+              } });
+              const snapshot = view();
+              if (!snapshot) throw new Error('The Group settings lease is no longer current.');
+              return result.status === 'conflict'
+                ? { status: 'rejected', message: 'The Group changed. Check the current settings.', snapshot }
+                : { status: 'saved', snapshot, committedRevision: result.committedRevision,
+                  ...('recoveryFailed' in result && { recoveryFailed: true as const }) };
+            },
+          }, () => current() !== undefined, owner);
+        }
         if ('create' in input.data) {
           const catalog = new BotCreationCatalog(this.options.runner());
           const publish = (operationId: string, fingerprint: string, draft: Parameters<BotConversations['createWithConversation']>[2]) => {
@@ -233,9 +461,121 @@ export class BotRuntime {
             },
           });
         }
-        return this.profilePanel.open(input.data.botId, authorized, openMemory);
+        const { botId } = input.data;
+        const { home, canChangePrivacy } = this.options;
+        const available = () => authorized() && canChangePrivacy?.() === true && supervisorGuardsBotData(home, BOT_EXECUTION_SETTINGS_FORMAT);
+        const { repo } = this.getWorkspace();
+        const runner = this.options.runner();
+        const settings = available() ? bindProfileExecutionSettings({
+          botId, owner: identity, repo, catalog: new BotCreationCatalog(runner, true),
+          available, protect: () => protectBotData(home, BOT_EXECUTION_SETTINGS_FORMAT),
+          canChooseFirstModel: () => !repo.hasConversationActivity(botId) &&
+            ![...runner.threads.values()].some(({ rec }) => rec.botLink?.botId === botId) &&
+            !this.groups().store.list().some(group => group.memberIds.includes(botId)),
+          observed: () => this.observedExecutionSettings(botId),
+        }) : undefined;
+        return this.profilePanel.open(botId, authorized, openMemory, settings && {
+          view: settings.view,
+          save: command => {
+            const result = settings.save(command);
+            this.resumeExecutionSettings(botId);
+            return result;
+          },
+        });
       },
-      close: method(closeProfilePanelInput, ({ id, acknowledgedCreation }) => { this.profilePanel?.close(id, acknowledgedCreation); return {}; }),
+      close: (params: Record<string, unknown>, owner?: symbol) => method(closeProfilePanelInput, ({ id, acknowledgedCreation }) => {
+        this.profilePanel?.close(id, acknowledgedCreation, owner);
+        return {};
+      })(params),
+      disconnectSchedule: (owner: symbol) => {
+        approvals.disconnect(owner);
+        this.profilePanel?.disconnectSchedule(owner);
+      },
+    };
+  }
+
+  private originalMemoryPanel(id: string, language: MemoryPanelLanguage, targets?: MemoryMoveTargets): MemoryPanel {
+    const { repo } = this.getWorkspace();
+    const bot = repo.get(id);
+    const teamId = repo.teamIdForBot(id);
+    const own = { kind: 'bot', id } as const;
+    const team = bot.privacy ? undefined : { kind: 'team' as const, id: teamId };
+    const open = (access: 'read' | 'write') => {
+      const { repo, conversations } = this.getWorkspace();
+      const current = repo.get(id);
+      if (current.archivedAt || current.revision !== bot.revision || repo.teamIdForBot(id) !== teamId) {
+        throw new Error('The Bot changed. Reopen its memory.');
+      }
+      const actor = { kind: 'owner' as const };
+      return {
+        own: conversations.scopedMemory.open(own, actor, access),
+        ...(team && { team: conversations.scopedMemory.open(team, actor, access) }),
+      };
+    };
+    return new MemoryPanel({ name: bot.name, language, keeperIdentity: `${bot.id}:${bot.revision}`, open, now: () => this.options.runner().isoNow(),
+      redact: text => this.reviewDeps?.redact(text) ?? text,
+      move: this.memoryMovePanel(targets, teamId, { own, team }),
+      ...(team && supervisorGuardsBotData(this.options.home, BOT_TEAM_LAYER_FORMAT) && {
+        protectLayer: () => {
+          if (!this.options.owns() || !this.options.canChangePrivacy?.() || this.transfer().blocked()) {
+            throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
+          }
+          protectBotData(this.options.home, BOT_TEAM_LAYER_FORMAT);
+        },
+      }),
+      ask: (system, prompt, authorize) => this.reviews().memoryPanelReply(id, system, prompt, authorize),
+    });
+  }
+
+  private memoryMoves(): BotMemoryMoves {
+    const { repo, conversations } = this.getWorkspace();
+    const { home } = this.options;
+    return new BotMemoryMoves(join(home, 'bots'), () => repo.workspaceIdentity(), scope => conversations.scopedMemory.openForMove(scope), () => {
+      if (!this.canMoveMemory() || this.noteErasures().pending()) throw new RpcError(ErrorCode.busy, 'Finish the pending workspace or memory operation first.');
+      protectBotData(home, BOT_MEMORY_MOVE_FORMAT);
+    });
+  }
+
+  private canMoveMemory(): boolean {
+    return this.unavailable() === undefined && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_MEMORY_MOVE_FORMAT);
+  }
+
+  recoverMemoryMoves(onError: (error: unknown) => void): void {
+    try {
+      if (this.canMoveMemory()) this.memoryMoves().recover(onError);
+    } catch (error) { onError(error); }
+  }
+
+  private memoryMovePanel(targets: MemoryMoveTargets | undefined, teamId: string,
+    sources: Partial<Record<Parameters<MemoryPanelMoves['places']>[0], MemoryHistoryScope>>): MemoryPanelMoves | undefined {
+    if (!targets || !this.canMoveMemory()) return undefined;
+    // Repair a previously accepted operation before exposing either side again.
+    this.recoverMemoryMoves(() => {});
+    const { repo, conversations } = this.getWorkspace();
+    const places = (scope: MemoryHistoryScope) => memoryMovePlaces(scope, teamId, [
+      { kind: 'team', id: teamId, teamId, name: 'Team memory', available: true },
+      ...repo.list().map(bot => ({ kind: 'bot' as const, id: bot.id, name: bot.name, teamId: repo.teamIdForBot(bot.id),
+        available: !bot.archivedAt && !bot.privacy?.moving })),
+      ...(this.groupsAvailable() ? this.groups().store.list() : []).map(group => ({ kind: 'group' as const,
+        id: group.id, name: group.title, teamId: group.teamId, available: !group.archivedAt })),
+    ]);
+    return {
+      places: scope => {
+        const source = sources[scope];
+        return source ? targets.list(source, places(source), destination => {
+          try { return conversations.scopedMemory.open(destination, { kind: 'owner' }, 'write').revision(); }
+          catch { return undefined; }
+        }) : [];
+      },
+      execute: ({ scope, destinationKey, expectedRevision, target, operationId }) => {
+        if (!this.canMoveMemory()) throw new RpcError(ErrorCode.notAllowed, 'Memory moves are unavailable.');
+        const source = sources[scope];
+        if (!source) throw new Error('Choose a note from this memory panel.');
+        const { destination, revision } = targets.resolve(source, destinationKey, places(source));
+        return this.memoryMoves().move({ from: source, to: destination, sourceRevision: expectedRevision,
+          destinationRevision: revision, target, operationId }, this.options.runner().isoNow());
+      },
     };
   }
 
@@ -249,6 +589,53 @@ export class BotRuntime {
   }
 
   rememberFromTurn(threadId: string, turnId: string, input: RememberInput, kept = false) {
+    const { conversations, actor, source, runner } = this.memoryTurn(threadId, turnId, kept);
+    const scope = actor.groupId ? { kind: 'group' as const, id: actor.groupId } : { kind: 'bot' as const, id: actor.id };
+    const memory = conversations.scopedMemory.open(scope, actor, 'write');
+    protectBotData(this.options.home);
+    return memory.change({ op: 'add', text: input.text, until: input.until }, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
+      actor: actor.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: input.pin,
+    });
+  }
+
+  writeMemoryFromTurn(threadId: string, turnId: string, request: MemoryWriteInput, kept = false): string {
+    const { conversations, actor, runner, source } = this.memoryTurn(threadId, turnId, kept);
+    const { scope, memory, label } = conversations.scopedMemory.writeSource(actor, request.input.scope);
+    const home = this.options.home;
+    if (!supervisorGuardsBotData(home, BOT_MEMORY_WRITE_FORMAT)) {
+      throw new RpcError(ErrorCode.notAllowed, 'This memory tool needs the updated Bot supervisor.');
+    }
+    const mutation: MemoryWriteChange = request.kind === 'forget'
+      ? { op: 'remove', entry: request.input.entry, topic: request.input.topic }
+      : {
+        ...request.input.replace ? { op: 'replace', entry: request.input.replace } : { op: 'add' },
+        text: request.input.text, topic: request.input.topic, until: request.input.until,
+        pin: request.input.pin, always: request.input.always,
+      };
+    const { workspaceId, epoch } = this.repo().workspaceIdentity();
+    const { operationId } = request.input;
+    const index = new MemoryWriteIndex(join(home, 'bots'), workspaceId);
+    const binding = { workspaceId, epoch, threadId, turnId, actor: actor.id, operationId, scope, mutation };
+    const known = index.find(binding);
+    if (known?.unchangedRevision) return 'This memory write already found the note saved. Nothing changed.';
+    const result = memory.changeFromBot(mutation, operationId, runner.isoNow(), {
+      actor: actor.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, label,
+    }, stored => index.bind(binding, stored, () => protectBotData(home, BOT_MEMORY_WRITE_FORMAT)), known?.snapshot);
+    return result.message;
+  }
+
+  recallFromTurn(threadId: string, turnId: string, input: RecallInput, kept = false): string {
+    const { conversations, actor } = this.memoryTurn(threadId, turnId, kept);
+    const snapshots = conversations.scopedMemory.recallSnapshot(actor, input.scope);
+    return memoryRecall(snapshots.map(({ scope, tag, label, files }) => ({
+      tag, label,
+      mainLimit: MEMORY_LIMITS[scope.kind === 'project' ? 'bot' : scope.kind],
+      main: files.find(file => file.file === MAIN)?.content ?? '',
+      topics: files.flatMap(file => file.topic ? [{ topic: file.topic, content: file.content }] : []),
+    })), input);
+  }
+
+  private memoryTurn(threadId: string, turnId: string, kept: boolean) {
     const { repo, conversations } = this.getWorkspace();
     const runner = this.options.runner();
     const state = runner.threads.get(threadId);
@@ -258,29 +645,25 @@ export class BotRuntime {
     if (!current) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
     const rec = kept ? runner.store.load(threadId) : state?.rec;
     const link = rec?.botLink;
-    if (!rec || rec.copied || rec.archivedAt || !link || link.taskId) throw new RpcError(ErrorCode.notAllowed, 'A linked Bot or Group conversation is required.');
+    if (!rec || rec.copied || rec.archivedAt || rec.botWorker || !link || link.taskId) throw new RpcError(ErrorCode.notAllowed, 'A linked Bot or Group conversation is required.');
     const source = activeBotInput(kept ? runner.store.peerLog(threadId) : runner.store.log(threadId), turnId);
     const bot = repo.get(link.botId);
     if (bot.archivedAt || bot.privacy?.moving || rec.privateBotId !== (bot.privacy ? bot.id : undefined)) {
-      throw new RpcError(ErrorCode.notAllowed, 'This Bot cannot save notes now.');
+      throw new RpcError(ErrorCode.notAllowed, 'This Bot cannot use notes now.');
     }
     if (link.groupId) {
       const { round, frozen } = this.groups().threads.check(rec);
       if (frozen || round?.status !== 'running' || !round.slots.some(slot =>
         slot.status === 'speaking' && slot.threadId === threadId && slot.turnId === turnId)) {
-        throw new RpcError(ErrorCode.notAllowed, 'Only a speaking member can save Group notes.');
+        throw new RpcError(ErrorCode.notAllowed, 'Only a speaking member can use Group notes.');
       }
     } else if (!repo.matchesConversation(bot.id, link.conversationId, threadId)) {
       throw new RpcError(ErrorCode.notAllowed, 'This Thread does not belong to this Bot.');
     }
-    const scope = link.groupId ? { kind: 'group' as const, id: link.groupId } : { kind: 'bot' as const, id: bot.id };
-    const memory = conversations.scopedMemory.open(scope, {
+    const actor: Extract<MemoryActor, { kind: 'bot' }> = {
       kind: 'bot', id: bot.id, private: Boolean(bot.privacy), groupId: link.groupId, teamId: repo.teamIdForBot(bot.id), grants: [],
-    }, 'write');
-    protectBotData(this.options.home);
-    return memory.change({ op: 'add', text: input.text, until: input.until }, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
-      actor: bot.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: input.pin,
-    });
+    };
+    return { actor, conversations, runner, source };
   }
 
   requests(): BotRequests {
@@ -303,6 +686,11 @@ export class BotRuntime {
       protectAbandonment: () => {
         if (!this.requestAbandonmentAvailable()) throw new RpcError(ErrorCode.busy, 'Wait for the updated Runner supervisor to finish handing over.');
         protectBotData(home, BOT_ABANDON_FORMAT);
+      },
+      canProtectCancelledResult: () => supervisorGuardsBotData(home, BOT_CANCELLED_RESULT_FORMAT),
+      protectCancelledResult: () => {
+        if (!owns()) throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
+        protectBotData(home, BOT_CANCELLED_RESULT_FORMAT);
       },
       warn: () => runner().notice('error', 'A Bot request could not be reconciled.'),
     });
@@ -329,6 +717,44 @@ export class BotRuntime {
 
   initialModelPending(rec: ThreadRecord): boolean {
     return Boolean(rec.botCreation && !rec.copied && this.repo().initialModelPending(rec.id));
+  }
+
+  resolveExecutionSettings(rec: ThreadRecord): BotExecutionSelection | 'wait' | undefined {
+    const { botLink } = rec;
+    if (!botLink || rec.provider !== 'claude') return undefined;
+    const current = this.repo().executionSettingsStateForConversation(botLink.botId, botLink.conversationId, rec.id);
+    if (!current || current === 'wait') return current;
+    if (this.unavailable() || !this.options.canChangePrivacy?.() ||
+        !supervisorGuardsBotData(this.options.home, BOT_EXECUTION_SETTINGS_FORMAT) ||
+        current.binding.local || this.options.peerOwns?.(rec.id)) return 'wait';
+    const { accountId, provider, model, effort, useModelDefaultEffort } = current.binding;
+    return { botId: botLink.botId, conversationId: botLink.conversationId, operationId: current.operationId,
+      accountId, provider, model, effort: useModelDefaultEffort ? null : effort };
+  }
+
+  private observedExecutionSettings(botId: string) {
+    const { repo } = this.getWorkspace();
+    const bot = repo.get(botId);
+    const conversation = repo.conversations(botId).find(row => row.id === bot.currentConversationId);
+    if (!conversation) return undefined;
+    const current = repo.executionSettingsForConversation(botId, conversation.id, conversation.threadId);
+    const observed = this.options.runner().botExecutionObservation(conversation.threadId);
+    if (!current || current.operationId !== observed?.operationId || !observed.model) return undefined;
+    const { accountId, provider, model, effort } = observed;
+    return { accountId, provider, model, effort };
+  }
+
+  resumeExecutionSettings(botId?: string): void {
+    const runner = this.options.runner();
+    for (const { rec } of runner.threads.values()) {
+      if (rec.botLink && (!botId || rec.botLink.botId === botId) && rec.queue.some(input => input.botExecution)) {
+        try {
+          runner.resumeBotExecution(rec.id);
+        } catch {
+          runner.notice('error', 'Could not resume a queued Bot message.');
+        }
+      }
+    }
   }
 
   recoverInitialModels(onError: (error: unknown) => void): void {
@@ -377,12 +803,16 @@ export class BotRuntime {
         if (rec.botLink && !rec.botWorker && !rec.copied && requests.pendingFrom(rec.id)) return false;
       }
     }
+    for (const { rec } of this.options.runner().threads.values()) {
+      if (rec.botLink && (rec.botExecutionTurnId || rec.queue.some(input => input.botExecution))) return false;
+    }
     return true;
   }
 
   workspaceAdopted(): void {
     const reviewDeps = this.reviewDeps;
     this.stopReviews();
+    this.groupService?.stopStepSpeech();
     this.repository = this.workspace = undefined;
     this.privateData = undefined;
     this.requestService = this.taskService = this.groupService = this.teamService = undefined;
@@ -524,15 +954,18 @@ export class BotRuntime {
       home: this.options.home,
       identity: () => this.getWorkspace().repo.workspaceIdentity(),
       canWrite: () => this.canEraseNotes(),
-      eraseLocal: (intent, beforeWrite) => this.getWorkspace().conversations.scopedMemory.erase(
-        intent.scope, { kind: 'owner' }, intent, beforeWrite,
-      ),
+      eraseLocal: (intent, beforeWrite) => {
+        const { repo, conversations } = this.getWorkspace();
+        assertMemoryErasureIsIndependent(join(this.options.home, 'bots'), repo.workspaceIdentity(), intent);
+        return conversations.scopedMemory.erase(intent.scope, { kind: 'owner' }, intent, beforeWrite);
+      },
       eraseLocalReviews: ({ scope }) => {
-        if (scope.kind !== 'bot') return;
+        if (scope.kind !== 'bot' && scope.kind !== 'group') return;
         const { repo, conversations } = this.getWorkspace();
         const memory = conversations.scopedMemory.open(scope, { kind: 'owner' }, 'read');
-        new ReviewCheckpoints(join(this.options.home, 'bots', 'reviews'))
-          .eraseMemoryCopies(scope.id, repo.conversations(scope.id), memory.history());
+        const reviews = new ReviewCheckpoints(join(this.options.home, 'bots', 'reviews'));
+        if (scope.kind === 'bot') reviews.eraseMemoryCopies(scope.id, repo.conversations(scope.id), memory.history());
+        else reviews.eraseGroupMemoryCopies(scope.id, memory.history(), () => protectBotData(this.options.home, BOT_GROUP_REVIEW_FORMAT));
       },
       eraseLocalBackups: ({ scope, entryId, operationId }) => {
         const { repo, conversations } = this.getWorkspace();
@@ -550,7 +983,10 @@ export class BotRuntime {
   }
 
   beginNoteErasure(intent: NoteErasureIntent): { revision: string } {
-    return this.noteErasures().begin(intent);
+    try { return this.noteErasures().begin(intent); }
+    finally {
+      if (intent.scope.kind === 'group' && this.groupErasureInProgress(intent.scope.id)) this.queueGroupReview(intent.scope.id);
+    }
   }
 
   private noteErasureStatus(scope: NoteErasureIntent['scope']) {
@@ -571,7 +1007,8 @@ export class BotRuntime {
   }
 
   async resumeNoteErasures(): Promise<void> {
-    await this.noteErasures().resume();
+    try { await this.noteErasures().resume(); }
+    finally { if (this.groupReviewAvailable()) this.reconcileGroups(); }
   }
 
   managedMemoryRestoreAvailable(): boolean {
@@ -656,7 +1093,7 @@ export class BotRuntime {
     const tasks = this.tasksAvailable() ? [...visible].flatMap(id => this.tasks().list(id).rows.filter(task =>
       !task.privateBotId && (!task.group || groups.some(group => group.id === task.group?.groupId))
     ).map(task => ({
-      botId: id, id: task.id, threadId: task.threadId, title: scrub(task.title), status: task.state.status, revision: task.revision,
+      botId: id, id: task.id, threadId: task.threadId, title: scrub(visibleTask(task).title), status: task.state.status, revision: task.revision,
     }))) : [];
     const requests = this.requestsAvailable() ? [...visible].flatMap(id => repo.conversations(id).flatMap(link => {
       if (!this.options.runner().threads.has(link.threadId)) return [];
@@ -674,6 +1111,49 @@ export class BotRuntime {
         };
       }),
     };
+  }
+
+  private pairedGroups({ runnerId, workspaceId, epoch }: PairedGroupLocator) {
+    const runner = this.options.runner();
+    if (runner.draining || runner.stopping || !this.options.canChangePrivacy?.() ||
+        !this.devicesAvailable() || !this.groupsAvailable()) return;
+    const repo = this.repo();
+    const owner = repo.workspaceIdentity();
+    if (owner.ownerRunnerId !== runnerId || owner.workspaceId !== workspaceId || owner.epoch !== epoch) return;
+    try { return this.groups(); } catch { return undefined; }
+  }
+
+  private pairedGroupSource(locator: PairedGroupLocator, excluded: ReadonlySet<string>) {
+    const groups = this.pairedGroups(locator);
+    if (!groups) return;
+    const { groupId } = locator;
+    // A missing or damaged book may be visible in a lagging discovery snapshot.
+    try {
+      const book = groups.store.get(groupId);
+      if (book.group.id !== groupId) return;
+      const visible = new Map<string, Bot>();
+      for (const id of book.group.memberIds) {
+        const member = !excluded.has(id) && groups.store.member(book.group, id);
+        if (member) visible.set(id, member);
+      }
+      return { groups, book, visible };
+    } catch {
+      return undefined;
+    }
+  }
+
+  readPairedGroup(locator: PairedGroupLocator, scrub: StableScrub, excluded: ReadonlySet<string>, cursor?: PairedGroupCursor) {
+    if (!scrub.isCurrent()) return;
+    return this.pairedGroups(locator)?.store.readPairedPage(locator.groupId, excluded, scrub.text, cursor);
+  }
+
+  readPairedGroupReply(locator: PairedGroupLocator, event: { id: string; seq: number }, scrub: StableScrub,
+    excluded: ReadonlySet<string>) {
+    if (!scrub.isCurrent()) return;
+    const source = this.pairedGroupSource(locator, excluded);
+    if (!source || !pairedGroupMembers(source.book, source.visible)) return;
+    const reply = source.groups.readExactReply(locator.groupId, event.id, event.seq);
+    return reply && boundedPairedGroupReply(scrub.text(reply.text));
   }
 
   async applyDeviceAction(raw: unknown, scrub: (text: string) => string) {
@@ -728,6 +1208,22 @@ export class BotRuntime {
     return this.unavailable() === undefined && supervisorGuardsBotData(this.options.home, BOT_SCHEDULE_FORMAT);
   }
 
+  private schedulePanelTargetName(target: SchedulePanelTarget): string | undefined {
+    try {
+      const { runner, peerOwns, threadUnavailableForAttachment } = this.options;
+      const targets = this.scheduledTargets();
+      targets.verify(target);
+      if (target.kind === 'conversation') {
+        if (peerOwns?.(target.threadId) || threadUnavailableForAttachment?.(target.threadId)) return undefined;
+        const rec = runner().store.load(target.threadId);
+        if (!rec?.botLink || rec.botLink.groupId || rec.botLink.taskId) return undefined;
+      }
+      return targets.label(target);
+    } catch {
+      return undefined;
+    }
+  }
+
   botScheduleScope(threadId: string): BotScheduleScope {
     const runtime = this.options.runner();
     const state = runtime.threads.get(threadId);
@@ -746,15 +1242,38 @@ export class BotRuntime {
     });
   }
 
-  protectScheduleData(): void {
-    if (!this.botSchedulesAvailable() || !this.options.canChangePrivacy?.()) {
+  exactBotSchedulesAvailable(): boolean {
+    return this.botSchedulesAvailable() && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_EXACT_SCHEDULE_FORMAT);
+  }
+
+  exactScheduleWorkspace(): BotWorkspaceIdentity | undefined {
+    if (!this.exactBotSchedulesAvailable()) return undefined;
+    const identity = this.repository?.workspaceIdentity();
+    return identity?.ownerRunnerId === this.options.owner() ? identity : undefined;
+  }
+
+  protectScheduleData(exact = false): void {
+    if (!this.botSchedulesAvailable() || !this.options.canChangePrivacy?.() || (exact && !this.exactBotSchedulesAvailable())) {
       throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
     }
-    protectBotData(this.options.home, BOT_SCHEDULE_FORMAT);
+    protectBotData(this.options.home, exact ? BOT_EXACT_SCHEDULE_FORMAT : BOT_SCHEDULE_FORMAT);
   }
 
   groupsAvailable(): boolean {
     return this.unavailable() === undefined && supervisorGuardsBotData(this.options.home, BOT_GROUP_FORMAT);
+  }
+
+  groupSettingsAvailable(): boolean {
+    const { owns, home, canChangePrivacy } = this.options;
+    return this.groupsAvailable() && owns() && canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(home, BOT_GROUP_OPTIONAL_ADMIN_FORMAT) && !this.transfer().blocked();
+  }
+
+  groupFolderAvailable(): boolean {
+    const { home, runner } = this.options;
+    return this.groupSettingsAvailable() && this.tasksAvailable() &&
+      !runner().draining && !runner().stopping && supervisorGuardsBotData(home, BOT_GROUP_FOLDER_FORMAT);
   }
 
   groups(): BotGroups {
@@ -766,13 +1285,73 @@ export class BotRuntime {
         throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
       }
       protectBotData(home, BOT_GROUP_FORMAT);
-    });
+    }, atomicWriteFileSync, keptDelegation => {
+      if (!owns() || (!keptDelegation && !this.options.canChangePrivacy?.()) || this.transfer().blocked()) {
+        throw new RpcError(ErrorCode.busy, 'Wait for the owning Runner to reopen Group settings.');
+      }
+      protectBotData(home, BOT_GROUP_OPTIONAL_ADMIN_FORMAT);
+      return true;
+    }, keptDelegation => {
+      if (!owns() || (!keptDelegation && !this.options.canChangePrivacy?.()) || this.transfer().blocked()) {
+        throw new RpcError(ErrorCode.busy, 'Wait for the owning Runner to reopen the Group folder.');
+      }
+      protectBotData(home, BOT_GROUP_FOLDER_FORMAT);
+      return true;
+    }, {
+      prove: (previous, proposed) => {
+        if (!this.groupReviewAvailable() || !supervisorGuardsBotData(home, BOT_GROUP_KEEPER_CHANGE_FORMAT)) return;
+        const groups = this.groups();
+        return this.reviews().proveGroupKeeperChange(previous, proposed, groups.reviewInputFromBook.bind(groups));
+      },
+      protect: () => {
+        if (!owns() || !this.options.canChangePrivacy?.() || this.transfer().blocked()) {
+          throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to reopen Group reviews.');
+        }
+        protectBotData(home, BOT_GROUP_KEEPER_CHANGE_FORMAT);
+        return true;
+      },
+    }, this.options.groupHistoryWrites);
     return this.groupService = new BotGroups({
       runner: runner(), store, owns,
       otherActive: () => this.tasksAvailable() ? this.tasks().activeCount() : 0,
       narrow: (id, cap) => this.narrowBotThread(id, cap),
       tasks: (id, round) => this.tasksAvailable() ? this.tasks().groupTasks(id, round) : [],
       stopTasks: (id, threads) => this.tasks().stopGroup(id, threads),
+      onReviewState: (groupId, watermark) => this.queueGroupReview(groupId, watermark),
+      beforeArchive: groupId => {
+        const reviews = new ReviewCheckpoints(join(home, 'bots', 'reviews'));
+        if (reviews.groupCheckpoint(groupId).batches[0]?.application?.state === 'applying') {
+          throw new RpcError(ErrorCode.busy, 'Finish the automatic Group review before archiving the Group.');
+        }
+      },
+      ...(supervisorGuardsBotData(home, BOT_GROUP_READING_FORMAT) && {
+        protectReading: () => {
+          if (!owns() || !this.options.canChangePrivacy?.() || this.transfer().blocked()) {
+            throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to reopen Group reading.');
+          }
+          protectBotData(home, BOT_GROUP_READING_FORMAT);
+        },
+      }),
+      ...(supervisorGuardsBotData(home, BOT_GROUP_STEP_FORMAT) && {
+        protectStepSpeech: () => {
+          if (!owns() || !this.options.canChangePrivacy?.() || this.transfer().blocked()) {
+            throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to reopen Group speech.');
+          }
+          protectBotData(home, BOT_GROUP_STEP_FORMAT);
+        },
+        onStepSpeech: threadId => {
+          const active = runner();
+          const thread = active.threads.get(threadId);
+          if (thread) active.markDirty(thread);
+          this.reconcileGroups();
+        },
+      }),
+      ...(supervisorGuardsBotData(home, BOT_GROUP_DELEGATION_FORMAT) && { protectExtraDelegation: (kept?: true) => {
+        if (!owns() || this.transfer().blocked() || (!kept && !this.options.canChangePrivacy?.())) {
+          throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to reopen Group delegation.');
+        }
+        protectBotData(home, BOT_GROUP_DELEGATION_FORMAT);
+      } }),
     });
   }
 
@@ -790,6 +1369,10 @@ export class BotRuntime {
 
   groupQueue(threadId: string, ref: NonNullable<BotInputRef['group']>): 'allow' | 'wait' | 'drop' {
     return this.groupsAvailable() ? this.groups().queue(threadId, ref) : 'wait';
+  }
+
+  groupWorkFolder(rec: ThreadRecord) {
+    return this.groups().threads.workFolder(rec);
   }
 
   reconcileGroups(): void {
@@ -819,14 +1402,27 @@ export class BotRuntime {
       parentCancelled: id => this.requestsAvailable() && this.requests().cancelled(id),
       groupOrigin: rec => this.groupsAvailable() ? this.groups().taskOrigin(rec) : undefined,
       groupActive: task => this.groupsAvailable() ? this.groups().taskActive(task) : undefined,
+      groupFolderOwner: () => this.groups().store.workspaceIdentity(),
+      groupFolder: (rec, ref) => {
+        const groups = this.groups();
+        const decision = groups.queue(rec.id, ref);
+        if (decision === 'wait') throw new RpcError(ErrorCode.busy, 'The Group task owner is temporarily unavailable.');
+        if (decision === 'drop') throw new UnsafeGroupTaskFolder('The Group task call is no longer active.');
+        try {
+          return groups.threads.taskWorkFolder(rec);
+        } catch (error) {
+          if (error instanceof RpcError && error.code === ErrorCode.busy) throw error;
+          throw new UnsafeGroupTaskFolder('The Group task folder changed. Choose it again.');
+        }
+      },
       groupReply: task => {
         if (!this.groupsAvailable() || !this.groups().taskReply(task)) return false;
         this.reconcileGroups();
         return true;
       },
-      journal: new TaskJournal(join(home, 'bots'), atomicWriteFileSync, () => {
+      journal: new TaskJournal(join(home, 'bots'), atomicWriteFileSync, localGroupFolder => {
         if (!owns() || !this.options.canChangePrivacy?.()) throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
-        protectBotData(home, BOT_TASK_FORMAT);
+        protectBotData(home, localGroupFolder ? BOT_GROUP_FOLDER_FORMAT : BOT_TASK_FORMAT);
       }, () => this.groupsAvailable() ? this.groups().activeCount() : 0),
     });
   }
@@ -857,6 +1453,15 @@ export class BotRuntime {
   startRequests(): void {
     if (this.requestListener) return;
     const runner = this.options.runner();
+    this.inputAcceptedListener = runner.onInputAccepted((threadId, inputId) => {
+      const groupId = runner.threads.get(threadId)?.rec.botLink?.groupId;
+      if (!groupId || !this.groupsAvailable() || !this.options.canChangePrivacy?.()) return;
+      try {
+        if (this.groups().recordInputAccepted(groupId, threadId, inputId)) this.reconcileGroups();
+      } catch {
+        runner.notice('warning', 'A Group input receipt could not be saved.');
+      }
+    });
     this.requestListener = runner.onNotification(note => {
       if (note.method === 'thread.updated') {
         if (note.params.thread.botLink?.taskId) this.reconcileTasks(note.params.thread.id);
@@ -869,6 +1474,15 @@ export class BotRuntime {
       if (!link) {
         if (event.type === 'turn.completed' && this.options.peerOwns?.(threadId)) this.reconcileRequests(threadId);
         return;
+      }
+      if (link.groupId && this.groupsAvailable() && this.options.canChangePrivacy?.() &&
+          (event.type === 'assistant.text' || event.type === 'tool.call' || event.type === 'question.requested' ||
+           event.type === 'secret.requested' || event.type === 'approval.requested')) {
+        try {
+          this.groups().recordStepSpeech({ groupId: link.groupId, threadId, eventSeq: event.seq, eventType: event.type });
+        } catch {
+          runner.notice('warning', 'A saved Group progress line could not be posted.');
+        }
       }
       if (link.groupId && (event.type === 'turn.completed' || event.type === 'approval.resolved')) this.reconcileGroups();
       if (event.type === 'turn.completed' || (event.type === 'user.message' && (event.botInput?.request || event.botInput?.task))) this.reconcileRequests(threadId);
@@ -892,6 +1506,9 @@ export class BotRuntime {
   }
 
   stopRequests(): void {
+    this.groupService?.stopStepSpeech();
+    this.inputAcceptedListener?.();
+    this.inputAcceptedListener = undefined;
     this.requestListener?.();
     this.requestListener = undefined;
     this.requestWake.clear();
@@ -904,7 +1521,24 @@ export class BotRuntime {
     this.reviewDeps = deps;
     const runner = this.options.runner();
     const queue = new ReviewQueue(deps.clock, async id => {
-      if (!this.unavailable()) await this.reviews().review(id);
+      if (this.unavailable()) return;
+      if (id.startsWith('group:')) {
+        const groupId = id.slice('group:'.length);
+        const previous = this.groupReviewWatermarks.get(groupId);
+        if (previous === undefined || !this.groupReviewAvailable() || this.groupErasureInProgress(groupId)) return;
+        const reviews = this.reviews();
+        let again: boolean | undefined;
+        try {
+          again = await reviews.reviewGroup(groupId);
+          this.groupWriteRetries.delete(groupId);
+        } catch (error) {
+          this.retryPendingGroupWrite(groupId, reviews, queue, previous);
+          throw error;
+        }
+        if (again && this.reviewQueue === queue && this.groupReviewWatermarks.get(groupId) === previous) queue.status(id, true);
+      } else {
+        await this.reviews().review(id);
+      }
     }, deps.onError);
     this.reviewQueue = queue;
     this.stopListening = runner.onNotification(note => {
@@ -922,25 +1556,95 @@ export class BotRuntime {
         }
       }
     }
+    if (this.groupReviewAvailable()) {
+      const groups = this.groups();
+      for (const group of groups.store.list()) this.queueGroupReview(group.id, groups.reviewStatus(group.id));
+    }
+  }
+
+  private groupReviewAvailable(): boolean {
+    const { home, canChangePrivacy } = this.options;
+    return !!this.reviewDeps?.groupApply && this.groupsAvailable() && !!canChangePrivacy?.() &&
+      !this.options.runner().draining && !this.options.runner().stopping &&
+      supervisorGuardsBotData(home, BOT_GROUP_REVIEW_FORMAT);
+  }
+
+  private groupErasureInProgress(id: string): boolean {
+    if (this.unavailable() !== undefined) return true;
+    const identity = this.getWorkspace().repo.workspaceIdentity();
+    return this.noteErasures().progress(identity, { kind: 'group', id }).some(row =>
+      row.state === 'queued' || row.state === 'waitingForLocalCopies');
+  }
+
+  private retryPendingGroupWrite(groupId: string, reviews: BotReviews, queue: ReviewQueue | undefined, version: string | undefined): void {
+    const retries = this.groupWriteRetries.get(groupId) ?? 0;
+    if (!queue || version === undefined || retries >= 3 || this.reviewQueue !== queue ||
+        this.groupReviewWatermarks.get(groupId) !== version || !reviews.groupWritePending(groupId)) return;
+    this.groupWriteRetries.set(groupId, retries + 1);
+    queue.status(`group:${groupId}`, true);
+  }
+
+  private queueGroupReview(groupId: string, watermark?: number): void {
+    const key = 'group:' + groupId;
+    if (watermark === undefined || !this.groupReviewAvailable() || this.groupErasureInProgress(groupId)) {
+      this.groupReviewWatermarks.delete(groupId);
+      this.groupWriteRetries.delete(groupId);
+      this.reviewQueue?.status(key, false);
+    } else {
+      const group = this.groups().store.get(groupId).group;
+      const version = `${watermark}:${group.revision}`;
+      if (this.groupReviewWatermarks.get(groupId) !== version) {
+        this.groupReviewWatermarks.set(groupId, version);
+        this.groupWriteRetries.delete(groupId);
+        this.reviewQueue?.status(key, true);
+      }
+    }
   }
 
   stopReviews(): void {
     this.stopListening?.();
     this.reviewQueue?.stop();
     this.reviewQueue = undefined;
+    this.groupReviewWatermarks.clear();
+    this.groupWriteRetries.clear();
     this.reviewDeps = undefined;
     this.reviewService = undefined;
     this.stopListening = undefined;
   }
 
   private reviews(): BotReviews {
-    const { repo } = this.getWorkspace();
+    const { repo, conversations } = this.getWorkspace();
     const deps = this.reviewDeps;
-    if (!deps) throw new RpcError(ErrorCode.notAllowed, 'Bot memory review is unavailable.');
+    const queue = this.reviewQueue;
+    if (!deps || !queue) throw new RpcError(ErrorCode.notAllowed, 'Bot memory review is unavailable.');
+    const { home, canChangePrivacy } = this.options;
+    // Workspace adoption can reopen with the same provider configuration.
+    // Its new queue must not authorize a reply raised before that restart.
+    const enabled = () => this.reviewQueue === queue && this.unavailable() === undefined;
     return this.reviewService ??= new BotReviews({
-      ...deps, root: join(this.options.home, 'bots'), repo, runner: this.options.runner(),
-      enabled: () => this.reviewDeps === deps && this.unavailable() === undefined,
+      ...deps, root: join(home, 'bots'), repo, runner: this.options.runner(),
+      enabled,
       protectTidy: () => this.protectNewFormat(),
+      ...(deps.groupApply && { group: {
+        read: (id, since) => this.groups().reviewInput(id, since, deps.redact),
+        memory: conversations.scopedMemory,
+        writable: id => enabled() && this.groupReviewAvailable() && !this.groupErasureInProgress(id),
+        protect: id => {
+          if (!enabled() || !this.groupReviewAvailable() || this.groupErasureInProgress(id)) {
+            throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to reopen Group reviews.');
+          }
+          protectBotData(home, BOT_GROUP_REVIEW_FORMAT);
+          return true as const;
+        },
+        apply: deps.groupApply,
+        notify: (groupId, changed) => this.options.runner().notify({ method: 'bots.groups.memoryUpdated', params: { groupId, changed } }),
+      } }),
+      ...(supervisorGuardsBotData(home, BOT_REVIEW_FORMAT) && { protectReread: () => {
+        if (!canChangePrivacy?.() || !enabled()) {
+          throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to reopen Bot reviews.');
+        }
+        protectBotData(home, BOT_REVIEW_FORMAT);
+      } }),
     });
   }
 
@@ -981,10 +1685,12 @@ export class BotRuntime {
             protectBotData(home, BOT_CREATION_FORMAT);
           },
           mayAttach: id => this.options.canChangePrivacy?.() === true && !this.options.peerOwns?.(id) && !this.options.threadUnavailableForAttachment?.(id),
+          mayNavigate: id => !this.options.peerOwns?.(id) && !this.options.threadUnavailableForAttachment?.(id),
           protectErasure: () => {
             if (!this.canEraseNotes()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot erase Bot notes now.');
             protectBotData(home, BOT_ERASE_FORMAT);
           },
+          assertMoveSettled: scope => this.memoryMoves().assertSettled(scope),
           group: id => {
             if (!this.groupsAvailable()) return undefined;
             const { group } = this.groups().store.get(id);
@@ -1028,7 +1734,7 @@ export class BotRuntime {
     return this.repository ??= new BotRepository(join(home, 'bots'), owner(), () => {
       if (this.transfer().blocked()) throw new RpcError(ErrorCode.busy, 'The Bot workspace is frozen for a move.');
       protectBotData(home);
-    });
+    }, this.options.groupHistoryWrites);
   }
 
   private protectNewFormat(): void {
@@ -1038,10 +1744,25 @@ export class BotRuntime {
     this.privateData = true;
   }
 
+  private editPanelProfile(current: () => boolean, edit: (repo: BotRepository) => Bot) {
+    const { repo } = this.getWorkspace();
+    return repo.writeAfterHistoryRevoked(() => {
+      if (!current() || this.getWorkspace().repo !== repo) {
+        throw new RpcError(ErrorCode.notAllowed, 'The Bot profile selection expired.');
+      }
+      return edit(repo);
+    });
+  }
+
   private async makePrivate(input: { botId: string; expectedRevision: number; folder: string; operationId: string }) {
-    this.getWorkspace();
+    const { repo } = this.getWorkspace();
     const resume = await this.options.withdrawDeviceProfile?.(input.botId);
-    try { return await this.applyPrivate(input); }
+    try {
+      return await repo.writeAfterHistoryRevoked(() => {
+        if (this.getWorkspace().repo !== repo) throw new Error('The Bot workspace changed.');
+        return this.applyPrivate(input);
+      });
+    }
     finally { resume?.(); }
   }
 
@@ -1057,7 +1778,8 @@ export class BotRuntime {
     }
     const changed = repo.setPrivate(botId, expectedRevision, canonical, operationId, [...moving], () => {
       if (this.options.archiveExporting?.()) throw new Error('Turn off Agent Archive before making a Bot private. It reads the CLI’s own transcripts.');
-      if (this.groupsAvailable() && this.groups().store.list().some(group => !group.archivedAt && group.memberIds.includes(botId))) {
+      const groups = this.groupsAvailable() ? this.groups().store : undefined;
+      if (groups?.list().some(group => !group.archivedAt && group.memberIds.includes(botId))) {
         throw new Error('Remove the Bot from its Groups before making it private.');
       }
 
@@ -1069,6 +1791,15 @@ export class BotRuntime {
       if ((this.tasksAvailable() && this.tasks().hasActive(botId)) ||
           affected.some(({ rec, rt }) => rt.session || rt.turn || rt.tasks.length || rec.queue.length)) {
         throw new Error('Stop the Bot’s conversations and background work before making it private.');
+      }
+      const groupBooks = groups ?? new GroupStore(join(this.options.home, 'bots'), repo, () => {
+        throw new Error('This Group book is open for reading only.');
+      });
+      if (groupBooks.list().some(group => {
+        const saved = groupBooks.get(group.id).workFolderBinding;
+        return saved !== undefined && foldersOverlap(canonical, saved.canonicalPath);
+      })) {
+        throw new Error('This private folder overlaps a saved Group work folder.');
       }
       const threadFolders = all.filter(({ rec }) => !moving.has(rec.id)).map(({ rec }) => rec.cwd);
       if ([runner.cfg.defaults.cwd, ...threadFolders, ...otherFolders].some(path => foldersOverlap(canonical, path))) {
@@ -1147,7 +1878,9 @@ export class BotRuntime {
       return [conversations.botContext(bot), `Group: ${group.title}`,
         `Group members:
 ${names.join('\n')}`,
-        'Use call_group_members once, naming all the member IDs needed for this piece of work. If this turn is the summary, use the recorded results and reply.',
+        supervisorGuardsBotData(this.options.home, BOT_GROUP_DELEGATION_FORMAT)
+          ? 'Use call_group_members to name the members needed for this work. You may call again with an updated brief. If this turn is the summary, use the recorded results and reply.'
+          : 'Use call_group_members once, naming all the member IDs needed for this piece of work. If this turn is the summary, use the recorded results and reply.',
         notes.length ? `Notes approved for this Group:
 ${notes.map(note => `- ${note.text}`).join('\n')}` : '',
       ].filter(Boolean).join('\n\n');

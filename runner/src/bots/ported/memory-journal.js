@@ -155,6 +155,15 @@ export class MemoryJournal {
         throw new Error('A pending memory step targets a reserved path');
       }
       checkPath(this.root, path);
+      if (Object.hasOwn(step, 'previous')) {
+        if (step.previous !== null && (typeof step.previous !== 'string' || !/^[a-f0-9]{64}$/.test(step.previous))) {
+          throw new Error('A pending memory step has an invalid prior checksum');
+        }
+        const data = regularBytes(path);
+        const current = data === undefined ? null : digest(data);
+        const written = step.action === 'remove' ? null : digest(step.text);
+        if (current !== step.previous && current !== written) throw new Error('The memory file changed during the pending move');
+      }
       return { ...step, path };
     });
     checkPath(this.root, this.journal);

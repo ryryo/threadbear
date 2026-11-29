@@ -3,6 +3,7 @@
 // MCP server). delete_thread always asks; in any mode but Full, so does
 // anything that changes something, unless "Always allow" covers it.
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS } from '../threadbear-mcp.ts';
+import { isGroupTaskTool } from '../threadbear-tool-names.ts';
 import { cardInput, tooLongForCard, toolTitle } from '../tools.ts';
 import type { PermissionMode } from '../protocol.ts';
 import type { ToolApprovalAnswer, ToolApprovalRequest } from './types.ts';
@@ -15,6 +16,8 @@ export type ToolGateDeps = {
   // "Always allow" rules: a tool's full name, as for Claude.
   rules(): Iterable<string>;
   addRules(rules: string[]): void;
+  // Runner-supplied only for an owned Group session.
+  groupTaskTool?: string;
   // Coordinator/helper boundary, checked before Full access or allow rules.
   checkCoordinator?(fullName: string, args: Record<string, unknown>): string | undefined;
 };
@@ -32,6 +35,9 @@ export async function gateThreadbearTool(deps: ToolGateDeps, call: ToolGateCall)
   const { fullName, args } = call;
   const refused = deps.checkCoordinator?.(fullName, args);
   if (refused) return { allowed: false, message: refused };
+  // Delegate consent, not permission to start. The MCP handler resolves the
+  // folder and applies the Group policy, including for the same folder in Ask.
+  if (isGroupTaskTool(fullName, deps.groupTaskTool)) return { allowed: true };
   const alwaysAsk = ALWAYS_ASK_TOOLS.has(fullName);
   const readOnly = NEVER_ASK_TOOLS.has(fullName) || call.readOnlyHint === true;
   const allowed = !alwaysAsk && [...deps.rules()].includes(fullName);

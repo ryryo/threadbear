@@ -839,6 +839,7 @@ impl ThreadPane {
                 let _ = model.set_background(this.background_tasks());
                 let _ = model.set_loose_ends(this.summary.loose_ends_check());
                 this.feed = ThreadFeed::new(model);
+                this.prune_group_task_folder_rows();
                 // What's still on its way stays at the end, less what this
                 // page shows arrived (a reload after a restart brings them).
                 let _ = this.feed.set_pending(outbox(&this.summary.id, cx));
@@ -924,6 +925,7 @@ impl ThreadPane {
     /// front of Mike, so news to it doesn't mark it read, and the zoom it was
     /// measured at, so its rows are measured again if that's changed.
     pub(crate) fn set_kept(&mut self, cx: &mut Context<Self>) {
+        self.clear_group_task_folder_approvals(cx);
         self.behind = true;
         self.kept_zoom = Some(crate::style::layout_key());
         // Older pages paged in while it was read go, as Swift's sessions
@@ -1329,6 +1331,7 @@ impl ThreadPane {
     /// all of it, which is what `apply` in TranscriptController did by hand.
     pub(crate) fn apply(&mut self, change: TranscriptChange, cx: &mut Context<Self>) {
         self.keep_outbox(cx);
+        self.prune_group_task_folder_rows();
         if change.is_empty() {
             return;
         }
@@ -1629,7 +1632,8 @@ impl ThreadPane {
     /// Return in an empty box allows the sole waiting approval, the ⏎ its
     /// Allow button shows (ComposerView.allowSoleApproval); with two, Return
     /// can't know which, and another runner asking for a thread is started
-    /// only by a click on its card.
+    /// only by a click on its card. A Group Task folder request likewise
+    /// needs its own read and an explicit click.
     pub(crate) fn allow_sole_approval(&mut self, cx: &mut Context<Self>) -> bool {
         let pending = self.feed.model().pending_approval_ids();
         let [id] = pending.as_slice() else {
@@ -1640,7 +1644,11 @@ impl ThreadPane {
             Some(Row {
                 content: RowContent::Approval(item),
                 ..
-            }) if item.is_start_request() => return false,
+            }) if item.is_start_request()
+                || crate::rows::requires_group_task_folder_review(item) =>
+            {
+                return false
+            }
             Some(Row {
                 content: RowContent::Approval(item),
                 ..

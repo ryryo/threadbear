@@ -17,7 +17,9 @@ export type LabLedger = LabReviewLedger & { delivered?: number; answered?: numbe
 // A reviewer's verdict: its findings, none when nothing holds up.
 export type ReviewVerdict = { findings: Pick<ReviewFinding, 'severity' | 'claim' | 'where' | 'case'>[] };
 
-export type QueuedSend = { beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; turnId: string; text: string; images: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; botInput?: BotInputRef };
+export type QueuedBotExecutionRoute = { botId: string; conversationId: string; accountId: string; nativeSessionId?: string };
+
+export type QueuedSend = { beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; turnId: string; text: string; images: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; botInput?: BotInputRef; botExecution?: true; botExecutionRoute?: QueuedBotExecutionRoute };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
 // A report held for a thread from one it started (runner/nested.ts).
@@ -159,10 +161,21 @@ export type ThreadRecord = {
   id: string;
   botWorker?: import('./bots/worker.ts').BotWorkerLink;
   botLink?: ThreadSummary['botLink'];
+  localGroupFolder?: true;
+  localGroupTask?: true;
+  botGroupDispatchTurnId?: string;
   botCreation?: BotCreationRef;
   botInitialModelOperationId?: string;
   botInitialLocalModel?: { accountId: string; model: string };
   botLastAppliedModel?: { accountId: string; model: string };
+  // Direct conversation choices, including re-selecting the same value.
+  botExecutionOverride?: true;
+  // If its input isn't still queued, this turn may already have sent it.
+  // Neither side of that boundary calls for a synthetic restart carry-on.
+  botExecutionTurnId?: string;
+  // Admission only, never CLI acknowledgement. Kept when a queued input
+  // disappears on Stop, rewind or dispatch.
+  ownerBotSubmissions?: Record<string, { botId: string; conversationId: string; fingerprint: string }>;
   botKickoff?: { text: string };
   // Set before the first event and retained on children and archived records.
   privateBotId?: string;
@@ -400,6 +413,9 @@ export type ThreadRecord = {
   instructionsTold?: string;
   // Bot settings and notes this native session last heard, when linked.
   botContextTold?: string;
+  // Exact native input accepted by the CLI for the Group's current call.
+  // This is only read by Group recovery and never projected to clients.
+  botGroupReceipt?: { groupId: string; roundId: string; callId: string; inputSeq: number; sessionId: string };
   // Its reply buttons Mike has pressed, for its agent to hear of before his
   // next message (Runner.takePressNews), so it doesn't send the same job
   // again itself. Each keeps its own line, as the button can go (MAX_BUTTONS,
@@ -579,7 +595,7 @@ export class EventLog {
     const line = Buffer.from(JSON.stringify(event) + '\n', 'utf8');
     const durableBotInput = (event.type === 'user.message' && event.botInput) ||
       (event.type === 'bot.kickoff' && event.stage !== undefined) ||
-      (event.type === 'turn.completed' && event.botKickoffBlocked);
+      (event.type === 'turn.completed' && (event.botKickoffBlocked || event.botInputDelivery));
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     try {
       fs.appendFileSync(this.file, line, durableBotInput ? { flush: true } : undefined);
