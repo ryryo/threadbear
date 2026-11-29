@@ -45,8 +45,10 @@ use std::sync::{Arc, Mutex};
 use threadbear_core::browser_data::ProfileLease;
 
 mod browser_contexts;
+pub mod cef_input;
 mod cef_profile_factory;
 mod diagnostics;
+pub mod direct_input;
 pub mod environment;
 mod live_diagnostics;
 mod live_prompts;

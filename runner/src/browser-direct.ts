@@ -6,7 +6,7 @@ import { z } from 'zod';
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
 const FULL_CAPTURE_REQUEST_MS = 60_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements', 'isolated_profile'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements', 'isolated_profile', 'native_pointer'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -26,6 +26,24 @@ const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
 const dialogId = z.string().regex(/^dialog-[0-9]+-[0-9]+-[0-9]+$/).max(80);
 const devServerId = z.string().regex(/^srv_[a-f0-9]{24}$/);
 const scrollDistance = z.number().int().min(-3000).max(3000);
+export const browserPointerKind = z.enum(['click', 'hover', 'wheel']);
+export const browserPointerModifiers = z.array(z.enum(['alt', 'control', 'meta', 'shift'])).max(4);
+const pointerCoordinate = z.number().min(0).max(16384).optional();
+const nativePointer = z.strictObject({
+  action: z.literal('native_pointer'), tab, kind: browserPointerKind,
+  ref: ref.optional(), x: pointerCoordinate, y: pointerCoordinate,
+  button: z.literal('left').optional(), count: z.number().int().min(1).max(3).optional(),
+  modifiers: browserPointerModifiers.optional(),
+  deltaX: z.number().min(-3000).max(3000).optional(),
+  deltaY: z.number().min(-3000).max(3000).optional(),
+}).refine(pointer => pointer.ref === undefined
+  ? pointer.x !== undefined && pointer.y !== undefined
+  : pointer.x === undefined && pointer.y === undefined, 'Provide one element reference or both viewport coordinates.')
+  .refine(pointer => {
+    const wheel = Boolean(pointer.deltaX || pointer.deltaY);
+    if (pointer.kind === 'click') return !wheel && !pointer.modifiers?.includes('control');
+    return pointer.button === undefined && pointer.count === undefined && wheel === (pointer.kind === 'wheel');
+  }, 'Use left click without Control, hover, or a nonzero wheel movement.');
 const elementDepth = z.number().int().min(0).max(12).optional();
 const openShadow = z.boolean().optional();
 export const browserElementInspection = z.discriminatedUnion('operation', [
@@ -93,6 +111,7 @@ export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url, isolated: z.literal(true).optional() }),
   z.strictObject({ action: z.literal('open_dev_server'), serverId: devServerId }),
   z.strictObject({ action: z.literal('environment'), tab, setting: browserEnvironmentSetting }),
+  nativePointer,
   z.strictObject({ action: z.literal('navigate'), tab, url }),
   z.strictObject({ action: z.literal('history'), tab, operation: browserHistoryOperation }),
   z.strictObject({ action: z.literal('click'), tab, ref }),
@@ -132,7 +151,7 @@ export function browserDirectSupports(command: BrowserCommand, operations?: Read
     case 'open': return !command.isolated || operations?.has('isolated_profile') === true;
     case 'dev_servers': case 'open_dev_server': return false;
     case 'history': case 'observe': case 'wait': case 'capture': case 'capture_full_page':
-    case 'diagnostics': case 'environment': case 'inspect_elements':
+    case 'diagnostics': case 'environment': case 'inspect_elements': case 'native_pointer':
       return operations?.has(command.action) === true;
     case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
@@ -184,6 +203,7 @@ const success = {
   navigate: z.strictObject({ status: finished, tab, navigating: z.literal(true) }),
   history: z.strictObject({ status: finished, tab }),
   click: changedElement,
+  native_pointer: changedElement,
   fill: changedElement,
   scroll: changedElement,
   select: changedElement,

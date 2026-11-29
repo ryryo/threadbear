@@ -433,6 +433,13 @@ The new tab gets its own temporary Chromium context; it cannot reuse another
 tab's cookies or site storage. Closing the tab drops its context. A request
 that cannot create the temporary context fails before opening a page.
 
+`native_pointer` sends left clicks, hover, or a wheel movement to the
+specified embedded tab. It takes either a fresh element ref or top-frame
+CSS viewport coordinates. It checks the page's input owner, hit target,
+and view geometry before sending the event to Chromium. The OS pointer
+and selected Browser tab stay where they are. A successful receipt means
+Chromium accepted the dispatch. Inspect the page to learn its effect.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

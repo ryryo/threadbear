@@ -1024,7 +1024,8 @@ impl Client {
                     "environment",
                     "inspect_elements",
                     "capture_full_page",
-                    "isolated_profile"
+                    "isolated_profile",
+                    "native_pointer"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

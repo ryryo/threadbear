@@ -805,3 +805,54 @@ Then('only the tab that wrote the temporary site data can read it', async functi
   assert.deepEqual(await isolatedFixtureStorage(this, this.directB), { local: 'ordinary', cookie: 'tb-context-fixture=ordinary' });
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });
+
+When('the agent uses the native pointer on a control in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const tab = this.directA;
+  await contents(this, tab, `(() => {
+    const button = document.createElement('button');
+    button.textContent = 'Native target';
+    Object.assign(button.style, {position: 'absolute', top: '40px', left: '50px', zIndex: '4'});
+    button.addEventListener('pointerenter', e => { document.body.dataset.nativeHover = String(e.isTrusted); });
+    button.addEventListener('click', e => { document.body.dataset.nativeClick = String(e.isTrusted); });
+    document.body.prepend(button);
+    document.body.style.minHeight = '2000px';
+    return true;
+  })()`);
+  const observed = await done(this, { action: 'observe', tab }) as Snapshot;
+  const target = observed.elements.find(element => element.label === 'Native target');
+  assert.ok(target);
+  const box = (await done(this, { action: 'inspect_elements', tab, options: {
+    operation: 'get', what: 'box', ref: target.ref,
+  } })).value as { x: number; y: number; width: number; height: number };
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await done(this, { action: 'native_pointer', kind: 'hover', tab, ...point });
+  await done(this, { action: 'native_pointer', kind: 'click', tab, ref: target.ref });
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (await contents(this, tab, 'document.body.dataset.nativeClick') === 'true') break;
+    await sleep(35);
+  }
+  assert.equal(await contents(this, tab, 'document.body.dataset.nativeHover'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.dataset.nativeClick'), 'true');
+  await done(this, { action: 'click', tab, ref: target.ref });
+  assert.equal(await contents(this, tab, 'document.body.dataset.nativeClick'), 'false');
+  await done(this, { action: 'native_pointer', kind: 'wheel', tab, ...point, deltaY: 200 });
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (Number(await contents(this, tab, 'scrollY')) > 0) break;
+    await sleep(35);
+  }
+  assert.ok(Number(await contents(this, tab, 'scrollY')) > 0);
+  const outside = await call(this, { action: 'native_pointer', kind: 'click', tab, x: 12000, y: 100 });
+  const foreign = await call(this, { action: 'native_pointer', kind: 'click', tab: this.directB, ref: target.ref });
+  assert.equal(outside.status, 'not_executed');
+  assert.equal(foreign.status, 'not_executed');
+});
+
+Then('the actual Chromium events keep their target without changing tab B', async function (this: Fixture) {
+  assert.ok(this.directBefore);
+  const after = await this.app.dump() as BrowserDump;
+  assert.equal(after.keyboard, this.directBefore.keyboard);
+  assert.equal(page(this, after, this.directB)?.focusEvents, page(this, this.directBefore, this.directB)?.focusEvents);
+  assert.equal(page(this, after, this.directA)?.hidden, true);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});

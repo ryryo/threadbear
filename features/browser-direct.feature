@@ -154,3 +154,9 @@ Feature: Direct control of embedded Browser tabs
     Given the Browser has two live tabs in this thread
     When the agent opens two temporary tabs at the same local fixture
     Then only the tab that wrote the temporary site data can read it
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Native pointer events reach only the requested hidden Browser tab
+    Given the Browser has two live tabs in this thread
+    When the agent uses the native pointer on a control in hidden tab A
+    Then the actual Chromium events keep their target without changing tab B

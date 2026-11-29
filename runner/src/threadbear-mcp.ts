@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { browserAct, browserCaptureClip, browserCaptureFormat, browserElementInspection, browserEnvironmentSetting, browserHistoryOperation, browserRead, browserWaitCondition, type BrowserControl } from './browser-direct.ts';
+import { browserAct, browserCaptureClip, browserCaptureFormat, browserElementInspection, browserEnvironmentSetting, browserHistoryOperation, browserPointerKind, browserPointerModifiers, browserRead, browserWaitCondition, type BrowserControl } from './browser-direct.ts';
 import type { Runner } from './runner.ts';
 import { diffLines, splitLines } from './diff.ts';
 import type { Ask, Account, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
@@ -2278,10 +2278,10 @@ export function buildThreadbearTools(
     ),
     tool(
       'browser_act',
-      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Select takes option values. History takes an operation. Environment takes a typed setting for this page. Answer_dialog takes the pending dialog ID and an explicit accepted value, with text for an accepted prompt. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
+      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Native_pointer takes a click, hover, or wheel and one ref or viewport point. Select takes option values. History takes an operation. Environment takes a typed setting. Answer_dialog takes a pending dialog ID and accepted value. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
       {
         action: z.enum(['open', 'navigate', 'history', 'click', 'fill', 'scroll', 'select',
-          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment']),
+          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment', 'native_pointer']),
         tab: z.string().optional(),
         url: z.string().optional(),
         isolated: z.literal(true).optional(),
@@ -2293,6 +2293,12 @@ export function buildThreadbearTools(
         checked: z.boolean().optional(),
         x: z.number().optional(),
         y: z.number().optional(),
+        kind: browserPointerKind.optional(),
+        button: z.literal('left').optional(),
+        count: z.number().int().optional(),
+        modifiers: browserPointerModifiers.optional(),
+        deltaX: z.number().optional(),
+        deltaY: z.number().optional(),
         dialogId: z.string().optional(),
         accepted: z.boolean().optional(),
         serverId: z.string().optional(),

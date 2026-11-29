@@ -14,6 +14,8 @@ pub mod preview_rules;
 pub use download::Progress;
 
 #[cfg(target_os = "macos")]
+pub use cef::MouseButtonType;
+#[cfg(target_os = "macos")]
 pub use mac::host::{
     after_shutdown, bundle_identifier, initialize_called, retry, shutting_down, start, status,
     Launch, Status,
@@ -29,6 +31,10 @@ pub use mac::offscreen::{picture, png_size, Offscreen, Options, Reply};
 /// A page in a native view, placed from a GPUI layout slot (mac/page.rs).
 #[cfg(target_os = "macos")]
 pub use mac::page::Page;
+#[cfg(target_os = "macos")]
+pub use mac::panel::cef_input::CefInput;
+#[cfg(target_os = "macos")]
+pub use mac::panel::direct_input;
 #[cfg(target_os = "macos")]
 pub use mac::panel::environment;
 #[cfg(target_os = "macos")]

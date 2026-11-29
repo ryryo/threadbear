@@ -17,6 +17,7 @@
   let address;
   let epoch;
   let version = 0;
+  let nativeClicks = null;
   const mutations = new MutationObserver(() => { version++; });
   const watch = root => mutations.observe(root, {
     subtree: true, attributes: true, characterData: true, childList: true,
@@ -24,6 +25,7 @@
   watch(document);
   function invalidate() {
     refs = new Map();
+    nativeClicks = null;
     version++;
   }
   window.navigation?.addEventListener('navigate', invalidate);
@@ -32,7 +34,16 @@
 
   for (const type of ['pointerdown', 'keydown', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend']) {
     window.addEventListener(type, event => {
-      if (event.isTrusted) lastHumanInput = performance.now();
+      if (!event.isTrusted) return;
+      const now = performance.now();
+      if (type === 'pointerdown' && nativeClicks && now <= nativeClicks.until &&
+          event.button === 0 && Math.abs(event.clientX - nativeClicks.x) <= 2 &&
+          Math.abs(event.clientY - nativeClicks.y) <= 2) {
+        if (--nativeClicks.remaining === 0) nativeClicks = null;
+        return;
+      }
+      nativeClicks = null;
+      lastHumanInput = now;
     }, { capture: true, passive: true });
   }
 
@@ -209,6 +220,9 @@
       if (target) point = { x, y, target };
     }
     if (!point || nativeTargetBlocked(point.target)) return refused;
+    if (request.kind === 'click' && Number.isInteger(request.clicks) && request.clicks >= 1 && request.clicks <= 3) {
+      nativeClicks = { x: point.x, y: point.y, remaining: request.clicks, until: performance.now() + 200 };
+    }
     if (mutations.takeRecords().length) version++;
     return { status: 'done', x: point.x, y: point.y, width: point.width, height: point.height,
       viewportWidth: innerWidth, viewportHeight: innerHeight, devicePixelRatio,
