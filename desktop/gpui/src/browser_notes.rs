@@ -1,6 +1,7 @@
 // T3 Code's picker runs in the live page. GPUI owns the comment, so the site
 // never receives the comment's keystrokes or its destination draft.
 
+mod extensions;
 mod geometry;
 mod live;
 mod placement;
@@ -8,12 +9,13 @@ mod placement;
 use crate::highlights::{palette, SidePane};
 use crate::push_button::PushButton;
 use crate::style::px;
+use extensions::{display_target, AnnotationExport, TargetKind, Tool};
 use geometry::clean_url;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use live::{Anchor, LivePicker};
+use live::{Anchor, LivePicker, TextRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -76,12 +78,21 @@ pub(crate) struct Pick {
     ready: bool,
     element: bool,
     target: Option<String>,
+    kind: TargetKind,
+    tool: String,
+    drawings: u32,
+    shape_revision: u32,
+    text_request: Option<TextRequest>,
+    ignored_text: Option<u64>,
+    text_submitting: bool,
     version: u32,
     prior_focus: Option<FocusHandle>,
     anchor: Option<Anchor>,
     editor: Rc<Cell<Option<Bounds<Pixels>>>>,
     comment: Entity<TextareaState>,
     _comment_events: Subscription,
+    text_input: Entity<TextareaState>,
+    _text_events: Subscription,
     phase: Phase,
 }
 
@@ -161,6 +172,22 @@ impl SidePane {
                 cx.notify();
             }
         });
+        let text_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr!("Text on the page"))
+                .auto_grow(1, 2)
+                .submit_on_enter(true)
+        });
+        let text_events = cx.subscribe(&text_input, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+            if let InputEvent::PressEnter { shift, .. } = event {
+                if !*shift {
+                    this.submit_page_text(cx);
+                }
+            }
+        });
         let live = Rc::new(LivePicker::new(page.clone()));
         tab.control.annotating.set(true);
         tab.control.invalidate();
@@ -175,12 +202,21 @@ impl SidePane {
             ready: false,
             element,
             target: None,
+            kind: TargetKind::Element,
+            tool: String::new(),
+            drawings: 0,
+            shape_revision: 0,
+            text_request: None,
+            ignored_text: None,
+            text_submitting: false,
             version: 0,
             prior_focus: window.focused(cx),
             anchor: None,
             editor: Rc::new(Cell::new(None)),
             comment,
             _comment_events: comment_events,
+            text_input,
+            _text_events: text_events,
             phase: Phase::Selecting,
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -209,17 +245,63 @@ impl SidePane {
                     if !matches!(pick.phase, Phase::Selecting) {
                         return true;
                     }
-                    let target = selection.label();
-                    pick.anchor = selection.anchor;
+                    let (target, kind) = selection
+                        .label()
+                        .map(|label| display_target(&label))
+                        .map_or((None, TargetKind::Element), |(label, kind)| {
+                            (Some(label), kind)
+                        });
+                    let page_size = pick.live.page.bounds();
+                    let anchor = selection.anchor.filter(|anchor| anchor.valid());
+                    let incoming_text = selection.text_request;
+                    let text_request = incoming_text.filter(|request| {
+                        request.valid(page_size.2, page_size.3)
+                            && pick.ignored_text != Some(request.id)
+                    });
+                    if incoming_text.is_none() {
+                        pick.ignored_text = None;
+                    }
+                    if text_request.is_some() {
+                        pick.ignored_text = None;
+                    }
+                    let had_text = pick.text_request.is_some();
+                    let previous_text = pick.text_request.map(|request| request.id);
+                    pick.anchor = anchor;
+                    pick.tool = selection.tool.clone();
+                    pick.drawings = selection.shape_count;
+                    pick.shape_revision = selection.shape_revision;
+                    pick.text_request = text_request;
                     if selection.moved && selection.version == pick.version {
                         cx.notify();
                         return true;
                     }
-                    if target.is_some() && !selection.frame && !selection.small {
-                        pick.comment.update(cx, |s, cx| s.focus(window, cx));
-                        crate::web_panels::keyboard_to_app(window);
+                    if let Some(request) = pick.text_request {
+                        if previous_text != Some(request.id) {
+                            pick.text_submitting = false;
+                            pick.text_input.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
+                            crate::web_panels::keyboard_to_app(window);
+                        }
+                    } else {
+                        if had_text {
+                            pick.text_submitting = false;
+                        }
+                        // Drawing stays in the page so Undo and the next tool
+                        // key reach the picker; a selected element, area or a
+                        // text handoff hands the keyboard back to the card.
+                        if target.is_some()
+                            && !selection.frame
+                            && !selection.small
+                            && (kind != TargetKind::Drawing || had_text)
+                        {
+                            pick.comment.update(cx, |s, cx| s.focus(window, cx));
+                            crate::web_panels::keyboard_to_app(window);
+                        }
                     }
                     pick.target = target;
+                    pick.kind = kind;
                     pick.version = selection.version;
                     this.browser_note_error = if selection.frame {
                         Some(tr!("Use Select area to mark something inside a frame."))
@@ -300,6 +382,12 @@ impl SidePane {
             "targetRect": pick.anchor.map(|a| [a.x * w, a.y * h, a.w * w, a.h * h]),
             "ready": pick.ready,
             "target": pick.target,
+            "kind": pick.kind.as_str(),
+            "tool": pick.tool,
+            "drawings": pick.drawings,
+            "shapeRevision": pick.shape_revision,
+            "textPending": pick.text_request.is_some(),
+            "textSubmitting": pick.text_submitting,
             "comment": pick.comment.read(cx).value().to_string(),
             "attaching": matches!(pick.phase, Phase::Attaching),
         })
@@ -309,6 +397,15 @@ impl SidePane {
         let Some(thread) = self.thread(cx) else {
             return;
         };
+        if self
+            .browser_pick
+            .as_ref()
+            .is_some_and(|pick| pick.text_request.is_some())
+        {
+            self.browser_note_error = Some(tr!("Add or cancel the page text first."));
+            cx.notify();
+            return;
+        }
         let Some(pick) = self.browser_pick.as_mut().filter(|p| {
             matches!(p.phase, Phase::Selecting)
                 && p.valid(&thread.id, cx)
@@ -343,6 +440,9 @@ impl SidePane {
         app.update(cx, |app, cx| app.persist_page_comment(cx));
         let live = pick.live.clone();
         let version = pick.version;
+        let shape_count = pick.drawings;
+        let shape_revision = pick.shape_revision;
+        let tool = pick.tool.clone();
         let client = self.client.clone();
         let prior_focus = pick.prior_focus.clone();
         let comment_focus = pick.comment.read(cx).focus_handle(cx);
@@ -354,7 +454,9 @@ impl SidePane {
         cx.spawn_in(window, async move |pane, cx| {
             // Once accepted, capture and attachment belong to the originating
             // composer even if the page or the pane is closed meanwhile.
-            let capture = live.capture(version, cx).await;
+            let capture = live
+                .capture(version, shape_count, shape_revision, &tool, cx)
+                .await;
             live.stop();
             if let Some(capture) = capture {
                 let path = cx
@@ -438,6 +540,122 @@ impl SidePane {
         cx.notify();
     }
 
+    /// Copy details is the explicit export of the note's current text and
+    /// target. The image stays in the draft's normal attachment path; this
+    /// copies no page HTML, form values or other draft text.
+    fn copy_browser_note(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread(cx) else {
+            return;
+        };
+        let Some(pick) = self
+            .browser_pick
+            .as_ref()
+            .filter(|pick| pick.valid(&thread.id, cx))
+        else {
+            return;
+        };
+        let Some(target) = pick.target.clone() else {
+            return;
+        };
+        if pick.text_request.is_some() {
+            return;
+        }
+        let export = AnnotationExport::for_note(
+            clean_url(&pick.address).to_owned(),
+            pick.title.clone(),
+            target,
+            pick.comment.read(cx).value().trim().to_owned(),
+            false,
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(export.to_text()));
+        window.push_notification(tr!("Copied the page comment details."), cx);
+    }
+
+    /// Send the typed text to the picker only after the person explicitly
+    /// adds it. The text never enters the page's DOM or its keyboard stream.
+    fn submit_page_text(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread(cx) else {
+            return;
+        };
+        let (live, id, x, y, text) = {
+            let Some(pick) = self
+                .browser_pick
+                .as_ref()
+                .filter(|pick| pick.valid(&thread.id, cx))
+            else {
+                return;
+            };
+            let Some(request) = pick.text_request else {
+                return;
+            };
+            if pick.text_submitting {
+                return;
+            }
+            let text = pick
+                .text_input
+                .read(cx)
+                .value()
+                .replace('\n', " ")
+                .replace('\r', " ")
+                .trim()
+                .to_owned();
+            if text.is_empty() {
+                return;
+            }
+            (pick.live.clone(), request.id, request.x, request.y, text)
+        };
+        if let Some(pick) = self.browser_pick.as_mut() {
+            pick.text_submitting = true;
+        }
+        self.browser_note_error = None;
+        cx.spawn(async move |this, cx| {
+            let placed = live.add_text(id, x, y, &text, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(pick) = this.pick_for(&live) else {
+                    return;
+                };
+                if !placed {
+                    pick.text_submitting = false;
+                    this.browser_note_error = Some(tr!("Couldn't place the page text."));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_page_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pick) = self.browser_pick.as_mut() else {
+            return;
+        };
+        let Some(request) = pick.text_request else {
+            return;
+        };
+        pick.text_request = None;
+        pick.ignored_text = Some(request.id);
+        pick.text_submitting = false;
+        pick.text_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        pick.live.cancel_text(request.id);
+        let keep_card =
+            pick.target.is_some() && (pick.kind != TargetKind::Drawing || pick.drawings > 0);
+        if keep_card {
+            pick.comment.update(cx, |input, cx| input.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
+        } else {
+            pick.target = None;
+            pick.anchor = None;
+            if let Some(focus) = pick.prior_focus.clone() {
+                window.focus(&focus, cx);
+                crate::web_panels::keyboard_to_app(window);
+            }
+        }
+        self.browser_note_error = None;
+        cx.notify();
+    }
+
     pub(crate) fn render_browser_note_toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pick = self.browser_pick.as_ref()?;
         if !matches!(pick.phase, Phase::Selecting) {
@@ -468,6 +686,8 @@ impl SidePane {
         Some(
             h_flex()
                 .gap(px(5.))
+                .items_center()
+                .flex_wrap()
                 .px(px(6.))
                 .pb(px(6.))
                 .flex_none()
@@ -493,6 +713,15 @@ impl SidePane {
                     )
                     .small()
                     .render(cx, cancel),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.))
+                        .text_color(palette(cx).secondary)
+                        .child(Tool::hint_line()),
                 )
                 .into_any_element(),
         )
@@ -546,6 +775,12 @@ impl SidePane {
         let attach = cx.listener(|this, _: &ClickEvent, window, cx| {
             this.confirm_browser_note(false, window, cx)
         });
+        let copy =
+            cx.listener(|this, _: &ClickEvent, window, cx| this.copy_browser_note(window, cx));
+        let add_text = cx.listener(|this, _: &ClickEvent, _, cx| this.submit_page_text(cx));
+        let cancel_text =
+            cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_page_text(window, cx));
+        let text_owner = cx.entity().downgrade();
         Some(
             v_flex()
                 .key_context("BrowserNote")
@@ -560,6 +795,14 @@ impl SidePane {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                    if this
+                        .browser_pick
+                        .as_ref()
+                        .is_some_and(|pick| pick.text_request.is_some())
+                    {
+                        this.cancel_page_text(window, cx);
+                        return;
+                    }
                     let Some(pick) = this.browser_pick.as_ref().filter(|pick| {
                         matches!(pick.phase, Phase::Selecting)
                             && !pick.comment.read(cx).has_composition()
@@ -581,6 +824,66 @@ impl SidePane {
                             .child(error.to_owned()),
                     )
                 })
+                .when(pick.text_request.is_some(), |card| {
+                    card.child(
+                        v_flex()
+                            .gap(px(3.))
+                            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                                this.cancel_page_text(window, cx);
+                                cx.stop_propagation();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(palette(cx).secondary)
+                                    .child(tr!("Text on the page")),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .capture_key_down(move |event, window, cx| {
+                                                if event.keystroke.key == "escape" {
+                                                    let _ = text_owner.update(cx, |this, cx| {
+                                                        this.cancel_page_text(window, cx)
+                                                    });
+                                                    cx.stop_propagation();
+                                                }
+                                            })
+                                            .child(Textarea::new(&pick.text_input).small()),
+                                    )
+                                    .child(
+                                        PushButton::new(
+                                            "browser-note-text-add",
+                                            tr!("Add text"),
+                                            tr!("Place the typed text on the page"),
+                                        )
+                                        .small()
+                                        .disabled(pick.text_submitting)
+                                        .render(cx, add_text),
+                                    )
+                                    .child(
+                                        PushButton::new(
+                                            "browser-note-text-cancel",
+                                            tr!("Cancel text"),
+                                            tr!("Discard the typed text"),
+                                        )
+                                        .small()
+                                        .render(cx, cancel_text),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(palette(cx).secondary)
+                                    .child(tr!("The page only gets this text when you add it.")),
+                            ),
+                    )
+                })
                 .child(
                     h_flex()
                         .items_start()
@@ -598,8 +901,33 @@ impl SidePane {
                                 tr!("Attach to this thread's draft"),
                             )
                             .small()
-                            .disabled(pick.target.is_none())
+                            .disabled(pick.target.is_none() || pick.text_request.is_some())
                             .render(cx, attach),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.))
+                                .text_color(palette(cx).secondary)
+                                .child(pick.target.clone().unwrap_or_default()),
+                        )
+                        .child(
+                            PushButton::new(
+                                "browser-note-copy",
+                                tr!("Copy details"),
+                                tr!("Copy this page comment's text and target"),
+                            )
+                            .small()
+                            .disabled(pick.target.is_none() || pick.text_request.is_some())
+                            .render(cx, copy),
                         ),
                 )
                 .into_any_element(),

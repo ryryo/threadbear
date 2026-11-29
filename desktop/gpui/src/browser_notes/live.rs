@@ -23,6 +23,14 @@ pub(super) struct Selection {
     pub(super) version: u32,
     pub(super) anchor: Option<Anchor>,
     #[serde(default)]
+    pub(super) tool: String,
+    #[serde(default, rename = "shapeCount")]
+    pub(super) shape_count: u32,
+    #[serde(default, rename = "shapeRevision")]
+    pub(super) shape_revision: u32,
+    #[serde(default, rename = "textRequest")]
+    pub(super) text_request: Option<TextRequest>,
+    #[serde(default)]
     pub(super) moved: bool,
     #[serde(default)]
     pub(super) frame: bool,
@@ -32,6 +40,27 @@ pub(super) struct Selection {
     pub(super) lost: bool,
 }
 
+/// A text placement the page has reserved, in CSS viewport coordinates.
+/// The text itself stays in GPUI until `add_text` sends the confirmed value.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(super) struct TextRequest {
+    pub(super) id: u64,
+    pub(super) x: f32,
+    pub(super) y: f32,
+}
+
+impl TextRequest {
+    pub(super) fn valid(&self, width: f32, height: f32) -> bool {
+        self.id > 0
+            && self.x.is_finite()
+            && self.y.is_finite()
+            && self.x >= 0.
+            && self.y >= 0.
+            && self.x <= width
+            && self.y <= height
+    }
+}
+
 /// The outline rectangle, in fractions of the visible page.
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct Anchor {
@@ -39,6 +68,17 @@ pub(super) struct Anchor {
     pub(super) y: f32,
     pub(super) w: f32,
     pub(super) h: f32,
+}
+
+impl Anchor {
+    pub(super) fn valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.w.is_finite()
+            && self.h.is_finite()
+            && self.w > 0.
+            && self.h > 0.
+    }
 }
 
 impl Selection {
@@ -66,6 +106,14 @@ struct Stamp {
     target: String,
     #[serde(rename = "selectionVersion")]
     selection_version: u32,
+    #[serde(default)]
+    tool: String,
+    #[serde(default, rename = "shapeCount")]
+    shape_count: u32,
+    #[serde(default, rename = "shapeRevision")]
+    shape_revision: u32,
+    #[serde(default, rename = "textRequest")]
+    text_request: Option<TextRequest>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -195,10 +243,57 @@ impl LivePicker {
         }
     }
 
-    pub(super) async fn capture(&self, version: u32, cx: &AsyncApp) -> Option<Capture> {
+    /// Send only a confirmed text shape, in the picker's isolated world.
+    /// `text` is JSON-escaped, never interpolated as page script.
+    pub(super) async fn add_text(
+        &self,
+        id: u64,
+        x: f32,
+        y: f32,
+        text: &str,
+        cx: &AsyncApp,
+    ) -> bool {
+        if id == 0 || !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let Ok(text) = serde_json::to_string(text) else {
+            return false;
+        };
+        // Line separators are legal JSON but can terminate an older JS string.
+        let text = text
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let Some(params) = self.command(&format!("addText({id}, {x}, {y}, {text})")) else {
+            return false;
+        };
+        self.eval(params, cx).await == Some(json!(true))
+    }
+
+    pub(super) fn cancel_text(&self, id: u64) {
+        if id == 0 {
+            return;
+        }
+        if let Some(params) = self.command(&format!("cancelText({id})")) {
+            drop(self.page.devtools("Runtime.evaluate", params));
+        }
+    }
+
+    pub(super) async fn capture(
+        &self,
+        version: u32,
+        shape_count: u32,
+        shape_revision: u32,
+        tool: &str,
+        cx: &AsyncApp,
+    ) -> Option<Capture> {
         let before: Stamp =
             serde_json::from_value(self.eval(self.command("prepare()")?, cx).await?).ok()?;
-        if before.selection_version != version {
+        if before.selection_version != version
+            || before.shape_count != shape_count
+            || before.shape_revision != shape_revision
+            || before.tool.as_str() != tool
+            || before.text_request.is_some()
+        {
             return None;
         }
         let picture = call(
