@@ -164,7 +164,7 @@ test('provider tools keep the usual permission policy and preserve a screenshot 
     requestApproval: async () => { asks++; return { decision: 'deny' }; },
     cwd: () => h.home, mode: () => mode, rules: () => [], addRules: () => {},
   });
-  const invoke = (tool: string, args: BrowserCommand) => codex.call({
+  const invoke = (tool: string, args: Record<string, unknown>) => codex.call({
     threadId: 'unused', turnId: 'unused', callId: 'fixture', namespace: 'threadbear', tool, arguments: args,
   }, { fromChild: false, signal: new AbortController().signal });
   const screenshot = { action: 'screenshot', tab: 'tab-abc-1' } as const;
@@ -187,6 +187,16 @@ test('provider tools keep the usual permission policy and preserve a screenshot 
   assert.equal(JSON.parse(receipt.text).saved.artifact.id, 'browser-abcd');
   assert.deepEqual(captured.contentItems.at(-1), { type: 'inputImage', imageUrl: `data:image/png;base64,${png}` });
   assert.deepEqual(commands, [screenshot, navigate, save]);
+
+  const tab = screenshot.tab;
+  const rawScript = { action: 'evaluate', tab, script: '1 + 1' };
+  const rawProtocol = { action: 'cdp', tab, method: 'Runtime.evaluate', params: { expression: '1 + 1' } };
+  assert.equal((await invoke('browser_read', rawScript)).success, false);
+  assert.equal((await invoke('browser_act', rawScript)).success, false);
+  assert.equal((await invoke('browser_act', rawProtocol)).success, false);
+  assert.equal((await invoke('browser_cdp', rawProtocol)).success, false);
+  assert.equal(browserRead.safeParse({ ...screenshot, script: rawScript.script }).success, false);
+  assert.deepEqual(commands, [screenshot, navigate, save], 'untyped requests never reach the desktop');
 });
 
 test('save keeps its decision Runner-side and attaches only the original reply path-free', async () => {
