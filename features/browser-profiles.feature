@@ -78,7 +78,8 @@ Feature: Named Browser profiles in the Browser pane
     And the cloned Browser tab has no source site data
 
   # Signed fixture only: two named profiles, two loopback origins, synthetic
-  # local/session storage, IndexedDB, Cache Storage and a cookie. The scenario
+  # local/session storage, IndexedDB, Cache Storage, a cookie and an inert
+  # scoped service worker on each origin. The scenario
   # exercises the person's normal button and confirmation. It stays pending
   # until the parent runs the signed CEF build.
   @browser.profiles @browser.site_data @panel.web @web-runtime @gpui-pending @swift-pending
@@ -88,11 +89,13 @@ Feature: Named Browser profiles in the Browser pane
     And I open a named Browser tab in "Work notes"
     And I load the second page of the home fixture in the selected Browser tab
     And I seed synthetic site data in the selected Browser tab as "work-home"
+    And the selected Browser tab has an inert service worker registration
     And I remember the selected Browser tab as "work"
     When I create a named Browser profile "Personal notes"
     And I open a named Browser tab in "Personal notes"
     And I load the docs page of the other fixture in the selected Browser tab
     And I seed synthetic site data in the selected Browser tab as "personal-other"
+    And the selected Browser tab has an inert service worker registration
     And I remember the selected Browser tab as "personal"
     When I choose the Browser tab "Second page"
     Then the site-data route for the remembered "personal" tab is unavailable as "NotSelected"
@@ -111,8 +114,10 @@ Feature: Named Browser profiles in the Browser pane
     Then the Browser reset notice names the selected origin
     And the site-data route for the selected Browser tab is not busy
     And the selected Browser tab cleared synthetic site data "work-home" but keeps its cookie
+    And the selected Browser tab has no service worker registration
     When I choose the Browser tab "Docs"
     Then the selected Browser tab has synthetic site data "personal-other"
+    And the selected Browser tab has an inert service worker registration
     When I open a named Browser tab in "Work notes"
     And I choose the Browser tab "Second page"
     Then the site-data route for the remembered "work" tab is unavailable as "NotExclusive"

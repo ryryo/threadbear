@@ -52,6 +52,30 @@ export type Sites = {
 
 let servers: http.Server[] = [];
 
+/** A synthetic service worker path and scope shared by both loopback sites.
+ * It is not under an existing fixture page path, so registering it cannot
+ * intercept or replace any fixture request. */
+export const SITE_DATA_WORKER = {
+  path: '/tb-site-data-sw/sw.js',
+  scope: '/tb-site-data-sw/',
+} as const;
+
+const SITE_DATA_WORKER_SCRIPT = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+`;
+
+function serviceWorkerRoute(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  const pathname = (req.url ?? '').split('?')[0];
+  if (pathname !== SITE_DATA_WORKER.path) return false;
+  res.writeHead(200, {
+    'content-type': 'text/javascript; charset=utf-8',
+    'cache-control': 'no-store',
+    'service-worker-allowed': SITE_DATA_WORKER.scope,
+  });
+  res.end(SITE_DATA_WORKER_SCRIPT);
+  return true;
+}
+
 type ExtraRoute = (req: http.IncomingMessage, res: http.ServerResponse, base: string) => boolean;
 
 function serve(pages: (base: string) => Record<string, string>, extra?: ExtraRoute): Promise<string> {
@@ -207,7 +231,10 @@ function authRoute(
 }
 
 export async function startSites(): Promise<Sites> {
-  const other = await serve(() => ({ '/video': '<!doctype html><title>Video</title><p>A video on another site.</p>', '/docs': '<!doctype html><title>Docs</title>' }));
+  const other = await serve(
+    () => ({ '/video': '<!doctype html><title>Video</title><p>A video on another site.</p>', '/docs': '<!doctype html><title>Docs</title>' }),
+    serviceWorkerRoute,
+  );
   const counts: DownloadCounts = { attachment: 0, redirect: 0, target: 0, auth: 0, authorization: 0, slow: 0, wrongSize: 0, noLength: 0 };
   const authCounts: AuthCounts = { challenges: 0, accepted: 0, rejected: 0 };
   const authUser = 'fixture-user';
@@ -275,7 +302,7 @@ document.getElementById('late-link').onclick = () => {
 window.hits = [];
 addEventListener('mousedown', (e) => hits.push({ x: e.clientX, y: e.clientY, on: e.target.id || e.target.tagName }), true);
 </script>`,
-  }), (req, res) => downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res));
+  }), (req, res) => downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res) || serviceWorkerRoute(req, res));
   const dashboard = await serve(() => ({
     '/': `<!doctype html><title>Waiting for credentials</title><body style="font:14px -apple-system,system-ui;padding:16px">
 <p><a id="docs" href="${other}/docs">Convex's docs</a></p>

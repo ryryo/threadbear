@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
 import { sites } from '../support/web-runtime.ts';
+import { SITE_DATA_WORKER } from '../support/web-pages.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
 
@@ -360,6 +361,7 @@ type SiteDataValues = {
   cache: string | null;
   cookie: string | null;
 };
+type WorkerView = { scope: string; scriptURL: string };
 
 function rememberedTab(world: ProfileWorld, name: string): string {
   const id = world.siteTabs?.[name];
@@ -398,6 +400,29 @@ async function siteDataValues(world: ProfileWorld): Promise<SiteDataValues> {
     const cookie = document.cookie.split('; ').find(part => part.startsWith('tb-site-data-fixture='))?.split('=')[1] ?? null;
     return { local, session, indexeddb, cache: cached, cookie: cookie === null ? null : decodeURIComponent(cookie) };
   })()`) as SiteDataValues;
+}
+
+async function serviceWorkers(world: ProfileWorld): Promise<WorkerView[]> {
+  return await evalSelected(world, `(async () => {
+    if (!('serviceWorker' in navigator)) {
+      throw new Error('service workers are unavailable in this Browser page');
+    }
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    return registrations.map(registration => ({
+      scope: registration.scope,
+      scriptURL: registration.active?.scriptURL ?? registration.installing?.scriptURL ?? registration.waiting?.scriptURL ?? '',
+    }));
+  })()`) as WorkerView[];
+}
+
+async function selectedSiteDataWorkers(world: ProfileWorld): Promise<WorkerView[]> {
+  const tab = selectedTab(await world.app.dump() as BrowserDump);
+  assert.ok(tab?.url, 'the selected Browser tab has an address');
+  const origin = new URL(tab.url).origin;
+  const workers = await serviceWorkers(world);
+  return workers.filter(worker =>
+    worker.scope === `${origin}${SITE_DATA_WORKER.scope}` &&
+    worker.scriptURL === `${origin}${SITE_DATA_WORKER.path}`);
 }
 
 async function loadAddress(world: ProfileWorld, url: string, title: string): Promise<void> {
@@ -466,6 +491,21 @@ When('I seed synthetic site data in the selected Browser tab as {string}', async
     const cache = await caches.open('tb-site-data-fixture');
     await cache.put('/fixture', new Response(value));
     document.cookie = 'tb-site-data-fixture=' + encodeURIComponent(value) + '; Path=/';
+    if (!('serviceWorker' in navigator)) {
+      throw new Error('service workers are unavailable in this Browser page');
+    }
+    const registration = await navigator.serviceWorker.register(${JSON.stringify(SITE_DATA_WORKER.path)}, {
+      scope: ${JSON.stringify(SITE_DATA_WORKER.scope)},
+    });
+    // The test page is outside the narrow worker scope, so it never becomes
+    // controlled by this registration. Wait for that registration itself.
+    const deadline = Date.now() + 5000;
+    while (registration.active?.state !== 'activated' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (registration.active?.state !== 'activated') {
+      throw new Error('the inert site-data service worker did not activate');
+    }
     return true;
   })()`);
 });
@@ -478,6 +518,21 @@ Then('the selected Browser tab has synthetic site data {string}', async function
     cache: value,
     cookie: value,
   });
+});
+
+Then('the selected Browser tab has an inert service worker registration', async function (this: ProfileWorld) {
+  const workers = await selectedSiteDataWorkers(this);
+  assert.equal(workers.length, 1, `the selected origin has exactly the inert ${SITE_DATA_WORKER.scope} worker`);
+});
+
+Then('the selected Browser tab has no service worker registration', async function (this: ProfileWorld) {
+  let workers = await selectedSiteDataWorkers(this);
+  for (let tries = 0; tries < 100; tries += 1) {
+    if (workers.length === 0) return;
+    await sleep(50);
+    workers = await selectedSiteDataWorkers(this);
+  }
+  assert.fail(`the selected origin still has ${workers.length} service worker registration(s): ${workers.map(worker => worker.scope).join(', ')}`);
 });
 
 Then('the selected Browser tab cleared synthetic site data {string} but keeps its cookie', async function (this: ProfileWorld, value: string) {
