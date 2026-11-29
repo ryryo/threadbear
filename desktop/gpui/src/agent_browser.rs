@@ -1204,15 +1204,18 @@ impl SidePane {
             return;
         };
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
-        for tab in tabs
-            .iter()
-            .filter(|tab| tab.id != selected && !self.browser.pinned.contains(&tab.id))
-        {
+        for tab in &tabs {
+            if tab.id == selected || self.browser.pinned.contains(&tab.id) {
+                continue;
+            }
             let page = crate::web_panels::browser_tab_page(&thread.id, &tab.id, cx);
             self.browser.remember_closed(&thread.id, tab, page.as_ref());
             crate::web_panels::browser_close(&thread.id, &tab.id, cx);
         }
-        let keep: Vec<_> = tabs.into_iter().filter(|tab| tab.id == selected).collect();
+        let keep: Vec<_> = tabs
+            .into_iter()
+            .filter(|tab| tab.id == selected || self.browser.pinned.contains(&tab.id))
+            .collect();
         self.browser.set_order(&thread.id, &keep);
         if self
             .browser
@@ -1714,7 +1717,7 @@ impl SidePane {
         thread: &ThreadSummary,
         tabs: &[crate::web_panels::BrowserTab],
         selected: Option<&str>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let focus = self.browser.focus(cx);
