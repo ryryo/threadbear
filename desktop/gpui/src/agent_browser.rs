@@ -1427,9 +1427,9 @@ impl SidePane {
                             move |sub, _, _| {
                                 Self::browser_manage_profiles_submenu(
                                     sub,
-                                    entries,
-                                    manage_side,
-                                    manage_thread,
+                                    &entries,
+                                    &manage_side,
+                                    &manage_thread,
                                     owner_handle,
                                     stale_default,
                                 )
@@ -1504,15 +1504,15 @@ impl SidePane {
     /// new-tab menu so each renderer stays focused.
     fn browser_manage_profiles_submenu(
         mut sub: PopupMenu,
-        entries: Vec<crate::web_panels::NamedProfileChoice>,
-        manage_side: WeakEntity<Self>,
-        manage_thread: String,
+        entries: &[crate::web_panels::NamedProfileChoice],
+        manage_side: &WeakEntity<Self>,
+        manage_thread: &str,
         owner_handle: AnyWindowHandle,
         stale_default: bool,
     ) -> PopupMenu {
         for choice in entries {
             let rename_side = manage_side.clone();
-            let rename_thread = manage_thread.clone();
+            let rename_thread = manage_thread.to_owned();
             let rename_id = choice.id.clone();
             let rename_label = choice.label.clone();
             let owner = owner_handle;
@@ -1537,7 +1537,7 @@ impl SidePane {
             );
 
             let default_side = manage_side.clone();
-            let default_thread = manage_thread.clone();
+            let default_thread = manage_thread.to_owned();
             let default_id = choice.id.clone();
             let default_label = choice.label.clone();
             let default_title = if choice.is_default {
@@ -1575,7 +1575,7 @@ impl SidePane {
             );
 
             let remove_side = manage_side.clone();
-            let remove_thread = manage_thread.clone();
+            let remove_thread = manage_thread.to_owned();
             let remove_id = choice.id.clone();
             let remove_label = choice.label.clone();
             let can_remove = choice.can_remove;
@@ -1603,7 +1603,7 @@ impl SidePane {
         }
         if stale_default {
             let side = manage_side.clone();
-            let thread = manage_thread.clone();
+            let thread = manage_thread.to_owned();
             let owner = owner_handle;
             sub = sub.separator().item(
                 PopupMenuItem::new(tr!("Stop using a default for new tabs")).on_click(
