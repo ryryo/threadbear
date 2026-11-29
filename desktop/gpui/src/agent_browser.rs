@@ -972,8 +972,9 @@ impl SidePane {
                 this.cancel_browser_note();
                 crate::web_panels::browser_select(&thread_id, &id, cx);
             });
+            let tip = threadbear_core::trf!("Show Browser tab {title}", title = title);
             row = row.child(
-                PushButton::new(tab.id.clone(), title, tr!("Show this Browser tab"))
+                PushButton::new(tab.id.clone(), title, tip)
                     .small()
                     .disabled(selected == Some(tab.id.as_str()))
                     .render(cx, select),

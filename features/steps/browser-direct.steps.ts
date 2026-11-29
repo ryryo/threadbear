@@ -219,7 +219,7 @@ Then('a safe Browser screenshot is returned as a PNG', async function (this: Fix
 });
 
 When('I select embedded tab A and return it to the agent', async function (this: Fixture) {
-  await this.app.do({ cmd: 'click', tipPrefix: 'Show this Browser tab' });
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
   await this.until('handed-off tab A is visible', d => page(this, d, this.directA)?.hidden === false);
   await this.app.do({ cmd: 'click', tipPrefix: 'Let the agent resume this Browser tab' });
   const list = await done(this, { action: 'list' });
@@ -286,7 +286,7 @@ Then('neither a snapshot nor an image exposes that closed tree', async function 
 });
 
 When('I display tab A while the agent is clicking a slow button', async function (this: Fixture) {
-  await this.app.do({ cmd: 'click', tipPrefix: 'Show this Browser tab' });
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
   await this.until('tab A visible before the click', d => page(this, d, this.directA)?.hidden === false);
   await contents(this, this.directA, `(() => {
     const button = document.createElement('button');
