@@ -289,6 +289,51 @@ browser is `agent-chrome`), as the same tab number can be in two. Replies use
 files are read or imported, and stills stay in memory on this Mac. Both sides
 ignore fields they don't know.
 
+### Direct control of embedded Browser tabs
+
+On a local Mac runner with the matching GPUI app, the agent tools can operate
+a thread's embedded Chromium tabs. The visible tab and the command target are
+independent. Listing returns opaque tab IDs, safe display URLs and titles,
+and the visible tab when there is one. Replies from opening a tab include its
+ID. All other operations take the ID explicitly. No command selects a tab,
+focuses a window or sends input to the OS. Switching to a different tab in the
+pane leaves the original tab and its page alive. Closed IDs are never reused
+in that app session. The app reports an explicit capacity error instead of
+evicting an open tab.
+
+Tools include listing and snapshotting, opening and navigating, clicking,
+filling ordinary text fields, scrolling, capturing the page, and handing
+the tab to the user. A snapshot carries bounded visible content and opaque
+element references tied to the requesting thread, tab, document and snapshot.
+A stale or foreign reference fails before dispatch. Hidden, disabled, sensitive
+and unsupported controls can't be activated with a reference. A page's own
+content and returned screenshots are untrusted input. Browser commands do
+not expose generic evaluation, arbitrary DevTools methods, profile data or
+browser credentials. Only HTTP(S) pages are eligible. An agent action never
+opens a native file chooser, download, external application or surprise window.
+When the user is using a tab or marking the page for a comment, agent
+mutations wait for a handoff or fail before dispatch. A handoff affects only
+its target tab, closes its existing mutation queue and never raises its window.
+
+Read and mutation tools keep the thread's existing provider permission
+policy. The same runner maps its Claude MCP and Codex tools to one typed
+command path. Browser notifications are delivered privately to a single
+verified desktop connection, scoped to a request ID, thread, tab and
+deadline. The desktop results can only settle that request once, on that
+same connection. Runner diagnostics do not record page contents or inputs.
+The app checks the active document, element and ownership again at dispatch.
+Disconnect, app replacement and ambiguous mutations never cause a replay.
+A failure before dispatch is distinguished from an unknown result after
+possible execution.
+
+The runner uses the OS socket holder on its owner loopback connection, the
+installed GPUI bundle and the running process signature to establish the
+recipient. It matches all four TCP endpoints and the single process identity
+(including its start generation) on both sides of signature verification.
+Process replacement, multiple recipients, or a nonmatching installed build
+makes the feature unavailable. The phone, web, Swift, other runners and Box
+do not register as a Browser command recipient.
+
 ## Pull requests
 
 A github.com PR link clicked in a reply or in Highlights opens as a dock

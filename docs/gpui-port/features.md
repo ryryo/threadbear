@@ -316,6 +316,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `browser.handoff` | Your turn and Done | Handoff marks a page | Drawn. | build | S | `AgentBrowserPanel` |
 | `browser.address` | New page by address | Field at the top | Open in the thread's CEF Web view or, in Agent tabs, in BrowserBear. | kit | S | `AgentBrowserPanel` |
 | `browser.comment` | Page comments | Pick a page element or area and add it to the thread's draft | Live CEF selection, one-step attach to an inline draft chip, optional crop, and sent chip details. | build | L | none (GPUI only) |
+| `browser.direct` | Direct control of embedded tabs | Agent operates a specific embedded tab without selecting it or sending OS input | Verified local Runner connection and typed commands into existing Mac CEF, with a separate visible tab and per-tab handoff. | build | L | none (GPUI only) |
 | `pane.prs` | Pull requests in the pane | A GitHub PR link opens as a tab beside the thread (Overview with branch, status, checks, description, activity and a comment box; Diff; Checks), with Review, Merge and Close that spin until GitHub answers, and Start a thread or Ask Claude to review | `pr_view.rs` over the pane as a preview (`Target::Pr`); rules in `core/src/pull_requests.rs`; the runner's `github.*` through gh. | build | M | none (GPUI only) |
 
 ## 12. File previews and folders
