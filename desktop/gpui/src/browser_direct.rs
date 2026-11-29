@@ -17,6 +17,8 @@ const SCRIPT: &str = concat!(
     "(() => {\n",
     include_str!("browser_direct/observe.js"),
     "\n",
+    include_str!("browser_direct/input.js"),
+    "\n",
     include_str!("browser_direct/control.js"),
     "\n})()",
 );
@@ -128,6 +130,30 @@ enum Command {
         reference: String,
         text: String,
     },
+    Select {
+        #[serde(rename = "ref")]
+        reference: String,
+        values: Vec<String>,
+    },
+    SetChecked {
+        #[serde(rename = "ref")]
+        reference: String,
+        checked: bool,
+    },
+    Clear {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+    ScrollIntoView {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+    ScrollContainer {
+        #[serde(rename = "ref")]
+        reference: String,
+        x: i32,
+        y: i32,
+    },
     Scroll {
         pixels: i32,
     },
@@ -143,6 +169,11 @@ impl Command {
                 | Self::History { .. }
                 | Self::Click { .. }
                 | Self::Fill { .. }
+                | Self::Select { .. }
+                | Self::SetChecked { .. }
+                | Self::Clear { .. }
+                | Self::ScrollIntoView { .. }
+                | Self::ScrollContainer { .. }
                 | Self::Scroll { .. }
         )
     }
@@ -652,6 +683,19 @@ async fn page_command(
         Command::Click { reference } => json!({"action":"click","ref":reference,"epoch":epoch}),
         Command::Fill { reference, text } => {
             json!({"action":"fill","ref":reference,"text":text,"epoch":epoch})
+        }
+        Command::Select { reference, values } => {
+            json!({"action":"select","ref":reference,"values":values,"epoch":epoch})
+        }
+        Command::SetChecked { reference, checked } => {
+            json!({"action":"set_checked","ref":reference,"checked":checked,"epoch":epoch})
+        }
+        Command::Clear { reference } => json!({"action":"clear","ref":reference,"epoch":epoch}),
+        Command::ScrollIntoView { reference } => {
+            json!({"action":"scroll_into_view","ref":reference,"epoch":epoch})
+        }
+        Command::ScrollContainer { reference, x, y } => {
+            json!({"action":"scroll_container","ref":reference,"x":x,"y":y,"epoch":epoch})
         }
         Command::Scroll { pixels } => json!({"action":"scroll","pixels":pixels}),
         Command::Screenshot => json!({"action":"screenshot"}),

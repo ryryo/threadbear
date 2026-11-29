@@ -8,7 +8,7 @@ import { pane } from '../support/pane.ts';
 
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
 type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
-type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean }[] } & BrowserResult;
+type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean; scrollable?: boolean }[] } & BrowserResult;
 type Fixture = ThreadbearWorld & {
   directThread: string;
   directA: string;
@@ -449,6 +449,8 @@ When('the agent follows history in hidden tab A', async function (this: Fixture)
 When('the agent observes a control and waits for a result in hidden tab A', async function (this: Fixture) {
   this.directBefore = await this.app.dump() as BrowserDump;
   const observation = await done(this, { action: 'observe', tab: this.directA }) as Snapshot;
+  assert.match(String(observation.text), /Another of this site's pages/);
+  assert.doesNotMatch(JSON.stringify(observation), /masked-split-needle|shadow protected marker/);
   const button = observation.elements.find(element => element.label === 'Count one click');
   assert.ok(button);
   assert.equal(button.role, 'button');
@@ -467,4 +469,49 @@ When('the agent observes a control and waits for a result in hidden tab A', asyn
 Then('the original reference still works', async function (this: Fixture) {
   await done(this, { action: 'click', tab: this.directA, ref: this.directRef });
   assert.equal(await contents(this, this.directA, 'document.body.dataset.clicks'), '1');
+});
+
+When('the agent changes controls and scrolls a container in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  await contents(this, this.directA, `(() => {
+    const group = document.createElement('div');
+    group.innerHTML = '<select id="test-select" aria-label="Fixture choices"><option value="old">Old</option><option value="new">New</option></select>' +
+      '<input id="test-check" type="checkbox" aria-label="Fixture toggle">' +
+      '<div id="test-scroll" aria-label="Fixture container" style="height:40px;overflow:auto"><div style="height:300px">More</div></div>';
+    const select = group.querySelector('select');
+    select.addEventListener('input', () => { group.dataset.input = select.value; });
+    select.addEventListener('change', () => { group.dataset.change = select.value; });
+    group.id = 'test-form';
+    document.body.prepend(group);
+    return true;
+  })()`);
+  const snapshot = await done(this, { action: 'observe', tab: this.directA }) as Snapshot;
+  const select = snapshot.elements.find(element => element.label === 'Fixture choices');
+  const check = snapshot.elements.find(element => element.label === 'Fixture toggle');
+  const field = snapshot.elements.find(element => element.label === 'Fixture text field');
+  const container = snapshot.elements.find(element => element.label === 'Fixture container');
+  assert.equal(select?.role, 'combobox');
+  assert.ok(select && check && field && container?.scrollable);
+
+  const tab = this.directA;
+  const missing = await call(this, { action: 'select', tab, ref: select.ref, values: ['missing'] });
+  assert.equal(missing.status, 'not_executed', JSON.stringify(missing));
+  assert.equal(await contents(this, tab, "document.querySelector('#test-select').value"), 'old');
+  await done(this, { action: 'select', tab, ref: select.ref, values: ['new'] });
+  await done(this, { action: 'set_checked', tab, ref: check.ref, checked: true });
+  await done(this, { action: 'fill', tab, ref: field.ref, text: 'draft' });
+  await done(this, { action: 'clear', tab, ref: field.ref });
+  await done(this, { action: 'scroll_container', tab, ref: container.ref, x: 0, y: 90 });
+});
+
+Then('the form and container receive those changes', async function (this: Fixture) {
+  const result = await contents(this, this.directA, `({
+    value: document.querySelector('#test-select').value,
+    input: document.querySelector('#test-form').dataset.input,
+    change: document.querySelector('#test-form').dataset.change,
+    checked: document.querySelector('#test-check').checked,
+    field: document.querySelector('input[placeholder="Fixture text field"]').value,
+    scroll: document.querySelector('#test-scroll').scrollTop,
+  })`);
+  assert.deepEqual(result, { value: 'new', input: 'new', change: 'new', checked: true, field: '', scroll: 90 });
 });

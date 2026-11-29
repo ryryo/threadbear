@@ -95,3 +95,10 @@ Feature: Direct control of embedded Browser tabs
     When the agent observes a control and waits for a result in hidden tab A
     Then the original reference still works
     And tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Form controls and nested scrolling stay in the hidden tab
+    Given the Browser has two live tabs in this thread
+    When the agent changes controls and scrolls a container in hidden tab A
+    Then the form and container receive those changes
+    And tab B is still visible and its page is unchanged

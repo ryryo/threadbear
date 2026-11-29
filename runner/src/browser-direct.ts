@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -22,6 +22,7 @@ const IMAGE_LIMIT = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT = 24;
 const tab = z.string().regex(/^tab-[a-f0-9]+-[0-9]+$/).max(80);
 const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
+const scrollDistance = z.number().int().min(-3000).max(3000);
 export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
 export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
 const url = z.string().max(3000).refine((value) => {
@@ -51,7 +52,12 @@ export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('history'), tab, operation: browserHistoryOperation }),
   z.strictObject({ action: z.literal('click'), tab, ref }),
   z.strictObject({ action: z.literal('fill'), tab, ref, text: z.string().max(8000) }),
-  z.strictObject({ action: z.literal('scroll'), tab, pixels: z.number().int().min(-3000).max(3000) }),
+  z.strictObject({ action: z.literal('scroll'), tab, pixels: scrollDistance }),
+  z.strictObject({ action: z.literal('select'), tab, ref, values: z.array(z.string().max(500)).max(32) }),
+  z.strictObject({ action: z.literal('set_checked'), tab, ref, checked: z.boolean() }),
+  z.strictObject({ action: z.literal('clear'), tab, ref }),
+  z.strictObject({ action: z.literal('scroll_into_view'), tab, ref }),
+  z.strictObject({ action: z.literal('scroll_container'), tab, ref, x: scrollDistance, y: scrollDistance }),
   z.strictObject({ action: z.literal('handoff'), tab }),
 ]);
 export type BrowserCommand = z.infer<typeof browserRead> | z.infer<typeof browserAct>;
@@ -60,9 +66,12 @@ export type BrowserResult = { status: 'done' | 'not_executed' | 'outcome_unknown
 export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Promise<BrowserResult>;
 
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
-  const capability = command.action;
-  return (capability !== 'history' && capability !== 'observe' && capability !== 'wait')
-    || operations?.has(capability) === true;
+  switch (command.action) {
+    case 'history': case 'observe': case 'wait': return operations?.has(command.action) === true;
+    case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
+      return operations?.has('form_input') === true;
+    default: return true;
+  }
 }
 
 export const notExecuted = (reason: string): BrowserResult => ({ status: 'not_executed', reason });
@@ -78,6 +87,7 @@ const element = z.strictObject({
 const snapshot = {
   status: finished, text: z.string().max(8000), truncated: z.boolean(),
 };
+const changedElement = z.strictObject({ status: finished });
 const success = {
   list: z.strictObject({
     status: finished, visibleTab: tab.nullable(),
@@ -88,16 +98,21 @@ const success = {
   open: z.strictObject({ status: finished, tab }),
   navigate: z.strictObject({ status: finished, tab, navigating: z.literal(true) }),
   history: z.strictObject({ status: finished, tab }),
-  click: z.strictObject({ status: finished }),
-  fill: z.strictObject({ status: finished }),
-  scroll: z.strictObject({ status: finished }),
+  click: changedElement,
+  fill: changedElement,
+  scroll: changedElement,
+  select: changedElement,
+  set_checked: changedElement,
+  clear: changedElement,
+  scroll_into_view: changedElement,
+  scroll_container: changedElement,
   handoff: z.strictObject({ status: finished, tab, human: z.literal(true) }),
   snapshot: z.strictObject({ ...snapshot, elements: z.array(element).max(120) }),
   observe: z.strictObject({
     ...snapshot,
     elements: z.array(element.extend({
       role: z.string().max(40), enabled: z.boolean(), checked: z.boolean().optional(),
-      selected: z.boolean().optional(), expanded: z.boolean().optional(),
+      selected: z.boolean().optional(), expanded: z.boolean().optional(), scrollable: z.boolean().optional(),
     })).max(120),
   }),
   wait: z.strictObject({ status: finished, matched: z.boolean() }),

@@ -2273,20 +2273,25 @@ export function buildThreadbearTools(
     ),
     tool(
       'browser_act',
-      "Operate this thread's embedded Browser without selecting its tab. Open with a URL and keep the returned ID. Other actions take the exact tab ID. Click and fill require a ref from its latest snapshot. History takes an operation. Handoff returns control to the user. For an unknown outcome, inspect before retrying.",
+      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Element actions take a fresh ref. Select takes option values. History takes an operation. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
       {
-        action: z.enum(['open', 'navigate', 'history', 'click', 'fill', 'scroll', 'handoff']),
+        action: z.enum(['open', 'navigate', 'history', 'click', 'fill', 'scroll', 'select',
+          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'handoff']),
         tab: z.string().optional(),
         url: z.string().optional(),
         ref: z.string().optional(),
         text: z.string().optional(),
         pixels: z.number().optional(),
         operation: browserHistoryOperation.optional(),
+        values: z.array(z.string()).optional(),
+        checked: z.boolean().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
       },
       async (args, extra) => {
         const { signal } = (extra ?? {}) as { signal?: AbortSignal };
         const parsed = browserAct.safeParse(args);
-        if (!parsed.success) return fail('The action arguments do not match its tab, URL, element ref, text or scroll distance.');
+        if (!parsed.success) return fail(z.prettifyError(parsed.error));
         const result = await browser(parsed.data, signal);
         return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: result.status !== 'done' };
       },

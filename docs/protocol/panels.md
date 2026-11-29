@@ -372,6 +372,14 @@ does not replace the latest snapshot or block input while idle. Protected
 page text cannot be used as a match source. A closed tab or changed
 connection ends the wait without dispatching any page mutation.
 
+The `form_input` extension adds `select` by exact option values,
+`set_checked`, `clear`, `scroll_into_view`, and `scroll_container`.
+These are page mutations that take a current element reference from the
+specified tab. Use `observe` for select and scroll container references.
+Changes that have already reached page handlers but cannot confirm their
+result return `outcome_unknown`. These commands do not move native focus
+or use OS input.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

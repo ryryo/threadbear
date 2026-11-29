@@ -85,11 +85,42 @@
   }
 
   function redact(value, secrets, limit) {
-    let text = brief(value, 16000);
-    for (const secret of secrets) text = text.replaceAll(secret, '[protected]');
-    const compact = text.replace(/\s+/g, '');
-    if (secrets.some(secret => compact.includes(secret.replace(/\s+/g, '')))) return '[protected]';
-    return text.slice(0, limit).toWellFormed();
+    const text = brief(value, 16000);
+    if (!secrets.length) return text.slice(0, limit).toWellFormed();
+
+    // Joining separate DOM nodes can put whitespace inside a protected value.
+    // Map compact matches back to the original text so other page text remains
+    // usable. Mark all overlaps before replacing anything.
+    const positions = [];
+    const letters = [];
+    for (let i = 0; i < text.length; i++) {
+      if (/\s/.test(text[i])) continue;
+      positions.push(i);
+      letters.push(text[i]);
+    }
+    const compact = letters.join('');
+    const edges = new Int32Array(text.length + 1);
+    const needles = new Set(secrets.map(secret => secret.replace(/\s+/g, '')));
+    for (const needle of needles) {
+      if (!needle) continue;
+      for (let at = compact.indexOf(needle); at !== -1; at = compact.indexOf(needle, at + 1)) {
+        edges[positions[at]]++;
+        edges[positions[at + needle.length - 1] + 1]--;
+      }
+    }
+
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < edges.length; i++) {
+      if (!edges[i]) continue;
+      const next = depth + edges[i];
+      if (!depth && next) parts.push(text.slice(start, i), '[protected]');
+      if (depth && !next) start = i;
+      depth = next;
+    }
+    parts.push(text.slice(start));
+    return parts.join('').slice(0, limit).toWellFormed();
   }
 
   function visible(el) {
@@ -165,6 +196,13 @@
   }
 
   const observe = makeDirectObservation({ visible, actionable, privateField, redact, field });
+  const input = makeDirectInput({ actionable, privateField, field, fill, hit });
+
+  function scrollable(el) {
+    const style = getComputedStyle(el);
+    return (el.scrollHeight > el.clientHeight && /^(auto|scroll)$/.test(style.overflowY)) ||
+      (el.scrollWidth > el.clientWidth && /^(auto|scroll)$/.test(style.overflowX));
+  }
 
   // The user-visible DOM only. Keep actual nodes for this snapshot and drop the
   // entire registry on the next one; never resolve a previous ref to a selector.
@@ -216,14 +254,17 @@
           text.push(value);
           length += value.length;
         }
-      } else if (node instanceof HTMLElement && candidates.size < MAX_ELEMENTS &&
-          (node.matches(clickable) || field(node) || (structured && node instanceof HTMLSelectElement)) && actionable(node)) {
+      } else if (node instanceof HTMLElement && candidates.size < MAX_ELEMENTS && actionable(node)) {
+        const canClick = node.matches(clickable);
+        const canFill = field(node) && !node.readOnly;
+        const canScroll = structured && scrollable(node);
+        if (!canClick && !field(node) && !(structured && node instanceof HTMLSelectElement) && !canScroll) continue;
         const ref = id + ':' + candidates.size;
         const label = redact(node.getAttribute('aria-label') ?? node.labels?.[0]?.textContent ??
           (field(node) ? node.placeholder : node.textContent), secrets, 120);
         candidates.set(ref, node);
-        rows.push({ ref, label, click: node.matches(clickable), fill: field(node) && !node.readOnly,
-          ...(structured ? observe.describe(node, secrets) : {}) });
+        rows.push({ ref, label, click: canClick, fill: canFill,
+          ...(structured ? { ...observe.describe(node, secrets), ...(canScroll ? { scrollable: true } : {}) } : {}) });
       }
     }
     const combined = redact(text.join(' '), secrets, MAX_TEXT);
@@ -261,7 +302,10 @@
     }
     const el = location.href === address && request.epoch === epoch ? refs.get(request.ref) : null;
     if (!el || !actionable(el)) return { status: 'not_executed', reason: 'Take a fresh snapshot of this tab.' };
-    const error = request.action === 'click' ? click(el) : fill(el, request.text);
-    return error ? { status: 'not_executed', reason: error } : { status: 'done' };
+    if (request.action === 'click' || request.action === 'fill') {
+      const error = request.action === 'click' ? click(el) : fill(el, request.text);
+      return error ? { status: 'not_executed', reason: error } : { status: 'done' };
+    }
+    return input(request, el) ?? { status: 'not_executed', reason: 'Unsupported element action.' };
   };
 })();
