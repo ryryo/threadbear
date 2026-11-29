@@ -387,16 +387,7 @@
   pendingBox.style.cssText = "position:fixed;top:0;left:0;pointer-events:none;border:1px dashed #2563eb;border-radius:3px;box-sizing:border-box;display:none";
   boxes.append(pendingBox, hoverBox, marqueeBox);
   content.append(svg, boxes);
-  const chrome = document.createElement("div");
-  chrome.style.cssText = [
-    "position:fixed", "left:50%", "top:10px", "transform:translateX(-50%)",
-    "display:flex", "flex-wrap:wrap", "align-items:center", "gap:2px",
-    "max-width:calc(100vw - 16px)", "padding:4px", "border-radius:8px",
-    "background:rgba(24,24,27,0.94)", "color:#fafafa",
-    "font:12px/1.3 ui-sans-serif,system-ui,-apple-system,sans-serif",
-    "box-shadow:0 4px 18px rgba(0,0,0,0.35)", "pointer-events:auto", "z-index:10",
-  ].join(";");
-  shadow.append(layer, content, chrome);
+  shadow.append(layer, content);
 
   let tool = elementMode ? "select" : "region";
   let color = DEFAULT_COLOR;
@@ -423,8 +414,6 @@
   let pending = undefined;
   let lastAnchor = null;
   const regionNodes = new Map();
-  const toolButtons = new Map();
-  let statusText = null;
 
   function publish(value) {
     if (waiting) {
@@ -730,7 +719,6 @@
       shapes: exportShapes(),
       ...flags,
     });
-    updateStatus();
   }
 
   function renderShapes() {
@@ -738,7 +726,6 @@
     for (const shape of shapes) svg.appendChild(shapeNode(shape));
     if (activeShape) svg.appendChild(shapeNode(activeShape));
     updatePendingBox();
-    updateStatus();
   }
 
   function record(before) {
@@ -773,8 +760,10 @@
     publishTarget(stamp());
   }
 
+  const TOOL_IDS = new Set(["select", "region", "marquee", "pen", "highlight", "arrow", "rect", "ellipse", "text", "erase"]);
+
   function setTool(nextTool) {
-    if (tool === nextTool) return;
+    if (!TOOL_IDS.has(nextTool) || tool === nextTool) return;
     if (pendingText) clearPendingText();
     tool = nextTool;
     dragStart = null;
@@ -784,105 +773,22 @@
     hoverBox.style.display = "none";
     marqueeBox.style.display = "none";
     renderShapes();
-    refreshToolbar();
     publishTarget(stamp());
   }
 
   function setColor(nextColor) {
+    if (!MARKUP_COLORS.includes(nextColor)) return;
     color = nextColor;
-    refreshToolbar();
   }
 
-  function cycleWidth() {
-    width = MARKUP_WIDTHS[(MARKUP_WIDTHS.indexOf(width) + 1) % MARKUP_WIDTHS.length];
-    refreshToolbar();
+  function setWidth(nextWidth) {
+    if (!MARKUP_WIDTHS.includes(nextWidth)) return;
+    width = nextWidth;
   }
 
-  function cycleFontSize() {
-    fontSize = MARKUP_FONT_SIZES[(MARKUP_FONT_SIZES.indexOf(fontSize) + 1) % MARKUP_FONT_SIZES.length];
-    refreshToolbar();
-  }
-
-  function createButton(parent, label, title, onClick) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.title = title;
-    button.setAttribute("aria-label", title);
-    button.style.cssText = "height:24px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:#e4e4e7;font:12px/1 ui-sans-serif,system-ui,sans-serif;cursor:pointer;white-space:nowrap";
-    button.addEventListener("click", event => {
-      if (!event.isTrusted) return;
-      onClick();
-    });
-    button.addEventListener("pointerdown", event => event.stopPropagation());
-    parent.appendChild(button);
-    return button;
-  }
-
-  function buildToolbar() {
-    const tools = [
-      ["select", "Select", "Select elements (V)"],
-      ["region", "Area", "Draw an area (R)"],
-      ["marquee", "Group", "Select several elements (M)"],
-      ["pen", "Draw", "Draw freehand (D)"],
-      ["highlight", "Highlight", "Highlight freehand (H)"],
-      ["arrow", "Arrow", "Draw an arrow (A)"],
-      ["rect", "Box", "Draw a box (B)"],
-      ["ellipse", "Oval", "Draw an oval (O)"],
-      ["text", "Text", "Place text (T)"],
-      ["erase", "Erase", "Remove an annotation (E)"],
-    ];
-    for (const [candidate, label, title] of tools) {
-      toolButtons.set(candidate, createButton(chrome, label, title, () => setTool(candidate)));
-    }
-    const separator = document.createElement("span");
-    separator.style.cssText = "width:1px;height:16px;background:#3f3f46;margin:0 3px";
-    chrome.appendChild(separator);
-    for (const swatch of MARKUP_COLORS) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.title = `Use ${swatch}`;
-      button.setAttribute("aria-label", `Use ${swatch}`);
-      button.style.cssText = `width:16px;height:16px;border-radius:50%;border:1px solid rgba(255,255,255,.6);background:${swatch};cursor:pointer;padding:0`;
-      button.addEventListener("click", event => {
-        if (event.isTrusted) setColor(swatch);
-      });
-      button.addEventListener("pointerdown", event => event.stopPropagation());
-      chrome.appendChild(button);
-    }
-    const widthButton = createButton(chrome, `${width}px`, "Change drawing width", cycleWidth);
-    widthButton.dataset.role = "width";
-    const fontButton = createButton(chrome, `${fontSize}px`, "Change text size", cycleFontSize);
-    fontButton.dataset.role = "font";
-    const undoButton = createButton(chrome, "Undo", "Undo the last drawing (Ctrl/Cmd+Z)", undo);
-    undoButton.dataset.role = "undo";
-    const redoButton = createButton(chrome, "Redo", "Redo the last drawing (Ctrl/Cmd+Shift+Z)", redo);
-    redoButton.dataset.role = "redo";
-    statusText = document.createElement("span");
-    statusText.style.cssText = "margin-left:4px;color:#a1a1aa;white-space:nowrap";
-    chrome.appendChild(statusText);
-  }
-
-  function refreshToolbar() {
-    for (const [candidate, button] of toolButtons) {
-      const active = candidate === tool;
-      button.style.background = active ? "#2563eb" : "transparent";
-      button.style.color = active ? "#fff" : "#e4e4e7";
-    }
-    for (const button of chrome.querySelectorAll("button[data-role]")) {
-      if (button.dataset.role === "width") button.textContent = `${width}px`;
-      if (button.dataset.role === "font") button.textContent = `${fontSize}px`;
-      if (button.dataset.role === "undo") button.disabled = past.length === 0 && !activeShape;
-      if (button.dataset.role === "redo") button.disabled = future.length === 0;
-    }
-    if (statusText) {
-      const count = selected.size + regions.length + shapes.length + (activeShape ? 1 : 0) + (pendingText ? 1 : 0);
-      statusText.textContent = count === 0 ? "Choose or draw a target" : `${count} target${count === 1 ? "" : "s"}`;
-    }
-  }
-
-  function updateStatus() {
-    refreshToolbar();
+  function setFontSize(nextSize) {
+    if (!MARKUP_FONT_SIZES.includes(nextSize)) return;
+    fontSize = nextSize;
   }
 
   function updatePendingBox() {
@@ -1222,7 +1128,6 @@
     const before = stamp();
     if (!before) return null;
     suspended = true;
-    chrome.style.visibility = "hidden";
     hoverBox.style.display = "none";
     marqueeBox.style.display = "none";
     pendingBox.style.display = "none";
@@ -1242,16 +1147,13 @@
     dragStart = null;
     activeShape = null;
     renderShapes();
-    refreshToolbar();
     publishTarget(stamp());
   }
 
-  buildToolbar();
-  refreshToolbar();
   renderShapes();
   globalThis.threadbearPicker = {
-    id, next, stop, stamp, prepare, switchMode, setTool, undo, redo,
-    addText, cancelText,
+    id, next, stop, stamp, prepare, switchMode, setTool, setColor, setWidth,
+    setFontSize, undo, redo, addText, cancelText,
   };
   detachObserver.observe(document.documentElement, { childList: true, subtree: true });
   raiseOverlay();

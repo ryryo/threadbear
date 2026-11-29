@@ -14,4 +14,6 @@
 
 mod model;
 
-pub(crate) use model::{display_target, AnnotationExport, TargetKind, Tool};
+pub(crate) use model::{
+    color_name, display_target, AnnotationExport, TargetKind, Tool, COLORS, FONT_SIZES, WIDTHS,
+};

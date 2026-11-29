@@ -41,19 +41,31 @@ impl Tool {
         Self::Eraser,
     ];
 
-    pub(crate) fn key(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
-            Self::Select => "V",
-            Self::Region => "R",
-            Self::Marquee => "M",
-            Self::Pen => "D",
-            Self::Highlight => "H",
-            Self::Arrow => "A",
-            Self::Rect => "B",
-            Self::Ellipse => "O",
-            Self::Text => "T",
-            Self::Eraser => "E",
+            Self::Select => "select",
+            Self::Region => "region",
+            Self::Marquee => "marquee",
+            Self::Pen => "pen",
+            Self::Highlight => "highlight",
+            Self::Arrow => "arrow",
+            Self::Rect => "rect",
+            Self::Ellipse => "ellipse",
+            Self::Text => "text",
+            Self::Eraser => "erase",
         }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.id() == id)
+    }
+
+    pub(crate) fn next(self) -> Self {
+        let index = Self::ALL
+            .into_iter()
+            .position(|tool| tool == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -70,29 +82,27 @@ impl Tool {
             Self::Eraser => "Erase",
         }
     }
+}
 
-    /// One line for the note card. Kept short so the card still works in a
-    /// narrow pane, where the control row wraps rather than assuming a width.
-    pub(crate) fn hint_line() -> String {
-        let mut out = String::new();
-        for (index, tool) in Self::ALL.into_iter().enumerate() {
-            if index > 0 {
-                out.push_str(" · ");
-            }
-            out.push_str(tool.key());
-            out.push(' ');
-            out.push_str(tool.label());
-        }
-        out.push_str(" · Ctrl/Cmd+Z Undo");
-        out
-    }
+/// The picker's fixed ink choices. They become exported PNG content, so they
+/// stay independent of the app's UI theme.
+pub(crate) const COLORS: [(&str, &str); 7] = [
+    ("#ef4444", "Red"),
+    ("#f97316", "Orange"),
+    ("#eab308", "Yellow"),
+    ("#22c55e", "Green"),
+    ("#3b82f6", "Blue"),
+    ("#111827", "Black"),
+    ("#ffffff", "White"),
+];
+pub(crate) const WIDTHS: [f32; 3] = [2., 4., 8.];
+pub(crate) const FONT_SIZES: [f32; 5] = [14., 18., 24., 32., 48.];
 
-    #[cfg(test)]
-    pub(crate) fn from_key(key: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|tool| tool.key().eq_ignore_ascii_case(key))
-    }
+pub(crate) fn color_name(color: &str) -> &'static str {
+    COLORS
+        .into_iter()
+        .find_map(|(value, name)| (value == color).then_some(name))
+        .unwrap_or("Colour")
 }
 
 /// A point in CSS viewport pixels, the coordinate space the picker reports.
@@ -501,11 +511,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn every_tool_has_a_hint_and_an_unambiguous_key() {
-        let hints = Tool::hint_line();
+    fn every_tool_has_an_id_and_cycles_back() {
         for tool in Tool::ALL {
-            assert!(hints.contains(tool.label()), "{} missing", tool.label());
-            assert_eq!(Tool::from_key(tool.key()), Some(tool));
+            assert_eq!(Tool::from_id(tool.id()), Some(tool));
+            assert!(!tool.label().is_empty());
+            let mut cycled = tool;
+            for _ in 0..Tool::ALL.len() {
+                cycled = cycled.next();
+            }
+            assert_eq!(cycled, tool);
         }
     }
 

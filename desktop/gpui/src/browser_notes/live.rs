@@ -1,3 +1,4 @@
+use super::extensions::Tool;
 use super::geometry::Rect;
 use gpui_kit::{AsyncApp, Image, ImageFormat};
 use serde::Deserialize;
@@ -237,10 +238,36 @@ impl LivePicker {
         }
     }
 
-    pub(super) fn switch_mode(&self, element: bool) {
-        if let Some(params) = self.command(&format!("switchMode({element})")) {
-            drop(self.page.devtools("Runtime.evaluate", params));
-        }
+    fn dispatch(&self, call: String) -> bool {
+        let Some(params) = self.command(&call) else {
+            return false;
+        };
+        drop(self.page.devtools("Runtime.evaluate", params));
+        true
+    }
+
+    /// Toolbar choices travel as allowlisted enum ids, never page input.
+    pub(super) fn set_tool(&self, tool: Tool) -> bool {
+        self.dispatch(format!("setTool({})", json!(tool.id())))
+    }
+
+    pub(super) fn set_color(&self, color: &str) -> bool {
+        let Ok(color) = serde_json::to_string(color) else {
+            return false;
+        };
+        self.dispatch(format!("setColor({color})"))
+    }
+
+    pub(super) fn set_width(&self, width: f32) -> bool {
+        self.dispatch(format!("setWidth({width})"))
+    }
+
+    pub(super) fn set_font_size(&self, size: f32) -> bool {
+        self.dispatch(format!("setFontSize({size})"))
+    }
+
+    pub(super) fn undo(&self) -> bool {
+        self.dispatch("undo()".to_owned())
     }
 
     /// Send only a confirmed text shape, in the picker's isolated world.

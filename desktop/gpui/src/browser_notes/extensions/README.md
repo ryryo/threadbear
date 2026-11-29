@@ -22,6 +22,18 @@ explicit note export, and the compatibility notes for the parent.
 No agent-browser shared code, no new dependency, no network call and no
 Convex/Runner change was added.
 
+## Regression repair
+
+The signed Mac run `17c1cc6d1` failed first-link and region picks because the
+in-page `chrome` strip began at `y=10` with `pointer-events:auto` and wrapped
+over top-of-page content, competing with the picker layer. That strip is
+gone. The inspected page now has only the existing full-page selection layer;
+the tool, colour, size, Undo and Cancel controls live in the GPUI note toolbar
+above the page. Their one-row height matches the prior two-button row, so
+starting a pick or changing a target does not resize the page. Tool ids are
+allowlisted enum ids, and the W09 first-link step clicks the link's DOM centre
+and checks both `Element: <a>` and `keyboard === "app"`.
+
 ## What is wired today
 
 `picker.js` keeps the existing T3 picker contract for `live.rs`:
@@ -38,9 +50,13 @@ The picker adds, in the same closed shadow root:
 - A source-backed drawing model: pen (D), highlight (H), arrow (A), box (B),
   oval (O), text (T) and eraser (E), with whole-list Undo/Redo
   (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y) and Orca's swept eraser hit test.
-- A compact in-page tool strip (Select/Area/Group/tools, colours, widths,
-  text size and Undo/Redo). It wraps against `calc(100vw - 16px)`; it does
-  not assume a fixed width. The GPUI card keeps its viewport-based
+- The existing GPUI note toolbar above the page now carries the current
+  tool, colour, width or text size, Undo and Cancel as small PushButtons.
+  They cycle through fixed, allowlisted choices and dispatch enum ids into
+  the isolated world. The inspected page gains no control strip and no
+  pointer-catching overlay above its content; only the existing full-page
+  selection layer, outlines, ink and a non-interactive pending-text marker
+  remain. The GPUI card keeps its viewport-based
   `compact_width`/`compact_origin` placement and its rows wrap.
 
 The existing capture, pointer blocking, hit testing, hover/selection
@@ -151,7 +167,7 @@ Tested locally in this worktree:
 - The extension model was compiled in an isolated temporary crate with the
   workspace's pinned `serde 1.0.229` / `serde_json 1.0.154`; its 5 tests pass
   (target mapping, export text, picker JSON round-trip, stroke/highlight
-  bounds, tool hints).
+  bounds, tool ids/cycles).
 - Step text was checked against the other step files for collisions, and the
   new steps file parses with the available esbuild TypeScript loader.
 
@@ -161,6 +177,8 @@ Not run here, and therefore not claimed:
   assignment). The isolated model test is not an app build.
 - No live CEF, real pointer, real IME or real Runner run was made.
 - The feature file is tagged `@gpui-pending` for that reason; it is a
-  real-app definition, not a passing result.
+  real-app definition, not a passing result. Its tool changes click the GPUI
+  toolbar, and its first-link step selects the link's DOM centre and checks
+  both the target and `keyboard === "app"`.
 - The Rust text bounds are an estimate; the picker owns the exact measured
   text box used for drawing and cropping.

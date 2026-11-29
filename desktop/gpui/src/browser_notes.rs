@@ -9,7 +9,9 @@ mod placement;
 use crate::highlights::{palette, SidePane};
 use crate::push_button::PushButton;
 use crate::style::px;
-use extensions::{display_target, AnnotationExport, TargetKind, Tool};
+use extensions::{
+    color_name, display_target, AnnotationExport, TargetKind, Tool, COLORS, FONT_SIZES, WIDTHS,
+};
 use geometry::clean_url;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
@@ -80,6 +82,9 @@ pub(crate) struct Pick {
     target: Option<String>,
     kind: TargetKind,
     tool: String,
+    color: String,
+    width: f32,
+    font_size: f32,
     drawings: u32,
     shape_revision: u32,
     text_request: Option<TextRequest>,
@@ -203,7 +208,10 @@ impl SidePane {
             element,
             target: None,
             kind: TargetKind::Element,
-            tool: String::new(),
+            tool: if element { "select" } else { "region" }.to_owned(),
+            color: COLORS[0].0.to_owned(),
+            width: WIDTHS[1],
+            font_size: FONT_SIZES[1],
             drawings: 0,
             shape_revision: 0,
             text_request: None,
@@ -384,6 +392,9 @@ impl SidePane {
             "target": pick.target,
             "kind": pick.kind.as_str(),
             "tool": pick.tool,
+            "colour": pick.color,
+            "width": pick.width,
+            "textSize": pick.font_size,
             "drawings": pick.drawings,
             "shapeRevision": pick.shape_revision,
             "textPending": pick.text_request.is_some(),
@@ -661,15 +672,70 @@ impl SidePane {
         if !matches!(pick.phase, Phase::Selecting) {
             return None;
         }
-        let mode = cx.listener(|this, _: &ClickEvent, _, cx| {
+        let current = Tool::from_id(&pick.tool).unwrap_or(if pick.element {
+            Tool::Select
+        } else {
+            Tool::Region
+        });
+        let next_tool = current.next();
+        let color_index = COLORS
+            .iter()
+            .position(|(colour, _)| *colour == pick.color.as_str())
+            .unwrap_or(0);
+        let next_color = COLORS[(color_index + 1) % COLORS.len()].0;
+        let text_tool = matches!(current, Tool::Text);
+        let width_index = WIDTHS
+            .iter()
+            .position(|width| *width == pick.width)
+            .unwrap_or(1);
+        let next_width = WIDTHS[(width_index + 1) % WIDTHS.len()];
+        let font_index = FONT_SIZES
+            .iter()
+            .position(|size| *size == pick.font_size)
+            .unwrap_or(1);
+        let next_font = FONT_SIZES[(font_index + 1) % FONT_SIZES.len()];
+        let size = if text_tool {
+            pick.font_size
+        } else {
+            pick.width
+        };
+        let tool = cx.listener(move |this, _: &ClickEvent, _, cx| {
             if let Some(pick) = &mut this.browser_pick {
-                pick.element = !pick.element;
-                pick.target = None;
-                pick.anchor = None;
-                pick.live.switch_mode(pick.element);
+                if matches!(next_tool, Tool::Select | Tool::Region) {
+                    pick.element = matches!(next_tool, Tool::Select);
+                }
+                pick.live.set_tool(next_tool);
                 this.browser_note_error = None;
                 cx.notify();
             }
+        });
+        let colour = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let Some(pick) = &mut this.browser_pick {
+                pick.color = next_color.to_owned();
+                pick.live.set_color(next_color);
+                this.browser_note_error = None;
+                cx.notify();
+            }
+        });
+        let size_click = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let Some(pick) = &mut this.browser_pick {
+                if text_tool {
+                    pick.font_size = next_font;
+                    pick.live.set_font_size(next_font);
+                } else {
+                    pick.width = next_width;
+                    pick.live.set_width(next_width);
+                }
+                this.browser_note_error = None;
+                cx.notify();
+            }
+        });
+        let undo = cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some(pick) = &this.browser_pick {
+                pick.live.undo();
+            }
+            this.browser_note_error = None;
+            cx.notify();
         });
         let cancel = cx.listener(|this, _: &ClickEvent, window, cx| {
             if let Some(focus) = this
@@ -687,23 +753,52 @@ impl SidePane {
             h_flex()
                 .gap(px(5.))
                 .items_center()
-                .flex_wrap()
                 .px(px(6.))
                 .pb(px(6.))
                 .flex_none()
                 .child(
                     PushButton::new(
-                        "browser-note-switch",
-                        if pick.element {
-                            tr!("Select area")
-                        } else {
-                            tr!("Pick element")
-                        },
-                        tr!("Switch selection mode without clearing the comment"),
+                        "browser-note-tool",
+                        current.label(),
+                        tr!("Change the page annotation tool"),
                     )
                     .small()
                     .disabled(!pick.ready)
-                    .render(cx, mode),
+                    .render(cx, tool),
+                )
+                .child(
+                    PushButton::new(
+                        "browser-note-colour",
+                        color_name(&pick.color),
+                        tr!("Change the annotation colour"),
+                    )
+                    .small()
+                    .disabled(!pick.ready)
+                    .render(cx, colour),
+                )
+                .child(
+                    PushButton::new(
+                        "browser-note-size",
+                        format!("{}px", size),
+                        if text_tool {
+                            tr!("Change the text size")
+                        } else {
+                            tr!("Change the drawing width")
+                        },
+                    )
+                    .small()
+                    .disabled(!pick.ready)
+                    .render(cx, size_click),
+                )
+                .child(
+                    PushButton::new(
+                        "browser-note-undo",
+                        tr!("Undo"),
+                        tr!("Undo the last page drawing"),
+                    )
+                    .small()
+                    .disabled(!pick.ready)
+                    .render(cx, undo),
                 )
                 .child(
                     PushButton::new(
@@ -713,15 +808,6 @@ impl SidePane {
                     )
                     .small()
                     .render(cx, cancel),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(10.))
-                        .text_color(palette(cx).secondary)
-                        .child(Tool::hint_line()),
                 )
                 .into_any_element(),
         )
@@ -795,12 +881,22 @@ impl SidePane {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                    if this
+                    let (text_waiting, text_ignored) = this
                         .browser_pick
                         .as_ref()
-                        .is_some_and(|pick| pick.text_request.is_some())
-                    {
+                        .map(|pick| (pick.text_request.is_some(), pick.ignored_text.is_some()))
+                        .unwrap_or((false, false));
+                    if text_waiting {
                         this.cancel_page_text(window, cx);
+                        return;
+                    }
+                    // The text field's capture handler may already have
+                    // cancelled, leaving the same Escape to bubble here.
+                    if text_ignored {
+                        if let Some(pick) = this.browser_pick.as_mut() {
+                            pick.ignored_text = None;
+                        }
+                        cx.notify();
                         return;
                     }
                     let Some(pick) = this.browser_pick.as_ref().filter(|pick| {

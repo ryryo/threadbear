@@ -35,14 +35,16 @@ async function browserEval<T>(world: ThreadbearWorld, key: string, js: string): 
   return (JSON.parse(okValue(await world.app.do({ cmd: 'webPanel', do: 'eval', key, js }))) as { value: T }).value;
 }
 
-async function switchPageTool(world: ThreadbearWorld, key: string, expected: string, name: string) {
-  const pageKey = await browserKey(world);
-  await browserEval(world, pageKey, `window.dispatchEvent(new KeyboardEvent('keydown', {key: ${JSON.stringify(key)}, bubbles: true, cancelable: true}))`);
+async function switchPageTool(world: ThreadbearWorld, expected: string, name: string) {
+  await world.until('the GPUI note toolbar ready', dump => pick(dump)?.ready === true, LOADED_MS);
   const deadline = Date.now() + LOADED_MS;
   for (;;) {
-    if (pick(await world.app.dump())?.tool === expected) return;
+    const current = pick(await world.app.dump());
+    if (current?.tool === expected) return;
     assert.ok(Date.now() < deadline, `the page picker did not switch to ${name}`);
-    await sleep(100);
+    const before = current?.tool;
+    await world.app.do({ cmd: 'click', title: 'Change the page annotation tool' });
+    await world.until('the page picker acknowledged the tool change', dump => pick(dump)?.tool !== before, LOADED_MS);
   }
 }
 
@@ -75,15 +77,28 @@ Then('the live page annotation targets {string}', async function (this: Threadbe
 });
 
 When('I switch the live page annotation to group', async function (this: ThreadbearWorld) {
-  await switchPageTool(this, 'm', 'marquee', 'group');
+  await switchPageTool(this, 'marquee', 'group');
 });
 
 When('I switch the live page annotation to draw', async function (this: ThreadbearWorld) {
-  await switchPageTool(this, 'd', 'pen', 'drawing');
+  await switchPageTool(this, 'pen', 'drawing');
 });
 
 When('I switch the live page annotation to text', async function (this: ThreadbearWorld) {
-  await switchPageTool(this, 't', 'text', 'text');
+  await switchPageTool(this, 'text', 'text');
+});
+
+When('I select the first page link at its reported point', async function (this: ThreadbearWorld) {
+  const key = await browserKey(this);
+  const at = await browserEval<{ x: number; y: number }>(this, key, `(() => {
+    const link = document.querySelector('#other');
+    const rect = link.getBoundingClientRect();
+    return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+  })()`);
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'pointer', key, x: at.x, y: at.y }));
+  await this.until('the first link selected at its DOM point and GPUI focused', dump =>
+    pick(dump)?.target === 'Element: <a>' && (dump as { keyboard?: string }).keyboard === 'app',
+  LOADED_MS);
 });
 
 When('I click a text spot on the live browser page', async function (this: ThreadbearWorld) {
@@ -144,8 +159,7 @@ Then('the live page annotation has {int} drawing', async function (this: Threadb
 });
 
 When('I undo the last page drawing', async function (this: ThreadbearWorld) {
-  const key = await browserKey(this);
-  await browserEval(this, key, `window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}))`);
+  await this.app.do({ cmd: 'click', title: 'Undo the last page drawing' });
 });
 
 Then('the live page annotation has no drawings', async function (this: ThreadbearWorld) {

@@ -36,7 +36,7 @@ Feature: Page annotation extensions
     And I choose "Open in Panel" from the menu of the link "the page"
     Then the Browser panel shows the page "Panel home"
     When I press the browser control "Mark an element for this thread"
-    And I select the first link on the live browser page
+    And I select the first page link at its reported point
     And I enter the page comment "文字を足す"
     When I switch the live page annotation to text
     And I click a text spot on the live browser page
@@ -59,7 +59,7 @@ Feature: Page annotation extensions
     And I choose "Open in Panel" from the menu of the link "the page"
     Then the Browser panel shows the page "Panel home"
     When I press the browser control "Mark an element for this thread"
-    And I select the first link on the live browser page
+    And I select the first page link at its reported point
     And I enter the page comment "残す本文"
     When I switch the live page annotation to text
     And I click a text spot on the live browser page
