@@ -74,3 +74,11 @@ Feature: Direct control of embedded Browser tabs
     Given the Browser has two live tabs in this thread
     When I display tab A while the agent is clicking a slow button
     Then AppKit holds native input on tab A until the agent action ends
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Handing off a hidden tab drops its waiting mutations
+    Given the Browser has two live tabs in this thread
+    When the agent queues a second mutation behind a slow click in hidden tab A
+    And hands hidden tab A to the user without selecting it
+    Then the waiting mutation is not dispatched
+    And tab B is still visible and its page is unchanged

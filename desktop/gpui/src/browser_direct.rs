@@ -6,7 +6,7 @@ use gpui_kit::{AnyWindowHandle, AsyncApp, Context};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,7 +16,8 @@ use threadbear_web::PanelPage;
 const SCRIPT: &str = include_str!("browser_direct/control.js");
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 const OPEN_MAX_MS: u64 = 70_000;
-const OPEN_REPLY_MARGIN_MS: u64 = 1_000;
+const REPLY_MARGIN_MS: u64 = 1_000;
+const MAX_WAITING_MUTATIONS: usize = 4;
 
 struct PendingRequest {
     thread: String,
@@ -60,6 +61,7 @@ pub(crate) struct TabControl {
     pub(crate) generation: Cell<u64>,
     busy: Cell<bool>,
     mutation: Cell<bool>,
+    waiting: RefCell<VecDeque<String>>,
     uncertain: Cell<Option<u32>>,
     world: Cell<Option<(u32, i64)>>,
 }
@@ -86,6 +88,7 @@ impl TabControl {
 
     pub(crate) fn invalidate(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
+        self.waiting.borrow_mut().clear();
     }
 }
 
@@ -192,6 +195,17 @@ impl Drop for Busy {
         self.control.busy.set(false);
         self.control.mutation.set(false);
         self.page.block_browser_input(self.control.mutating());
+    }
+}
+
+struct WaitingMutation<'a> {
+    queue: &'a RefCell<VecDeque<String>>,
+    id: &'a str,
+}
+
+impl Drop for WaitingMutation<'_> {
+    fn drop(&mut self) {
+        self.queue.borrow_mut().retain(|entry| entry != self.id);
     }
 }
 
@@ -316,6 +330,13 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
             "A previous action is unconfirmed. Reload this tab before changing it again.",
         );
     }
+    if request.command.changes_page() {
+        if let Err(reason) = wait_for_mutation(request, control, &page, cx).await {
+            return denied(reason);
+        }
+    } else if !control.waiting.borrow().is_empty() {
+        return denied("This tab has a waiting browser action.");
+    }
     if control.busy.replace(true) {
         return denied("This tab already has a command in progress.");
     }
@@ -341,6 +362,63 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
     page_command(request, &page, control, cx).await
 }
 
+// Like T3 preview SessionControl at 46c0db9b, capture ownership at entry
+// and recheck it before taking the first slot in the per-tab queue.
+async fn wait_for_mutation(
+    request: &Request,
+    control: &TabControl,
+    page: &Rc<PanelPage>,
+    cx: &mut AsyncApp,
+) -> Result<(), &'static str> {
+    let (epoch, inputs, loads, address) = (
+        control.generation.get(),
+        page.input_count(),
+        page.loads(),
+        page.address(),
+    );
+    {
+        let mut queue = control.waiting.borrow_mut();
+        if queue.len() >= MAX_WAITING_MUTATIONS {
+            return Err("This tab has too many queued actions.");
+        }
+        queue.push_back(request.id.clone());
+    }
+    let _waiting = WaitingMutation {
+        queue: &control.waiting,
+        id: &request.id,
+    };
+    loop {
+        if request.expired()
+            || millis().saturating_add(REPLY_MARGIN_MS) >= request.deadline
+            || control.closed.get()
+            || control.generation.get() != epoch
+            || control.uncertain.get().is_some()
+            || blocked(control, page)
+            || page.input_count() != inputs
+            || page.loads() != loads
+            || page.address() != address
+        {
+            return Err("The tab changed before this queued action could start.");
+        }
+        if !control.busy.get() && control.waiting.borrow().front() == Some(&request.id) {
+            let same = request.tab.as_deref().is_some_and(|id| {
+                cx.update(|cx| {
+                    web_panels::browser_tab_page(&request.thread, id, cx)
+                        .is_some_and(|current| Rc::ptr_eq(&current, page))
+                })
+            });
+            return if same {
+                Ok(())
+            } else {
+                Err("The page for this queued action is no longer available.")
+            };
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(25))
+            .await;
+    }
+}
+
 async fn open_browser(
     request: &Request,
     url: &str,
@@ -356,7 +434,7 @@ async fn open_browser(
     // The Engine owns one start per app. Concurrent requests wait on that
     // same state and only allocate their own tabs once it reports ready.
     loop {
-        if request.expired() || millis().saturating_add(OPEN_REPLY_MARGIN_MS) >= request.deadline {
+        if request.expired() || millis().saturating_add(REPLY_MARGIN_MS) >= request.deadline {
             return denied("Chromium was not ready in time. No tab was created.");
         }
         match cx.update(web_runtime::ensure_browser_engine) {

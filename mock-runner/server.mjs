@@ -1210,7 +1210,9 @@ async function dispatch(client, method, p) {
         target.ws.send(sent);
       }, undefined, readBrowserDirectOperations(target.directOps));
       if (p.defer === true) {
-        directResults.set(client, pending);
+        const operations = directResults.get(client) ?? new Map();
+        operations.set(p.key ?? 'pending', pending);
+        directResults.set(client, operations);
         return { pending: true };
       }
       const result = await pending;
@@ -1218,9 +1220,11 @@ async function dispatch(client, method, p) {
       return result;
     }
     case 'mock.browserDirectResult': {
-      const result = directResults.get(client);
+      const operations = directResults.get(client);
+      const key = p.key ?? 'pending';
+      const result = operations?.get(key);
       if (!result) throw rpcError(-32602, 'No pending fixture Browser command.');
-      directResults.delete(client);
+      operations.delete(key);
       return result;
     }
     case 'desktop.browserComplete':

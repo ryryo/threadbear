@@ -39,6 +39,20 @@ async function contents(world: Fixture, id: string, js: string) {
   }))) as { value: unknown }).value;
 }
 
+async function deferred(world: Fixture, command: BrowserCommand, label: string) {
+  const acknowledgement = JSON.parse(okValue(await world.app.do({
+    cmd: 'mock', method: 'browserDirect',
+    params: { threadId: world.directThread, command, defer: true, key: label },
+  }))) as { pending: boolean };
+  assert.equal(acknowledgement.pending, true);
+}
+
+async function resolved(world: Fixture, label: string) {
+  return JSON.parse(okValue(await world.app.do({
+    cmd: 'mock', method: 'browserDirectResult', params: { key: label },
+  }))) as BrowserResult;
+}
+
 async function openVisibleTab(world: Fixture, address: string) {
   const url = new URL(address).href;
   await world.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
@@ -369,4 +383,48 @@ Then('AppKit holds native input on tab A until the agent action ends', async fun
     const a = page(this, d, this.directA);
     return typeof a?.focusEvents === 'number' && a.focusEvents > (blocked.focusEvents ?? 0);
   });
+});
+
+When('the agent queues a second mutation behind a slow click in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  await contents(this, this.directA, `(() => {
+    const slow = document.createElement('button');
+    slow.textContent = 'Queue test slow button';
+    slow.addEventListener('click', () => {
+      const end = performance.now() + 2500;
+      while (performance.now() < end) {}
+    });
+    document.body.prepend(slow);
+    return true;
+  })()`);
+  const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const slow = snapshot.elements.find(element => element.label === 'Queue test slow button');
+  const field = snapshot.elements.find(element => element.label === 'Fixture text field');
+  assert.ok(slow && field);
+  await deferred(this, { action: 'click', tab: this.directA, ref: slow.ref }, 'slow');
+  await this.until('tab A is processing the slow click', d => page(this, d, this.directA)?.inputBlocked);
+  await deferred(this, { action: 'fill', tab: this.directA, ref: field.ref, text: 'must not be written' }, 'waiting');
+});
+
+When('hands hidden tab A to the user without selecting it', async function (this: Fixture) {
+  const result = await done(this, { action: 'handoff', tab: this.directA });
+  assert.deepEqual({ tab: result.tab, human: result.human }, { tab: this.directA, human: true });
+});
+
+Then('the waiting mutation is not dispatched', async function (this: Fixture) {
+  const waiting = await resolved(this, 'waiting');
+  assert.equal(waiting.status, 'not_executed', JSON.stringify(waiting));
+  assert.match(String(waiting.reason), /queued|waiting/i);
+  const started = await resolved(this, 'slow');
+  assert.equal(started.status, 'done', JSON.stringify(started));
+  assert.equal(await contents(this, this.directA, 'document.body.dataset.lastValue ?? null'), null);
+});
+
+Then('tab B is still visible and its page is unchanged', async function (this: Fixture) {
+  const listed = await done(this, { action: 'list' });
+  assert.equal(listed.visibleTab, this.directB);
+  const after = await this.app.dump() as BrowserDump;
+  assert.equal(page(this, after, this.directB)?.hidden, false);
+  assert.equal(after.keyboard, this.directBefore?.keyboard);
+  assert.equal(await contents(this, this.directB, 'document.body.dataset.identity'), 'B');
 });
