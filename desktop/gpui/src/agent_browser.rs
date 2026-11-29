@@ -2094,8 +2094,8 @@ impl SidePane {
             cx.notify();
         });
         let (close_key, close_id) = (format!("browser-close-{}", tab.id), tab.id.clone());
-        let show_tip = threadbear_core::trf!("Show Browser tab {title}", title = title.clone());
-        let close_tip = threadbear_core::trf!("Close Browser tab {title}", title = title.clone());
+        let show_tip = threadbear_core::trf!("Show Browser tab {title}", title = title);
+        let close_tip = threadbear_core::trf!("Close Browser tab {title}", title = title);
         let pinned = self.browser.pinned.contains(&tab.id);
         let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.cancel_browser_note();
@@ -2151,11 +2151,10 @@ impl SidePane {
             .px(px(6.))
             .pb(px(6.))
             .flex_none()
-            .when_some(page.clone(), |row, page| {
+            .when_some(page, |row, page| {
                 let back = page.clone();
                 let forward = page.clone();
                 let control = selected
-                    .as_deref()
                     .and_then(|id| crate::web_panels::browser_tab(&thread.id, id, cx))
                     .map(|tab| tab.control);
                 let before_back = control.clone();
@@ -2581,7 +2580,7 @@ impl SidePane {
                     .child(
                         PushButton::new(
                             "browser-history-close",
-                            tr!("Close"),
+                            tr!(context "closes Browser history", "Close"),
                             tr!("Close Browser history"),
                         )
                         .small()
