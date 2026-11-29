@@ -56,6 +56,7 @@ type Conn = {
   owner?: boolean;
   ownerPids?: number[];
   drainHelloSeen?: boolean;
+  projectWaitReports?: true;
   // While the process lookup runs, frames wait here so a request can't get
   // ahead of it (a stolen token's first request, say).
   identifying?: Promise<void>;
@@ -612,6 +613,9 @@ export class RpcServer {
 
   private broadcast(n: Notification): void {
     const msg = JSON.stringify({ jsonrpc: '2.0', method: n.method, params: n.params });
+    const withPending = n.method === 'thread.event' && n.projectWaitPending
+      ? JSON.stringify({ jsonrpc: '2.0', method: n.method, params: { ...n.params, projectWaitPending: true } })
+      : undefined;
     const transient = n.method === 'thread.event' && n.params.event.type.endsWith('.delta');
     for (const c of [...this.conns]) {
       // Not while the process lookup runs, nor after it refused (Gemini's
@@ -624,10 +628,11 @@ export class RpcServer {
         if (n.method === 'thread.deleted' && !this.opts.gate?.canReadThread(c.caller, n.params.threadId, n.params.privateBotId)) continue;
       }
       if (n.method === 'thread.event' && !c.subs.has(n.params.threadId)) continue;
+      if (n.method === 'drain.projectWait' && (!c.projectWaitReports || !c.subs.has(n.params.threadId))) continue;
       if (n.method === 'schedules.updated' && c.caller !== undefined) {
         const params = this.visibleMethodResult(c.caller, 'schedules.list', n.params);
         this.write(c, JSON.stringify({ jsonrpc: '2.0', method: n.method, params }), false);
-      } else this.write(c, msg, transient);
+      } else this.write(c, c.projectWaitReports && withPending ? withPending : msg, transient);
     }
   }
 
@@ -1361,6 +1366,7 @@ export class RpcServer {
         }
         const methods = this.opts.methods;
         if (methods && Object.hasOwn(methods, method)) {
+          if (method === 'drain.hello' && this.opts.onlyOwn && conn.owner && p.projectWaitReports === true) conn.projectWaitReports = true;
           const result = methods[method](p);
           if (conn.caller === undefined || (method !== 'schedules.list' && method !== 'runner.status')) return result;
           const caller = conn.caller;
