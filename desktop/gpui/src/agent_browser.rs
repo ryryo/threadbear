@@ -848,6 +848,8 @@ struct BrowserFind {
     /// A search is on its way: the count is left blank rather than saying
     /// "Not found" before the page has answered.
     pending: bool,
+    /// Select the first match once when CEF initially only counted matches.
+    activate_first: bool,
     /// Goes up with every search, so a slow answer for an old query can't
     /// overwrite a newer one.
     session: u64,
@@ -1350,6 +1352,7 @@ impl SidePane {
             find.identifier = None;
             find.previous_identifier = None;
             find._results = None;
+            find.activate_first = false;
         } else {
             let input = cx.new(|cx| InputState::new(window, cx));
             let query = self.browser.find_last_query.clone();
@@ -1365,6 +1368,7 @@ impl SidePane {
                 active: None,
                 total: 0,
                 pending: false,
+                activate_first: false,
                 session: 0,
                 thread: thread.id.clone(),
                 tab: id.clone(),
@@ -1398,6 +1402,7 @@ impl SidePane {
         find.total = 0;
         let empty = query.is_empty();
         find.pending = !empty;
+        find.activate_first = !empty;
         self.browser.find_last_query = query.clone();
         if empty {
             find.session += 1;
@@ -1490,6 +1495,13 @@ impl SidePane {
         find.total = result.count.max(0) as usize;
         find.active = (result.active > 0).then(|| result.active as usize - 1);
         find.pending = !result.final_update;
+        if result.final_update
+            && std::mem::take(&mut find.activate_first)
+            && find.total > 0
+            && find.active.is_none()
+        {
+            self.browser_find_request(true, cx);
+        }
         cx.notify();
     }
 
