@@ -50,6 +50,7 @@ pub(crate) struct BrowserTab {
     pub(crate) id: String,
     pub(crate) url: String,
     pub(crate) control: Rc<crate::browser_direct::TabControl>,
+    pub(crate) isolated: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +77,7 @@ impl BrowserTabs {
             id: format!("tab-{generation:x}-{}", self.next),
             url: url.to_owned(),
             control: Rc::default(),
+            isolated: false,
         };
         self.tabs
             .entry(thread.to_owned())
@@ -142,6 +144,8 @@ pub(crate) struct WebPanels {
     failed: HashMap<String, String>,
     browser_urls: HashMap<String, String>,
     browser_tabs: BrowserTabs,
+    #[cfg(target_os = "macos")]
+    profile_host: Option<threadbear_web::ProfileHost>,
     /// Pages asked for this frame, made just after it.
     making: HashSet<String>,
     convex: HashMap<String, ConvexState>,
@@ -168,6 +172,8 @@ pub(crate) fn init(cx: &mut App) {
         failed: HashMap::new(),
         browser_urls: HashMap::new(),
         browser_tabs: BrowserTabs::default(),
+        #[cfg(target_os = "macos")]
+        profile_host: None,
         making: HashSet::new(),
         convex: HashMap::new(),
         selections,
@@ -204,7 +210,12 @@ pub(crate) fn init(cx: &mut App) {
 #[cfg(target_os = "macos")]
 pub(crate) fn close_at_quit(cx: &mut App) {
     if let Some(panels) = panels(cx) {
-        panels.update(cx, |panels, _| panels.pages.clear());
+        panels.update(cx, |panels, _| {
+            panels.pages.clear();
+            if let Some(host) = panels.profile_host.take() {
+                host.release_all();
+            }
+        });
     }
 }
 
@@ -608,7 +619,11 @@ impl WebPanels {
             return;
         }
         let url = self.browser_urls.get(&key).cloned().unwrap_or(url);
-        match PanelPage::open(parent, &url, kind) {
+        let opened = match self.isolated_tab(&key) {
+            Some((thread, id)) => self.open_isolated_page(parent, &url, thread, id, cx),
+            None => PanelPage::open(parent, &url, kind),
+        };
+        match opened {
             Ok((page, mut events)) => {
                 let named = key.clone();
                 let task = cx.spawn(async move |this, cx| {
@@ -641,6 +656,74 @@ impl WebPanels {
             }
         }
         cx.notify();
+    }
+
+    fn isolated_tab<'a>(&self, key: &'a str) -> Option<(&'a str, &'a str)> {
+        let (thread, id) = key.strip_prefix("browser:")?.rsplit_once(':')?;
+        self.browser_tabs
+            .get(thread, id)?
+            .isolated
+            .then_some((thread, id))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_isolated_page(
+        &mut self,
+        parent: *mut c_void,
+        url: &str,
+        thread: &str,
+        id: &str,
+        cx: &App,
+    ) -> Result<
+        (
+            PanelPage,
+            futures::channel::mpsc::UnboundedReceiver<PanelEvent>,
+        ),
+        String,
+    > {
+        use threadbear_core::browser_data::{OwnerId, ProfileId, ProfileLabel, TabId};
+        use threadbear_web::{ProfileHost, ProfileSelection};
+
+        let fail = || "An isolated Browser context could not be created.".to_owned();
+        let owner = OwnerId::parse(thread).map_err(|_| fail())?;
+        let tab = TabId::parse(id).map_err(|_| fail())?;
+        let profile = ProfileId::parse(id).map_err(|_| fail())?;
+        let label = ProfileLabel::parse("Temporary Browser tab").map_err(|_| fail())?;
+        if self.profile_host.is_none() {
+            let root = web_runtime::runtime(cx)
+                .and_then(|runtime| {
+                    runtime
+                        .read(cx)
+                        .layout
+                        .as_ref()
+                        .map(|layout| layout.profile())
+                })
+                .ok_or_else(fail)?;
+            self.profile_host = Some(ProfileHost::new(&root).map_err(|_| fail())?);
+        }
+        let host = self.profile_host.as_ref().ok_or_else(fail)?;
+        host.add_isolated(profile.clone(), label, owner.clone(), tab.clone())
+            .map_err(|_| fail())?;
+        host.open_page(parent, url, ProfileSelection::new(tab, owner, profile))
+            .map_err(|_| fail())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open_isolated_page(
+        &mut self,
+        _parent: *mut c_void,
+        _url: &str,
+        _thread: &str,
+        _id: &str,
+        _cx: &App,
+    ) -> Result<
+        (
+            PanelPage,
+            futures::channel::mpsc::UnboundedReceiver<PanelEvent>,
+        ),
+        String,
+    > {
+        Err("Isolated Browser tabs are unavailable on this platform.".into())
     }
 
     fn page_said(&mut self, key: &str, event: PanelEvent, cx: &mut Context<Self>) {
@@ -1219,8 +1302,22 @@ pub(crate) fn browser_at_capacity(cx: &App) -> bool {
 }
 
 pub(crate) fn browser_add(thread: &str, url: &str, cx: &mut App) -> Option<BrowserTab> {
+    browser_add_mode(thread, url, false, cx)
+}
+
+pub(crate) fn browser_add_mode(
+    thread: &str,
+    url: &str,
+    isolated: bool,
+    cx: &mut App,
+) -> Option<BrowserTab> {
     panels(cx)?.update(cx, |p, cx| {
-        let tab = p.browser_tabs.add(thread, url)?;
+        let mut tab = p.browser_tabs.add(thread, url)?;
+        if isolated {
+            let stored = p.browser_tabs.tabs.get_mut(thread)?.last_mut()?;
+            stored.isolated = true;
+            tab.isolated = true;
+        }
         cx.notify();
         Some(tab)
     })
@@ -1330,6 +1427,7 @@ fn browser_key(thread: &str, id: &str) -> String {
 pub(crate) fn open_background_browser(
     thread: &str,
     url: &str,
+    isolated: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<BrowserTab, &'static str> {
@@ -1338,7 +1436,8 @@ pub(crate) fn open_background_browser(
     }
     let parent = native_view(window).ok_or("The Browser's window has no native view.")?;
     let panels = panels(cx).ok_or("The web runtime is unavailable.")?;
-    let tab = browser_add(thread, url, cx).ok_or("Could not allocate a Browser tab.")?;
+    let tab =
+        browser_add_mode(thread, url, isolated, cx).ok_or("Could not allocate a Browser tab.")?;
     let key = browser_key(thread, &tab.id);
     let made = panels.update(cx, |p, cx| {
         p.making.insert(key.clone());

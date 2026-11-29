@@ -148,3 +148,9 @@ Feature: Direct control of embedded Browser tabs
     Given the Browser has two live tabs in this thread
     When the agent takes hidden tab A offline and changes its motion preference
     Then only tab A loses network access and the agent can restore it
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: An isolated Browser tab has its own site data
+    Given the Browser has two live tabs in this thread
+    When the agent opens two temporary tabs at the same local fixture
+    Then only the tab that wrote the temporary site data can read it

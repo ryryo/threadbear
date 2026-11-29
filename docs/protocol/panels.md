@@ -428,6 +428,11 @@ page. If the document, host layout, inputs, ownership, or tile seams change
 before the image is complete, the operation returns no image. Protected
 pages remain unavailable for capture.
 
+An `open` on a desktop with `isolated_profile` may set `isolated: true`.
+The new tab gets its own temporary Chromium context; it cannot reuse another
+tab's cookies or site storage. Closing the tab drops its context. A request
+that cannot create the temporary context fails before opening a page.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

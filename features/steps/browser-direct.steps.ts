@@ -20,6 +20,7 @@ type Fixture = ThreadbearWorld & {
   directFullImage?: NonNullable<BrowserResult['image']>;
   directCaptureScroll?: number;
   directMotionBefore?: boolean;
+  directIsolated?: [string, string];
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
@@ -763,5 +764,44 @@ Then('only tab A loses network access and the agent can restore it', async funct
   await done(this, { action: 'environment', tab, setting: { setting: 'media', reduced_motion: 'system' } });
   assert.equal(await fixtureFetch(this, tab, 'restored'), '200');
   assert.equal(await reducedMotion(this, tab), this.directMotionBefore);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});
+
+const isolatedFixtureStorage = (world: Fixture, tab: string) => contents(world, tab,
+  "({ local: localStorage.getItem('tb-context-fixture'), cookie: document.cookie.split('; ').find(part => part.startsWith('tb-context-fixture=')) ?? null })");
+
+When('the agent opens two temporary tabs at the same local fixture', async function (this: Fixture) {
+  const original = page(this, await this.app.dump(), this.directB);
+  assert.ok(original?.address);
+  await contents(this, this.directB, `(() => {
+    localStorage.setItem('tb-context-fixture','ordinary');
+    document.cookie = 'tb-context-fixture=ordinary; Path=/';
+    return true;
+  })()`);
+  const openTemporary = async () => {
+    const made = await done(this, { action: 'open', url: original.address, isolated: true });
+    const tab = String(made.tab);
+    await this.until('temporary Browser page ready', d => {
+      const current = page(this, d, tab);
+      return current?.hidden && current.address === original.address && !current.loading;
+    });
+    return tab;
+  };
+  const first = await openTemporary();
+  assert.deepEqual(await isolatedFixtureStorage(this, first), { local: null, cookie: null });
+  await contents(this, first, `(() => {
+    localStorage.setItem('tb-context-fixture','temporary');
+    document.cookie = 'tb-context-fixture=temporary; Path=/';
+    return true;
+  })()`);
+  this.directIsolated = [first, await openTemporary()];
+});
+
+Then('only the tab that wrote the temporary site data can read it', async function (this: Fixture) {
+  assert.ok(this.directIsolated);
+  const [first, second] = this.directIsolated;
+  assert.deepEqual(await isolatedFixtureStorage(this, first), { local: 'temporary', cookie: 'tb-context-fixture=temporary' });
+  assert.deepEqual(await isolatedFixtureStorage(this, second), { local: null, cookie: null });
+  assert.deepEqual(await isolatedFixtureStorage(this, this.directB), { local: 'ordinary', cookie: 'tb-context-fixture=ordinary' });
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });

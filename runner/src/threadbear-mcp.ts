@@ -2284,6 +2284,7 @@ export function buildThreadbearTools(
           'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment']),
         tab: z.string().optional(),
         url: z.string().optional(),
+        isolated: z.literal(true).optional(),
         ref: z.string().optional(),
         text: z.string().optional(),
         pixels: z.number().optional(),

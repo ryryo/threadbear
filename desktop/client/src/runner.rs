@@ -1023,7 +1023,8 @@ impl Client {
                     "dialog",
                     "environment",
                     "inspect_elements",
-                    "capture_full_page"
+                    "capture_full_page",
+                    "isolated_profile"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

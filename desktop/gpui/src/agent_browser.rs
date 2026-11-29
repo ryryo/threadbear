@@ -972,6 +972,9 @@ impl BrowserPaneState {
         tab: &crate::web_panels::BrowserTab,
         page: Option<&Rc<threadbear_web::PanelPage>>,
     ) {
+        if tab.isolated {
+            return;
+        }
         let title = page
             .map(|p| p.title())
             .filter(|title| !title.is_empty())
@@ -1113,7 +1116,8 @@ impl SidePane {
             .map(|page| page.address())
             .filter(|url| !url.is_empty())
             .unwrap_or(tab.url);
-        let Some(copy) = crate::web_panels::browser_add(&thread.id, &url, cx) else {
+        let Some(copy) = crate::web_panels::browser_add_mode(&thread.id, &url, tab.isolated, cx)
+        else {
             self.browser.notice = Some(tr!("The Browser tab limit has been reached").into());
             cx.notify();
             return;
@@ -1123,7 +1127,9 @@ impl SidePane {
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         self.browser.set_order(&thread.id, &tabs);
         self.browser.notice = None;
-        self.browser.note_visit(&thread.id, &url, "");
+        if !tab.isolated {
+            self.browser.note_visit(&thread.id, &url, "");
+        }
         cx.notify();
     }
 
@@ -1275,10 +1281,7 @@ impl SidePane {
         };
         let id = tabs[target].id.clone();
         crate::web_panels::browser_select(&thread.id, &id, cx);
-        if let Some(page) = crate::web_panels::browser_tab_page(&thread.id, &id, cx) {
-            self.browser
-                .note_visit(&thread.id, &page.address(), &page.title());
-        }
+        self.browser_note_shown(&thread.id, cx);
         self.browser_close_find_with(false, cx);
         cx.notify();
     }
@@ -1288,6 +1291,9 @@ impl SidePane {
         let Some(id) = crate::web_panels::browser_selected(thread, cx) else {
             return;
         };
+        if crate::web_panels::browser_tab(thread, &id, cx).is_some_and(|tab| tab.isolated) {
+            return;
+        }
         if let Some(page) = crate::web_panels::browser_tab_page(thread, &id, cx) {
             self.browser
                 .note_visit(thread, &page.address(), &page.title());
@@ -1654,7 +1660,12 @@ impl SidePane {
         if crate::web_panels::navigate_browser(thread, url, cx) {
             self.browser.urls.insert(thread.to_owned(), url.to_owned());
         }
-        self.browser.note_visit(thread, url, "");
+        let isolated = crate::web_panels::browser_selected(thread, cx)
+            .and_then(|id| crate::web_panels::browser_tab(thread, &id, cx))
+            .is_some_and(|tab| tab.isolated);
+        if !isolated {
+            self.browser.note_visit(thread, url, "");
+        }
         cx.notify();
     }
 
@@ -1945,10 +1956,7 @@ impl SidePane {
         let selected = crate::web_panels::browser_selected(&thread.id, cx);
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         let page = crate::web_panels::browser_page(&thread.id, cx);
-        if let Some(page) = &page {
-            self.browser
-                .note_visit(&thread.id, &page.address(), &page.title());
-        }
+        self.browser_note_shown(&thread.id, cx);
         // A page that navigated itself has a new document: the old CEF find
         // result is not its own, so the bar goes before it draws.
         let moved = self.browser.find.as_ref().is_some_and(|find| {

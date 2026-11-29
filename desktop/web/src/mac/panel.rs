@@ -42,12 +42,18 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use threadbear_core::browser_data::ProfileLease;
 
+mod browser_contexts;
+mod cef_profile_factory;
 mod diagnostics;
 pub mod environment;
 mod live_diagnostics;
 mod live_prompts;
+pub(crate) mod profile_host;
 mod prompts;
+
+use profile_host::ProfileContext;
 
 type DevToolsReply = oneshot::Sender<Result<Json, String>>;
 
@@ -236,6 +242,10 @@ pub struct PanelPage {
     /// script could have put what it read in the selection or the copy
     /// (the Swift app's SealedPreviewWebView refuses copy: the same way).
     no_copy: bool,
+    /// The named or isolated Browser profile this page opened with. It is the
+    /// last field so its lease and context are released after `browser` has
+    /// ended. `None` is the existing in-memory Browser context.
+    profile: Option<ProfileContext>,
 }
 
 impl PanelPage {
@@ -247,6 +257,21 @@ impl PanelPage {
         url: &str,
         kind: Kind,
     ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
+        Self::open_with_profile(parent, url, kind, None)
+    }
+
+    /// Opens a page with a selected named or isolated Browser profile. Only
+    /// `Kind::Browser` may receive one; every other kind keeps its existing
+    /// context selection.
+    pub(crate) fn open_with_profile(
+        parent: *mut c_void,
+        url: &str,
+        kind: Kind,
+        profile: Option<ProfileContext>,
+    ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
+        if profile.is_some() && !matches!(&kind, Kind::Browser) {
+            return Err("only a Browser page can use a browser profile".into());
+        }
         if super::host::status() != super::host::Status::Ready {
             return Err("the web runtime isn't running".into());
         }
@@ -360,11 +385,14 @@ impl PanelPage {
         };
         let mut context = match &kind {
             Kind::Patch => request_context_get_global_context(),
-            Kind::Browser => browser_context(),
+            Kind::Browser => match profile.as_ref() {
+                Some(profile) => Some(profile.context()),
+                None => browser_context(),
+            },
             Kind::Convex { .. } => convex_context(),
             Kind::Preview(_) => super::sealed::context(),
         };
-        if context.is_none() && matches!(kind, Kind::Browser | Kind::Preview(_)) {
+        if context.is_none() && matches!(&kind, Kind::Browser | Kind::Preview(_)) {
             return Err("the sealed pages' context isn't there".into());
         }
         if matches!(&kind, Kind::Preview(p) if p.scripts) && !super::sealed::all_rules() {
@@ -430,6 +458,7 @@ impl PanelPage {
             next: AtomicI32::new(1),
             observer: registration,
             no_copy: matches!(&kind, Kind::Preview(p) if p.scripts),
+            profile,
         };
         if matches!(kind, Kind::Browser) {
             host.was_hidden(1);
@@ -589,6 +618,12 @@ impl PanelPage {
             .lock()
             .map(|a| a.clone())
             .unwrap_or_default()
+    }
+
+    /// The named or isolated profile binding this page holds, or `None` for
+    /// the existing in-memory Browser context.
+    pub fn profile_lease(&self) -> Option<&ProfileLease> {
+        self.profile.as_ref().map(ProfileContext::lease)
     }
 
     /// Bounded metadata of this live page. Page console text and raw network

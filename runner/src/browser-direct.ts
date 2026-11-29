@@ -6,7 +6,7 @@ import { z } from 'zod';
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
 const FULL_CAPTURE_REQUEST_MS = 60_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements', 'isolated_profile'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -90,7 +90,7 @@ export const browserRead = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('capture_full_page'), tab }),
 ]);
 export const browserAct = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('open'), url }),
+  z.strictObject({ action: z.literal('open'), url, isolated: z.literal(true).optional() }),
   z.strictObject({ action: z.literal('open_dev_server'), serverId: devServerId }),
   z.strictObject({ action: z.literal('environment'), tab, setting: browserEnvironmentSetting }),
   z.strictObject({ action: z.literal('navigate'), tab, url }),
@@ -129,6 +129,7 @@ export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Prom
 
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
+    case 'open': return !command.isolated || operations?.has('isolated_profile') === true;
     case 'dev_servers': case 'open_dev_server': return false;
     case 'history': case 'observe': case 'wait': case 'capture': case 'capture_full_page':
     case 'diagnostics': case 'environment': case 'inspect_elements':

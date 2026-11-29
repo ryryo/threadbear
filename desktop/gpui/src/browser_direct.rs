@@ -116,6 +116,8 @@ enum Command {
     List,
     Open {
         url: String,
+        #[serde(default)]
+        isolated: bool,
     },
     Navigate {
         url: String,
@@ -488,8 +490,8 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
                 json!({"status":"done", "visibleTab": visible, "tabs": tabs})
             });
         }
-        Command::Open { url } => {
-            return open_browser(request, url, window, cx).await;
+        Command::Open { url, isolated } => {
+            return open_browser(request, url, *isolated, window, cx).await;
         }
         _ => {}
     }
@@ -808,6 +810,7 @@ async fn wait_for_mutation(
 async fn open_browser(
     request: &Request,
     url: &str,
+    isolated: bool,
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Value {
@@ -838,7 +841,7 @@ async fn open_browser(
             if request.expired() {
                 return denied("The open was cancelled before creating a tab.");
             }
-            web_panels::open_background_browser(&request.thread, url, window, cx)
+            web_panels::open_background_browser(&request.thread, url, isolated, window, cx)
                 .map(|tab| json!({"status":"done","tab":tab.id}))
                 .unwrap_or_else(denied)
         })
