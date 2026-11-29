@@ -144,8 +144,8 @@ export class CodexTools {
       const response = text(out, !result.isError);
       for (const item of result.content ?? []) {
         const image = item as { type?: string; mimeType?: unknown; data?: unknown };
-        if (image.type === 'image' && image.mimeType === 'image/png' && typeof image.data === 'string') {
-          response.contentItems.push({ type: 'inputImage', imageUrl: `data:image/png;base64,${image.data}` });
+        if (image.type === 'image' && (image.mimeType === 'image/png' || image.mimeType === 'image/jpeg') && typeof image.data === 'string') {
+          response.contentItems.push({ type: 'inputImage', imageUrl: `data:${image.mimeType};base64,${image.data}` });
         }
       }
       return response;

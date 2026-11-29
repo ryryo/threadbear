@@ -102,3 +102,9 @@ Feature: Direct control of embedded Browser tabs
     When the agent changes controls and scrolls a container in hidden tab A
     Then the form and container receive those changes
     And tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: PNG and JPEG capture stay on the requested hidden tab
+    Given the Browser has two live tabs in this thread
+    When the agent captures a clip and a viewport from the hidden safe tab
+    Then the tab with protected values cannot be captured

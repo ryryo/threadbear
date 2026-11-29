@@ -1,4 +1,6 @@
 // The local app side of the typed embedded Browser transport.
+mod capture;
+
 use crate::app::Threadbear;
 use crate::web_panels;
 use crate::web_runtime;
@@ -158,6 +160,10 @@ enum Command {
         pixels: i32,
     },
     Screenshot,
+    Capture {
+        format: CaptureFormat,
+        clip: Option<CaptureClip>,
+    },
     Handoff,
 }
 
@@ -196,6 +202,89 @@ enum WaitCondition {
     Url,
     Text,
     Element,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CaptureFormat {
+    Png,
+    Jpeg,
+}
+
+impl CaptureFormat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+
+    fn picture_size(self, data: &str) -> Option<(u32, u32)> {
+        use threadbear_core::folders::{base64_decode, picture_size};
+
+        if data.len() > IMAGE_LIMIT {
+            return None;
+        }
+        let bytes = base64_decode(data)?;
+        let complete = match self {
+            Self::Png => {
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    && bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
+            }
+            Self::Jpeg => bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]),
+        };
+        let (width, height) = complete.then(|| picture_size(&bytes)).flatten()?;
+        (width > 0
+            && height > 0
+            && width <= 8192
+            && height <= 8192
+            && u64::from(width) * u64::from(height) <= 16 * 1024 * 1024)
+            .then_some((width, height))
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct CaptureClip {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn capture_parameters(command: &Command, stamp: &Value) -> Option<(CaptureFormat, Value)> {
+    let (format, clip) = match command {
+        Command::Screenshot => (CaptureFormat::Png, None),
+        Command::Capture { format, clip } => (*format, *clip),
+        _ => return None,
+    };
+    let mut params = json!({"format":format.name(),"captureBeyondViewport":false});
+    if let Some(clip) = clip {
+        let viewport = (stamp["width"].as_f64()?, stamp["height"].as_f64()?);
+        let region =
+            capture::capture_clip(viewport, Some((clip.x, clip.y, clip.width, clip.height)))?;
+        let scroll = (stamp["x"].as_f64()?, stamp["y"].as_f64()?);
+        let (x, y, width, height) = capture::document_clip(region, scroll)?;
+        params["clip"] = json!({"x":x,"y":y,"width":width,"height":height,"scale":1});
+    }
+    Some((format, params))
+}
+
+fn captured_image(command: &Command, format: CaptureFormat, photo: Option<Value>) -> Option<Value> {
+    let data = photo.as_ref()?.get("data")?.as_str()?;
+    let (width, height) = format.picture_size(data)?;
+    Some(match command {
+        Command::Screenshot => json!({"status":"done","png":data}),
+        _ => {
+            json!({"status":"done","image":{"data":data,"mimeType":format.mime(),"width":width,"height":height}})
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -662,7 +751,11 @@ async fn page_command(
                 ..
             }
     );
-    let checks_dom = reads_document || matches!(request.command, Command::Screenshot);
+    let takes_picture = matches!(
+        request.command,
+        Command::Screenshot | Command::Capture { .. }
+    );
+    let checks_dom = reads_document || takes_picture;
     if checks_dom && !known_document(page, cx).await {
         return denied(
             "The page has a closed component or its document could not be safely inspected.",
@@ -698,7 +791,7 @@ async fn page_command(
             json!({"action":"scroll_container","ref":reference,"x":x,"y":y,"epoch":epoch})
         }
         Command::Scroll { pixels } => json!({"action":"scroll","pixels":pixels}),
-        Command::Screenshot => json!({"action":"screenshot"}),
+        Command::Screenshot | Command::Capture { .. } => json!({"action":"screenshot"}),
         _ => return denied("Unsupported command."),
     };
     if request.command.changes_page() {
@@ -735,16 +828,11 @@ async fn page_command(
     if !current() && !request.command.changes_page() {
         return denied("The page changed while it was being read.");
     }
-    if matches!(request.command, Command::Screenshot) && result["status"] == "done" {
-        let photo = devtools(
-            page,
-            "Page.captureScreenshot",
-            json!({
-                "format":"png", "captureBeyondViewport":false,
-            }),
-            cx,
-        )
-        .await;
+    if takes_picture && result["status"] == "done" {
+        let Some((format, params)) = capture_parameters(&request.command, &result) else {
+            return denied("The requested image region is outside the viewport.");
+        };
+        let photo = devtools(page, "Page.captureScreenshot", params, cx).await;
         if !known_document(page, cx).await {
             return denied("The page changed or could not be safely inspected.");
         }
@@ -755,14 +843,15 @@ async fn page_command(
             cx,
         )
         .await;
-        return match photo.as_ref().and_then(|r| r["data"].as_str()) {
-            Some(png)
-                if current() && check.as_ref() == Some(&result) && png.len() <= IMAGE_LIMIT =>
-            {
-                json!({"status":"done","png":png})
-            }
-            _ => denied("The page changed or its image was unavailable or too large."),
-        };
+        if !current()
+            || epoch != control.generation.get()
+            || inputs != page.input_count()
+            || check.as_ref() != Some(&result)
+        {
+            return denied("The page changed during capture.");
+        }
+        return captured_image(&request.command, format, photo)
+            .unwrap_or_else(|| denied("The image was unavailable or too large."));
     }
     result
 }

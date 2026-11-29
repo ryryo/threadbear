@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserAct, browserDirectSupports, DesktopBrowserBroker, readBrowserDirectOperations, type BrowserCommand } from '../../src/browser-direct.ts';
+import { browserAct, browserDirectSupports, browserRead, DesktopBrowserBroker, readBrowserDirectOperations, type BrowserCommand } from '../../src/browser-direct.ts';
 import { identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
@@ -68,6 +68,28 @@ test('history is typed, local to an exact tab, and requires desktop capability',
   assert.equal(browserDirectSupports({ action: 'list' }, oldPeer), true);
   assert.equal(browserAct.safeParse({ ...history, url: 'https://example.com/' }).success, false);
   assert.equal(browserAct.safeParse({ ...history, operation: 'eval' }).success, false);
+});
+
+test('image capture negotiates support and refuses a mismatched return format', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const clip = { x: 0, y: 5, width: 4, height: 3 };
+  const command = browserRead.parse({ action: 'capture', tab: 'tab-abc-1', format: 'jpeg', clip });
+  assert.equal(browserRead.safeParse({ ...command, clip: { ...clip, width: 0 } }).success, false);
+  assert.equal(browserRead.safeParse({ ...command, format: 'gif' }).success, false);
+  assert.equal(browserDirectSupports(command), false);
+  const ops = readBrowserDirectOperations(['capture']);
+  assert.equal(browserDirectSupports(command, ops), true);
+  const outcome = broker.run(desktop, 'thread-a', command, undefined, request => {
+    const size = { width: 8, height: 6 };
+    assert.equal(broker.complete(desktop, request.id, { status: 'done', image: {
+      ...size, mimeType: 'image/png', data: 'iVBORw0KGgo=',
+    } }), false);
+    assert.equal(broker.complete(desktop, request.id, { status: 'done', image: {
+      ...size, mimeType: 'image/jpeg', data: '/9j/2Q==',
+    } }), true);
+  }, undefined, ops);
+  assert.equal((await outcome).image?.mimeType, 'image/jpeg');
 });
 
 test('OS process-generation and bundle checks reject moved sockets and replaced apps', async () => {

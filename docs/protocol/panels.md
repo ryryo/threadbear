@@ -380,6 +380,13 @@ Changes that have already reached page handlers but cannot confirm their
 result return `outcome_unknown`. These commands do not move native focus
 or use OS input.
 
+The `capture` extension reads a PNG or JPEG from a named tab with an
+optional `clip` of `{x,y,width,height}` in viewport CSS pixels. A clip
+must fit entirely inside the viewport. The reply includes the image
+format and actual pixel dimensions. A capture discards a frame if the
+page, viewport, protected-value check or ownership changes during the
+read. The original `screenshot` reply still returns a PNG.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

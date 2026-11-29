@@ -515,3 +515,36 @@ Then('the form and container receive those changes', async function (this: Fixtu
   })`);
   assert.deepEqual(result, { value: 'new', input: 'new', change: 'new', checked: true, field: '', scroll: 90 });
 });
+
+When('the agent captures a clip and a viewport from the hidden safe tab', async function (this: Fixture) {
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
+  await this.until('safe tab B is hidden while A is visible', d =>
+    page(this, d, this.directA)?.hidden === false && page(this, d, this.directB)?.hidden === true);
+  const tab = this.directB;
+  const full = (await done(this, { action: 'capture', tab, format: 'jpeg' })).image;
+  assert.ok(full);
+  assert.equal(full.mimeType, 'image/jpeg');
+  const jpeg = Buffer.from(full.data, 'base64');
+  assert.equal(jpeg.subarray(0, 2).toString('hex'), 'ffd8');
+  assert.equal(jpeg.subarray(-2).toString('hex'), 'ffd9');
+
+  const clip = { x: 12, y: 8, width: 40, height: 25 };
+  const clipped = (await done(this, { action: 'capture', tab, format: 'png', clip })).image;
+  assert.ok(clipped);
+  assert.equal(clipped.mimeType, 'image/png');
+  const png = Buffer.from(clipped.data, 'base64');
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.readUInt32BE(16), clipped.width);
+  assert.equal(png.readUInt32BE(20), clipped.height);
+  assert.ok(clipped.width < full.width && clipped.height < full.height);
+  const outside = await call(this, { action: 'capture', tab, format: 'png', clip: { ...clip, y: 8000 } });
+  assert.equal(outside.status, 'not_executed');
+  assert.equal(outside.image, undefined);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directA);
+});
+
+Then('the tab with protected values cannot be captured', async function (this: Fixture) {
+  const refused = await call(this, { action: 'capture', tab: this.directA, format: 'jpeg' });
+  assert.equal(refused.status, 'not_executed');
+  assert.equal(refused.image, undefined);
+});

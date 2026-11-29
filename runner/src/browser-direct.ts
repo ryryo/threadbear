@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -25,6 +25,11 @@ const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
 const scrollDistance = z.number().int().min(-3000).max(3000);
 export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
 export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
+export const browserCaptureFormat = z.enum(['png', 'jpeg']);
+export const browserCaptureClip = z.strictObject({
+  x: z.number().min(0).max(8192), y: z.number().min(0).max(8192),
+  width: z.number().positive().max(8192), height: z.number().positive().max(8192),
+});
 const url = z.string().max(3000).refine((value) => {
   try {
     const url = new URL(value);
@@ -45,6 +50,7 @@ export const browserRead = z.discriminatedUnion('action', [
   }).refine(command => (command.query === undefined) === (command.condition === 'ready'),
     'Only waits for URL, text, or an element take a query.'),
   z.strictObject({ action: z.literal('screenshot'), tab }),
+  z.strictObject({ action: z.literal('capture'), tab, format: browserCaptureFormat, clip: browserCaptureClip.optional() }),
 ]);
 export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url }),
@@ -62,12 +68,22 @@ export const browserAct = z.discriminatedUnion('action', [
 ]);
 export type BrowserCommand = z.infer<typeof browserRead> | z.infer<typeof browserAct>;
 export type BrowserRequest = BrowserCommand & { id: string; thread: string; deadline: number };
-export type BrowserResult = { status: 'done' | 'not_executed' | 'outcome_unknown'; reason?: string; png?: string } & Record<string, unknown>;
+const captureImage = z.strictObject({
+  data: z.string().max(IMAGE_LIMIT), mimeType: z.enum(['image/png', 'image/jpeg']),
+  width: z.number().int().min(1).max(8192), height: z.number().int().min(1).max(8192),
+}).refine(({ data, mimeType, width, height }) => width * height <= 16 * 1024 * 1024 &&
+  (mimeType === 'image/png' ? /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/ : /^\/9j\/[A-Za-z0-9+/]*={0,2}$/).test(data));
+export type BrowserResult = {
+  status: 'done' | 'not_executed' | 'outcome_unknown';
+  reason?: string;
+  png?: string;
+  image?: z.infer<typeof captureImage>;
+} & Record<string, unknown>;
 export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Promise<BrowserResult>;
 
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
-    case 'history': case 'observe': case 'wait': return operations?.has(command.action) === true;
+    case 'history': case 'observe': case 'wait': case 'capture': return operations?.has(command.action) === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
       return operations?.has('form_input') === true;
     default: return true;
@@ -120,12 +136,14 @@ const success = {
     status: finished,
     png: z.string().max(IMAGE_LIMIT).regex(/^iVBORw0KGgo[a-z0-9+/]*={0,2}$/i),
   }),
+  capture: z.strictObject({ status: finished, image: captureImage }),
 } satisfies Record<BrowserCommand['action'], z.ZodType>;
 
 type Pending<T> = {
   desktop: T;
   mutation: boolean;
   action: BrowserCommand['action'];
+  format?: z.infer<typeof browserCaptureFormat>;
   finish: (result: BrowserResult) => void;
 };
 
@@ -140,7 +158,7 @@ export class DesktopBrowserBroker<T> {
     const id = randomUUID();
     const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
-    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot'].includes(cmd.action);
+    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot', 'capture'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);
@@ -156,7 +174,10 @@ export class DesktopBrowserBroker<T> {
         cancel?.(id);
         finish(mutation ? unknownOutcome('The app did not confirm the result.') : notExecuted('The app did not reply.'));
       }, budget);
-      this.pending.set(id, { desktop, mutation, action: cmd.action, finish });
+      this.pending.set(id, {
+        desktop, mutation, action: cmd.action, finish,
+        ...(cmd.action === 'capture' ? { format: cmd.format } : {}),
+      });
       signal?.addEventListener('abort', aborted, { once: true });
       try {
         send({ ...cmd, id, thread, deadline });
@@ -173,6 +194,10 @@ export class DesktopBrowserBroker<T> {
     const schema = status === 'done' ? success[pending.action] : failed;
     const result = schema.safeParse(value);
     if (!result.success) return false;
+    if (status === 'done' && pending.format) {
+      const parsedImage = success.capture.safeParse(result.data);
+      if (!parsedImage.success || parsedImage.data.image.mimeType !== `image/${pending.format}`) return false;
+    }
     pending.finish(result.data);
     return true;
   }
