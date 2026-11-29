@@ -2278,7 +2278,7 @@ export function buildThreadbearTools(
     ),
     tool(
       'browser_act',
-      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Native_pointer takes a click, hover, or wheel and one ref or viewport point. Select takes option values. History takes an operation. Environment takes a typed setting. Answer_dialog takes a pending dialog ID and accepted value. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
+      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Native_pointer takes a click or hover and one ref or viewport point. Select takes option values. History takes an operation. Environment takes a typed setting. Answer_dialog takes a pending dialog ID and accepted value. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
       {
         action: z.enum(['open', 'navigate', 'history', 'click', 'fill', 'scroll', 'select',
           'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment', 'native_pointer']),

@@ -837,13 +837,17 @@ When('the agent uses the native pointer on a control in hidden tab A', async fun
   assert.equal(await contents(this, tab, 'document.body.dataset.nativeClick'), 'true');
   await done(this, { action: 'click', tab, ref: target.ref });
   assert.equal(await contents(this, tab, 'document.body.dataset.nativeClick'), 'false');
-  await done(this, { action: 'native_pointer', kind: 'wheel', tab, ...point, deltaY: 200 });
+  const wheel = await call(this, { action: 'native_pointer', kind: 'wheel', tab, ...point, deltaY: 200 });
+  assert.equal(wheel.status, 'not_executed');
+  assert.equal(Number(await contents(this, tab, 'scrollY')), 0);
+  assert.equal(await contents(this, tab, 'document.body.dataset.nativeWheel'), undefined);
+  await done(this, { action: 'scroll', tab, pixels: 200 });
   for (let attempt = 0; attempt < 20; attempt++) {
     if (Number(await contents(this, tab, 'scrollY')) > 0) break;
     await sleep(35);
   }
   assert.ok(Number(await contents(this, tab, 'scrollY')) > 0);
-  assert.equal(await contents(this, tab, 'document.body.dataset.nativeWheel'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.dataset.nativeWheel'), undefined);
   const outside = await call(this, { action: 'native_pointer', kind: 'click', tab, x: 12000, y: 100 });
   const foreign = await call(this, { action: 'native_pointer', kind: 'click', tab: this.directB, ref: target.ref });
   assert.equal(outside.status, 'not_executed');
