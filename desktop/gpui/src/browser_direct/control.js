@@ -50,6 +50,11 @@
           keyboard.delivered = true;
           return;
         }
+        if (keyboard.kind === 'enter' && keyboard.delivered && type === 'beforeinput' &&
+            (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph' ||
+             (event.inputType === 'insertText' && (event.data === '\r' || event.data === '\n')))) {
+          return;
+        }
       }
       if (type === 'input') return;
       if (type === 'pointerdown' && nativeClicks && now <= nativeClicks.until &&
