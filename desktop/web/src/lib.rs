@@ -31,6 +31,21 @@ pub use mac::offscreen::{picture, png_size, Offscreen, Options, Reply};
 pub use mac::page::Page;
 #[cfg(target_os = "macos")]
 pub use mac::panel::PanelPage;
+
+/// One report from CEF's own find-in-page (`cef_browser_host_t::find` and
+/// `cef_find_handler_t::on_find_result`): which search it belongs to, how
+/// many matches there are, which one is picked (1-based, 0 when none), and
+/// whether this is the last report for that search. Per live page only; a
+/// navigation or a tab switch makes the old reports stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindResult {
+    /// CEF's identifier for the active search: a later search has a later one.
+    pub identifier: i32,
+    pub count: i32,
+    /// The match picked, 1-based, or 0 when CEF has none.
+    pub active: i32,
+    pub final_update: bool,
+}
 /// The transcript's diagrams and pages, drawn into pictures (mac/rich.rs).
 #[cfg(target_os = "macos")]
 pub use mac::rich::{data_url, draw_diagram, draw_page, reset as reset_rich, Drawn};
@@ -263,6 +278,19 @@ mod elsewhere {
             false
         }
         pub fn edit(&self, _command: &str) {}
+        /// CEF's own find-in-page; there's no web runtime here, so nothing
+        /// is ever found.
+        pub fn find(
+            &self,
+            _search: &str,
+            _forward: bool,
+            _match_case: bool,
+            _find_next: bool,
+        ) -> futures::channel::mpsc::UnboundedReceiver<crate::FindResult> {
+            let (_tx, rx) = futures::channel::mpsc::unbounded();
+            rx
+        }
+        pub fn stop_finding(&self, _clear_selection: bool) {}
         pub fn picture_size(&self) -> Option<(f64, f64)> {
             None
         }

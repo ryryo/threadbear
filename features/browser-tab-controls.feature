@@ -1,0 +1,79 @@
+Feature: Browser tab controls and page navigation
+  As someone using the Browser pane beside a thread
+  I want to open, close, reopen, reorder and switch tabs, look through recent pages,
+  find in the page and use its editing commands
+  So I can keep several pages at hand and use them the way a browser works
+
+  Background:
+    Given the app is connected to a runner with the demo threads
+    And the web runtime is installed
+
+  # The Browser pane's own tabs are GPUI only (the Swift app is frozen without
+  # them), and they live in the same CEF runtime as browser.direct.
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Open, choose and close Browser tabs from the strip
+    Given the Browser has two pages open in this thread
+    Then the Browser tab strip shows 2 tabs with "Video" selected
+    When I choose the Browser tab "Panel home"
+    Then the Browser tab strip shows "Panel home" selected
+    When I close the Browser tab "Panel home"
+    Then the Browser tab strip shows 1 tab with "Video" selected
+    And the page at "Video" is still showing
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Reopen a closed Browser tab and duplicate the selected one
+    Given the Browser has one page open in this thread
+    When I close the selected Browser tab
+    Then the Browser tab strip shows 0 tabs
+    When I reopen the last closed Browser tab
+    Then the Browser tab strip shows 1 tab at "Panel home"
+    When I duplicate the selected Browser tab
+    Then the Browser tab strip shows 2 tabs at "Panel home"
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Move and cycle Browser tabs without reloading their pages
+    Given the Browser has two pages open in this thread
+    When I move the selected Browser tab left
+    Then the Browser tab strip lists "Video" then "Panel home"
+    When I switch to the next Browser tab
+    Then the Browser tab strip shows "Panel home" selected
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: A pinned Browser tab stays first and does not close
+    Given the Browser has two pages open in this thread
+    When I pin the selected Browser tab
+    Then the Browser tab strip lists "Video" then "Panel home"
+    And the Browser tab strip shows "Video" pinned
+    When I close the selected Browser tab
+    Then the Browser tab strip shows 2 tabs with "Video" selected
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Browser history lists visited pages and opens one
+    Given the Browser has two pages open in this thread
+    When I open Browser history
+    Then Browser history lists "Panel home" and "Video"
+    When I choose the Browser history page "Panel home"
+    Then the page at "Panel home" is showing
+    And Browser history is closed
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Find in the page counts matches, steps and closes on Escape
+    Given the Browser page says "needle one and needle two"
+    When I find "needle" in the page
+    Then the Browser find bar says "needle: 1 of 2"
+    When I press Enter in the Browser find bar
+    Then the Browser find bar says "needle: 2 of 2"
+    When I press Escape in the Browser find bar
+    Then the Browser find bar is closed
+    And the Browser page is still showing
+
+  # CEF's Copy goes to Chromium's clipboard, which on a Mac is the real system
+  # clipboard. The harness's `clipboard` command reads and writes that, so this
+  # stays manual until it can run in an isolated clipboard environment.
+  @manual @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Copy from the page with its editing controls
+    Given the Browser page has "copy me" selected
+    When I open the Browser editing controls
+    And I copy from the Browser page
+    Then the Browser clipboard holds "copy me"

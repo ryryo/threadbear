@@ -25,7 +25,7 @@
 // - The app hears when it can go back, and when it's loading.
 #![expect(
     clippy::too_many_arguments,
-    reason = "cef's wrap_client! makes PreviewClient::new take every handler, nine of them"
+    reason = "cef's wrap_client! makes PreviewClient::new take every handler, ten of them"
 )]
 use super::host::{
     tb_view_block_browser_input, tb_view_comment_rect, tb_view_has_keyboard, tb_view_input_count,
@@ -44,6 +44,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Mutex};
 
 type DevToolsReply = oneshot::Sender<Result<Json, String>>;
+
+/// The one search whose CEF reports this page is listening for. Replacing it
+/// (or dropping it) closes the old receiver, so a late report for a previous
+/// search reaches nobody.
+struct FindWatch {
+    tx: mpsc::UnboundedSender<crate::FindResult>,
+}
 
 /// What the page's handlers share with it. They run on Chromium's UI
 /// thread, which is the app's main thread here, but CEF wants them Send.
@@ -73,6 +80,8 @@ pub(crate) struct Shared {
     address: Mutex<String>,
     events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
     calls: Mutex<HashMap<i32, (DevToolsReply, usize)>>,
+    /// The search whose reports the app is listening for, once it asks.
+    find: Mutex<Option<FindWatch>>,
     /// A page to load once DevTools has answered this message: the Convex
     /// dashboard, once its credentials script is sure to run in it.
     load_after: Mutex<Option<(i32, String)>>,
@@ -243,6 +252,7 @@ impl PanelPage {
             address: Mutex::new(String::new()),
             events: Mutex::new(Some(tx)),
             calls: Mutex::new(HashMap::new()),
+            find: Mutex::new(None),
             load_after: Mutex::new(None),
             required: Mutex::new(Vec::new()),
             gone: AtomicBool::new(false),
@@ -292,6 +302,7 @@ impl PanelPage {
                     super::preview::NoDrops::new(),
                     super::sealed::NoDialogs::new(),
                     super::sealed::NoFilePicker::new(),
+                    PanelFind::new(shared.clone()),
                 );
                 (settings, client)
             }
@@ -311,6 +322,7 @@ impl PanelPage {
                     PanelDialogs::new(shared.clone()),
                     PanelFilePicker::new(shared.clone()),
                     PanelFocus::new(shared.clone()),
+                    PanelFind::new(shared.clone()),
                 );
                 (settings, client)
             }
@@ -685,6 +697,45 @@ impl PanelPage {
         self.browser.host().is_some_and(|h| h.is_audio_muted() == 1)
     }
 
+    /// CEF's own find-in-page: `cef_browser_host_t::find`, with results
+    /// arriving on the receiver until this page is closed or another search
+    /// replaces it. `find_next` is true only for the first request of a new
+    /// search; changing the words restarts it. No page script runs and the
+    /// page keeps its focus and selection.
+    pub fn find(
+        &self,
+        search: &str,
+        forward: bool,
+        match_case: bool,
+        find_next: bool,
+    ) -> mpsc::UnboundedReceiver<crate::FindResult> {
+        let (tx, rx) = mpsc::unbounded();
+        let Some(host) = self.browser.host() else {
+            return rx;
+        };
+        if let Ok(mut watch) = self.shared.find.lock() {
+            *watch = Some(FindWatch { tx });
+        }
+        host.find(
+            Some(&CefString::from(search)),
+            i32::from(forward),
+            i32::from(match_case),
+            i32::from(find_next),
+        );
+        rx
+    }
+
+    /// Stops CEF's find; `clear_selection` takes the match's selection too,
+    /// as Escape or Done does.
+    pub fn stop_finding(&self, clear_selection: bool) {
+        if let Ok(mut watch) = self.shared.find.lock() {
+            *watch = None;
+        }
+        if let Some(host) = self.browser.host() {
+            host.stop_finding(i32::from(clear_selection));
+        }
+    }
+
     /// One of the page's own Edit commands, for ⌘C and the like while it has
     /// the keyboard: the app's key bindings would otherwise take them.
     pub fn edit(&self, command: &str) {
@@ -821,6 +872,7 @@ wrap_client! {
         dialogs: JsdialogHandler,
         files: DialogHandler,
         focus: FocusHandler,
+        find: FindHandler,
     }
 
     impl Client {
@@ -851,6 +903,9 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(self.focus.clone())
         }
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(self.find.clone())
+        }
     }
 }
 
@@ -865,6 +920,7 @@ wrap_client! {
         drags: DragHandler,
         dialogs: JsdialogHandler,
         files: DialogHandler,
+        find: FindHandler,
     }
 
     impl Client {
@@ -894,6 +950,43 @@ wrap_client! {
         }
         fn dialog_handler(&self) -> Option<DialogHandler> {
             Some(self.files.clone())
+        }
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(self.find.clone())
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct PanelFind {
+        shared: Arc<Shared>,
+    }
+
+    impl FindHandler {
+        /// CEF calls this on the UI thread, which is the app's main thread
+        /// here. It goes only to the search the app last asked for; a
+        /// replaced or closed watch is gone, so an old search's result is
+        /// dropped.
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            identifier: c_int,
+            count: c_int,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: c_int,
+            final_update: c_int,
+        ) {
+            let result = crate::FindResult {
+                identifier,
+                count,
+                active: active_match_ordinal,
+                final_update: final_update != 0,
+            };
+            if let Ok(watch) = self.shared.find.lock() {
+                if let Some(watch) = watch.as_ref() {
+                    let _ = watch.tx.unbounded_send(result);
+                }
+            }
         }
     }
 }
