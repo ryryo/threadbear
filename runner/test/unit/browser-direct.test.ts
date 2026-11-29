@@ -70,6 +70,19 @@ test('history is typed, local to an exact tab, and requires desktop capability',
   assert.equal(browserAct.safeParse({ ...history, operation: 'eval' }).success, false);
 });
 
+test('an isolated open requires a peer that can create a temporary profile', () => {
+  const url = 'https://example.com/';
+  const ordinary = browserAct.parse({ action: 'open', url });
+  const isolated = browserAct.parse({ action: 'open', url, isolated: true });
+  const older = readBrowserDirectOperations(['open_wait']);
+  const newer = readBrowserDirectOperations(['open_wait', 'isolated_profile']);
+  assert.equal(browserDirectSupports(ordinary, older), true);
+  assert.equal(browserDirectSupports(isolated, older), false);
+  assert.equal(browserDirectSupports(isolated, newer), true);
+  assert.equal(browserAct.safeParse({ action: 'open', url, isolated: false }).success, false);
+  assert.equal(browserAct.safeParse({ action: 'open', url, profile: '../profile' }).success, false);
+});
+
 test('image capture negotiates support and refuses a mismatched return format', async () => {
   const broker = new DesktopBrowserBroker<object>();
   const desktop = {};
