@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { Given, Then, When } from '@cucumber/cucumber';
+import type { BrowserCommand, BrowserResult } from '../../runner/src/browser-direct.ts';
+import type { ThreadbearWorld } from '../support/world.ts';
+import { okValue, type Dump } from '../support/driver.ts';
+import { sites } from '../support/web-runtime.ts';
+
+type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number };
+type BrowserDump = Dump & { keyboard?: string; panels?: unknown; webPanels?: { pages: Page[] } };
+type Snapshot = { elements: { ref: string; label: string }[] } & BrowserResult;
+type Fixture = ThreadbearWorld & {
+  directThread: string;
+  directA: string;
+  directB: string;
+  directRef: string;
+  directBefore?: BrowserDump;
+  directNext?: string;
+};
+const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
+const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
+const page = (world: Fixture, d: Dump, id: string) => pages(d).find(p => p.key === key(world, id));
+
+async function call(world: Fixture, command: BrowserCommand, repeat = false): Promise<BrowserResult> {
+  return JSON.parse(okValue(await world.app.do({
+    cmd: 'mock', method: 'browserDirect', params: { threadId: world.directThread, command, repeat },
+  }))) as BrowserResult;
+}
+
+async function done(world: Fixture, command: BrowserCommand) {
+  const result = await call(world, command);
+  assert.equal(result.status, 'done', JSON.stringify(result).slice(0, 320));
+  return result;
+}
+
+async function contents(world: Fixture, id: string, js: string) {
+  return (JSON.parse(okValue(await world.app.do({
+    cmd: 'webPanel', do: 'eval', key: key(world, id), js,
+  }))) as { value: unknown }).value;
+}
+
+async function pin(world: Fixture, url: string, title: string) {
+  await world.app.do({ cmd: 'mock', method: 'pin', params: {
+    threadId: world.directThread, url, title, show: true,
+  } });
+  await world.until(`visible pin ${title}`, (d) =>
+    JSON.stringify((d as BrowserDump).panels ?? {}).includes(title), 10000);
+  await world.app.do({ cmd: 'highlight', choose: 'Open in Panel', row: title });
+  return world.until(`live Browser page at ${url}`, d =>
+    pages(d).find(p => p.key.startsWith(`browser:${world.directThread}:`) &&
+      p.address === url && !p.hidden && !p.loading), 60000);
+}
+
+Given('the Browser has two live tabs in this thread', async function (this: Fixture) {
+  this.directThread = (await this.open('Morning brief')).id;
+  const fixture = sites();
+  const a = await pin(this, fixture.home, 'First Browser tab');
+  this.directA = a.key.split(':').at(-1)!;
+  await contents(this, this.directA, `(() => {
+    const field = document.createElement('input');
+    field.placeholder = 'Fixture text field';
+    field.addEventListener('input', () => { document.body.dataset.lastValue = field.value; });
+    const sensitive = document.createElement('input');
+    sensitive.type = 'password';
+    sensitive.placeholder = 'Private test field';
+    sensitive.value = 'private fixture value';
+    const button = document.createElement('button');
+    button.textContent = 'Count one click';
+    button.addEventListener('click', () => {
+      document.body.dataset.clicks = String(Number(document.body.dataset.clicks || 0) + 1);
+    });
+    const shadowHost = document.createElement('div');
+    const shadow = shadowHost.attachShadow({ mode: 'open' });
+    const concealed = document.createElement('input');
+    concealed.style.webkitTextSecurity = 'disc';
+    concealed.value = 'shadow protected marker';
+    shadow.append(concealed);
+    const mirror = document.createElement('span');
+    mirror.textContent = 'echo shadow protected marker data:text/plain;base64,UElJ';
+    document.body.prepend(field, sensitive, button, shadowHost, mirror);
+    return true;
+  })()`);
+  await this.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
+  await this.app.do({ cmd: 'type', text: fixture.other, here: true });
+  await this.app.do({ cmd: 'return' });
+  const b = await this.until('new tab B with the address entered in the Browser bar', d =>
+    pages(d).find(p => p.key.startsWith(`browser:${this.directThread}:`) &&
+      p.address === fixture.other && !p.hidden && !p.loading), 25000);
+  this.directB = b.key.split(':').at(-1)!;
+  assert.notEqual(this.directA, this.directB);
+  await contents(this, this.directB, "document.body.dataset.identity = 'B'");
+  const listed = await done(this, { action: 'list' });
+  assert.equal(listed.visibleTab, this.directB);
+  assert.deepEqual((listed.tabs as { id: string }[]).map(t => t.id), [this.directA, this.directB]);
+  await this.until('tab A hidden while B is visible', d =>
+    page(this, d, this.directA)?.hidden === true && page(this, d, this.directB)?.hidden === false);
+});
+
+Given('tab B is visible with an unfinished chat draft', async function (this: Fixture) {
+  await this.app.do({ cmd: 'type', text: 'こちらのタブで書きかけ' });
+  this.directBefore = await this.app.dump();
+  assert.equal(this.directBefore.keyboard, 'app');
+  assert.match(this.directBefore.composer.text, /書きかけ/);
+});
+
+When('the agent snapshots and fills the form in embedded tab A', async function (this: Fixture) {
+  const snapshot = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const field = snapshot.elements.find(el => el.label === 'Fixture text field');
+  const button = snapshot.elements.find(el => el.label === 'Count one click');
+  assert.ok(field);
+  assert.ok(button);
+  assert.equal(snapshot.elements.some(el => el.label === 'Private test field'), false);
+  assert.doesNotMatch(JSON.stringify(snapshot), /private fixture value|shadow protected marker|UElJ/);
+  assert.match(String(snapshot.text), /\[protected\]/);
+  assert.equal((await call(this, { action: 'screenshot', tab: this.directA })).status, 'not_executed');
+  this.directRef = button.ref;
+  await done(this, { action: 'fill', tab: this.directA, ref: field.ref, text: '日本語の下書き' });
+});
+
+When('clicks its button and navigates embedded tab A', async function (this: Fixture) {
+  const clicked = await call(this, { action: 'click', tab: this.directA, ref: this.directRef }, true);
+  assert.equal(clicked.status, 'done', JSON.stringify(clicked));
+  // The mock sent the identical already-completed notification again.
+  await done(this, { action: 'list' });
+  assert.deepEqual(await contents(this, this.directA, `({
+    value: document.body.dataset.lastValue, clicks: document.body.dataset.clicks
+  })`), { value: '日本語の下書き', clicks: '1' });
+  this.directNext = `${sites().home}?moved=1`;
+  await done(this, { action: 'navigate', tab: this.directA, url: this.directNext });
+});
+
+Then('the embedded tab A has the expected form result and destination', async function (this: Fixture) {
+  await this.until('A has reached its new destination', d => {
+    const at = page(this, d, this.directA);
+    return at && !at.loading && at.address === this.directNext && at.hidden;
+  });
+});
+
+Then('embedded tab B, the chat draft and the native focus do not change', async function (this: Fixture) {
+  const after = await this.app.dump() as BrowserDump;
+  assert.equal(after.keyboard, this.directBefore?.keyboard);
+  assert.ok(this.directBefore);
+  assert.equal(page(this, after, this.directA)?.focusEvents, page(this, this.directBefore, this.directA)?.focusEvents);
+  assert.deepEqual(after.composer, this.directBefore?.composer);
+  assert.equal(page(this, after, this.directB)?.hidden, false);
+  assert.equal(await contents(this, this.directB, 'document.body.dataset.identity'), 'B');
+});
+
+When('the agent snapshots a control in embedded tab A and reloads its page', async function (this: Fixture) {
+  const read = await done(this, { action: 'snapshot', tab: this.directA }) as Snapshot;
+  const target = read.elements.find(el => el.label === 'Count one click');
+  assert.ok(target);
+  this.directRef = target.ref;
+  const before = await this.app.dump();
+  const original = page(this, before, this.directA);
+  assert.ok(original?.address);
+  await done(this, { action: 'navigate', tab: this.directA, url: original.address });
+  await this.until('A has a new document', d => {
+    const info = page(this, d, this.directA);
+    return info && !info.loading && info.address === original.address && info.loads > original.loads;
+  });
+});
+
+Then('activating the old element reference fails before dispatch', async function (this: Fixture) {
+  const result = await call(this, { action: 'click', tab: this.directA, ref: this.directRef });
+  assert.equal(result.status, 'not_executed', JSON.stringify(result));
+});
+
+Then('using the reference on tab B fails before dispatch', async function (this: Fixture) {
+  const result = await call(this, { action: 'click', tab: this.directB, ref: this.directRef });
+  assert.equal(result.status, 'not_executed', JSON.stringify(result));
+});
+
+When('the agent hands embedded tab A to the user', async function (this: Fixture) {
+  await done(this, { action: 'handoff', tab: this.directA });
+});
+
+Then('the agent can still inspect embedded tab A', async function (this: Fixture) {
+  await done(this, { action: 'snapshot', tab: this.directA });
+});
+
+Then('the agent cannot change embedded tab A until control is released', async function (this: Fixture) {
+  const result = await call(this, { action: 'navigate', tab: this.directA, url: sites().home });
+  assert.equal(result.status, 'not_executed', JSON.stringify(result));
+});
+
+Then('embedded tab B remains available to the agent', async function (this: Fixture) {
+  await done(this, { action: 'snapshot', tab: this.directB });
+  await done(this, { action: 'scroll', tab: this.directB, pixels: 100 });
+});
+
+When('the agent opens a third embedded page in the background', async function (this: Fixture) {
+  const url = `${sites().home}?opened=background`;
+  const opened = await done(this, { action: 'open', url });
+  const id = String(opened.tab);
+  assert.notEqual(id, this.directA);
+  assert.notEqual(id, this.directB);
+  await this.until('the new CEF tab remains hidden and muted on its first load', d => {
+    const added = page(this, d, id);
+    return added && added.address === url && added.hidden && added.muted && !added.loading;
+  });
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});
+
+Then('a safe Browser screenshot is returned as a PNG', async function (this: Fixture) {
+  const result = await done(this, { action: 'screenshot', tab: this.directB });
+  assert.equal(Buffer.from(String(result.png), 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+});

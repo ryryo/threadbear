@@ -833,7 +833,9 @@ impl BrowserPaneState {
             let bear = model.read(cx);
             bear.available()
                 && (self.agent_tabs.contains(thread)
-                    || (!self.urls.contains_key(thread) && !bear.tabs_for(thread).is_empty()))
+                    || (!self.urls.contains_key(thread)
+                        && crate::web_panels::browser_tabs(thread, cx).is_empty()
+                        && !bear.tabs_for(thread).is_empty()))
         })
     }
 }
@@ -891,8 +893,9 @@ impl SidePane {
         }
         self.cancel_browser_note();
         self.browser.agent_tabs.remove(thread);
-        self.browser.urls.insert(thread.to_owned(), url.to_owned());
-        crate::web_panels::navigate_browser(thread, url, cx);
+        if crate::web_panels::navigate_browser(thread, url, cx) {
+            self.browser.urls.insert(thread.to_owned(), url.to_owned());
+        }
         cx.notify();
     }
 
@@ -951,6 +954,96 @@ impl SidePane {
             .into_any_element()
     }
 
+    fn render_embedded_tabs(
+        &mut self,
+        thread: &ThreadSummary,
+        tabs: &[crate::web_panels::BrowserTab],
+        selected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut row = h_flex().flex_wrap().gap(px(4.)).px(px(6.)).flex_none();
+        for (index, tab) in tabs.iter().enumerate() {
+            let page = crate::web_panels::browser_tab_page(&thread.id, &tab.id, cx);
+            let title = page.map(|p| p.title()).filter(|title| !title.is_empty());
+            let title = title.unwrap_or_else(|| format!("{} {}", tr!("Tab"), index + 1));
+            let title = title.chars().take(32).collect::<String>();
+            let (thread_id, id) = (thread.id.clone(), tab.id.clone());
+            let select = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.cancel_browser_note();
+                crate::web_panels::browser_select(&thread_id, &id, cx);
+            });
+            row = row.child(
+                PushButton::new(tab.id.clone(), title, tr!("Show this Browser tab"))
+                    .small()
+                    .disabled(selected == Some(tab.id.as_str()))
+                    .render(cx, select),
+            );
+        }
+        let id = thread.id.clone();
+        let add = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if let Some(tab) = crate::web_panels::browser_add(&id, "", cx) {
+                this.cancel_browser_note();
+                this.browser.urls.entry(id.clone()).or_default();
+                crate::web_panels::browser_select(&id, &tab.id, cx);
+                let input = this.browser_address(window, cx);
+                input.read(cx).focus_handle(cx).focus(window, cx);
+                crate::web_panels::keyboard_to_app(window);
+            }
+        });
+        let full = crate::web_panels::browser_at_capacity(cx);
+        let new_tip = if full {
+            tr!("The Browser tab limit has been reached")
+        } else {
+            tr!("New Browser tab")
+        };
+        row = row.child(
+            PushButton::new("browser-new-tab", "+", new_tip)
+                .small()
+                .disabled(full)
+                .render(cx, add),
+        );
+        if let Some(selected) = selected {
+            if let Some(tab) = tabs
+                .iter()
+                .find(|tab| tab.id == selected && !tab.url.is_empty())
+            {
+                let control = tab.control.clone();
+                let human = control.human.get();
+                let (label, tip) = if human {
+                    (
+                        tr!("Return to agent"),
+                        tr!("Let the agent resume this Browser tab"),
+                    )
+                } else {
+                    (
+                        tr!("Take control"),
+                        tr!("Pause agent actions on this Browser tab"),
+                    )
+                };
+                row = row.child(
+                    PushButton::new("browser-tab-control", label, tip)
+                        .small()
+                        .disabled(human && control.mutating())
+                        .render(cx, move |_, window, _| {
+                            control.set_human(!human);
+                            window.refresh();
+                        }),
+                );
+            }
+            let (thread, id) = (thread.id.clone(), selected.to_owned());
+            let close = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.cancel_browser_note();
+                crate::web_panels::browser_close(&thread, &id, cx);
+            });
+            row = row.child(
+                PushButton::new("browser-close-tab", "×", tr!("Close this Browser tab"))
+                    .small()
+                    .render(cx, close),
+            );
+        }
+        row
+    }
+
     fn render_browsing(
         &mut self,
         thread: &ThreadSummary,
@@ -959,17 +1052,19 @@ impl SidePane {
     ) -> AnyElement {
         let p = palette(cx);
         let page = crate::web_panels::browser_page(&thread.id, cx);
-        let stored = self
-            .browser
-            .urls
-            .get(&thread.id)
-            .cloned()
+        let tabs = crate::web_panels::browser_tabs(&thread.id, cx);
+        let selected = crate::web_panels::browser_selected(&thread.id, cx);
+        let stored = tabs
+            .iter()
+            .find(|tab| Some(&tab.id) == selected.as_ref())
+            .map(|tab| tab.url.clone())
             .unwrap_or_default();
         let url = page
             .as_ref()
             .map(|p| p.address())
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| stored.clone());
+        let tab_row = self.render_embedded_tabs(thread, &tabs, selected.as_deref(), cx);
         let input = self.browser_address(window, cx);
         input.update(cx, |s, cx| {
             s.set_placeholder(
@@ -1000,22 +1095,43 @@ impl SidePane {
             .when_some(page.clone(), |row, page| {
                 let back = page.clone();
                 let forward = page.clone();
+                let control = selected
+                    .as_deref()
+                    .and_then(|id| crate::web_panels::browser_tab(&thread.id, id, cx))
+                    .map(|tab| tab.control);
+                let before_back = control.clone();
+                let before_forward = control.clone();
                 row.child(
                     PushButton::new("browser-back", tr!("Back"), tr!("Go back"))
                         .small()
                         .disabled(!back.can_go_back())
-                        .render(cx, move |_, _, _| back.go_back()),
+                        .render(cx, move |_, _, _| {
+                            if let Some(control) = &before_back {
+                                control.invalidate();
+                            }
+                            back.go_back();
+                        }),
                 )
                 .child(
                     PushButton::new("browser-forward", tr!("Forward"), tr!("Go forward"))
                         .small()
                         .disabled(!forward.can_go_forward())
-                        .render(cx, move |_, _, _| forward.go_forward()),
+                        .render(cx, move |_, _, _| {
+                            if let Some(control) = &before_forward {
+                                control.invalidate();
+                            }
+                            forward.go_forward();
+                        }),
                 )
                 .child(
                     PushButton::new("browser-reload", tr!("Reload"), tr!("Reload this page"))
                         .small()
-                        .render(cx, move |_, _, _| page.reload_current()),
+                        .render(cx, move |_, _, _| {
+                            if let Some(control) = &control {
+                                control.invalidate();
+                            }
+                            page.reload_current();
+                        }),
                 )
             })
             .when(!url.is_empty(), |row| {
@@ -1107,6 +1223,7 @@ impl SidePane {
         };
         v_flex()
             .size_full()
+            .child(tab_row)
             .child(bar)
             .child(buttons)
             .children(note_buttons)
@@ -1362,7 +1479,9 @@ impl SidePane {
         if !self.browser.browser_is_agents(&thread.id, cx) {
             pane.insert(
                 "browserUrl".into(),
-                json!(self.browser.urls.get(&thread.id)),
+                json!(crate::web_panels::browser_selected(&thread.id, cx)
+                    .and_then(|id| crate::web_panels::browser_tab(&thread.id, &id, cx))
+                    .map(|tab| tab.url)),
             );
             pane.insert("pick".into(), self.browser_note_dump(&thread.id, cx));
             return;

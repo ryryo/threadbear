@@ -1,0 +1,504 @@
+// The local app side of the typed embedded Browser transport.
+use crate::app::Threadbear;
+use crate::web_panels;
+use gpui_kit::{AnyWindowHandle, AsyncApp, Context};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use threadbear_client::runner::Client;
+use threadbear_web::PanelPage;
+
+const SCRIPT: &str = include_str!("browser_direct/control.js");
+const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+
+thread_local! {
+    static PENDING: RefCell<HashMap<String, Rc<Cell<bool>>>> = RefCell::default();
+    static SEEN: RefCell<HashMap<String, u64>> = RefCell::default();
+}
+
+pub(crate) fn cancel(id: &str) {
+    PENDING.with(|requests| {
+        if let Some(cancelled) = requests.borrow().get(id) {
+            cancelled.set(true);
+        }
+    });
+}
+
+pub(crate) fn disconnect() {
+    PENDING.with(|requests| {
+        for cancelled in requests.borrow().values() {
+            cancelled.set(true);
+        }
+    });
+}
+
+#[derive(Default)]
+pub(crate) struct TabControl {
+    pub(crate) closed: Cell<bool>,
+    pub(crate) human: Cell<bool>,
+    pub(crate) annotating: Cell<bool>,
+    pub(crate) generation: Cell<u64>,
+    busy: Cell<bool>,
+    mutation: Cell<bool>,
+    uncertain: Cell<Option<u32>>,
+    world: Cell<Option<(u32, i64)>>,
+}
+
+impl TabControl {
+    pub(crate) fn set_human(&self, value: bool) {
+        self.human.set(value);
+        self.invalidate();
+    }
+
+    pub(crate) fn mutating(&self) -> bool {
+        self.mutation.get() || self.uncertain.get().is_some()
+    }
+
+    pub(crate) fn observed_load(&self, loads: u32) {
+        if self
+            .uncertain
+            .get()
+            .is_some_and(|previous| previous != loads)
+        {
+            self.uncertain.set(None);
+        }
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Command {
+    List,
+    Open {
+        url: String,
+    },
+    Navigate {
+        url: String,
+    },
+    Snapshot,
+    Click {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+    Fill {
+        #[serde(rename = "ref")]
+        reference: String,
+        text: String,
+    },
+    Scroll {
+        pixels: i32,
+    },
+    Screenshot,
+    Handoff,
+}
+
+impl Command {
+    fn changes_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Navigate { .. } | Self::Click { .. } | Self::Fill { .. } | Self::Scroll { .. }
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct Request {
+    id: String,
+    thread: String,
+    tab: Option<String>,
+    deadline: u64,
+    #[serde(rename = "connectionSession")]
+    session: u64,
+    #[serde(skip)]
+    client: Option<Arc<Client>>,
+    #[serde(skip)]
+    cancelled: Rc<Cell<bool>>,
+    #[serde(flatten)]
+    command: Command,
+}
+
+fn millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl Request {
+    fn expired(&self) -> bool {
+        self.cancelled.get()
+            || millis() >= self.deadline
+            || self
+                .client
+                .as_ref()
+                .and_then(|client| client.connected_session())
+                != Some(self.session)
+    }
+
+    fn first_delivery(&self) -> bool {
+        let now = millis();
+        if self.deadline <= now || self.deadline.saturating_sub(now) > 15_000 || self.id.len() != 36
+        {
+            return false;
+        }
+        SEEN.with(|seen| {
+            let mut seen = seen.borrow_mut();
+            seen.retain(|_, deadline| *deadline > now);
+            if seen.len() >= 2048 || seen.contains_key(&self.id) {
+                return false;
+            }
+            seen.insert(self.id.clone(), self.deadline);
+            true
+        })
+    }
+}
+
+struct Busy(Rc<TabControl>);
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.busy.set(false);
+        self.0.mutation.set(false);
+    }
+}
+
+pub(crate) fn receive(app: &Threadbear, params: Value, cx: &mut Context<Threadbear>) {
+    let Ok(mut request) = serde_json::from_value::<Request>(params) else {
+        return;
+    };
+    request.client = Some(app.client.clone());
+    if request.expired() || !request.first_delivery() {
+        return;
+    }
+    let accepted = PENDING.with(|requests| {
+        let mut requests = requests.borrow_mut();
+        if requests.len() >= 24 || requests.contains_key(&request.id) {
+            return false;
+        }
+        requests.insert(request.id.clone(), request.cancelled.clone());
+        true
+    });
+    if !accepted {
+        return;
+    }
+    let client = app.client.clone();
+    let window = app.main_window;
+    cx.spawn(async move |_, cx| {
+        let result = execute(&request, window, cx).await;
+        window.update(cx, |_, window, _| window.refresh()).ok();
+        PENDING.with(|requests| {
+            requests.borrow_mut().remove(&request.id);
+        });
+        if request.expired() {
+            return;
+        }
+        let _ = crate::RT
+            .spawn(async move {
+                client
+                    .call_for_session(
+                        request.session,
+                        "desktop.browserComplete",
+                        json!({"id":request.id,"result":result}),
+                    )
+                    .await
+            })
+            .await;
+    })
+    .detach();
+}
+
+async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) -> Value {
+    if request.expired() {
+        return denied("The command expired before it reached the app.");
+    }
+    match &request.command {
+        Command::List => {
+            return cx.update(|cx| {
+                let tabs: Vec<_> = web_panels::browser_tabs(&request.thread, cx)
+                    .iter().map(|tab| {
+                        let page = web_panels::browser_tab_page(&request.thread, &tab.id, cx);
+                        json!({
+                            "id": tab.id, "url": display_url(page.as_ref().map(|p| p.address()).filter(|a| !a.is_empty()).as_deref().unwrap_or(&tab.url)),
+                            "title": page.map(|p| limited(&p.title(), 180)),
+                            "human": tab.control.human.get(),
+                        })
+                    }).collect();
+                let visible = web_panels::browser_selected(&request.thread, cx)
+                    .filter(|id| web_panels::browser_tab_page(&request.thread, id, cx).is_some_and(|page| !page.hidden()));
+                json!({"status":"done", "visibleTab": visible, "tabs": tabs})
+            });
+        }
+        Command::Open { url } => {
+            if !web_url(url) {
+                return denied("Use an HTTP or HTTPS URL without credentials.");
+            }
+            return window
+                .update(cx, |_, window, cx| {
+                    web_panels::open_background_browser(&request.thread, url, window, cx)
+                        .map(|tab| json!({"status":"done","tab":tab.id}))
+                        .unwrap_or_else(denied)
+                })
+                .unwrap_or_else(|_| denied("The Browser's window is unavailable."));
+        }
+        _ => {}
+    }
+
+    let Some(tab_id) = request.tab.as_deref() else {
+        return denied("Specify an embedded tab ID.");
+    };
+    let Some((tab, page)) = cx.update(|cx| {
+        Some((
+            web_panels::browser_tab(&request.thread, tab_id, cx)?,
+            web_panels::browser_tab_page(&request.thread, tab_id, cx)?,
+        ))
+    }) else {
+        return denied("That embedded tab is unavailable.");
+    };
+
+    let control = &tab.control;
+    control.observed_load(page.loads());
+    if matches!(request.command, Command::Handoff) {
+        control.set_human(true);
+        window.update(cx, |_, window, _| window.refresh()).ok();
+        while control.mutating() && !control.closed.get() && !request.expired() {
+            cx.background_executor()
+                .timer(Duration::from_millis(35))
+                .await;
+        }
+        if control.closed.get() {
+            return denied("The user closed the tab during handoff.");
+        }
+        if request.expired() {
+            return json!({"status":"outcome_unknown","reason":"A previous mutation did not confirm before the handoff expired."});
+        }
+        return json!({"status":"done","tab":tab_id,"human":true});
+    }
+    if control.closed.get() || (request.command.changes_page() && blocked(control, &page)) {
+        return denied("The user is using this tab or has taken control.");
+    }
+    if request.command.changes_page() && control.uncertain.get().is_some() {
+        return denied(
+            "A previous action is unconfirmed. Reload this tab before changing it again.",
+        );
+    }
+    if control.busy.replace(true) {
+        return denied("This tab already has a command in progress.");
+    }
+    control.mutation.set(request.command.changes_page());
+    let _busy = Busy(control.clone());
+    if let Command::Navigate { url } = &request.command {
+        if !web_url(url) {
+            return denied("Use an HTTP or HTTPS URL without credentials.");
+        }
+        page.begin_direct_action();
+        return if cx.update(|cx| web_panels::navigate_browser_tab(&request.thread, tab_id, url, cx))
+        {
+            control.world.set(None);
+            json!({"status":"done","tab":tab_id,"navigating":true})
+        } else {
+            denied("The tab closed before navigation.")
+        };
+    }
+    page_command(request, &page, control, cx).await
+}
+
+fn blocked(control: &TabControl, page: &PanelPage) -> bool {
+    control.human.get() || control.annotating.get() || page.has_keyboard()
+}
+
+async fn page_command(
+    request: &Request,
+    page: &PanelPage,
+    control: &TabControl,
+    cx: &AsyncApp,
+) -> Value {
+    if page.loading() || !web_url(&page.address()) {
+        return denied("Wait for the HTTP(S) page to finish loading.");
+    }
+    let epoch = control.generation.get();
+    let inputs = page.input_count();
+    let loads = page.loads();
+    let address = page.address();
+    let current = || {
+        !request.expired()
+            && !control.closed.get()
+            && page.loads() == loads
+            && page.address() == address
+    };
+    let safe_to_dispatch = || {
+        current()
+            && (!request.command.changes_page()
+                || (epoch == control.generation.get()
+                    && inputs == page.input_count()
+                    && !blocked(control, page)))
+    };
+
+    let existing = control
+        .world
+        .get()
+        .filter(|(generation, _)| *generation == loads);
+    let world = if let Some((_, id)) = existing {
+        id
+    } else {
+        let Some(id) = create_world(page, cx).await else {
+            return denied("The page's execution context is unavailable.");
+        };
+        if !safe_to_dispatch() {
+            return denied("The tab changed before dispatch.");
+        }
+        if eval(page, id, SCRIPT, cx).await.is_none() {
+            return denied("The page's execution context closed.");
+        }
+        control.world.set(Some((loads, id)));
+        id
+    };
+    if !safe_to_dispatch() {
+        return denied("The tab changed or the user took control before dispatch.");
+    }
+
+    let args = match &request.command {
+        Command::Snapshot => json!({"action":"snapshot","id":request.id,"epoch":epoch}),
+        Command::Click { reference } => json!({"action":"click","ref":reference,"epoch":epoch}),
+        Command::Fill { reference, text } => {
+            json!({"action":"fill","ref":reference,"text":text,"epoch":epoch})
+        }
+        Command::Scroll { pixels } => json!({"action":"scroll","pixels":pixels}),
+        Command::Screenshot => json!({"action":"screenshot"}),
+        _ => return denied("Unsupported command."),
+    };
+    if request.command.changes_page() {
+        page.begin_direct_action();
+    }
+    let mut args = args;
+    if request.command.changes_page() {
+        args["deadline"] = request.deadline.min(millis().saturating_add(3500)).into();
+    }
+    let call = format!("globalThis.threadbearDirect?.({args}) ?? null");
+    let Some(result) = eval(page, world, &call, cx)
+        .await
+        .filter(|value| value.is_object())
+    else {
+        control.world.set(None);
+        return if request.command.changes_page() {
+            // This follows the earlier evaluation in the same execution
+            // context. It proves the renderer can respond before another
+            // mutation starts; otherwise a new document is needed.
+            if !control.closed.get()
+                && page.loads() == loads
+                && eval(page, world, "true", cx).await.is_none()
+            {
+                control.uncertain.set(Some(loads));
+            }
+            json!({"status":"outcome_unknown","reason":"The renderer stopped responding after dispatch."})
+        } else {
+            denied("The renderer stopped responding.")
+        };
+    };
+    if !current() && !request.command.changes_page() {
+        return denied("The page changed while it was being read.");
+    }
+    if matches!(request.command, Command::Screenshot) && result["status"] == "done" {
+        let photo = devtools(
+            page,
+            "Page.captureScreenshot",
+            json!({
+                "format":"png", "captureBeyondViewport":false,
+            }),
+            cx,
+        )
+        .await;
+        let check = eval(
+            page,
+            world,
+            r#"globalThis.threadbearDirect?.({action:"screenshot"}) ?? null"#,
+            cx,
+        )
+        .await;
+        return match photo.as_ref().and_then(|r| r["data"].as_str()) {
+            Some(png)
+                if current() && check.as_ref() == Some(&result) && png.len() <= IMAGE_LIMIT =>
+            {
+                json!({"status":"done","png":png})
+            }
+            _ => denied("The page changed or its image was unavailable or too large."),
+        };
+    }
+    result
+}
+
+async fn create_world(page: &PanelPage, cx: &AsyncApp) -> Option<i64> {
+    let tree = devtools(page, "Page.getFrameTree", json!({}), cx).await?;
+    let frame = tree["frameTree"]["frame"]["id"].as_str()?;
+    let result = devtools(
+        page,
+        "Page.createIsolatedWorld",
+        json!({
+            "frameId":frame, "worldName":"threadbear-direct", "grantUniveralAccess":false,
+        }),
+        cx,
+    )
+    .await?;
+    result["executionContextId"].as_i64()
+}
+
+async fn eval(page: &PanelPage, world: i64, expression: &str, cx: &AsyncApp) -> Option<Value> {
+    let result = devtools(
+        page,
+        "Runtime.evaluate",
+        json!({
+            "contextId": world, "expression": expression, "returnByValue":true, "silent":true,
+            "userGesture":false,
+        }),
+        cx,
+    )
+    .await?;
+    if result.get("exceptionDetails").is_some() {
+        return None;
+    }
+    // Installation returns undefined, represented here by a null value.
+    Some(result["result"]["value"].clone())
+}
+
+async fn devtools(page: &PanelPage, method: &str, params: Value, cx: &AsyncApp) -> Option<Value> {
+    use futures::{pin_mut, FutureExt};
+    let reply = page.devtools(method, params).fuse();
+    let timer = cx
+        .background_executor()
+        .timer(Duration::from_secs(4))
+        .fuse();
+    pin_mut!(reply, timer);
+    futures::select_biased! { result = reply => result.ok()?.ok(), _ = timer => None }
+}
+
+fn denied(reason: &str) -> Value {
+    json!({"status":"not_executed","reason":reason})
+}
+
+fn web_url(url: &str) -> bool {
+    threadbear_web::site(url).is_some()
+        && !url
+            .split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+            .is_none_or(|authority| authority.contains('@'))
+}
+
+fn limited(text: &str, limit: usize) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_control())
+        .take(limit)
+        .collect()
+}
+
+fn display_url(url: &str) -> String {
+    if !web_url(url) {
+        return String::new();
+    }
+    limited(url.split(['?', '#']).next().unwrap_or_default(), 400)
+}

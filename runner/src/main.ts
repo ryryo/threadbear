@@ -123,6 +123,7 @@ import { filesMethods } from './files.ts';
 import { devicesMethods } from './devices.ts';
 import { flushSentry, reportException, reportLoggedError, reportLoggedWarning, startSentry, useSentryMask } from './sentry.ts';
 import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decideErrorExit, errorMode, guardHolds, guardNotice, readErrorExits, takeErrorEnv, testThrow, writeErrorExits } from './error-exits.ts';
+import { notExecuted, type BrowserControl } from './browser-direct.ts';
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, SERVER_NAME, buildThreadbearTools, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
@@ -513,6 +514,19 @@ async function main(): Promise<void> {
     const link = runner.threads.get(threadId)?.rec.botLink;
     return bots.teamsAvailable() && !runner.threads.get(threadId)?.rec.botWorker && link && !link.taskId && !link.groupId && !privateAgent(threadId) ? bots.teams() : undefined;
   };
+  const browserControl = (thread: string): BrowserControl | undefined => {
+    if (process.platform !== 'darwin' || boxBoot || privateAgent(thread)) return undefined;
+    return async (command, signal) => {
+      const available = () => !draining && runner.has(thread) && !privateAgent(thread)
+        && !runner.coordinators?.forThread(thread) && !runner.coordinators?.helperOwner(thread)
+        && !remoteMovingOf(thread) && !runner.get(thread).moving;
+      if (!available()) return notExecuted('This thread cannot reach the local embedded Browser.');
+      const mode = runner.get(thread).permissionMode;
+      return rpcServer?.browserCommand(thread, command, () =>
+        available() && runner.get(thread).permissionMode === mode, signal)
+        ?? notExecuted('The local Runner is unavailable.');
+    };
+  };
   const claude = new ClaudeAdapter({
     claudePath: cfg.claudePath,
     registry,
@@ -523,7 +537,7 @@ async function main(): Promise<void> {
         () => cfg.bulletReplies, () => privateAgent(threadId) ? undefined : pocketControl(), () => cfg.oneReply,
         () => privateAgent(threadId) ? undefined : cfg.connectorsUrl, privateAgent(threadId) ? undefined : gatewayHealth,
         () => privateAgent(threadId) ? undefined : remoteControl(), () => experimentOn(cfg.home, 'livePages'),
-        () => privateAgent(threadId) ? undefined : runner.coordinators, requestTools(threadId), taskTools(threadId), teamTools(threadId), groupTools(threadId), memoryTool(threadId)),
+        () => privateAgent(threadId) ? undefined : runner.coordinators, requestTools(threadId), taskTools(threadId), teamTools(threadId), groupTools(threadId), memoryTool(threadId), browserControl(threadId)),
       ...Object.fromEntries(Object.entries(archiveServers()).map(([name, server]) => [name, { type: 'stdio' as const, ...server }])),
     }),
     oneReply: () => cfg.oneReply,
@@ -546,6 +560,7 @@ async function main(): Promise<void> {
       botTeams: teamTools(threadId),
       botGroups: groupTools(threadId),
       botMemory: memoryTool(threadId),
+      browser: browserControl(threadId),
     });
   };
   // One app-server per live Codex thread, each starting what E says is

@@ -319,8 +319,11 @@ Read and mutation tools keep the thread's existing provider permission
 policy. The same runner maps its Claude MCP and Codex tools to one typed
 command path. Browser notifications are delivered privately to a single
 verified desktop connection, scoped to a request ID, thread, tab and
-deadline. The desktop results can only settle that request once, on that
-same connection. Runner diagnostics do not record page contents or inputs.
+deadline. The desktop advertises `browserDirect: 1` in its hello. The Runner sends
+`desktop.browserCommand` to one recipient and can send
+`desktop.browserCancel {id}` to it. GPUI finishes with
+`desktop.browserComplete {id,result}` on the original connection. Results
+can only settle that request once. Runner diagnostics do not record page contents or inputs.
 The app checks the active document, element and ownership again at dispatch.
 Disconnect, app replacement and ambiguous mutations never cause a replay.
 A failure before dispatch is distinguished from an unknown result after

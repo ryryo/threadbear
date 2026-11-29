@@ -21,6 +21,7 @@ import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ProfileMemoryRequest } from './bots/profile-panel.ts';
+import { attestDesktop, DesktopBrowserBroker, notExecuted, type BrowserCommand, type BrowserResult } from './browser-direct.ts';
 
 type Conn = {
   id: number;
@@ -35,6 +36,8 @@ type Conn = {
   drainMutationGuard?: boolean;
   since: number;
   browserPanel?: boolean;
+  browserDirect?: boolean;
+  browserAttestation?: Promise<boolean>;
   authTimer?: AwakeTimer;
   // This connection's auth.challenge nonce (docs/protocol/connection.md, "Auth").
   challenge?: string;
@@ -217,6 +220,8 @@ export type RpcServerOptions = {
   skipDeltasBytes?: number;
   closeBytes?: number;
   closeGraceMs?: number;
+  // Internal only. Fixtures may verify their own isolated signed app.
+  browserBundle?: string;
 };
 
 export class RpcServer {
@@ -224,6 +229,7 @@ export class RpcServer {
   private http: http.Server;
   private wss: WebSocketServer;
   private conns = new Set<Conn>();
+  private browser = new DesktopBrowserBroker<Conn>();
   private nextId = 1;
   private unlisten: () => void;
 
@@ -320,6 +326,31 @@ export class RpcServer {
   /** A notification for clients only, never the runner's own listeners: relay.ts's events are another runner's, which sync must not mirror as this one's. */
   notifyClients(n: Notification): void {
     this.broadcast(n);
+  }
+
+  async browserCommand(thread: string, cmd: BrowserCommand, authorize: () => boolean, signal?: AbortSignal): Promise<BrowserResult> {
+    if (!this.opts.runner.has(thread)) return notExecuted("This conversation isn't on this Runner.");
+    const eligible = (conn: Conn) => conn.owner && conn.browserDirect && !conn.dropped
+      && conn.ws.readyState === WebSocket.OPEN && !conn.drainLink && conn.ownerPids?.length === 1 && conn.peer;
+    const candidates = [...this.conns].filter(eligible);
+    if (candidates.length > 4) return notExecuted('There are too many candidate desktop connections.');
+    const checked = await Promise.all(candidates.map(async (conn) => {
+      const task = conn.browserAttestation ??= attestDesktop(conn.peer!, conn.ownerPids![0]!, this.opts.browserBundle);
+      const accepted = await task;
+      if (conn.browserAttestation === task) conn.browserAttestation = undefined;
+      return accepted && this.conns.has(conn) && eligible(conn) ? conn : undefined;
+    }));
+    const apps = checked.filter((conn): conn is Conn => conn !== undefined);
+    if (apps.length !== 1) return notExecuted('A single verified GPUI app on this Mac is required.');
+    const app = apps[0]!;
+    if (!eligible(app) || !this.opts.runner.has(thread) || !authorize()) {
+      return notExecuted('The last verified app or permission is no longer available.');
+    }
+    return this.browser.run(app, thread, cmd, signal, (request) => {
+      this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
+    }, (id) => {
+      this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCancel', params: { id } });
+    });
   }
 
   // Whether the Mac app itself is connected (hello's client), for presence.ts.
@@ -535,6 +566,7 @@ export class RpcServer {
       this.onMessage(conn, data.toString());
     });
     ws.on('close', () => {
+      this.browser.disconnected(conn);
       conn.authTimer?.clear();
       conn.queue.length = 0;
       this.conns.delete(conn);
@@ -855,6 +887,7 @@ export class RpcServer {
           conn.drainMutationGuard = conn.owner === true && conn.client === 'threadbear-drain' && p.threadMutationGuard === 1;
         }
         conn.browserPanel = conn.caller === undefined && p.browserPanel === true;
+        conn.browserDirect = conn.owner === true && conn.client === 'threadbear-desktop' && p.browserDirect === 1;
         // Only the Mac apps' own builds, the Swift app's and the GPUI app's,
         // each followed on its own: a dev build has none.
         const build = p.build as Record<string, unknown> | undefined;
@@ -871,6 +904,13 @@ export class RpcServer {
         // app's next connect.
         const experiments = EXPERIMENTS.filter((x) => experimentOn(r.cfg.home, x.id)).map((x) => x.id);
         return { ...r.hello(), ...(updates ? { updates } : {}), experiments };
+      }
+      case 'desktop.browserComplete': {
+        if (conn.owner !== true || conn.browserDirect !== true || typeof p.id !== 'string'
+          || !this.browser.complete(conn, p.id, p.result)) {
+          throw new RpcError(ErrorCode.notAllowed, 'This desktop has no matching Browser request.');
+        }
+        return {};
       }
       case 'threads.list': {
         // A bucket this runner doesn't know is left out, not refused: a

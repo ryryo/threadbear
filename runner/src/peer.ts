@@ -168,7 +168,7 @@ function deadline<T>(p: Promise<T>, ms: number): Promise<T> {
 // whose name is client->server. `-iTCP@addr:port` only narrows what lsof
 // reads; the name decides. The runner's own end (server->client) never
 // matches, nor does any other socket that merely shares a port number.
-function lsofPids(sock: PeerSocket, ms: number): Promise<number[]> {
+export function lsofPids(sock: PeerSocket, ms: number): Promise<number[]> {
   const client = lsofAddr(sock.remoteAddress, sock.remotePort);
   const want = `${client}->${lsofAddr(sock.localAddress, sock.localPort)}`;
   return new Promise((resolve, reject) => {

@@ -1,0 +1,217 @@
+// Native value setter and input/change dispatch adapted from Orca's
+// browser-element-functions.ts at 1d0435cbba5ac4665fe71b2db2e3486fb2920005.
+// Copyright (c) 2026 Lovecast Inc. (MIT; see ORCA-LICENSE).
+// Masked-field and open shadow root scan adapted from T3 Code's
+// ServerBrowserPage.ts at 46c0db9b2753a4b3501c039be16ff0bac8d86000.
+// Copyright (c) 2026 T3 Tools Inc. (MIT; see T3-LICENSE).
+// The caller enters a Chromium isolated world specific to this document.
+(() => {
+  const MAX_ELEMENTS = 120;
+  const MAX_NODES = 4000;
+  const MAX_TEXT = 8000;
+  const clickable = 'a[href], button, summary, input[type=checkbox], input[type=radio], input[type=submit], input[type=button], [role=button], [role=link]';
+  const fields = 'input, textarea';
+  const textType = /^(text|search|email|tel|url|number)$/;
+  const sensitiveType = /pass(?:word|code)|secret|one.time|otp|(?:^|[\s_-])pin(?:code)?(?:$|[\s_-])|credit.card|cc-|cvv|cvc|token/i;
+  let refs = new Map();
+  let address;
+  let epoch;
+  let version = 0;
+  const mutations = new MutationObserver(() => { version++; });
+  const watch = root => mutations.observe(root, {
+    subtree: true, attributes: true, characterData: true, childList: true,
+  });
+  watch(document);
+  let lastHumanInput = -10000;
+
+  for (const type of ['pointerdown', 'keydown', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend']) {
+    window.addEventListener(type, event => {
+      if (event.isTrusted) lastHumanInput = performance.now();
+    }, { capture: true, passive: true });
+  }
+
+  function brief(text, limit) {
+    return String(text ?? '').slice(0, 16000).replace(/[\u200b\u00ad]/g, '').trim()
+      .replace(/\s+/g, ' ').replace(/\bdata:[^\s"'<>]+/gi, '[embedded data]').slice(0, limit).toWellFormed();
+  }
+
+  function privateField(el) {
+    const field = el.matches(fields);
+    if (!field && !el.isContentEditable) return false;
+    const mask = getComputedStyle(el).getPropertyValue('-webkit-text-security');
+    return (mask !== '' && mask !== 'none') || (field && (
+      ['password', 'hidden', 'file'].includes(el.type) ||
+      sensitiveType.test([el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '))
+    ));
+  }
+
+  // Similar to the source preview's DOTTED_SCRIPT, keep raw and normalized
+  // values only inside this world. A page can repeat one in other visible text.
+  function inspectPrivate() {
+    const values = new Set();
+    const roots = [document];
+    let scanned = 0;
+    let captureAllowed = true;
+    for (let i = 0; i < roots.length; i++) {
+      const walker = document.createTreeWalker(roots[i], NodeFilter.SHOW_ELEMENT);
+      let el;
+      while ((el = walker.nextNode())) {
+        if (++scanned > MAX_NODES) return null;
+        if (el.shadowRoot) {
+          watch(el.shadowRoot);
+          roots.push(el.shadowRoot);
+        } else if (el.localName.includes('-')) {
+          // It may have a closed shadow tree whose controls we cannot inspect.
+          captureAllowed = false;
+        }
+        if (el.matches('iframe, frame, object, embed, [contenteditable]')) captureAllowed = false;
+        if (!privateField(el)) continue;
+        if (el.type !== 'hidden' && visible(el)) captureAllowed = false;
+        for (const raw of el.matches(fields) ? [el.value, el.defaultValue] : [el.textContent]) {
+          if (typeof raw !== 'string' || !raw.trim()) continue;
+          if (raw.length > 4000 || values.size >= 128) return null;
+          values.add(raw);
+          values.add(brief(raw, 4000));
+        }
+      }
+    }
+    return { values: [...values].filter(Boolean).sort((a, b) => b.length - a.length), captureAllowed };
+  }
+
+  function redact(value, secrets, limit) {
+    let text = brief(value, 16000);
+    for (const secret of secrets) text = text.replaceAll(secret, '[protected]');
+    return text.slice(0, limit).toWellFormed();
+  }
+
+  function visible(el) {
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    return Array.from(el.getClientRects()).some(rect => rect.width > 0 && rect.height > 0);
+  }
+
+  function field(el) {
+    return el.localName === 'textarea' || (el.localName === 'input' && textType.test(el.type));
+  }
+
+  function actionable(el) {
+    return el.isConnected && el.ownerDocument === document && !el.closest('[inert], [aria-hidden="true"]') &&
+      visible(el) && !privateField(el) && !el.matches(':disabled, [aria-disabled="true"]');
+  }
+
+  function safeDestination(uri) {
+    if (!uri) return true;
+    try {
+      const url = new URL(uri, location.href);
+      return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }
+
+  function safeSubmit(form, el) {
+    const destination = el.hasAttribute('formaction') ? el.formAction : form?.action;
+    const target = el.getAttribute('formtarget') ?? form?.target;
+    return safeDestination(destination) && (!target || target.toLowerCase() === '_self');
+  }
+
+  function click(el) {
+    if (!el.matches(clickable) || !actionable(el)) return 'Element is unavailable or unsupported.';
+    if (el.localName === 'a') {
+      const target = el.getAttribute('target') ?? document.querySelector('base[target]')?.target;
+      if (!safeDestination(el.href) || el.hasAttribute('download') || (target && target.toLowerCase() !== '_self')) {
+        return 'This link opens another context or downloads a file.';
+      }
+    }
+    if (el.form && el.type === 'submit' && !safeSubmit(el.form, el)) return 'This form opens another context.';
+    HTMLElement.prototype.click.call(el);
+    return null;
+  }
+
+  function fill(el, value) {
+    if (!field(el) || !actionable(el) || el.readOnly) return 'This field cannot be filled.';
+    const prototype = el.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(prototype, 'value').set;
+    const previous = el.value;
+    setter.call(el, value);
+    if (value !== '' && el.value === '') {
+      setter.call(el, previous);
+      return 'The field rejected this value.';
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return null;
+  }
+
+  // The user-visible DOM only. Keep actual nodes for this snapshot and drop the
+  // entire registry on the next one; never resolve a previous ref to a selector.
+  function snapshot(id, nextEpoch) {
+    address = location.href;
+    epoch = nextEpoch;
+    refs = new Map();
+    const inspection = inspectPrivate();
+    if (!inspection) return { status: 'not_executed', reason: 'This page could not be safely scanned for protected values.' };
+    const secrets = inspection.values;
+    const rows = [];
+    const text = [];
+    let length = 0;
+    const root = document.body;
+    if (!root) return { status: 'not_executed', reason: 'The page has no loaded body.' };
+    const nodes = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!(node instanceof Element)) return NodeFilter.FILTER_ACCEPT;
+        if (node.matches('script, style, select, iframe, frame, object, embed, [contenteditable], [inert], [aria-hidden="true"]') ||
+            privateField(node) || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+          // display:contents lacks its own box, but its children may be visible.
+          if (getComputedStyle(node).display === 'contents' && !node.closest('[aria-hidden="true"], [inert]')) return NodeFilter.FILTER_SKIP;
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let node;
+    let visited = 0;
+    while (visited++ < MAX_NODES && (node = nodes.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE && length < MAX_TEXT) {
+        const value = redact(node.nodeValue, secrets, Math.min(400, MAX_TEXT - length));
+        if (value) {
+          text.push(value);
+          length += value.length;
+        }
+      } else if (node instanceof HTMLElement && refs.size < MAX_ELEMENTS &&
+          (node.matches(clickable) || field(node)) && actionable(node)) {
+        const ref = id + ':' + refs.size;
+        const label = redact(node.getAttribute('aria-label') ?? node.labels?.[0]?.textContent ??
+          (field(node) ? node.placeholder : node.textContent), secrets, 120);
+        refs.set(ref, node);
+        rows.push({ ref, label, click: node.matches(clickable), fill: field(node) && !node.readOnly });
+      }
+    }
+    return { status: 'done', text: text.join(' ').slice(0, MAX_TEXT).toWellFormed(), elements: rows,
+      truncated: visited > MAX_NODES || refs.size === MAX_ELEMENTS || length === MAX_TEXT };
+  }
+
+  globalThis.threadbearDirect = (request) => {
+    if (request.action === 'snapshot') return snapshot(request.id, request.epoch);
+    if (request.action === 'screenshot') {
+      if (!inspectPrivate()?.captureAllowed) {
+        return { status: 'not_executed', reason: 'This page may show sensitive or embedded input.' };
+      }
+      if (mutations.takeRecords().length) version++;
+      return { status: 'done', version, x: scrollX, y: scrollY, width: innerWidth, height: innerHeight };
+    }
+    if (Date.now() >= request.deadline) {
+      return { status: 'not_executed', reason: 'The command expired before renderer dispatch.' };
+    }
+    if (performance.now() - lastHumanInput < 1500) {
+      return { status: 'not_executed', reason: 'The user is using this tab.' };
+    }
+    if (request.action === 'scroll') {
+      window.scrollBy(0, request.pixels);
+      return { status: 'done' };
+    }
+    const el = location.href === address && request.epoch === epoch ? refs.get(request.ref) : null;
+    if (!el || !actionable(el)) return { status: 'not_executed', reason: 'Take a fresh snapshot of this tab.' };
+    const error = request.action === 'click' ? click(el) : fill(el, request.text);
+    return error ? { status: 'not_executed', reason: error } : { status: 'done' };
+  };
+})();

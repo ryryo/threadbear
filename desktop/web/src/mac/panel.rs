@@ -40,7 +40,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::raw::c_int;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What the page's handlers share with it. They run on Chromium's UI
@@ -58,6 +58,7 @@ pub(crate) struct Shared {
     view: AtomicUsize,
     convex: bool,
     browsing: bool,
+    direct_input: AtomicU64,
     can_go_back: AtomicBool,
     can_go_forward: AtomicBool,
     loading: AtomicBool,
@@ -81,6 +82,16 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    fn input_count(&self) -> u64 {
+        // SAFETY: as in leave(): this is the watched view on the main thread,
+        // or null before the browser's view has been attached.
+        unsafe { tb_view_input_count(self.view.load(Ordering::Acquire) as *mut c_void) }
+    }
+
+    fn unattended(&self) -> bool {
+        self.browsing && self.input_count() == self.direct_input.load(Ordering::Acquire)
+    }
+
     fn send(&self, event: Event) {
         if let Some(tx) = self.events.lock().ok().and_then(|e| e.clone()) {
             let _ = tx.unbounded_send(event);
@@ -216,6 +227,7 @@ impl PanelPage {
             view: AtomicUsize::new(0),
             convex: matches!(kind, Kind::Convex { .. }),
             browsing: matches!(kind, Kind::Browser),
+            direct_input: AtomicU64::new(u64::MAX),
             can_go_back: AtomicBool::new(false),
             can_go_forward: AtomicBool::new(false),
             loading: AtomicBool::new(true),
@@ -290,6 +302,9 @@ impl PanelPage {
                     PanelDisplay::new(shared.clone()),
                     PanelMenu::new(),
                     super::sealed::NoDownloads::new(),
+                    PanelDialogs::new(shared.clone()),
+                    PanelFilePicker::new(shared.clone()),
+                    PanelFocus::new(shared.clone()),
                 );
                 (settings, client)
             }
@@ -373,6 +388,10 @@ impl PanelPage {
             observer: registration,
             no_copy: matches!(&kind, Kind::Preview(p) if p.scripts),
         };
+        if matches!(kind, Kind::Browser) {
+            host.was_hidden(1);
+            host.set_audio_muted(1);
+        }
         if let Kind::Preview(preview) = &kind {
             if preview.scripts {
                 // Before the page's own scripts, in every frame: the clipboard
@@ -687,6 +706,14 @@ impl PanelPage {
 
     /// How many clicks and keys a person has given the page's view so far:
     /// one changing says it's being used (an update's restart waits for it).
+    /// Browser tool calls have no transient permission to ask AppKit to open a
+    /// dialog. Fresh native input on this specific view clears this guard.
+    pub fn begin_direct_action(&self) {
+        self.shared
+            .direct_input
+            .store(self.shared.input_count(), Ordering::Release);
+    }
+
     pub fn input_count(&self) -> u64 {
         // SAFETY: self.view is the browser's own NSView (or null, which the shim
         // ignores), kept alive by its parent until drop removes it; PanelPage
@@ -748,6 +775,9 @@ wrap_client! {
         display: DisplayHandler,
         menu: ContextMenuHandler,
         downloads: DownloadHandler,
+        dialogs: JsdialogHandler,
+        files: DialogHandler,
+        focus: FocusHandler,
     }
 
     impl Client {
@@ -768,6 +798,15 @@ wrap_client! {
         }
         fn download_handler(&self) -> Option<DownloadHandler> {
             Some(self.downloads.clone())
+        }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(self.dialogs.clone())
+        }
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(self.files.clone())
+        }
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            Some(self.focus.clone())
         }
     }
 }
@@ -869,6 +908,7 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut c_int>,
         ) -> c_int {
+            if self.shared.unattended() { return 1; }
             let url = target_url.map(|u| u.to_string()).unwrap_or_default();
             let home = if self.shared.browsing {
                 site(&url).unwrap_or_default()
@@ -897,6 +937,62 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.shared.fail_calls("its page closed");
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct PanelFocus { shared: Arc<Shared> }
+    impl FocusHandler {
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, _source: FocusSource) -> c_int {
+            i32::from(self.shared.unattended())
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct PanelDialogs { shared: Arc<Shared> }
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin: Option<&CefString>,
+            _kind: JsdialogType,
+            _message: Option<&CefString>,
+            _prompt: Option<&CefString>,
+            _callback: Option<&mut JsdialogCallback>,
+            suppress: Option<&mut c_int>,
+        ) -> c_int {
+            if self.shared.unattended() {
+                if let Some(suppress) = suppress { *suppress = 1; }
+            }
+            0
+        }
+        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message: Option<&CefString>, _reload: c_int, callback: Option<&mut JsdialogCallback>) -> c_int {
+            if !self.shared.unattended() { return 0; }
+            if let Some(callback) = callback { callback.cont(1, None); }
+            1
+        }
+    }
+}
+
+wrap_dialog_handler! {
+    struct PanelFilePicker { shared: Arc<Shared> }
+    impl DialogHandler {
+        fn on_file_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _mode: FileDialogMode,
+            _title: Option<&CefString>,
+            _path: Option<&CefString>,
+            _filters: Option<&mut CefStringList>,
+            _extensions: Option<&mut CefStringList>,
+            _descriptions: Option<&mut CefStringList>,
+            callback: Option<&mut FileDialogCallback>,
+        ) -> c_int {
+            if !self.shared.unattended() { return 0; }
+            if let Some(callback) = callback { callback.cancel(); }
+            1
         }
     }
 }

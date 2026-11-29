@@ -67,6 +67,8 @@ impl PageNote {
 
 pub(crate) struct Pick {
     thread: String,
+    tab: String,
+    control: Rc<crate::browser_direct::TabControl>,
     live: Rc<LivePicker>,
     loads: u32,
     address: String,
@@ -94,13 +96,15 @@ impl Pick {
             && !self.live.page.loading()
             && self.live.page.loads() == self.loads
             && self.live.page.address() == self.address
-            && crate::web_panels::browser_page(thread, cx)
+            && crate::web_panels::browser_tab_page(thread, &self.tab, cx)
                 .is_some_and(|page| Rc::ptr_eq(&page, &self.live.page))
     }
 }
 
 impl Drop for Pick {
     fn drop(&mut self) {
+        self.control.annotating.set(false);
+        self.control.invalidate();
         if matches!(self.phase, Phase::Selecting) {
             self.live.stop();
         }
@@ -130,10 +134,21 @@ impl SidePane {
         let Some(thread) = self.thread(cx) else {
             return;
         };
-        let Some(page) = crate::web_panels::browser_page(&thread.id, cx).filter(|p| !p.loading())
+        let Some(tab) = crate::web_panels::browser_selected(&thread.id, cx)
+            .and_then(|id| crate::web_panels::browser_tab(&thread.id, &id, cx))
         else {
             return;
         };
+        let Some(page) =
+            crate::web_panels::browser_tab_page(&thread.id, &tab.id, cx).filter(|p| !p.loading())
+        else {
+            return;
+        };
+        if tab.control.mutating() {
+            self.browser_note_error = Some(tr!("The agent is using this Browser tab."));
+            cx.notify();
+            return;
+        }
         self.browser_note_error = None;
         let comment = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -147,8 +162,12 @@ impl SidePane {
             }
         });
         let live = Rc::new(LivePicker::new(page.clone()));
+        tab.control.annotating.set(true);
+        tab.control.invalidate();
         self.browser_pick = Some(Pick {
             thread: thread.id,
+            tab: tab.id,
+            control: tab.control,
             loads: page.loads(),
             address: page.address(),
             title: page.title(),

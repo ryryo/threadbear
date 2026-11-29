@@ -269,6 +269,7 @@ mod elsewhere {
         }
         pub fn focus(&self) {}
         pub fn note_input(&self) {}
+        pub fn begin_direct_action(&self) {}
     }
 }
 #[cfg(not(target_os = "macos"))]

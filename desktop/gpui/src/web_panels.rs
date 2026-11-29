@@ -43,6 +43,55 @@ use threadbear_web::{PanelEvent, PanelKind, PanelPage};
 
 /// Pages kept loaded at once (WebPanelPool.capacity).
 const CAPACITY: usize = 4;
+const BROWSER_CAPACITY: usize = 12;
+
+#[derive(Clone)]
+pub(crate) struct BrowserTab {
+    pub(crate) id: String,
+    pub(crate) url: String,
+    pub(crate) control: Rc<crate::browser_direct::TabControl>,
+}
+
+#[derive(Default)]
+struct BrowserTabs {
+    tabs: HashMap<String, Vec<BrowserTab>>,
+    selected: HashMap<String, String>,
+    next: u64,
+    generation: Option<u128>,
+}
+
+impl BrowserTabs {
+    fn add(&mut self, thread: &str, url: &str) -> Option<BrowserTab> {
+        if self.at_capacity() {
+            return None;
+        }
+        self.next = self.next.checked_add(1)?;
+        let generation = self.generation.get_or_insert_with(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        });
+        let tab = BrowserTab {
+            id: format!("tab-{generation:x}-{}", self.next),
+            url: url.to_owned(),
+            control: Rc::default(),
+        };
+        self.tabs
+            .entry(thread.to_owned())
+            .or_default()
+            .push(tab.clone());
+        Some(tab)
+    }
+
+    fn at_capacity(&self) -> bool {
+        self.tabs.values().map(Vec::len).sum::<usize>() >= BROWSER_CAPACITY
+    }
+
+    fn get(&self, thread: &str, id: &str) -> Option<&BrowserTab> {
+        self.tabs.get(thread)?.iter().find(|tab| tab.id == id)
+    }
+}
 
 thread_local! {
     /// The main window's frames, counted as it starts each: a page placed in
@@ -62,6 +111,8 @@ struct Kept {
     /// The frame it was last placed in, and where.
     drawn: Rc<Cell<(u64, Bounds<Pixels>)>>,
     _events: Task<()>,
+    #[cfg(feature = "automation")]
+    focus_events: u64,
 }
 
 /// What a Convex panel holds (ConvexPanel's state), by "<thread>/<panel>".
@@ -91,6 +142,7 @@ pub(crate) struct WebPanels {
     /// Why a page couldn't be made, by its key.
     failed: HashMap<String, String>,
     browser_urls: HashMap<String, String>,
+    browser_tabs: BrowserTabs,
     /// Pages asked for this frame, made just after it.
     making: HashSet<String>,
     convex: HashMap<String, ConvexState>,
@@ -116,6 +168,7 @@ pub(crate) fn init(cx: &mut App) {
         pages: Vec::new(),
         failed: HashMap::new(),
         browser_urls: HashMap::new(),
+        browser_tabs: BrowserTabs::default(),
         making: HashSet::new(),
         convex: HashMap::new(),
         selections,
@@ -545,10 +598,10 @@ impl WebPanels {
         parent: *mut c_void,
         cx: &mut Context<Self>,
     ) {
-        self.making.remove(&key);
-        if self.page(&key).is_some() {
+        if !self.making.remove(&key) || self.page(&key).is_some() {
             return;
         }
+        let url = self.browser_urls.get(&key).cloned().unwrap_or(url);
         match PanelPage::open(parent, &url, kind) {
             Ok((page, mut events)) => {
                 let named = key.clone();
@@ -568,10 +621,14 @@ impl WebPanels {
                     page: Rc::new(page),
                     drawn: Rc::new(Cell::new((0, Bounds::default()))),
                     _events: task,
+                    #[cfg(feature = "automation")]
+                    focus_events: 0,
                 });
-                while self.pages.len() > CAPACITY {
-                    // Never the one just made: it's last.
-                    self.pages.remove(0).page.set_hidden(true);
+                let ephemeral = |page: &Kept| !page.key.starts_with("browser:");
+                if self.pages.iter().filter(|page| ephemeral(page)).count() > CAPACITY {
+                    if let Some(oldest) = self.pages.iter().position(ephemeral) {
+                        self.pages.remove(oldest).page.set_hidden(true);
+                    }
                 }
             }
             Err(why) => {
@@ -594,13 +651,27 @@ impl WebPanels {
             }
             PanelEvent::Changed => {
                 if key.starts_with("browser:") {
-                    let current = self.page(key).filter(|p| !p.loading()).map(|p| p.address());
+                    let current = self.page(key).filter(|p| !p.loading()).map(|p| {
+                        if let Some((thread, id)) =
+                            key.trim_start_matches("browser:").rsplit_once(':')
+                        {
+                            if let Some(tab) = self.browser_tabs.get(thread, id) {
+                                tab.control.observed_load(p.loads());
+                            }
+                        }
+                        p.address()
+                    });
                     if let Some(url) = current.filter(|url| threadbear_web::site(url).is_some()) {
                         self.browser_urls.insert(key.to_owned(), url);
                     }
                 }
             }
-            PanelEvent::Focused => {}
+            PanelEvent::Focused => {
+                #[cfg(feature = "automation")]
+                if let Some(page) = self.pages.iter_mut().find(|page| page.key == key) {
+                    page.focus_events += 1;
+                }
+            }
         }
         cx.notify();
     }
@@ -614,6 +685,7 @@ impl WebPanels {
         }
         self.pages.retain(|k| k.key != key);
         self.failed.remove(key);
+        self.making.remove(key);
     }
 }
 
@@ -1109,26 +1181,184 @@ fn page_view(
     public_page(panels, &key, &url, main, window, cx)
 }
 
-pub(crate) fn browser_page(thread: &str, cx: &App) -> Option<Rc<PanelPage>> {
-    let panels = panels(cx)?;
-    panels.read(cx).page(&browser_key(thread)).cloned()
+pub(crate) fn browser_tabs(thread: &str, cx: &App) -> Vec<BrowserTab> {
+    panels(cx)
+        .and_then(|p| p.read(cx).browser_tabs.tabs.get(thread).cloned())
+        .unwrap_or_default()
 }
 
-pub(crate) fn navigate_browser(thread: &str, url: &str, cx: &mut App) {
+pub(crate) fn browser_selected(thread: &str, cx: &App) -> Option<String> {
+    panels(cx)?
+        .read(cx)
+        .browser_tabs
+        .selected
+        .get(thread)
+        .cloned()
+}
+
+pub(crate) fn browser_select(thread: &str, id: &str, cx: &mut App) {
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |p, cx| {
+            if p.browser_tabs.get(thread, id).is_some() {
+                p.browser_tabs
+                    .selected
+                    .insert(thread.to_owned(), id.to_owned());
+                cx.notify();
+            }
+        });
+    }
+}
+
+pub(crate) fn browser_at_capacity(cx: &App) -> bool {
+    panels(cx).is_some_and(|p| p.read(cx).browser_tabs.at_capacity())
+}
+
+pub(crate) fn browser_add(thread: &str, url: &str, cx: &mut App) -> Option<BrowserTab> {
+    panels(cx)?.update(cx, |p, cx| {
+        let tab = p.browser_tabs.add(thread, url)?;
+        cx.notify();
+        Some(tab)
+    })
+}
+
+pub(crate) fn browser_forget_thread(thread: &str, cx: &mut App) {
+    for tab in browser_tabs(thread, cx) {
+        browser_close(thread, &tab.id, cx);
+    }
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |p, _| {
+            p.browser_tabs.tabs.remove(thread);
+        });
+    }
+}
+
+pub(crate) fn browser_close(thread: &str, id: &str, cx: &mut App) {
     let Some(panels) = panels(cx) else { return };
-    let key = browser_key(thread);
-    let page = panels.update(cx, |panels, _| {
-        panels.failed.remove(&key);
-        panels.browser_urls.insert(key.clone(), url.to_owned());
-        panels.page(&key).cloned()
+    panels.update(cx, |p, cx| {
+        let Some(tabs) = p.browser_tabs.tabs.get_mut(thread) else {
+            return;
+        };
+        tabs.retain(|tab| {
+            if tab.id == id {
+                tab.control.closed.set(true);
+                false
+            } else {
+                true
+            }
+        });
+        let first = tabs.first().map(|tab| tab.id.clone());
+        if p.browser_tabs
+            .selected
+            .get(thread)
+            .is_some_and(|selected| selected == id)
+        {
+            p.browser_tabs.selected.remove(thread);
+            if let Some(first) = first {
+                p.browser_tabs.selected.insert(thread.to_owned(), first);
+            }
+        }
+        let key = browser_key(thread, id);
+        p.forget(&key);
+        p.browser_urls.remove(&key);
+        cx.notify();
+    });
+}
+
+pub(crate) fn browser_page(thread: &str, cx: &App) -> Option<Rc<PanelPage>> {
+    browser_tab_page(thread, &browser_selected(thread, cx)?, cx)
+}
+
+pub(crate) fn browser_tab(thread: &str, id: &str, cx: &App) -> Option<BrowserTab> {
+    panels(cx)?.read(cx).browser_tabs.get(thread, id).cloned()
+}
+
+pub(crate) fn browser_tab_page(thread: &str, id: &str, cx: &App) -> Option<Rc<PanelPage>> {
+    let panels = panels(cx)?;
+    panels.read(cx).browser_tabs.get(thread, id)?;
+    panels.read(cx).page(&browser_key(thread, id)).cloned()
+}
+
+pub(crate) fn navigate_browser(thread: &str, url: &str, cx: &mut App) -> bool {
+    let id = match browser_selected(thread, cx) {
+        Some(id) => id,
+        None => {
+            let Some(tab) = browser_add(thread, url, cx) else {
+                return false;
+            };
+            browser_select(thread, &tab.id, cx);
+            tab.id
+        }
+    };
+    navigate_browser_tab(thread, &id, url, cx)
+}
+
+pub(crate) fn navigate_browser_tab(thread: &str, id: &str, url: &str, cx: &mut App) -> bool {
+    let Some(panels) = panels(cx) else {
+        return false;
+    };
+    let key = browser_key(thread, id);
+    let (exists, page) = panels.update(cx, |p, cx| {
+        let Some(tabs) = p.browser_tabs.tabs.get_mut(thread) else {
+            return (false, None);
+        };
+        let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) else {
+            return (false, None);
+        };
+        tab.url = url.to_owned();
+        tab.control.invalidate();
+        p.failed.remove(&key);
+        p.browser_urls.insert(key.clone(), url.to_owned());
+        cx.notify();
+        (true, p.page(&key).cloned())
     });
     if let Some(page) = page {
         page.load(url);
     }
+    exists
 }
 
-fn browser_key(thread: &str) -> String {
-    format!("browser:{thread}")
+fn browser_key(thread: &str, id: &str) -> String {
+    format!("browser:{thread}:{id}")
+}
+
+pub(crate) fn open_background_browser(
+    thread: &str,
+    url: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<BrowserTab, &'static str> {
+    if browser_at_capacity(cx) {
+        return Err("The open Browser tab limit has been reached.");
+    }
+    let parent = running("browser-direct", "this page", true, None, window, cx)
+        .map_err(|_| "The web runtime is unavailable.")?;
+    let panels = panels(cx).ok_or("The web runtime is unavailable.")?;
+    let tab = browser_add(thread, url, cx).ok_or("Could not allocate a Browser tab.")?;
+    let key = browser_key(thread, &tab.id);
+    let made = panels.update(cx, |p, cx| {
+        p.making.insert(key.clone());
+        p.make(
+            key.clone(),
+            "about:blank".to_owned(),
+            PanelKind::Browser,
+            parent,
+            cx,
+        );
+        if let Some(page) = p.page(&key) {
+            page.set_bounds(0., 0., 960., 720., 720.);
+            page.begin_direct_action();
+            page.load(url);
+            true
+        } else {
+            false
+        }
+    });
+    if made {
+        Ok(tab)
+    } else {
+        browser_close(thread, &tab.id, cx);
+        Err("Chromium couldn't start a page in the new tab.")
+    }
 }
 
 pub(crate) fn browser_view(
@@ -1141,7 +1371,10 @@ pub(crate) fn browser_view(
     let Some(panels) = panels(cx) else {
         return note("The web runtime is unavailable.", cx);
     };
-    let key = browser_key(thread);
+    let Some(id) = browser_selected(thread, cx) else {
+        return note("There is no selected Browser tab.", cx);
+    };
+    let key = browser_key(thread, &id);
     let url = panels
         .read(cx)
         .browser_urls
@@ -2216,6 +2449,7 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "hidden": k.page.hidden(),
                 "muted": k.page.muted(),
                 "hasKeyboard": k.page.has_keyboard(),
+                "focusEvents": k.focus_events,
                 "placedThisFrame": stamp == frame,
                 "slot": [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
                 "frame": [x, y, w, h],

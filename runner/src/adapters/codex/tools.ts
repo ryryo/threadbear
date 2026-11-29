@@ -67,7 +67,9 @@ export const ONE_REPLY_TOOL_GUIDANCE =
 export function toolGuidance(tools: ToolDefinition[]): string {
   const base = tools.some((t) => t.name === END_TURN_TOOL && t.description === CODEX_ONE_REPLY_DESCRIPTION) ? ONE_REPLY_TOOL_GUIDANCE : TOOL_GUIDANCE;
   // The pocket line only when the thread has the tool (sync on).
-  return tools.some((t) => t.name === 'pocket') ? `${POCKET_LINE}\n\n${base}` : base;
+  const browser = tools.some((t) => t.name === 'browser_read') ? 'Use browser_read and browser_act for embedded Browser pages. Keep their tab IDs while the user views other tabs.\n\n' : '';
+  const guidance = browser + base;
+  return tools.some((t) => t.name === 'pocket') ? `${POCKET_LINE}\n\n${guidance}` : guidance;
 }
 
 // The tools as one dynamic-tool namespace, with JSON Schema from zod.
@@ -139,7 +141,14 @@ export class CodexTools {
         .map((c) => (c && typeof c === 'object' && (c as { type?: string }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : ''))
         .filter(Boolean)
         .join('\n');
-      return text(out, !result.isError);
+      const response = text(out, !result.isError);
+      for (const item of result.content ?? []) {
+        const image = item as { type?: string; mimeType?: unknown; data?: unknown };
+        if (image.type === 'image' && image.mimeType === 'image/png' && typeof image.data === 'string') {
+          response.contentItems.push({ type: 'inputImage', imageUrl: `data:image/png;base64,${image.data}` });
+        }
+      }
+      return response;
     } catch (e) {
       return text((e as Error)?.message ?? String(e), false);
     }

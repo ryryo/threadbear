@@ -1066,6 +1066,9 @@ impl Threadbear {
                 {
                     self.load_coordinators(cx);
                 }
+                if !connected {
+                    crate::browser_direct::disconnect();
+                }
                 if connected {
                     self.load_list(cx);
                     self.refresh_restart(cx);
@@ -1094,6 +1097,12 @@ impl Threadbear {
                 }
             }
             Seen::Note(method, params) => match method.as_str() {
+                "desktop.browserCommand" => crate::browser_direct::receive(self, params, cx),
+                "desktop.browserCancel" => {
+                    if let Some(id) = params["id"].as_str() {
+                        crate::browser_direct::cancel(id);
+                    }
+                }
                 "bots.profilePanel.memory" => self.manage_profile_memory(&params, cx),
                 "thread.updated" => {
                     if let Some(mut t) =
@@ -1180,6 +1189,7 @@ impl Threadbear {
                 "thread.deleted" => {
                     let id = params["threadId"].as_str().unwrap_or("");
                     crate::terminal::thread_deleted(id, cx);
+                    crate::web_panels::browser_forget_thread(id, cx);
                     if !self.moved_away(id, cx) {
                         crate::open_motion::forget_titles(|t| t != id);
                         self.kept.forget(id, cx);

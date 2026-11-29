@@ -29,6 +29,9 @@ import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
 import { coordinatorDemo } from './coordinators.mjs';
+import { attestDesktop, browserAct, browserRead, DesktopBrowserBroker } from '../runner/src/browser-direct.ts';
+
+const directBrowser = new DesktopBrowserBroker();
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -924,9 +927,14 @@ function onConnection(ws, request) {
   const header = request.headers['authorization'] ?? '';
   // `as` is whose threads it sees: this runner's (null). handle() answers
   // a request about one of mac-mini's as mac-mini (BRUCE), as the backend would.
-  const client = { ws, subs: new Set(), authed: header === `Bearer ${token}`, as: null };
+  const { localAddress, localPort, remoteAddress, remotePort } = request.socket;
+  const client = { ws, subs: new Set(), authed: header === `Bearer ${token}`, as: null,
+    peer: { localAddress, localPort, remoteAddress, remotePort } };
   clients.add(client);
-  ws.on('close', () => clients.delete(client));
+  ws.on('close', () => {
+    clients.delete(client);
+    directBrowser.disconnected(client);
+  });
   // The real runner's auth challenge (docs/protocol/connection.md, "Auth"), for a
   // client that didn't send the old bearer header.
   const challenge = client.authed ? null : newNonce();
@@ -1184,7 +1192,29 @@ async function dispatch(client, method, p) {
       mockArtifacts.delete(p.path);
       return { available: true, url: null, visibility: null, changed: true };
     }
+    case 'mock.browserDirect': {
+      const desktop = [...clients].filter(c => c.directPid && c.ws.readyState === 1);
+      if (desktop.length !== 1 || !threads.has(p.threadId)) throw rpcError(-32602, 'No fixture thread or a single desktop.');
+      const [target] = desktop;
+      if (process.env.TB_DIRECT_VERIFY_BUNDLE && !target.directVerified) {
+        target.directVerified = await attestDesktop(target.peer, target.directPid, process.env.TB_DIRECT_VERIFY_BUNDLE);
+        if (!target.directVerified) throw rpcError(-32602, 'This isolated desktop did not pass socket and signature verification.');
+      }
+      const read = browserRead.safeParse(p.command);
+      const cmd = read.success ? read.data : browserAct.parse(p.command);
+      let sent;
+      const result = await directBrowser.run(target, p.threadId, cmd, undefined, (request) => {
+        sent = wsJson({ jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
+        target.ws.send(sent);
+      });
+      if (p.repeat === true && sent && result.status === 'done') target.ws.send(sent);
+      return result;
+    }
+    case 'desktop.browserComplete':
+      if (!directBrowser.complete(client, p.id, p.result)) throw rpcError(-32602, 'No matching fixture Browser request.');
+      return {};
     case 'hello':
+      if (p.client === 'threadbear-desktop' && p.browserDirect === 1) client.directPid = p.pid;
       // The Mac mini has two logins of its own and no pools, as the real one does,
       // so the pickers on its threads plainly aren't this Mac's.
       if (client.as) {

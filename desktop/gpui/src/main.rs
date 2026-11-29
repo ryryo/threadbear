@@ -38,6 +38,7 @@ mod automation_compat;
 #[cfg(any(test, feature = "automation"))]
 mod automation_screenshot;
 mod bots;
+mod browser_direct;
 mod browser_notes;
 mod chips;
 mod code_colours;

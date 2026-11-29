@@ -235,7 +235,8 @@ export type ElicitationProperty = {
   default?: unknown;
 };
 export type DynamicToolCallParams = { threadId: string; turnId: string; callId: string; namespace: string | null; tool: string; arguments: unknown };
-export type DynamicToolCallResponse = { contentItems: { type: 'inputText'; text: string }[]; success: boolean };
+export type DynamicToolContent = { type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string };
+export type DynamicToolCallResponse = { contentItems: DynamicToolContent[]; success: boolean };
 // Legacy (v1) approval requests.
 export type ExecCommandApprovalParams = { conversationId: string; callId: string; command: string[]; cwd: string; reason: string | null };
 export type ApplyPatchApprovalParams = { conversationId: string; callId: string; fileChanges: Record<string, unknown>; reason: string | null };

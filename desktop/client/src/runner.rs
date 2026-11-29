@@ -396,7 +396,7 @@ impl Client {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let result = self.call_once(method, params).await;
+        let result = self.call_once(method, params, None).await;
         if let Err(e) = &result {
             // The runner's words or the connection's, never what was sent.
             log::write(
@@ -407,7 +407,22 @@ impl Client {
         result
     }
 
-    async fn call_once(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    /// A private response belongs to the connection that delivered its request.
+    pub async fn call_for_session(
+        &self,
+        session: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        self.call_once(method, params, Some(session)).await
+    }
+
+    async fn call_once(
+        &self,
+        method: &str,
+        params: Value,
+        session: Option<u64>,
+    ) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         let wait = timeout_for(method, &params);
@@ -416,6 +431,9 @@ impl Client {
             json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
         {
             let out = self.out.locked();
+            if session.is_some_and(|session| self.connected_session() != Some(session)) {
+                return Err(RpcError::not_connected());
+            }
             let Some(out) = out.as_ref() else {
                 return Err(RpcError::not_connected());
             };
@@ -988,11 +1006,12 @@ impl Client {
         let url_owned = url.to_string();
         // Its error, if it failed: the session ends on that, below.
         let mut hello = tokio::spawn(async move {
-            let mut params = json!({ "client": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION") });
+            let mut params = json!({ "client": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id() });
             // The Browser pane and BrowserBear's handoff (docs/protocol/panels.md,
             // "Showing panels"): BrowserBear is a Mac thing.
             if cfg!(target_os = "macos") {
                 params["browserPanel"] = json!(true);
+                params["browserDirect"] = json!(1);
             }
             if let Some(build) = HELLO_BUILD.get() {
                 params["build"] = build.clone();
@@ -1107,7 +1126,17 @@ impl Client {
                     r.notice(message, Instant::now());
                 });
             }
-            self.sink.notification(method, params);
+            if matches!(method, "desktop.browserCommand" | "desktop.browserCancel") {
+                if let (Some(session), Some(fields)) =
+                    (self.connected_session(), params.as_object())
+                {
+                    let mut fields = fields.clone();
+                    fields.insert("connectionSession".into(), session.into());
+                    self.sink.notification(method, &Value::Object(fields));
+                }
+            } else {
+                self.sink.notification(method, params);
+            }
         }
     }
 }
