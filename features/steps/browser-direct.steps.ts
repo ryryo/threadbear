@@ -728,7 +728,7 @@ const reducedMotion = (world: Fixture, tab: string) =>
 async function fixtureFetch(world: Fixture, tab: string, selector: string) {
   await contents(world, tab, `(() => {
     document.body.dataset.directFetch = 'pending';
-    fetch('/?direct-network=${selector}', {cache: 'no-store'}).then(
+    fetch(location.pathname + '?direct-network=${selector}', {cache: 'no-store'}).then(
       response => { document.body.dataset.directFetch = String(response.status); },
       () => { document.body.dataset.directFetch = 'failed'; },
     );
