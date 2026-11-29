@@ -1,5 +1,6 @@
 //! The first-model card from DS-Bot's ModelChoiceDock. The Composer owns it
 //! so a model pick, and any refusal, stay with the conversation that asked.
+use crate::a11y::A11yRole as _;
 use crate::bots::marks::{picture, Pictures, RosterMark};
 use crate::composer::Composer;
 use crate::settings_window::Tab;
