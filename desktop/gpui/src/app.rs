@@ -477,6 +477,8 @@ impl Threadbear {
             }
             // The activity log's last line (activity.rs).
             crate::activity::quit();
+            #[cfg(target_os = "macos")]
+            crate::web_panels::close_at_quit(cx);
             // A staged build into the installed one's place (app_update.rs).
             this.apply_update_at_quit();
             async {}

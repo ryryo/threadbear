@@ -158,6 +158,7 @@ unsafe extern "C" fn page_focused(context: *mut c_void) {
 thread_local! {
     /// The Convex dashboards' context: kept in memory, gone with the app.
     static CONVEX_CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
+    static BROWSER_CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
 }
 
 fn convex_context() -> Option<RequestContext> {
@@ -172,9 +173,6 @@ fn convex_context() -> Option<RequestContext> {
 }
 
 fn browser_context() -> Option<RequestContext> {
-    thread_local! {
-        static BROWSER_CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
-    }
     BROWSER_CONTEXT.with(|context| {
         let mut context = context.borrow_mut();
         if context.is_none() {
@@ -183,6 +181,11 @@ fn browser_context() -> Option<RequestContext> {
         }
         context.clone()
     })
+}
+
+pub(crate) fn release_contexts() {
+    BROWSER_CONTEXT.take();
+    CONVEX_CONTEXT.take();
 }
 
 pub struct PanelPage {

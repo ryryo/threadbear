@@ -225,6 +225,10 @@ impl WebRuntime {
     /// whether it's running now. Places that need it call this as they draw;
     /// they're told again (`cx.notify`) when it's up or has failed.
     pub(crate) fn ensure_engine(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(target_os = "macos")]
+        if threadbear_web::shutting_down() {
+            return false;
+        }
         match &self.engine {
             Engine::Running => return true,
             Engine::Waiting(_) | Engine::Starting | Engine::Failed(_) => return false,

@@ -45,7 +45,18 @@ static BOOL g_handlingSendEvent = NO;
 - (BOOL)isHandlingSendEvent;
 - (void)setHandlingSendEvent:(BOOL)handlingSendEvent;
 - (void)threadbearCefSendEvent:(NSEvent *)event;
+- (void)threadbearCefTerminate:(id)sender;
 @end
+
+// AppKit waits in a modal loop if its delegate returns NSTerminateLater.
+// Defer entering terminate: itself so the nested Chromium loop can unwind.
+extern void tb_cef_request_shutdown(void);
+extern void tb_cef_finish_shutdown(void);
+
+static BOOL g_startPending = NO;
+static BOOL g_loopRunning = NO;
+static BOOL g_quitPending = NO;
+static id g_terminationSender;
 
 @implementation NSApplication (ThreadbearCEF)
 - (BOOL)isHandlingSendEvent {
@@ -61,7 +72,32 @@ static BOOL g_handlingSendEvent = NO;
   [self threadbearCefSendEvent:event];
   g_handlingSendEvent = was;
 }
+- (void)threadbearCefTerminate:(id)sender {
+  g_startPending = NO;
+  if (!g_loopRunning) {
+    // Swizzled: this calls the original -terminate:.
+    [self threadbearCefTerminate:sender];
+    return;
+  }
+  if (!g_quitPending) {
+    g_quitPending = YES;
+    g_terminationSender = sender;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (g_loopRunning) {
+        tb_cef_request_shutdown();
+      }
+    });
+  }
+}
 @end
+
+static IMP g_gpuiWillTerminate;
+static void tb_cef_will_terminate(id delegate, SEL selector, NSNotification *notice) {
+  // GPUI saves drafts and releases its windows first. Its update swap waits
+  // until CefShutdown has handed off cleanup to the old bundle's helper.
+  ((void (*)(id, SEL, NSNotification *))g_gpuiWillTerminate)(delegate, selector, notice);
+  tb_cef_finish_shutdown();
+}
 
 void tb_cef_install_app_hooks(void) {
   static dispatch_once_t once;
@@ -75,6 +111,15 @@ void tb_cef_install_app_hooks(void) {
     class_addProtocol(baseClass, @protocol(CrAppProtocol));
     class_addProtocol(baseClass, @protocol(CrAppControlProtocol));
     class_addProtocol(baseClass, @protocol(CefAppProtocol));
+    SEL will = @selector(applicationWillTerminate:);
+    Class delegate = object_getClass(NSApp.delegate);
+    Method gpui = delegate ? class_getInstanceMethod(delegate, will) : NULL;
+    if (gpui) {
+      Method terminate = class_getInstanceMethod(baseClass, @selector(terminate:));
+      Method defer = class_getInstanceMethod(baseClass, @selector(threadbearCefTerminate:));
+      method_exchangeImplementations(terminate, defer);
+      g_gpuiWillTerminate = method_setImplementation(gpui, (IMP)tb_cef_will_terminate);
+    }
   });
   // NSApp is GPUI's subclass; Chromium checks the concrete class.
   if (NSApp) {
@@ -86,11 +131,8 @@ void tb_cef_install_app_hooks(void) {
 }
 
 // Implemented in Rust (host.rs): starts CEF, then runs Chromium's message
-// loop for the rest of the process.
+// loop until AppKit asks to terminate.
 extern void tb_cef_run_message_loop(void);
-
-static BOOL g_startPending = NO;
-static BOOL g_loopRunning = NO;
 
 static void tb_cef_schedule_start(CFTimeInterval delay) {
   CFRunLoopTimerRef timer = CFRunLoopTimerCreateWithHandler(
@@ -110,6 +152,14 @@ static void tb_cef_schedule_start(CFTimeInterval delay) {
         g_loopRunning = YES;
         tb_cef_run_message_loop();
         g_loopRunning = NO;
+        if (g_quitPending) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            id sender = g_terminationSender;
+            g_terminationSender = nil;
+            g_quitPending = NO;
+            [NSApp terminate:sender];
+          });
+        }
       });
   CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopDefaultMode);
   CFRelease(timer);

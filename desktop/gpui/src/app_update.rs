@@ -1284,17 +1284,22 @@ impl Threadbear {
         if !drop_untrusted_staged() {
             return;
         }
-        match rules::apply_staged(
+        let running = self.updater.running.clone();
+        let apply = move || match rules::apply_staged(
             &install_dir(),
             &next_dir(),
             &old_dir(),
             &swapping_note(),
-            self.updater.running.as_ref(),
+            running.as_ref(),
         ) {
             Ok(Some(staged)) => note(&format!("swapped in {} at quit", staged.short)),
             Ok(None) => {}
             Err(e) => note(&e),
-        }
+        };
+        #[cfg(target_os = "macos")]
+        threadbear_web::after_shutdown(apply);
+        #[cfg(not(target_os = "macos"))]
+        apply();
     }
 
     /// After a restart the app made itself: back to the list and the thread

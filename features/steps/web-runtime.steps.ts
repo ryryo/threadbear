@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadbearWorld } from '../support/world.ts';
+import { GpuiDriver } from '../support/gpui.ts';
+import { sleep } from '../support/driver.ts';
 
 /** The dump's `webRuntime` (desktop/gpui/src/web_runtime.rs). */
 export type WebRuntimeInfo = { state: string; words: string; percent?: number | null; notNow: boolean; engine: string };
@@ -44,6 +46,18 @@ Then('the web runtime draws a page with no window', async function (this: Thread
   const out = JSON.parse(await this.app.do({ cmd: 'webRuntime', do: 'smoke', wait: 90 }, 120)) as { ok: boolean; width: number; height: number };
   // 400 by 120 CSS pixels, at twice that on a Retina screen's scale.
   if (!out.ok || out.width !== 800 || out.height !== 240) throw new Error(`The page's picture was ${JSON.stringify(out)}`);
+});
+
+Then('Chromium shuts down before the app exits', async function (this: ThreadbearWorld) {
+  if (!(this.app instanceof GpuiDriver)) throw new Error('This step requires GPUI');
+  const until = Date.now() + 15_000;
+  let evidence: string;
+  do {
+    evidence = await this.app.evidence(false);
+    if (/exited with code 0\./.test(evidence) && evidence.includes('Chromium shut down')) return;
+    await sleep(100);
+  } while (Date.now() < until);
+  throw new Error(`Chromium did not shut down before the app exited.\n${evidence}`);
 });
 
 Then('Settings says the web runtime is {string}', async function (this: ThreadbearWorld, words: string) {
