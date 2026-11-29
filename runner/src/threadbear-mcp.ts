@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { browserAct, browserCaptureClip, browserCaptureFormat, browserElementInspection, browserEnvironmentSetting, browserHistoryOperation, browserPointerKind, browserPointerModifiers, browserRead, browserWaitCondition, type BrowserControl } from './browser-direct.ts';
+import { browserAct, browserCaptureClip, browserCaptureFormat, browserElementInspection, browserEnvironmentSetting, browserHistoryOperation, browserKeyboardKey, browserPointerKind, browserPointerModifiers, browserRead, browserWaitCondition, type BrowserControl } from './browser-direct.ts';
 import type { Runner } from './runner.ts';
 import { diffLines, splitLines } from './diff.ts';
 import type { Ask, Account, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
@@ -2278,15 +2278,16 @@ export function buildThreadbearTools(
     ),
     tool(
       'browser_act',
-      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Native_pointer takes a click or hover and one ref or viewport point. Select takes option values. History takes an operation. Environment takes a typed setting. Answer_dialog takes a pending dialog ID and accepted value. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
+      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Native_pointer takes a click or hover and one ref or viewport point. Native_keyboard types text or presses Enter on an already-focused field. Select takes option values. History takes an operation. Environment takes a typed setting. Answer_dialog takes a pending dialog ID and accepted value. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
       {
         action: z.enum(['open', 'navigate', 'history', 'click', 'fill', 'scroll', 'select',
-          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment', 'native_pointer']),
+          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment', 'native_pointer', 'native_keyboard']),
         tab: z.string().optional(),
         url: z.string().optional(),
         isolated: z.literal(true).optional(),
         ref: z.string().optional(),
         text: z.string().optional(),
+        key: browserKeyboardKey.optional(),
         pixels: z.number().optional(),
         operation: browserHistoryOperation.optional(),
         values: z.array(z.string()).optional(),

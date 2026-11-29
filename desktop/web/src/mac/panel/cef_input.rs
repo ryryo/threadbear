@@ -28,6 +28,9 @@
 //!    `busy`, `mutation` and `block_browser_input`. Do not call
 //!    `page.note_input()` for this path; that is the DevTools/scripted-input
 //!    stand-in, not a person's AppKit click.
+//!    A keyboard caller uses `CefInput::new_keyboard` instead (keys do not
+//!    need a viewport), verifies its own focused ref, then calls `type_text`
+//!    or `press_enter` while the same `Busy` guard is alive.
 //! 5. On cancellation, a caller holding an `InputState` (drag or keyboard)
 //!    calls `state.release_all(&input)` for the same document; on handoff,
 //!    navigation or a replaced document it calls `state.document_lost(&input)`
@@ -39,10 +42,16 @@
 //!    false. `Navigate` and `History` keep calling
 //!    `page.begin_direct_action()` before changing the page.
 //!
-//! Drag, keyboard input and held-state cleanup are deliberately not wrapped
-//! here. A caller that needs them must use `super::direct_input` directly with
-//! the same `Gate` and this `CefInput`; that keeps those higher-risk paths
-//! behind the existing same-page and ownership gates. A text or IME action
+//! Drag and pointer-file input are deliberately not wrapped here. A caller
+//! that needs them must use `super::direct_input` directly with the same
+//! `Gate` and this `CefInput`; that keeps those higher-risk paths behind the
+//! existing same-page and ownership gates.
+//!
+//! `type_text` and `press_enter` are the narrow keyboard bridge. They plan
+//! entirely through `super::direct_input`, keep the caller's `InputState`
+//! across the call, and clean up held keys before returning. The caller must
+//! verify the exact focused editable target first; this transport does not
+//! query the DOM and does not borrow OS/AppKit focus. A text or IME action
 //! that windowed CEF cannot represent is not given a synthetic fallback:
 //! `ime_commit_text` and the other `ime_*` methods are documented for
 //! windowless rendering only, and this Browser is a native child view.
@@ -111,9 +120,38 @@ impl<'a> CefInput<'a> {
         })
     }
 
-    /// The exact page space this binding uses. A caller that plans drag or
-    /// keyboard input through `super::direct_input` directly should pass this
-    /// to `direct_input::Input`, rather than guessing a size.
+    /// Bind the keyboard-only bridge. Keys do not need a viewport, so a hidden
+    /// tab with no current layout slot can still type into its focused page.
+    /// The placeholder viewport is never used by `type_text`/`press_enter`; it
+    /// only lets the shared planner construct its otherwise page-scoped input.
+    pub fn new_keyboard(page: &'a PanelPage, generation: u64) -> Result<Self, String> {
+        let host = page
+            .browser
+            .host()
+            .ok_or_else(|| "the Browser page has no native host".to_owned())?;
+        let frame = page
+            .browser
+            .main_frame()
+            .ok_or_else(|| "the Browser page has no main frame".to_owned())?;
+        let frame_id = frame_identity(&frame)?;
+        Ok(Self {
+            page,
+            host,
+            frame,
+            frame_id,
+            loads: page.loads(),
+            address: page.address(),
+            input_count: page.input_count(),
+            generation,
+            viewport: Viewport::new(1.0, 1.0)?,
+            canvas: (1.0, 1.0),
+        })
+    }
+
+    /// The exact page space this binding uses. A caller that plans drag
+    /// through `super::direct_input` directly should pass this to
+    /// `direct_input::Input`, rather than guessing a size. Keyboard callers
+    /// use `new_keyboard` and do not need a viewport.
     pub fn viewport(&self) -> Viewport {
         self.viewport
     }
@@ -158,6 +196,58 @@ impl<'a> CefInput<'a> {
         direct_input::hover(&state, &input, spec)
     }
 
+    /// Insert committed text at the page's current selection. The caller has
+    /// already verified that the exact reference is the focused editable
+    /// target. `state` is kept by the caller so a failed key-up can be retried
+    /// before the borrowed page goes away; this method also runs the same
+    /// cleanup as `click`.
+    pub fn type_text<G: Gate + ?Sized>(
+        &self,
+        gate: &G,
+        state: &mut InputState,
+        text: &str,
+    ) -> Receipt {
+        let input = direct_input::Input::new(self, gate, self.generation, self.viewport);
+        let receipt = direct_input::type_text(state, &input, text, false);
+        self.cleanup(state);
+        receipt
+    }
+
+    /// Press the one supported page chord: Enter, optionally with Shift.
+    /// Shift is held in `state` first, so a focus/document stop always has a
+    /// tracked key-up to retry; it is not a synthetic modifier the planner
+    /// forgets after a failure. No other key, sequence, clipboard shortcut or
+    /// OS key path is exposed here.
+    pub fn press_enter<G: Gate + ?Sized>(
+        &self,
+        gate: &G,
+        state: &mut InputState,
+        shift: bool,
+    ) -> Receipt {
+        let input = direct_input::Input::new(self, gate, self.generation, self.viewport);
+        if shift {
+            let shift_key = match direct_input::Key::parse("Shift") {
+                Ok(key) => key,
+                Err(_) => {
+                    return direct_input::press_key(state, &input, "Enter", 0);
+                }
+            };
+            let down = direct_input::key_down(state, &input, shift_key, 0);
+            if !down.is_done() {
+                self.cleanup(state);
+                return down;
+            }
+        }
+        let modifiers = if shift {
+            direct_input::MODIFIER_SHIFT
+        } else {
+            0
+        };
+        let receipt = direct_input::press_key(state, &input, "Enter", modifiers);
+        self.cleanup(state);
+        receipt
+    }
+
     fn cleanup(&self, state: &mut InputState) {
         if !state.held() {
             return;
@@ -198,6 +288,16 @@ impl<'a> CefInput<'a> {
             return Err("the page's main frame changed before native input".to_owned());
         }
         Ok(())
+    }
+
+    /// The keyboard target is the main frame's document. CEF's key path uses
+    /// the focused frame (main by default), so a key is refused if another
+    /// frame owns focus. Pointer events do not use this check.
+    fn focused_frame_is_main(&self) -> bool {
+        self.page
+            .browser
+            .focused_frame()
+            .is_some_and(|frame| frame_identity(&frame).is_ok_and(|id| id == self.frame_id))
     }
 }
 
@@ -241,6 +341,12 @@ impl Transport for CefInput<'_> {
 
     fn key(&self, event: &KeyEvent) -> Result<(), String> {
         self.current()?;
+        // CEF routes a key to its focused frame, not to the main frame just
+        // because this transport was bound there. Refuse rather than type into
+        // a child frame that took focus after the target was checked.
+        if !self.focused_frame_is_main() {
+            return Err("the page's focused frame is not the keyboard target's frame".to_owned());
+        }
         self.host.send_key_event(Some(event));
         Ok(())
     }

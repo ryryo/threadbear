@@ -470,6 +470,25 @@ The macOS native host cannot deliver a wheel through this route. A wheel
 request returns `not_executed`; use `scroll` or `scroll_container` for page
 scrolling.
 
+`native_keyboard` inserts bounded committed text or presses one page-only
+key chord on an already-focused editable element in the specified tab. It
+takes a fresh element ref and exactly one of `text` or `key`. Text is limited
+to 4,000 Unicode scalar values; line breaks are allowed, while tabs and other
+control characters are refused. The only key is `Enter`/`Return`, optionally
+with one `shift` modifier; Tab, Escape, function, media, browser, printable
+and modifier shortcuts are refused. The target must be the same-tab,
+same-document `input`, `textarea` or contenteditable element that already owns page focus
+and is visible, enabled and not private. The command never calls `focus()`,
+changes AppKit focus or the first responder, posts an OS key, reads the
+clipboard or opens a URL. It uses the existing tab ownership, document
+generation, main-frame identity and focused-frame checks before sending.
+A target that is not already focused is refused rather than focused. A
+successful receipt means Chromium accepted the key dispatch; inspect the
+page to learn the actual field effect. Partial or unconfirmed delivery is
+reported as `outcome_unknown`. Existing `fill` remains the value-setting
+route and is not replaced by native keys. Native wheel and drag behavior is
+unchanged and is not part of this command.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

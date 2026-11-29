@@ -10,6 +10,14 @@ import { coloursIn, decodePng } from '../support/png.ts';
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
 type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
 type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean; scrollable?: boolean }[] } & BrowserResult;
+type NativeKeyboardCommand = {
+  action: 'native_keyboard';
+  tab: string;
+  ref: string;
+  text?: string;
+  key?: string;
+  modifiers?: string[];
+};
 type Fixture = ThreadbearWorld & {
   directThread: string;
   directA: string;
@@ -21,6 +29,13 @@ type Fixture = ThreadbearWorld & {
   directCaptureScroll?: number;
   directMotionBefore?: boolean;
   directIsolated?: [string, string];
+  directNative?: {
+    input: string;
+    fill: string;
+    editor: string;
+    privateField: string;
+    stale: string;
+  };
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
@@ -34,6 +49,18 @@ async function call(world: Fixture, command: BrowserCommand, repeat = false): Pr
 
 async function done(world: Fixture, command: BrowserCommand) {
   const result = await call(world, command);
+  assert.equal(result.status, 'done', JSON.stringify(result).slice(0, 320));
+  return result;
+}
+
+async function nativeKeyboardCall(world: Fixture, command: NativeKeyboardCommand): Promise<BrowserResult> {
+  // The runner's shared type gains native_keyboard with its schema; the
+  // desktop fixture can exercise the command before that type is widened.
+  return call(world, command as unknown as BrowserCommand);
+}
+
+async function nativeKeyboardDone(world: Fixture, command: NativeKeyboardCommand) {
+  const result = await nativeKeyboardCall(world, command);
   assert.equal(result.status, 'done', JSON.stringify(result).slice(0, 320));
   return result;
 }
@@ -861,4 +888,163 @@ Then('the actual Chromium events keep their target without changing tab B', asyn
   assert.equal(page(this, after, this.directB)?.focusEvents, page(this, this.directBefore, this.directB)?.focusEvents);
   assert.equal(page(this, after, this.directA)?.hidden, true);
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});
+
+When('the agent types into already-focused fields in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const tab = this.directA;
+  await contents(this, tab, `(() => {
+    const input = document.createElement('input');
+    input.id = 'native-keyboard-input';
+    input.type = 'text';
+    input.placeholder = 'Native keyboard input';
+    input.setAttribute('aria-label', 'Native keyboard input');
+    const fill = document.createElement('input');
+    fill.id = 'native-keyboard-fill';
+    fill.placeholder = 'Native keyboard fill';
+    fill.setAttribute('aria-label', 'Native keyboard fill');
+    const editor = document.createElement('div');
+    editor.id = 'native-keyboard-editor';
+    editor.setAttribute('role', 'button');
+    editor.setAttribute('aria-label', 'Native keyboard editor');
+    editor.textContent = 'editor';
+    const privateField = document.createElement('input');
+    privateField.id = 'native-keyboard-private';
+    privateField.placeholder = 'Native keyboard private';
+    privateField.setAttribute('aria-label', 'Native keyboard private');
+    const stale = document.createElement('input');
+    stale.id = 'native-keyboard-stale';
+    stale.placeholder = 'Native keyboard stale';
+    stale.setAttribute('aria-label', 'Native keyboard stale');
+    for (const field of [input, fill, privateField, stale]) {
+      field.style.cssText = 'position:absolute;left:20px;top:220px;z-index:5';
+    }
+    editor.style.cssText = 'position:absolute;left:20px;top:300px;min-height:40px;z-index:5';
+    for (const [element, prefix] of [[input, 'input'], [editor, 'editor']]) {
+      element.addEventListener('keydown', e => {
+        document.body.dataset[prefix + 'KeyTrusted'] = String(e.isTrusted);
+        document.body.dataset[prefix + 'Key'] = e.key;
+        document.body.dataset[prefix + 'Shift'] = String(e.shiftKey);
+      });
+      element.addEventListener('beforeinput', e => {
+        document.body.dataset[prefix + 'BeforeTrusted'] = String(e.isTrusted);
+        document.body.dataset[prefix + 'BeforeType'] = e.inputType;
+        document.body.dataset[prefix + 'BeforeData'] = String(e.data ?? '');
+      });
+      element.addEventListener('input', e => {
+        document.body.dataset[prefix + 'InputTrusted'] = String(e.isTrusted);
+        document.body.dataset[prefix + 'Value'] = element.value ?? element.textContent ?? '';
+      });
+    }
+    document.body.append(input, fill, editor, privateField, stale);
+    input.focus();
+    return true;
+  })()`);
+  const observed = await done(this, { action: 'observe', tab }) as Snapshot;
+  const byLabel = (label: string) => {
+    const found = observed.elements.find(element => element.label === label);
+    assert.ok(found, label);
+    return found.ref;
+  };
+  const native: NonNullable<Fixture['directNative']> = {
+    input: byLabel('Native keyboard input'),
+    fill: byLabel('Native keyboard fill'),
+    editor: byLabel('Native keyboard editor'),
+    privateField: byLabel('Native keyboard private'),
+    stale: byLabel('Native keyboard stale'),
+  };
+  this.directNative = native;
+
+  await done(this, { action: 'fill', tab, ref: native.fill, text: 'filled by fill' });
+  assert.equal(await contents(this, tab, 'document.querySelector("#native-keyboard-fill").value'), 'filled by fill');
+
+  await contents(this, tab, `document.querySelector('#native-keyboard-input').focus(); true`);
+  await nativeKeyboardDone(this, { action: 'native_keyboard', tab, ref: native.input, text: 'aé' });
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (await contents(this, tab, 'document.querySelector("#native-keyboard-input").value') === 'aé') break;
+    await sleep(35);
+  }
+  assert.equal(await contents(this, tab, 'document.querySelector("#native-keyboard-input").value'), 'aé');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputKeyTrusted'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputKey'), 'a');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputBeforeTrusted'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputInputTrusted'), 'true');
+  assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'native-keyboard-input');
+
+  await contents(this, tab, `(() => {
+    const editor = document.querySelector('#native-keyboard-editor');
+    editor.setAttribute('contenteditable', 'true');
+    editor.textContent = '';
+    editor.focus();
+    return true;
+  })()`);
+  await nativeKeyboardDone(this, { action: 'native_keyboard', tab, ref: native.editor, text: 'cd' });
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (await contents(this, tab, 'document.querySelector("#native-keyboard-editor").textContent') === 'cd') break;
+    await sleep(35);
+  }
+  assert.equal(await contents(this, tab, 'document.querySelector("#native-keyboard-editor").textContent'), 'cd');
+  assert.equal(await contents(this, tab, 'document.body.dataset.editorKeyTrusted'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.dataset.editorBeforeTrusted'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.dataset.editorInputTrusted'), 'true');
+
+  await contents(this, tab, `document.querySelector('#native-keyboard-input').focus(); true`);
+  await nativeKeyboardDone(this, { action: 'native_keyboard', tab, ref: native.input, key: 'Enter' });
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputKey'), 'Enter');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputKeyTrusted'), 'true');
+  await nativeKeyboardDone(this, { action: 'native_keyboard', tab, ref: native.input, key: 'Return', modifiers: ['shift'] });
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputKey'), 'Enter');
+  assert.equal(await contents(this, tab, 'document.body.dataset.inputShift'), 'true');
+
+  await contents(this, tab, `document.querySelector('#native-keyboard-fill').focus(); true`);
+  const unfocused = await nativeKeyboardCall(this, { action: 'native_keyboard', tab, ref: native.input, text: 'x' });
+  assert.equal(unfocused.status, 'not_executed');
+  assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'native-keyboard-fill');
+
+  await contents(this, tab, `(() => {
+    const field = document.querySelector('#native-keyboard-private');
+    field.type = 'password';
+    field.autocomplete = 'current-password';
+    field.value = '';
+    field.focus();
+    return true;
+  })()`);
+  const privateField = await nativeKeyboardCall(this, { action: 'native_keyboard', tab, ref: native.privateField, text: 'x' });
+  assert.equal(privateField.status, 'not_executed');
+
+  await contents(this, tab, `document.querySelector('#native-keyboard-stale').remove(); true`);
+  const stale = await nativeKeyboardCall(this, { action: 'native_keyboard', tab, ref: native.stale, text: 'x' });
+  assert.equal(stale.status, 'not_executed');
+
+  const foreign = await nativeKeyboardCall(this, { action: 'native_keyboard', tab: this.directB, ref: native.input, text: 'x' });
+  assert.equal(foreign.status, 'not_executed');
+
+  const unsupported: NativeKeyboardCommand[] = [
+    { action: 'native_keyboard', tab, ref: native.input, key: 'Tab' },
+    { action: 'native_keyboard', tab, ref: native.input, key: 'Escape' },
+    { action: 'native_keyboard', tab, ref: native.input, key: 'Backspace' },
+    { action: 'native_keyboard', tab, ref: native.input, key: 'Enter', modifiers: ['control'] },
+    { action: 'native_keyboard', tab, ref: native.input, key: 'Enter', modifiers: ['shift', 'shift'] },
+    { action: 'native_keyboard', tab, ref: native.input, text: 'x', key: 'Enter' },
+    { action: 'native_keyboard', tab, ref: native.input, text: 'x', modifiers: ['shift'] },
+  ];
+  for (const command of unsupported) {
+    const result = await nativeKeyboardCall(this, command);
+    assert.equal(result.status, 'not_executed', JSON.stringify(command));
+  }
+});
+
+Then('the native key events keep their field without changing tab B', async function (this: Fixture) {
+  assert.ok(this.directBefore);
+  const native = this.directNative;
+  assert.ok(native);
+  const after = await this.app.dump() as BrowserDump;
+  assert.equal(after.keyboard, this.directBefore.keyboard);
+  assert.equal(page(this, after, this.directA)?.focusEvents, page(this, this.directBefore, this.directA)?.focusEvents);
+  assert.equal(page(this, after, this.directB)?.focusEvents, page(this, this.directBefore, this.directB)?.focusEvents);
+  assert.equal(page(this, after, this.directA)?.inputBlocked, page(this, this.directBefore, this.directA)?.inputBlocked);
+  assert.equal(page(this, after, this.directB)?.inputBlocked, page(this, this.directBefore, this.directB)?.inputBlocked);
+  assert.equal(page(this, after, this.directA)?.hidden, true);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+  assert.equal(await contents(this, this.directB, 'document.body.dataset.identity'), 'B');
 });

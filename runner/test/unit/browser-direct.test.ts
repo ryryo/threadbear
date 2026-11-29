@@ -24,6 +24,19 @@ test('a result can only settle its original desktop request once', async () => {
   assert.deepEqual(await outcome, { status: 'done' });
 });
 
+test('native keyboard requires an exact tab and supported committed input', () => {
+  const target = { action: 'native_keyboard', tab: 'tab-abc-1', ref: 'a-b:1' } as const;
+  const command = browserAct.parse({ ...target, text: 'aé😀\n' });
+  assert.equal(browserDirectSupports(command), false);
+  const peers = readBrowserDirectOperations(['native_pointer', 'native_keyboard']);
+  assert.equal(browserDirectSupports(command, peers), true);
+  assert.equal(browserAct.safeParse({ ...target, key: 'Enter', modifiers: ['shift'] }).success, true);
+  for (const input of [
+    { text: '' }, { text: 'a\tb' }, { key: 'Tab' }, { key: 'Enter', modifiers: ['meta'] },
+    { text: 'a', key: 'Enter' }, { text: 'a', modifiers: ['shift'] },
+  ]) assert.equal(browserAct.safeParse({ ...target, ...input }).success, false);
+});
+
 test('desktop replacement does not replay a possibly dispatched mutation', async () => {
   const broker = new DesktopBrowserBroker<object>();
   const desktop = {};

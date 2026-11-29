@@ -7,7 +7,7 @@ import type { BrowserCapturedImage } from './browser-image-artifacts.ts';
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
 const FULL_CAPTURE_REQUEST_MS = 60_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements', 'isolated_profile', 'native_pointer'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements', 'isolated_profile', 'native_pointer', 'native_keyboard'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -45,6 +45,17 @@ const nativePointer = z.strictObject({
     if (pointer.kind === 'click') return !wheel && !pointer.modifiers?.includes('control');
     return pointer.button === undefined && pointer.count === undefined && wheel === (pointer.kind === 'wheel');
   }, 'Use left click without Control, hover, or a nonzero wheel movement.');
+export const browserKeyboardKey = z.enum(['Enter', 'Return']);
+const keyboardText = z.string().min(1).max(8000).refine(
+  text => Array.from(text).length <= 4000 && !/\p{Cc}/u.test(text.replace(/[\r\n]/g, '')),
+  'Type up to 4,000 characters without control characters apart from line breaks.',
+);
+const nativeKeyboard = z.strictObject({
+  action: z.literal('native_keyboard'), tab, ref, text: keyboardText.optional(),
+  key: browserKeyboardKey.optional(), modifiers: z.array(z.literal('shift')).max(1).optional(),
+}).refine(command => (command.text === undefined) !== (command.key === undefined),
+  'Provide committed text or one key.').refine(command => !command.text || !command.modifiers?.length,
+  'Committed text takes no modifiers.');
 const elementDepth = z.number().int().min(0).max(12).optional();
 const openShadow = z.boolean().optional();
 export const browserElementInspection = z.discriminatedUnion('operation', [
@@ -113,6 +124,7 @@ export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open_dev_server'), serverId: devServerId }),
   z.strictObject({ action: z.literal('environment'), tab, setting: browserEnvironmentSetting }),
   nativePointer,
+  nativeKeyboard,
   z.strictObject({ action: z.literal('navigate'), tab, url }),
   z.strictObject({ action: z.literal('history'), tab, operation: browserHistoryOperation }),
   z.strictObject({ action: z.literal('click'), tab, ref }),
@@ -179,7 +191,7 @@ export function browserDirectSupports(command: BrowserCommand, operations?: Read
     case 'open': return !command.isolated || operations?.has('isolated_profile') === true;
     case 'dev_servers': case 'open_dev_server': return false;
     case 'history': case 'observe': case 'wait': case 'capture': case 'capture_full_page':
-    case 'diagnostics': case 'environment': case 'inspect_elements': case 'native_pointer':
+    case 'diagnostics': case 'environment': case 'inspect_elements': case 'native_pointer': case 'native_keyboard':
       return operations?.has(command.action) === true;
     case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
@@ -232,6 +244,7 @@ const success = {
   history: z.strictObject({ status: finished, tab }),
   click: changedElement,
   native_pointer: changedElement,
+  native_keyboard: changedElement,
   fill: changedElement,
   scroll: changedElement,
   select: changedElement,
