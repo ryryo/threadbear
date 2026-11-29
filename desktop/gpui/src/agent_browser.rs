@@ -17,6 +17,7 @@ use crate::highlights::{icon, palette, tipped_as, with_scroll_bar, SidePane};
 use crate::push_button::PushButton;
 use crate::spinner::Spinner;
 use crate::style::{self, px};
+use crate::web_panels::tab_lifetime::{self, SavedTab};
 use futures::channel::oneshot;
 use futures::StreamExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -871,6 +872,10 @@ struct BrowserFind {
     _sub: Subscription,
 }
 
+/// What a thread's durable Browser record last contained, for the redraw
+/// check: its tabs and selected index, without the timestamp.
+type SavedShape = Option<(Vec<SavedTab>, usize)>;
+
 /// The address bar and the Browser's own views, made the first time the pane
 /// draws.
 #[derive(Default)]
@@ -887,6 +892,17 @@ pub(crate) struct BrowserPaneState {
     /// Tabs kept at the front that × and Close others leave alone, as a
     /// pinned browser tab is. Their IDs are the registry's.
     pinned: HashSet<String>,
+    /// Threads whose saved Browser tabs have had their one chance to come
+    /// back after a normal restart. The registry keeps the tabs themselves.
+    lifetime_restored: HashSet<String>,
+    /// What the durable file last got for a thread, so a redraw of unchanged
+    /// tabs doesn't rewrite it.
+    lifetime_saved: HashMap<String, SavedShape>,
+    /// Threads whose saved record this build can't open (a named profile is
+    /// W07's), left on disk untouched until a live tab replaces it.
+    lifetime_held: HashSet<String>,
+    /// Writes the durable records once on the way out.
+    quit: Option<Subscription>,
     /// Tabs closed this run, newest last, for Reopen.
     closed: HashMap<String, Vec<ClosedTab>>,
     /// Pages visited in this thread's Browser, newest last, for History.
@@ -960,10 +976,14 @@ impl BrowserPaneState {
     }
 
     fn set_order(&mut self, thread: &str, tabs: &[crate::web_panels::BrowserTab]) {
-        self.order.insert(
-            thread.to_owned(),
-            tabs.iter().map(|tab| tab.id.clone()).collect(),
+        self.set_order_ids(
+            thread,
+            &tabs.iter().map(|tab| tab.id.clone()).collect::<Vec<_>>(),
         );
+    }
+
+    fn set_order_ids(&mut self, thread: &str, ids: &[String]) {
+        self.order.insert(thread.to_owned(), ids.to_vec());
     }
 
     fn remember_closed(
@@ -1036,6 +1056,126 @@ impl BrowserPaneState {
 }
 
 impl SidePane {
+    /// This thread's tabs in strip order, with each live page's current
+    /// address where it has one. A restored tab that hasn't been chosen yet
+    /// has no page, so the address saved for it stays as it was.
+    fn browser_tabs_for_lifetime(
+        &self,
+        thread: &str,
+        cx: &App,
+    ) -> Vec<crate::web_panels::BrowserTab> {
+        let mut tabs = self.browser.shown_tabs(thread, cx);
+        for tab in &mut tabs {
+            if let Some(url) = crate::web_panels::browser_lifetime_url(thread, &tab.id, cx) {
+                tab.url = url;
+            }
+        }
+        tabs
+    }
+
+    /// Restore this thread's saved tabs the first time its Web tabs draw.
+    /// Only a known local thread, and only while it has no live tab of its
+    /// own, so another thread or a page opened since the restart never has
+    /// its record pressed over it. Nothing here makes a page: the selected
+    /// tab starts Chromium when the pane draws it, and the others wait.
+    fn restore_browser_lifetime_once(&mut self, thread: &str, cx: &mut Context<Self>) {
+        if self.browser.lifetime_restored.contains(thread) {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !app.read(cx).threads.contains_key(thread) {
+            return;
+        }
+        self.browser.lifetime_restored.insert(thread.to_owned());
+        if !crate::web_panels::browser_tabs(thread, cx).is_empty() {
+            return;
+        }
+        let Some(record) = crate::web_panels::browser_lifetime_load()
+            .into_iter()
+            .find(|record| record.thread == thread)
+        else {
+            self.browser.lifetime_saved.insert(thread.to_owned(), None);
+            return;
+        };
+        // W07 owns named profiles. This build can't open any of them, so a
+        // tab saved with one is skipped rather than opened under a default.
+        let restored = crate::web_panels::restore_browser_lifetime(&record, |_| false, cx);
+        if restored.ids.is_empty() {
+            // Nothing here can be opened in this build; leave the record for
+            // W07 rather than rewriting it as empty.
+            self.browser.lifetime_held.insert(thread.to_owned());
+            return;
+        }
+        self.browser.set_order_ids(thread, &restored.ids);
+        self.browser.pinned.extend(restored.pinned);
+        // What this draw would save, so it isn't written merely for having
+        // restored. A later change still goes through.
+        let tabs = self.browser_tabs_for_lifetime(thread, cx);
+        let selected = crate::web_panels::browser_selected(thread, cx);
+        let shape =
+            tab_lifetime::record_tabs(thread, &tabs, selected.as_deref(), &self.browser.pinned, 0)
+                .map(|record| (record.tabs, record.selected));
+        self.browser.lifetime_saved.insert(thread.to_owned(), shape);
+    }
+
+    /// Write this thread's tabs (order, selected index, pins and safe
+    /// addresses) only when they changed. `save_thread` leaves the other
+    /// threads' records alone.
+    fn save_browser_lifetime(&mut self, thread: &str, cx: &mut Context<Self>) {
+        let tabs = self.browser_tabs_for_lifetime(thread, cx);
+        let has_durable_tab = tabs.iter().any(|tab| !tab.isolated);
+        if !has_durable_tab
+            && (self.browser.lifetime_held.contains(thread)
+                || !self.browser.lifetime_saved.contains_key(thread))
+        {
+            return;
+        }
+        self.browser.lifetime_held.remove(thread);
+        if !self
+            .app
+            .upgrade()
+            .is_some_and(|app| app.read(cx).threads.contains_key(thread))
+        {
+            return;
+        }
+        let selected = crate::web_panels::browser_selected(thread, cx);
+        let record = tab_lifetime::record_tabs(
+            thread,
+            &tabs,
+            selected.as_deref(),
+            &self.browser.pinned,
+            crate::pane_store::now(),
+        );
+        let shape = record
+            .as_ref()
+            .map(|record| (record.tabs.clone(), record.selected));
+        if self.browser.lifetime_saved.get(thread) == Some(&shape) {
+            return;
+        }
+        tab_lifetime::save_thread(thread, record, |_| true);
+        self.browser.lifetime_saved.insert(thread.to_owned(), shape);
+    }
+
+    /// A normal quit writes every thread whose Browser this run touched or
+    /// restored, so a page that finished loading after the last draw is in
+    /// the next launch's record. Threads never drawn are left on disk.
+    fn save_all_browser_lifetimes(&mut self, cx: &mut Context<Self>) {
+        let threads: Vec<String> = self
+            .app
+            .upgrade()
+            .map(|app| app.read(cx).threads.keys().cloned().collect())
+            .unwrap_or_default();
+        for thread in threads {
+            if self.browser.lifetime_restored.contains(&thread)
+                || !crate::web_panels::browser_tabs(&thread, cx).is_empty()
+            {
+                self.save_browser_lifetime(&thread, cx);
+            }
+        }
+    }
+
     fn browser_address(
         &mut self,
         window: &mut Window,
@@ -1093,6 +1233,7 @@ impl SidePane {
         self.browser_close_find_with(false, cx);
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         self.browser.set_order(&thread.id, &tabs);
+        self.save_browser_lifetime(&thread.id, cx);
         self.browser.notice = None;
         self.browser_close_find_with(false, cx);
         let input = self.browser_address(window, cx);
@@ -1126,6 +1267,7 @@ impl SidePane {
         self.browser_close_find_with(false, cx);
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         self.browser.set_order(&thread.id, &tabs);
+        self.save_browser_lifetime(&thread.id, cx);
         self.browser.notice = None;
         if !tab.isolated {
             self.browser.note_visit(&thread.id, &url, "");
@@ -1153,6 +1295,7 @@ impl SidePane {
         self.browser_close_find_with(false, cx);
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         self.browser.set_order(&thread.id, &tabs);
+        self.save_browser_lifetime(&thread.id, cx);
         self.browser.notice = None;
         cx.notify();
     }
@@ -1192,6 +1335,7 @@ impl SidePane {
         }
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         self.browser.set_order(&thread.id, &tabs);
+        self.save_browser_lifetime(&thread.id, cx);
         if self
             .browser
             .find
@@ -1225,6 +1369,7 @@ impl SidePane {
             .filter(|tab| tab.id == selected || self.browser.pinned.contains(&tab.id))
             .collect();
         self.browser.set_order(&thread.id, &keep);
+        self.save_browser_lifetime(&thread.id, cx);
         if self
             .browser
             .find
@@ -1257,6 +1402,7 @@ impl SidePane {
         tabs.swap(index, target as usize);
         self.browser.set_order(&thread.id, &tabs);
         crate::web_panels::browser_select(&thread.id, &selected, cx);
+        self.save_browser_lifetime(&thread.id, cx);
         cx.notify();
     }
 
@@ -1283,6 +1429,7 @@ impl SidePane {
         crate::web_panels::browser_select(&thread.id, &id, cx);
         self.browser_note_shown(&thread.id, cx);
         self.browser_close_find_with(false, cx);
+        self.save_browser_lifetime(&thread.id, cx);
         cx.notify();
     }
 
@@ -1666,6 +1813,7 @@ impl SidePane {
         if !isolated {
             self.browser.note_visit(thread, url, "");
         }
+        self.save_browser_lifetime(thread, cx);
         cx.notify();
     }
 
@@ -1682,6 +1830,15 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let agents = self.browser.browser_is_agents(&thread.id, cx);
+        if !agents {
+            self.restore_browser_lifetime_once(&thread.id, cx);
+        }
+        if self.browser.quit.is_none() {
+            self.browser.quit = Some(cx.on_app_quit(|this, cx| {
+                this.save_all_browser_lifetimes(cx);
+                async {}
+            }));
+        }
         let with_bear = model(cx).is_some_and(|b| b.read(cx).available());
         let mut tabs = h_flex().gap(px(5.)).p(px(5.)).flex_none();
         if with_bear {
@@ -1717,6 +1874,7 @@ impl SidePane {
         } else {
             self.render_browsing(thread, window, cx)
         };
+        self.save_browser_lifetime(&thread.id, cx);
         let focus = self.browser.focus(cx);
         v_flex()
             .size_full()
@@ -1762,6 +1920,7 @@ impl SidePane {
                 crate::web_panels::browser_select(&thread_id, &id, cx);
                 this.browser_note_shown(&thread_id, cx);
                 this.browser_close_find_with(false, cx);
+                this.save_browser_lifetime(&thread_id, cx);
                 cx.notify();
             });
             let (close_key, close_id) = (format!("browser-close-{}", tab.id), tab.id.clone());
@@ -1897,6 +2056,7 @@ impl SidePane {
             window.focus(&pin_focus, cx);
             if let Some(id) = &pin_id {
                 this.browser.toggle_pin(&pin_thread, id, cx);
+                this.save_browser_lifetime(&pin_thread, cx);
             }
         });
         row = row.child(

@@ -437,6 +437,12 @@ beside the conversation. Command-click or choose Open in Browser to open the
 external browser directly. Ordinary clicks and links shown by a pin follow
 Default in the link menu.
 
+The tabs you leave open come back after quitting and reopening the app, in
+the same order with the same selected tab and pins. Each is a new page, and
+only the selected one starts loading until you choose another. An address's
+query string and fragment aren't kept, and a tab on anything but a web
+address isn't restored.
+
 Choose Pick element to mark an element on the page, or Select area to draw a
 rectangle. Type beside the selection. You can pick again or switch modes
 while keeping the comment. Press Return or Attach to add one chip at the

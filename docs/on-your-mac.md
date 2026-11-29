@@ -112,7 +112,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   folded headings in `desktop-highlights.json`, and how it shows files and
   folders (Preview or Markdown, list or icons, the sort, hidden files) in
   `desktop-files.json`, the section and file or folder each thread's pane
-  was left on (its last 300 threads) in `desktop-pane.json`, and the deployment each Convex panel shows in
+  was left on (its last 300 threads) in `desktop-pane.json`, the Browser
+  tabs each thread had open (order, selected tab, pins and safe addresses,
+  never query strings, fragments, page contents, element references or agent
+  control state) in `desktop-browser-tabs.json`, and the deployment each Convex panel shows in
   `desktop-web-panels.json`. Every file it writes there (those, and its
   drafts, review drafts, crash and hang records) is readable by your account
   only from the moment it's made (`desktop/core/src/private_file.rs`). Both apps claim `threadbear://` links (BrowserBear's
@@ -1195,6 +1198,13 @@ stores the comment and image reference in `desktop-drafts.json`. The chat
 receives it when you send the draft. The picker does not collect form values,
 cookies, URL query or fragment, or the page's HTML. An image can show anything
 visible inside its crop, which you can check and omit in Review.
+
+The Browser's Web tabs also survive a normal quit. `desktop-browser-tabs.json`
+keeps each known thread's open tabs, their order, the selected tab, pins and
+addresses without userinfo, query or fragment. A restart gives the tabs fresh
+page ids and starts Chromium for none of them until one is selected. A tab
+whose saved named profile isn't available is skipped, never opened under
+another profile; W07 owns those profiles.
 
 The Browser panel also uses that private socket to list the pages agents
 associate with threads, ask for a small still of each and bring a page's real

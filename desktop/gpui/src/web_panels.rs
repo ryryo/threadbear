@@ -41,6 +41,8 @@ use threadbear_core::tr;
 use threadbear_core::web_runtime::State;
 use threadbear_web::{PanelEvent, PanelKind, PanelPage};
 
+pub(crate) mod tab_lifetime;
+
 /// Pages kept loaded at once (WebPanelPool.capacity).
 const CAPACITY: usize = 4;
 const BROWSER_CAPACITY: usize = 12;
@@ -1275,6 +1277,49 @@ pub(crate) fn browser_tabs(thread: &str, cx: &App) -> Vec<BrowserTab> {
         .unwrap_or_default()
 }
 
+/// The durable Browser-tab records, read once for a thread at its first
+/// Browser draw. The records are only metadata (`tab_lifetime`).
+pub(crate) fn browser_lifetime_load() -> Vec<tab_lifetime::ThreadTabs> {
+    tab_lifetime::load()
+}
+
+/// Restore one thread's saved tabs into the existing registry. Nothing is
+/// drawn and no page is made here: `BrowserTabs::add` only allocates fresh
+/// ids, and the selected one starts Chromium when the pane next draws it.
+pub(crate) fn restore_browser_lifetime(
+    record: &tab_lifetime::ThreadTabs,
+    profile_available: impl Fn(&str) -> bool,
+    cx: &mut App,
+) -> tab_lifetime::RestoredThread {
+    panels(cx)
+        .map(|p| {
+            p.update(cx, |p, _| {
+                p.browser_tabs
+                    .restore_lifetime_with(record, profile_available)
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// The address to save for one live tab: the page's last completed address,
+/// or the URL the pane last loaded. A restored tab that hasn't been chosen
+/// has neither, so its saved address stays as it was.
+pub(crate) fn browser_lifetime_url(thread: &str, id: &str, cx: &App) -> Option<String> {
+    let panels = panels(cx)?;
+    let panels = panels.read(cx);
+    panels.browser_tabs.get(thread, id)?;
+    let key = browser_key(thread, id);
+    if let Some(page) = panels.page(&key) {
+        if !page.loading() {
+            let address = page.address();
+            if !address.is_empty() {
+                return Some(address);
+            }
+        }
+    }
+    panels.browser_urls.get(&key).cloned()
+}
+
 pub(crate) fn browser_selected(thread: &str, cx: &App) -> Option<String> {
     panels(cx)?
         .read(cx)
@@ -1333,6 +1378,8 @@ pub(crate) fn browser_forget_thread(thread: &str, cx: &mut App) {
             p.browser_tabs.tabs.remove(thread);
         });
     }
+    // A deleted thread's tabs must not come back on the next launch.
+    tab_lifetime::remove_thread(thread);
 }
 
 pub(crate) fn browser_close(thread: &str, id: &str, cx: &mut App) {

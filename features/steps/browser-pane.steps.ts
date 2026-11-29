@@ -3,6 +3,8 @@
 import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
+import { pane } from '../support/pane.ts';
+import { sites } from '../support/web-runtime.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Page = { title: string; host: string; buttons: string[] };
@@ -99,4 +101,124 @@ Then('{string} was opened in the browser', async function (this: ThreadbearWorld
     await sleep(100);
   }
   assert.fail(`${url} wasn't opened; what was: ${JSON.stringify(seen)}`);
+});
+
+// The GPUI app's own Browser tabs, for the normal-quit restoration scenario.
+// They are the same dump shape browser-tab-controls.steps.ts drives; the
+// restored non-selected tabs have no page yet, so their dump title falls back
+// to the address and these steps compare addresses.
+type EmbeddedTab = { id: string; title: string; url: string; loading?: boolean; selected: boolean; pinned?: boolean };
+type RestartWorld = ThreadbearWorld & { restartTabIds?: Record<string, string> };
+
+const embedded = (d: Dump): EmbeddedTab[] =>
+  (d as Dump & { panels?: { browser?: { tabs?: EmbeddedTab[] } } }).panels?.browser?.tabs ?? [];
+const selectedEmbedded = (d: Dump): EmbeddedTab | undefined => embedded(d).find((tab) => tab.selected);
+
+function sameUrl(one: string, other: string): boolean {
+  try {
+    return new URL(one).href === new URL(other).href;
+  } catch {
+    return one === other;
+  }
+}
+
+/** The synthetic fixture's three pages, by the name the scenario uses. */
+function pageNames(): [string, string][] {
+  return [
+    ['Panel home', sites().home],
+    ['Video', `${sites().other}/video`],
+    ['Docs', `${sites().other}/docs`],
+  ];
+}
+
+function pageUrl(name: string): string {
+  const found = pageNames().find(([known]) => known === name);
+  if (!found) throw new Error(`no fixture page called "${name}"`);
+  return found[1];
+}
+
+async function ensureEmbeddedBrowser(world: ThreadbearWorld): Promise<void> {
+  await world.open('Morning brief');
+  if (pane(await world.app.dump())?.section !== 'threadbear.browser') {
+    await world.app.do({ cmd: 'click', tipPrefix: "This thread's browser" });
+  }
+  await world.until('the Browser pane and its strip', (d) => (d as Dump & { panels?: { browser?: unknown } }).panels?.browser !== undefined);
+}
+
+async function openEmbeddedPage(world: ThreadbearWorld, url: string, title: string): Promise<void> {
+  const before = embedded(await world.app.dump()).length;
+  await world.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
+  await world.app.do({ cmd: 'type', text: url, here: true });
+  await world.app.do({ cmd: 'return' });
+  await world.until(`a Browser tab at ${url}`, (d) => {
+    const shown = embedded(d);
+    return shown.length === before + 1 &&
+      shown.some((tab) => sameUrl(tab.url, url) && tab.title === title && tab.loading === false);
+  }, 25_000);
+}
+
+Given('the Browser has three pages open in this thread', async function (this: ThreadbearWorld) {
+  await ensureEmbeddedBrowser(this);
+  await openEmbeddedPage(this, pageUrl('Panel home'), 'Panel home');
+  await openEmbeddedPage(this, pageUrl('Video'), 'Video');
+  await openEmbeddedPage(this, pageUrl('Docs'), 'Docs');
+});
+
+When('I remember the Browser tab ids', async function (this: RestartWorld) {
+  const shown = embedded(await this.app.dump());
+  const ids: Record<string, string> = {};
+  for (const [name] of pageNames()) {
+    const tab = shown.find((candidate) => sameUrl(candidate.url, pageUrl(name)));
+    assert.ok(tab, `the ${name} tab is open`);
+    ids[name] = tab.id;
+  }
+  this.restartTabIds = ids;
+});
+
+Then('the Browser tab strip lists {string}, {string} and {string} in order', async function (this: ThreadbearWorld, first: string, second: string, third: string) {
+  const names = [first, second, third];
+  await this.until(`the Browser strip in order ${names.join(', ')}`, (d) => {
+    const shown = embedded(d);
+    return shown.length === 3 && names.every((name, index) => sameUrl(shown[index]?.url ?? '', pageUrl(name)));
+  });
+});
+
+Then('the Browser tab strip has {string} selected', async function (this: ThreadbearWorld, name: string) {
+  const url = pageUrl(name);
+  await this.until(`${name} selected in the Browser strip`, (d) => {
+    const shown = selectedEmbedded(d);
+    return shown !== undefined && sameUrl(shown.url, url);
+  });
+});
+
+Then('the Browser tab strip has {string} pinned', async function (this: ThreadbearWorld, name: string) {
+  const url = pageUrl(name);
+  await this.until(`${name} pinned in the Browser strip`, (d) =>
+    embedded(d).some((tab) => sameUrl(tab.url, url) && tab.pinned === true));
+});
+
+Then('the Browser tab ids are fresh', async function (this: RestartWorld) {
+  const before = this.restartTabIds;
+  assert.ok(before, 'the Browser tab ids were not remembered before the restart');
+  const shown = embedded(await this.app.dump());
+  for (const [name] of pageNames()) {
+    const tab = shown.find((candidate) => sameUrl(candidate.url, pageUrl(name)));
+    assert.ok(tab, `the ${name} tab came back`);
+    assert.notEqual(tab.id, before[name], `the ${name} tab kept its old id`);
+  }
+});
+
+// Restored non-selected tabs stay lazy: no CEF page is made for them until
+// one is chosen. `webPanels.pages` is every page the app keeps.
+Then('only the selected Browser tab has a page', async function (this: ThreadbearWorld) {
+  await this.until('only the selected Browser tab with a page', (d) => {
+    const shown = selectedEmbedded(d);
+    const thread = d.selection?.id;
+    if (!shown || !thread) return false;
+    const prefix = `browser:${thread}:`;
+    const keys = ((d as Dump & { webPanels?: { pages?: { key: string }[] } }).webPanels?.pages ?? [])
+      .map((page) => page.key)
+      .filter((key) => key.startsWith(prefix));
+    return keys.length === 1 && keys[0] === `${prefix}${shown.id}`;
+  });
 });

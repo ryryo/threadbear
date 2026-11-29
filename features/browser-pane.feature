@@ -79,3 +79,26 @@ Feature: The Browser pane
     And a reply linking "the docs" to "https://docs.example.com/" streams in
     And I click the link "the docs"
     Then "https://docs.example.com/" was opened in the browser
+
+  # The GPUI app's own Browser tabs (browser-tab-controls.feature) belong to
+  # the thread and come back after a normal quit. The saved record has the
+  # order, selected tab, pins and safe addresses; restoring mints new page ids
+  # and only starts the selected page, so the rest stay lazy until chosen.
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Browser tabs come back after a normal quit with their order, selection and pins
+    Given the Browser has three pages open in this thread
+    When I choose the Browser tab "Panel home"
+    And I pin the selected Browser tab
+    And I choose the Browser tab "Docs"
+    And I move the selected Browser tab left
+    And I remember the Browser tab ids
+    And the app is quit and opened again
+    And I open the thread "Morning brief"
+    And I click the right rail's Browser button
+    Then the Browser tab strip shows 3 tabs
+    And the Browser tab strip lists "Panel home", "Docs" and "Video" in order
+    And the Browser tab strip has "Docs" selected
+    And the Browser tab strip has "Panel home" pinned
+    And the Browser tab ids are fresh
+    And only the selected Browser tab has a page
+    And the page at "Docs" is showing
