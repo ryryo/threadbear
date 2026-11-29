@@ -111,53 +111,6 @@ export class ImportQuota {
     }
   }
 
-  // Reserves the same per-thread/all-thread allowance for a Runner-side
-  // Browser image, which is already bounded in memory rather than imported
-  // from a file. The returned callback must be called exactly once: the
-  // exact bytes when the image is published, or 0 when the reservation
-  // produced no artifact. While reserved the thread is also marked as
-  // importing, so media.import and another Browser save cannot overlap it.
-  reserveBrowserImage(threadId: string, bytes: number): (actualBytes: number) => void {
-    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_PICTURE_BYTES) {
-      throw bad(`A Browser image must be between 1 and ${MAX_PICTURE_BYTES / 1024 / 1024} MB`);
-    }
-    if (this.running.has(threadId)) throw bad('This thread is already adding a picture; wait for it to finish');
-    if (this.running.size >= MAX_RUNNING) throw bad('Too many threads are adding pictures right now; try again in a moment');
-    this.prune();
-    const overMine = () => bad(`This thread has added its pictures for today (${this.perThread.files} files or ${Math.round(this.perThread.bytes / 1024 / 1024)} MB a day below Full access); try again later`);
-    const overAll = () => bad('Threads below Full access have added their pictures for today; try again later');
-    if (this.mine(threadId).length + 1 > this.perThread.files) throw overMine();
-    if (this.spent.length + 1 > this.all.files) throw overAll();
-    if (bytes > this.roomMine(threadId)) throw overMine();
-    if (bytes > this.roomAll()) throw overAll();
-    const entry: Spent = { threadId, at: this.now(), bytes };
-    this.spent.push(entry);
-    this.running.add(threadId);
-    let settled = false;
-    return (actualBytes: number) => {
-      if (settled) return;
-      settled = true;
-      this.running.delete(threadId);
-      const forget = () => {
-        const at = this.spent.indexOf(entry);
-        if (at >= 0) this.spent.splice(at, 1);
-      };
-      if (!Number.isSafeInteger(actualBytes) || actualBytes < 0) {
-        forget();
-        return;
-      }
-      if (actualBytes === 0) {
-        forget();
-        return;
-      }
-      if (actualBytes > bytes) {
-        forget();
-        throw bad('The Browser image grew beyond its reservation');
-      }
-      entry.bytes = actualBytes;
-    };
-  }
-
   private prune(): void {
     const cutoff = this.now() - DAY_MS;
     this.spent = this.spent.filter((s) => s.at > cutoff);

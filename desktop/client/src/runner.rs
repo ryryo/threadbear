@@ -1025,8 +1025,7 @@ impl Client {
                     "inspect_elements",
                     "capture_full_page",
                     "isolated_profile",
-                    "native_pointer",
-                    "native_keyboard"
+                    "native_pointer"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

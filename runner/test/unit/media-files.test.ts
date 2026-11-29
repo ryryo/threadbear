@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { copyImageFileInto, saveBase64ImageNoReplace, saveDataUrl } from '../../src/media.ts';
+import { copyImageFileInto, saveDataUrl } from '../../src/media.ts';
 import { fileContext } from '../../src/adapters/context.ts';
 import { tmpDir } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
@@ -95,25 +95,4 @@ test('fileContext gives normalisers copyImage and saveDataUrl into the media fol
   fs.writeFileSync(src, makePng(4, 4));
   assert.equal(path.dirname(ctx.copyImage!(src, 'view')!.path), media);
   assert.equal(path.dirname(ctx.saveDataUrl!(`data:image/png;base64,${makePng(1, 1).toString('base64')}`, 'x')!.path), media);
-});
-
-test('saveBase64ImageNoReplace publishes once and never replaces a file that wins the name', () => {
-  const media = path.join(tmpDir('tb-media-'), 'media');
-  const png = makePng(6, 4);
-  const data = png.toString('base64');
-  const first = saveBase64ImageNoReplace(media, data, 'image/png', 'browser');
-  assert.equal(first.created, true);
-  assert.ok(first.identity);
-  assert.deepEqual(fs.readFileSync(first.image.path), png);
-  const replay = saveBase64ImageNoReplace(media, data, 'image/png', 'browser');
-  assert.equal(replay.created, false);
-  assert.equal(replay.identity, undefined);
-  assert.equal(replay.image.path, first.image.path);
-  // A same-size file that won the name after the first save is left alone.
-  const other = Buffer.alloc(png.length, 7);
-  fs.writeFileSync(first.image.path, other);
-  const raced = saveBase64ImageNoReplace(media, data, 'image/png', 'browser');
-  assert.equal(raced.created, false);
-  assert.deepEqual(fs.readFileSync(first.image.path), other);
-  assert.deepEqual(fs.readdirSync(media).filter(name => name.endsWith('.tmp')), []);
 });

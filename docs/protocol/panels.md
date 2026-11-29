@@ -387,33 +387,6 @@ format and actual pixel dimensions. A capture discards a frame if the
 page, viewport, protected-value check or ownership changes during the
 read. The original `screenshot` reply still returns a PNG.
 
-`capture` and `capture_full_page` also accept an optional `save: true`.
-The Runner validates the flag, removes it before sending the command to
-the desktop, and keeps the save decision only on its own pending request.
-A saved capture still returns the original `image` unchanged and adds:
-
-```ts
-saved:
-  | { status: "saved"; artifact: {
-      id: string; mediaType: "image/png" | "image/jpeg";
-      width: number; height: number; bytes: number
-    } }
-  | { status: "not_saved"; reason: string }
-```
-
-The artifact is Runner-owned and opaque: no filesystem path, temporary
-path, desktop-supplied artifact or sharing URL is returned. The desktop
-cannot assert that an artifact was saved. Saving is performed only for a
-plain successful result of that same request ID from the original
-attested desktop connection, while the thread, tab, permission and
-request are still current and before the request deadline. It uses the
-existing bounded image payload and the same media quota as other
-non-Full-access picture additions. If saving is refused, unavailable,
-too large, cancelled or expired, the capture remains `done` with its
-original image and `saved.status` is `"not_saved"`; no path or newly
-persisted artifact is returned. Omitting `save` preserves the old reply
-and permissions exactly.
-
 The `diagnostics` extension reads bounded console, network and completed
 action metadata from one committed Browser document. Each stream reports
 the count of older entries it dropped. Console text, full request paths,
@@ -469,25 +442,6 @@ Chromium accepted the dispatch. Inspect the page to learn its effect.
 The macOS native host cannot deliver a wheel through this route. A wheel
 request returns `not_executed`; use `scroll` or `scroll_container` for page
 scrolling.
-
-`native_keyboard` inserts bounded committed text or presses one page-only
-key chord on an already-focused editable element in the specified tab. It
-takes a fresh element ref and exactly one of `text` or `key`. Text is limited
-to 4,000 Unicode scalar values; line breaks are allowed, while tabs and other
-control characters are refused. The only key is `Enter`/`Return`, optionally
-with one `shift` modifier; Tab, Escape, function, media, browser, printable
-and modifier shortcuts are refused. The target must be the same-tab,
-same-document `input`, `textarea` or contenteditable element that already owns page focus
-and is visible, enabled and not private. The command never calls `focus()`,
-changes AppKit focus or the first responder, posts an OS key, reads the
-clipboard or opens a URL. It uses the existing tab ownership, document
-generation, main-frame identity and focused-frame checks before sending.
-A target that is not already focused is refused. Chromium must acknowledge
-the input, and the same field must receive the trusted input or Enter event.
-Committed text is a single insertion, with no keydown events for its
-individual characters. Inspect the page to learn the field's final value or
-an Enter action's effect. Unconfirmed delivery is reported as
-`outcome_unknown`. Existing `fill` is available for setting a field's value.
 
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the

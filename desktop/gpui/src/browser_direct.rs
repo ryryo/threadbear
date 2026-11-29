@@ -9,8 +9,6 @@ mod full_page;
 #[cfg(target_os = "macos")]
 mod native_full_capture;
 #[cfg(target_os = "macos")]
-mod native_keyboard;
-#[cfg(target_os = "macos")]
 mod native_pointer;
 
 use crate::app::Threadbear;
@@ -195,11 +193,6 @@ enum Command {
     },
     CaptureFullPage,
     #[cfg(target_os = "macos")]
-    NativeKeyboard {
-        #[serde(flatten)]
-        keyboard: native_keyboard::Spec,
-    },
-    #[cfg(target_os = "macos")]
     NativePointer {
         #[serde(flatten)]
         pointer: native_pointer::Spec,
@@ -222,10 +215,7 @@ impl Command {
 
     fn changes_page(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if matches!(
-            self,
-            Self::Environment { .. } | Self::NativeKeyboard { .. } | Self::NativePointer { .. }
-        ) {
+        if matches!(self, Self::Environment { .. } | Self::NativePointer { .. }) {
             return true;
         }
         matches!(
@@ -604,10 +594,6 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
     #[cfg(target_os = "macos")]
     if let Command::NativePointer { pointer } = &request.command {
         return native_pointer::dispatch(request, &page, control, pointer, cx).await;
-    }
-    #[cfg(target_os = "macos")]
-    if let Command::NativeKeyboard { keyboard } = &request.command {
-        return native_keyboard::dispatch(request, &page, control, keyboard, cx).await;
     }
     #[cfg(target_os = "macos")]
     if let Command::Environment { setting } = &request.command {

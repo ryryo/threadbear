@@ -18,7 +18,6 @@
   let epoch;
   let version = 0;
   let nativeClicks = null;
-  let keyboardReceipt = null;
   const mutations = new MutationObserver(() => { version++; });
   const watch = root => mutations.observe(root, {
     subtree: true, attributes: true, characterData: true, childList: true,
@@ -27,36 +26,16 @@
   function invalidate() {
     refs = new Map();
     nativeClicks = null;
-    keyboardReceipt = null;
     version++;
   }
   window.navigation?.addEventListener('navigate', invalidate);
   for (const type of ['popstate', 'hashchange', 'pagehide']) window.addEventListener(type, invalidate);
   let lastHumanInput = -10000;
 
-  for (const type of ['pointerdown', 'keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend']) {
+  for (const type of ['pointerdown', 'keydown', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend']) {
     window.addEventListener(type, event => {
       if (!event.isTrusted) return;
       const now = performance.now();
-      const keyboard = keyboardReceipt;
-      if (keyboard && Date.now() < keyboard.deadline && event.target === keyboard.target) {
-        if (keyboard.kind === 'text' && (type === 'beforeinput' || type === 'input') &&
-            event.inputType === 'insertText') {
-          if (type === 'input') keyboard.delivered = true;
-          return;
-        }
-        if (keyboard.kind === 'enter' && type === 'keydown' && event.key === 'Enter' &&
-            !event.altKey && !event.ctrlKey && !event.metaKey && event.shiftKey === keyboard.shift) {
-          keyboard.delivered = true;
-          return;
-        }
-        if (keyboard.kind === 'enter' && keyboard.delivered && type === 'beforeinput' &&
-            (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph' ||
-             (event.inputType === 'insertText' && (event.data === '\r' || event.data === '\n')))) {
-          return;
-        }
-      }
-      if (type === 'input') return;
       if (type === 'pointerdown' && nativeClicks && now <= nativeClicks.until &&
           event.button === 0 && Math.abs(event.clientX - nativeClicks.x) <= 2 &&
           Math.abs(event.clientY - nativeClicks.y) <= 2) {
@@ -77,16 +56,16 @@
     const field = el.matches(fields);
     if (!field && !el.isContentEditable) return false;
     const mask = getComputedStyle(el).getPropertyValue('-webkit-text-security');
-    return (mask !== '' && mask !== 'none') ||
-      (field && ['password', 'hidden', 'file'].includes(el.type)) ||
-      sensitiveType.test([el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '));
+    return (mask !== '' && mask !== 'none') || (field && (
+      ['password', 'hidden', 'file'].includes(el.type) ||
+      sensitiveType.test([el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '))
+    ));
   }
 
   // Similar to the source preview's DOTTED_SCRIPT, keep raw and normalized
   // values only inside this world. A page can repeat one in other visible text.
   function inspectPrivate() {
     const values = new Set();
-    const editors = [];
     const roots = [document];
     let scanned = 0;
     let captureAllowed = true;
@@ -103,10 +82,6 @@
           captureAllowed = false;
         }
         if (el.matches('iframe, frame, object, embed, [contenteditable]')) captureAllowed = false;
-        if (i === 0 && editors.length < MAX_ELEMENTS && el.isContentEditable &&
-            el.hasAttribute('contenteditable') && !el.parentElement?.isContentEditable && actionable(el)) {
-          editors.push(el);
-        }
         if (!privateField(el)) continue;
         if (el.type !== 'hidden' && visible(el)) captureAllowed = false;
         for (const raw of el.matches(fields) ? [el.value, el.defaultValue] : [el.textContent]) {
@@ -117,7 +92,7 @@
         }
       }
     }
-    return { values: [...values].filter(Boolean).sort((a, b) => b.length - a.length), captureAllowed, editors };
+    return { values: [...values].filter(Boolean).sort((a, b) => b.length - a.length), captureAllowed };
   }
 
   function redact(value, secrets, limit) {
@@ -254,26 +229,6 @@
       scrollX, scrollY, hit: true, protected: false, version };
   }
 
-  function startKeyboardReceipt(request) {
-    const el = location.href === address && request.epoch === epoch && refs.get(request.ref);
-    if (Date.now() >= request.deadline || performance.now() - lastHumanInput < 1500 ||
-        !el || !actionable(el) || document.activeElement !== el ||
-        (!field(el) && !el.isContentEditable) || el.readOnly ||
-        !['text', 'enter'].includes(request.kind)) {
-      return { status: 'not_executed' };
-    }
-    keyboardReceipt = { id: request.id, target: el, kind: request.kind, shift: request.shift,
-      deadline: Math.min(request.deadline, Date.now() + 3000), delivered: false };
-    return { status: 'done' };
-  }
-
-  function finishKeyboardReceipt(id) {
-    if (keyboardReceipt?.id !== id) return { delivered: false };
-    const receipt = keyboardReceipt;
-    keyboardReceipt = null;
-    return { delivered: receipt.delivered && receipt.target.isConnected };
-  }
-
   function click(el) {
     if (!el.matches(clickable) || !actionable(el)) return 'Element is unavailable or unsupported.';
     if (!hit(el)) return 'The element is outside the viewport or covered. Scroll or take a fresh snapshot.';
@@ -370,15 +325,6 @@
           ...(structured ? { ...observe.describe(node, secrets), ...(canScroll ? { scrollable: true } : {}) } : {}) });
       }
     }
-    if (structured) {
-      for (const el of inspection.editors) {
-        if (candidates.size >= MAX_ELEMENTS) break;
-        const ref = id + ':' + candidates.size;
-        const label = redact(el.getAttribute('aria-label') || 'Editable text', secrets, 120);
-        candidates.set(ref, el);
-        rows.push({ ref, label, click: false, fill: false, role: 'textbox', enabled: true });
-      }
-    }
     const combined = redact(text.join(' '), secrets, MAX_TEXT);
     const result = { status: 'done', text: combined, elements: rows,
       truncated: visited > MAX_NODES || candidates.size === MAX_ELEMENTS || length >= MAX_TEXT };
@@ -402,9 +348,6 @@
       openShadow: options.openShadow === true,
     };
     if (options.operation === 'tree') {
-      if (activeRefs.get(options.scopeRef)?.isContentEditable) {
-        return { status: 'not_executed', reason: 'Editable text contents are not available in the tree.' };
-      }
       const result = observe.tree(document.body, {
         ...context, shadow: context.openShadow ? 'open' : 'none',
         depth: options.depth, scopeRef: options.scopeRef, maxNodes: 120, maxName: 120,
@@ -429,8 +372,6 @@
   globalThis.threadbearDirect = (request) => {
     if (request.action === 'inspect_elements') return inspectElements(request);
     if (request.action === 'native_pointer_target') return nativePointerTarget(request);
-    if (request.action === 'native_keyboard_start') return startKeyboardReceipt(request);
-    if (request.action === 'native_keyboard_finish') return finishKeyboardReceipt(request.id);
     if (request.action === 'snapshot' || request.action === 'observe') {
       return snapshot(request.id, request.epoch, request.action === 'observe');
     }

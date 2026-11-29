@@ -22,8 +22,7 @@ import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
-import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserImageRetention, type BrowserResult } from './browser-direct.ts';
-import { saveBrowserImageArtifact } from './browser-image-artifacts.ts';
+import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserResult } from './browser-direct.ts';
 import { threadEventForClient } from './runner/messages.ts';
 
 type Conn = {
@@ -359,65 +358,11 @@ export class RpcServer {
     if (!browserDirectSupports(cmd, app.browserDirectOps)) {
       return notExecuted('The connected desktop does not support this Browser action. Update the desktop app.');
     }
-    const saveRequested =
-      (cmd.action === 'capture' || cmd.action === 'capture_full_page') && cmd.save === true;
-    let retention: BrowserImageRetention | undefined;
-    if (saveRequested) {
-      let limited = true;
-      try {
-        limited = this.opts.runner.get(thread).permissionMode !== 'full';
-      } catch {
-        return notExecuted('This conversation is no longer on this Runner.');
-      }
-      retention = (image, context) => {
-        if (context.thread !== thread || !eligible(app) || !this.conns.has(app)
-          || !authorize() || !this.opts.runner.has(thread)) {
-          return { status: 'not_saved', reason: 'The Browser capture is no longer authorized.' };
-        }
-        if (context.signal?.aborted) {
-          return { status: 'not_saved', reason: 'The Browser capture was cancelled.' };
-        }
-        if (Date.now() >= context.deadline) {
-          return { status: 'not_saved', reason: 'The Browser capture expired before it could be saved.' };
-        }
-        const reserve = limited
-          ? (bytes: number) => this.opts.runner.importQuota.reserveBrowserImage(thread, bytes)
-          : () => () => {};
-        const saved = saveBrowserImageArtifact({
-          store: this.opts.runner.store,
-          scope: {
-            threadId: thread,
-            requestId: context.id,
-            tabId: context.tab,
-            deadline: context.deadline,
-            ...(context.signal ? { signal: context.signal } : {}),
-            isCurrent: () => Boolean(eligible(app)) && this.conns.has(app)
-              && authorize() && this.opts.runner.has(thread),
-          },
-          image,
-          reserve,
-        });
-        if (saved.status === 'saved') {
-          const artifact = saved.artifact;
-          return {
-            status: 'saved',
-            artifact: {
-              id: artifact.id,
-              mediaType: artifact.mediaType,
-              width: artifact.width,
-              height: artifact.height,
-              bytes: artifact.bytes,
-            },
-          };
-        }
-        return { status: 'not_saved', reason: saved.reason };
-      };
-    }
     return this.browser.run(app, thread, cmd, signal, (request) => {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
     }, (id) => {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCancel', params: { id } });
-    }, app.browserDirectOps, saveRequested ? retention : undefined);
+    }, app.browserDirectOps);
   }
 
   // Whether the Mac app itself is connected (hello's client), for presence.ts.
