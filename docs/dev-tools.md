@@ -283,9 +283,8 @@ rest, and `tb <command> --help` explains one.
   holding a thread whose folder isn't under `$TMPDIR` is refused.
   `test/unit/real-copy.test.ts` covers it.
 - `./check.sh [--quick | --app] [--all] [--fresh] [--e2e] [--shots DIR] [--only STEPS]` at the repo root:
-  runner typecheck, unit tests and deploy tests, app `swift build` and
-  `swift test` (with the mock runner's packages installed and its tests
-  required). `--app` is the app's part alone. `--e2e`
+  Runner, Web, Convex, GPUI and iPhone Kit checks. Use `--app` to build and
+  test the frozen Swift Mac app and run BearDock's tests. `--e2e`
   adds the runner's real-model e2e (cheapest model, temp dirs); `--shots`
   runs `app/Tools/screenshots.sh`. `--only "step;step=files"` runs just
   those steps (and, for the runner's unit tests, those files); a failed
@@ -308,21 +307,20 @@ rest, and `tb <command> --help` explains one.
   `node --test` runs. Discovery fixtures supply their own `userHome` and
   `pathEnv`, so installed CLIs on the check host cannot add accounts.
 - What `./check.sh` runs: `--quick` is the runner's typecheck and unit tests
-  (about a minute), the Mac app's release build when `app/` or `dock/`
-  changed, and the GPUI port's core and client tests and a `cargo check` of
-  the GPUI app when `desktop/` changed; the full run adds a `cargo check` of
-  the whole workspace; `--app` is the app's build and tests, for a change
-  outside `runner/`. It lints the code files a landing changed (everything
+  (about a minute), plus the GPUI port's core and client tests and a
+  `cargo check` of the GPUI app when `desktop/` changed. The full run adds a
+  `cargo check` of the whole workspace. It lints the code files a landing
+  changed (everything
   when the lint setup or packages change) with mikecann-lint
   (`eslint.config.mjs`): fix the cause the message names; old problems are
   exempt in `eslint-suppressions.json`, and a disable comment needs a reason
   after `--`. GitHub runs the same lint, all of it, on pull requests and
-  main (`.github/workflows/lint.yml`). It skips the deploy tests and BearDock's unless something they
-  cover changed from main (`--all` runs them anyway). The Swift app's part is
-  under a minute with a warm `app/.build` and 5 to 10 minutes in a folder
-  that has never built, so run it in the background. Nothing in it touches
-  the live runner. A failure prints what failed and keeps the logs; it says
-  where, so delete them when you're done.
+  main (`.github/workflows/lint.yml`). Deploy tests run when their inputs
+  change, and iPhone Kit tests run when their inputs change, including in
+  `--quick`. `--all` includes both sets. The frozen Swift Mac app and
+  BearDock run only when requested through `--app` or a named `--only` step
+  such as `app mock tests`. Run those checks on a Mac with Xcode. A failure
+  keeps a log and prints its path.
 - Where it runs: on a check host (`checkHosts` in runner.json: Tinker Desk,
   or the cloud box for a `--quick` run), never Mike's Mac, as three threads'
   suites at once took it to a load of 75 and a test window came up over his

@@ -72,14 +72,14 @@ test('a run that builds no Swift needs less room than one that does', () => {
   assert.equal(swift.status, 1, swift.stdout + swift.stderr);
   assert.match(swift.stderr, /h1 has 3\.0 GiB free, and it wants 8 GiB/);
 
-  // And touching app/ or dock/ builds the Mac app in release, even with --quick.
+  // The frozen app and BearDock do not add Swift work by default.
   for (const dir of ['app', 'dock']) {
     const mac = setup({ h1: { state: 'free', df: room } });
     fs.mkdirSync(path.join(mac.repo, dir));
     fs.writeFileSync(path.join(mac.repo, dir, 'x.swift'), '\n');
     const built = mac.run('h1', 3600);
-    assert.equal(built.status, 1, `${dir}: ${built.stdout}${built.stderr}`);
-    assert.match(built.stderr, /h1 has 3\.0 GiB free, and it wants 8 GiB/, dir);
+    assert.equal(built.status, 0, `${dir}: ${built.stdout}${built.stderr}`);
+    assert.deepEqual(built.copies, ['h1'], dir);
   }
 
   const low = setup({ h1: { state: 'free', df: macDf(1.5 * GiB) } });
@@ -89,16 +89,14 @@ test('a run that builds no Swift needs less room than one that does', () => {
   assert.match(r.stderr, /h1 has 1\.5 GiB free, and it wants 2 GiB/);
 });
 
-test('a --quick run that touches the Mac app goes past a Linux host to a Mac', () => {
-  // check.sh --quick builds the app in release when app/ or dock/ changed,
-  // and swift can't build an AppKit app on Linux.
+test('a --quick run can check a change to app or dock on Linux', () => {
   for (const dir of ['app', 'dock']) {
     const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
     fs.mkdirSync(path.join(s.repo, dir));
     fs.writeFileSync(path.join(s.repo, dir, 'x.swift'), '\n');
     const r = s.run('h1,h2', 3600);
     assert.equal(r.status, 0, `${dir}: ${r.stdout}${r.stderr}`);
-    assert.deepEqual(r.copies, ['h2'], dir);
+    assert.deepEqual(r.copies, ['h1'], dir);
   }
   // Anything else still goes to the Linux host first.
   const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
@@ -119,25 +117,30 @@ test("a --quick run that only touches what the GPUI app shares with the Swift ap
   assert.deepEqual(r.copies, ['h1']);
 });
 
-test('a --quick run that touches the mock runner or its Swift tests goes to a Mac', () => {
-  // check.sh runs the Swift tests that read the mock when either changes
-  // (swift-freeze.sh --mock-tests), and swift test needs a Mac.
+test('a --quick change to the mock runner or its legacy Swift tests can go to Linux', () => {
   for (const file of ['mock-runner/x.mjs', 'app/Tests/ThreadbearCoreTests/MockRunnerTests.swift']) {
     const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
     fs.mkdirSync(path.dirname(path.join(s.repo, file)), { recursive: true });
     fs.writeFileSync(path.join(s.repo, file), '\n');
     const r = s.run('h1,h2', 3600);
     assert.equal(r.status, 0, `${file}: ${r.stdout}${r.stderr}`);
-    assert.deepEqual(r.copies, ['h2'], file);
+    assert.deepEqual(r.copies, ['h1'], file);
   }
 });
 
-test('a big change to the Mac app still goes to a Mac', () => {
-  // Codex's review, 12 Nov: grep -q closing the pipe early failed the grep -v
-  // before it under pipefail, so thousands of changed files looked like none.
+test('a large change to the frozen app can go to Linux', () => {
   const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
   fs.mkdirSync(path.join(s.repo, 'app/Sources'), { recursive: true });
   for (let i = 0; i < 5000; i++) fs.writeFileSync(path.join(s.repo, `app/Sources/F${i}.swift`), '');
+  const r = s.run('h1,h2', 3600);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.copies, ['h1']);
+});
+
+test('shared cases still route the iPhone Kit check to a Mac', () => {
+  const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
+  fs.mkdirSync(path.join(s.repo, 'shared/cases'), { recursive: true });
+  fs.writeFileSync(path.join(s.repo, 'shared/cases/turns.json'), '[]\n');
   const r = s.run('h1,h2', 3600);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.copies, ['h2']);

@@ -9,8 +9,8 @@
 # With several hosts (Mike's are Tinker Desk and the cloud box), each run
 # goes to the first one that's free and can run it, or waits for the first
 # that can, and leaves that line for another that frees up before its turn
-# comes (leave_line, below). A Linux host only takes what needs no Mac: a --quick run that
-# doesn't touch ios/, app/ or dock/ (each brings in Swift), with no --shots.
+# comes (leave_line, below). A Linux host only takes what needs no Mac:
+# a quick check with no iPhone kit tests, legacy Swift checks or screenshots.
 # Mike asked on 6 Nov, when nine threads' checks queued at once.
 #
 # A landing's check (THREADBEAR_CHECK_FIRST) that needs a Mac, with a Linux
@@ -559,23 +559,12 @@ files_raw="$(mktemp)"
 files_ok=1
 "$NODE" "$ROOT/runner/scripts/deploy-git.mjs" --check-lists "$ROOT" "$changed" "$files_raw" 2>/dev/null || files_ok=0
 
-# Whether a Linux host can run this: only the runner's, Convex's and the
-# website's checks, so --quick, nothing changed under ios/ (ThreadbearKit's
-# tests), app/ or dock/ (the Mac app's release build) or the mock runner
-# (its Swift tests, which check.sh runs whenever it or they change:
-# swift-freeze.sh --mock-tests), and something changed (with nothing,
-# check.sh itself or --all, it runs everything), no shots. What the GPUI
-# app shares with the Swift app (shared/'s art and Pele) is outside app/
-# since 21 Nov 2026 and doesn't build the frozen Swift app, so it can go to
-# Linux.
+# A quick check stays on Linux unless iPhone Kit's Swift checks or the
+# screenshot tool need a Mac. The frozen Mac app and BearDock are opt-in;
+# --app and explicitly named Swift steps still go to a Mac.
 linux_ok=0
-MOCK_TESTS="$("$ROOT/scripts/swift-freeze.sh" --mock-tests 2>/dev/null | head -1)"
-[ -n "$MOCK_TESTS" ] || MOCK_TESTS='^$'
 if [ "$QUICK" = 1 ] && [ "$ALL" = 0 ] && [ -z "$SHOTS" ] && [ -s "$changed" ] \
-  && ! grep -qE '^ios/|^check\.sh$' "$changed" && ! grep -E '^(app|dock)/' "$changed" >/dev/null \
-  && ! grep -E "$MOCK_TESTS" "$changed" >/dev/null; then linux_ok=1; fi
-# (grep to /dev/null, not -q: -q closing the pipe early fails grep -v under
-# pipefail, and a big change would have looked like none.)
+  && ! grep -E '^ios/|^shared/cases/' "$changed" >/dev/null; then linux_ok=1; fi
 # --runner is only Node, whatever changed: the runner's self-update sends
 # it from a clone on main, where nothing has, and with Tinker Desk away a
 # Linux host should still take it rather than this Mac (Codex, 9 Nov).
@@ -609,7 +598,7 @@ if [ "$QUICK" = 1 ]; then
   elif [ -n "$ONLY" ]; then MAC_WHY="--only names a step that needs one"
   elif [ "$ALL" = 1 ]; then MAC_WHY="--all"
   elif [ ! -s "$changed" ]; then MAC_WHY="nothing changed from main, so it runs everything"
-  else MAC_WHY="it changes ios/, app/, dock/ or check.sh"; fi
+  else MAC_WHY="it changes iPhone Kit inputs"; fi
 fi
 
 # The disk a run wants free on its host. On 7 Nov Tinker Desk fell under 1 GiB

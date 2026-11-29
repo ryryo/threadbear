@@ -207,7 +207,7 @@ test('check.sh --part runs just the Linux steps or just the Mac ones, which toge
       assert.ok(lin.steps.includes(name), `${name}: ${lin.out}`);
       assert.ok(!mac.steps.includes(name), `${name}: ${mac.out}`);
     }
-    for (const name of ['app release build', 'iphone kit tests']) {
+    for (const name of ['iphone kit tests']) {
       assert.ok(mac.steps.includes(name), `${name}: ${mac.out}`);
       assert.ok(!lin.steps.includes(name), `${name}: ${lin.out}`);
     }

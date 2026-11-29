@@ -47,11 +47,9 @@ set -f
 # What stays open in app/ is the Swift tests of the mock runner: its own
 # tests, the login check that starts it, and the golden transcripts of its
 # fixtures. A change to the mock (its demo data renamed, 15 Nov) has to
-# update them. A change to them still builds and tests the Swift app in
-# check.sh's full run. --mock-tests prints what check.sh needs to run just
-# these, --quick included, when the mock or they change (the mock's renamed
-# demo data broke them on main unseen, 15 Nov): the paths, as a regex, then
-# the swift test --filter.
+# update them. Use check.sh --app for the whole Swift suite or
+# check.sh --only "app mock tests" for just those tests. --mock-tests
+# prints the shared input paths and the swift test --filter value.
 SHARED_TESTS_FILTER='MockRunnerTests|RunnerAuthTests|GoldenTranscriptTests'
 SHARED_TESTS="^app/Tests/ThreadbearCoreTests/(${SHARED_TESTS_FILTER})\\.swift\$"
 

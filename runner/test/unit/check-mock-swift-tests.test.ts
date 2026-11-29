@@ -1,12 +1,5 @@
-// check.sh runs the Swift tests that read the shared mock runner
-// (MockRunnerTests and the others swift-freeze.sh --mock-tests names), by
-// themselves and --quick included, when the mock or those tests changed. On
-// 15 Nov the mock's demo data was renamed, three MockRunnerTests broke, and
-// main stayed red for check.sh --app, as --quick never ran them.
-//
-// This runs the real check.sh --local in a throwaway checkout whose other
-// steps are stand-ins that pass at once, and a stand-in swift that only
-// says what it was asked, so only what check.sh picks to run is under test.
+// The frozen Swift app and BearDock only build or test when explicitly
+// requested. Test the real check.sh with stand-ins that record Swift calls.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -31,7 +24,7 @@ function checkout() {
   copy('runner/scripts/find-node.sh');
   copy('scripts/limit-step.mjs');
   copy('runner/test/helpers/failed-files-reporter.mjs');
-  // Every other step check.sh --quick runs, passing.
+  // Stand-ins for the other checks.
   put('runner/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
   put('runner/node_modules/.keep', '');
   put('runner/test/helpers/clean-env.ts', '');
@@ -42,9 +35,19 @@ function checkout() {
   put('mock-runner/ok.mjs', '');
   put('mock-runner/node_modules/.keep', '');
   put('desktop/.keep', '');
+  put('dock/.keep', '');
+  put('ios/ThreadbearKit/.keep', '');
+  put('runner/test/deploy/run.sh', 'exit 0\n');
+  put('site/scripts/build.mjs', '');
+  put('scripts/build-bot-profile-panel.mjs', '');
+  put('scripts/i18n-check.ts', '');
+  put('scripts/i18n.test.ts', '');
+  put('features/verify-pairing.mjs', '');
+  put('features/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
+  put('features/node_modules/.keep', '');
   // swift and cargo that only record what they were asked.
   const log = path.join(root, 'calls.log');
-  put('bin/swift', `#!/bin/bash\necho "swift $*" >>'${log}'\n`);
+  put('bin/swift', `#!/bin/bash\necho "swift \${PWD##*/} $*" >>'${log}'\n`);
   put('bin/cargo', `#!/bin/bash\necho "cargo $*" >>'${log}'\n`);
   fs.chmodSync(path.join(root, 'bin/swift'), 0o755);
   fs.chmodSync(path.join(root, 'bin/cargo'), 0o755);
@@ -71,59 +74,45 @@ function run(c: { root: string; log: string }, flags: string[], changed: string[
   return { status: r.status, out: (r.stdout ?? '') + (r.stderr ?? ''), swift: calls.filter((l) => l.startsWith('swift ')) };
 }
 
-const FILTERED = 'swift test --disable-keychain --filter MockRunnerTests|RunnerAuthTests|GoldenTranscriptTests';
+const FILTERED = 'swift app test --disable-keychain --filter MockRunnerTests|RunnerAuthTests|GoldenTranscriptTests';
 
-test('--quick runs just the mock runner Swift tests when the mock or they changed', () => {
+test('ordinary checks leave the Swift app and BearDock out even when their files changed', () => {
   const c = checkout();
   try {
-    for (const changed of ['mock-runner/server.mjs', 'mock-runner/fixtures/demo-x/thread.json', 'app/Tests/ThreadbearCoreTests/MockRunnerTests.swift', 'app/Tests/ThreadbearCoreTests/GoldenTranscriptTests.swift']) {
-      const r = run(c, ['--quick'], [changed]);
-      assert.equal(r.status, 0, `${changed}: ${r.out}`);
-      assert.match(r.out, /^ok    app mock tests/m, `${changed}: ${r.out}`);
-      // (A change to a Swift test file also builds the app, as any app/ change does.)
-      assert.deepEqual(r.swift.filter((l) => l.startsWith('swift test')), [FILTERED], changed);
+    const changes = ['app/Sources/Threadbear/X.swift', 'dock/Sources/BearDock/X.swift', 'mock-runner/server.mjs', 'check.sh'];
+    for (const flags of [[], ['--quick'], ['--runner'], ['--all'], ['--quick', '--all']]) {
+      const r = run(c, flags, changes);
+      assert.equal(r.status, 0, r.out);
+      assert.deepEqual(r.swift.filter((call) => /^swift (app|dock) /.test(call)), [], r.out);
+      assert.equal(r.swift.includes('swift ThreadbearKit test --disable-keychain'), flags.includes('--all'), r.out);
     }
+    const ios = run(c, ['--quick'], ['ios/ThreadbearKit/X.swift']);
+    assert.equal(ios.status, 0, ios.out);
+    assert.deepEqual(ios.swift, ['swift ThreadbearKit test --disable-keychain'], ios.out);
   } finally {
     fs.rmSync(c.root, { recursive: true, force: true });
   }
 });
 
-test('--quick runs no Swift tests for anything else, nor on main with nothing changed', () => {
+test('--app opts into the full Swift suite, and --only can run an individual step', () => {
   const c = checkout();
   try {
-    for (const changed of [['runner/src/x.ts'], ['app/Tests/Fixtures/x.json'], ['desktop/core/src/x.rs'], []]) {
-      const r = run(c, ['--quick'], changed);
-      assert.doesNotMatch(r.out, /app mock tests/, `${changed}: ${r.out}`);
-      assert.deepEqual(r.swift.filter((l) => l.startsWith('swift test')), [], `${changed}`);
+    const suite = run(c, ['--app'], ['runner/src/x.ts']);
+    assert.equal(suite.status, 0, suite.out);
+    assert.deepEqual(suite.swift, ['swift app build --disable-keychain', 'swift app test --disable-keychain', 'swift dock test --disable-keychain'], suite.out);
+
+    const steps = [
+      ['app release build', 'swift app build -c release --product Threadbear --disable-keychain'],
+      ['app mock tests', FILTERED],
+      ['app tests', 'swift app test --disable-keychain'],
+      ['dock tests', 'swift dock test --disable-keychain'],
+    ];
+    for (const [name, command] of steps) {
+      const r = run(c, ['--quick', '--only', name], ['runner/src/x.ts']);
+      assert.equal(r.status, 0, r.out);
+      assert.deepEqual(r.swift, [command], r.out);
+      assert.match(r.out, /--only ran:/);
     }
-  } finally {
-    fs.rmSync(c.root, { recursive: true, force: true });
-  }
-});
-
-test('--runner never does, and the full check runs the whole suite instead when the app changed', () => {
-  const c = checkout();
-  try {
-    const runner = run(c, ['--runner'], ['mock-runner/server.mjs']);
-    assert.deepEqual(runner.swift, [], runner.out);
-    // A mock change alone: the full check has no Swift app build, so it
-    // runs the filter as --quick does.
-    const mock = run(c, [], ['mock-runner/server.mjs']);
-    assert.ok(mock.swift.includes(FILTERED), mock.out);
-    // With the Swift app changed too, its whole suite covers them: no second run.
-    const both = run(c, ['--app'], ['mock-runner/server.mjs', 'app/Sources/Threadbear/X.swift']);
-    assert.ok(both.swift.includes('swift test --disable-keychain'), both.out);
-    assert.ok(!both.swift.includes(FILTERED), both.out);
-  } finally {
-    fs.rmSync(c.root, { recursive: true, force: true });
-  }
-});
-
-test('with no check host to take it (the fallback on this Mac) they still run, rather than land unchecked', () => {
-  const c = checkout();
-  try {
-    const r = run(c, ['--quick'], ['mock-runner/server.mjs'], { THREADBEAR_CHECK_FALLBACK: '1' });
-    assert.ok(r.swift.includes(FILTERED), r.out);
   } finally {
     fs.rmSync(c.root, { recursive: true, force: true });
   }

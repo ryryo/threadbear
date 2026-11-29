@@ -210,9 +210,10 @@ settings (`runner.json`) aren't part of the merge. Check they still work
 against Mike's changes (docs/protocol/patches.md, "Patches", says what a patch can
 use), and fix them if not.
 
-Then `./check.sh --all` runs every check (several minutes; up to ten for
-the app in a folder that has never built it). All of it must pass before
-you land.
+Then run `./check.sh --all` and wait for it to pass before landing. This
+includes the Runner deploy, GPUI and iPhone Kit checks. Use
+`./check.sh --app` when verifying an explicit change to the frozen Swift
+Mac app or BearDock.
 
 ## 5. Land
 

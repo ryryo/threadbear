@@ -15,12 +15,9 @@
 #   --local       run here even with a check host set (narrow it down too:
 #                 one test file, or swift test --filter)
 #
-#   (no options)  runner typecheck, unit tests and deploy tests, then the
-#                 desktop app's Rust tests and build (desktop/), and the
-#                 Swift Mac app's swift build and swift test, and BearDock's
-#                 tests, when they changed (below)
+#   (no options)  runner typecheck, unit and deploy tests, and the desktop
+#                 app's Rust tests and build (desktop/), when applicable
 #   --quick       runner typecheck and unit tests, plus
-#                 the Swift Mac app's release build when it changed,
 #                 the desktop app's core and client tests when
 #                 desktop/ changed, the public site's build (site/)
 #                 when it or the guide changed, and the GPUI specs'
@@ -32,10 +29,10 @@
 #                 main too: the runner's self-update runs this (deploy.mjs),
 #                 so a website test can't hold the runner back, and a Linux
 #                 check host can take it
-#   --app         the Swift app's swift build and swift test only, changed
-#                 or not
-#   --all         don't skip the Swift app, dock and deploy tests (below),
-#                 nor anything that passed before (next)
+#   --app         explicitly build and test the frozen Swift Mac app and
+#                 run BearDock's tests
+#   --all         run all current checks, including deploy and iPhone kit
+#                 tests, and ignore pass records (next)
 #   --fresh       don't skip anything that passed before (or the docs/skills
 #                 fast path), and nothing more
 #   --no-records  neither read nor write pass records
@@ -59,29 +56,14 @@
 # their own, one at a time, and a pass then counts: the step's line lists
 # the tests that needed it (runner_unit_tests, below, says why).
 #
-# The deploy tests (a few minutes) only run when something they cover
-# changed from main: runner/scripts/, launch.mjs, the launcher or the tests
-# themselves. The Swift Mac app is frozen (scripts/swift-freeze.sh), so its
-# build and tests only run when something it builds from changed (app/ and
-# dock/, and the iPhone kit's files app/ links to: SWIFT_NEEDS, below): not
-# what it shares with the GPUI app (the mock runner, shared/'s art and Pele),
-# whose own checks are the desktop app's. Except that a change to the mock
-# runner, or to the Swift tests that read it, runs just those tests
-# (swift test --filter, swift-freeze.sh --mock-tests), --quick included,
-# so it needs a Mac. BearDock's tests only run when
-# dock/ changed (the app's own build and tests cover how it uses it). The iPhone app's ThreadbearKit
-# tests run with any of the options when ios/ or shared/cases changed
-# (IOS_NEEDS, below), --quick included, so
-# `tb land` runs them (MicTapTests guards a crash the phone hit twice). On
-# main itself, with nothing changed, everything but the Swift app runs.
+# The deploy tests (a few minutes) run when something they cover changed
+# from main: runner/scripts/, launch.mjs, the launcher or the tests. The
+# frozen Swift app and BearDock run with --app or when a step is named with
+# --only. The iPhone app's ThreadbearKit tests run when ios/ or shared/cases
+# changed (IOS_NEEDS, below), --quick included, and with --all.
 #
 # A Swift step that prints nothing for 10 minutes, or runs for an hour, is
 # killed and fails, saying which test was running and where it was stuck.
-#
-# How long the app takes depends on its build cache: under a minute when
-# app/.build is warm, 5 to 10 minutes in a folder that has never built
-# (a new worktree), as SwiftPM's cache only works where it was made. Run
-# it in the background rather than waiting on it.
 #   --e2e         also the runner's end-to-end tests: the real claude CLI on
 #                 claude-haiku-5-5 and the first Claude login that works (TB_E2E_ACCOUNT,
 #                 else runner/src/test-login.ts's pick), then Codex on
@@ -131,9 +113,7 @@ if [ -n "${THREADBEAR_CHECK_ONLY:-}" ]; then
   set -- "$@" --only "$THREADBEAR_CHECK_ONLY"
   unset THREADBEAR_CHECK_ONLY
 fi
-# And --all: tb land's run of what failed on main, where the Swift steps
-# would otherwise skip with nothing changed and blame nobody (17 Nov: four
-# hours of group checks halving instead).
+# And --all: tb land's run of what failed on main, with pass records off.
 if [ "${THREADBEAR_CHECK_ALL:-}" = 1 ]; then
   set -- "$@" --all
 fi
@@ -391,19 +371,6 @@ if [ "$ALL" = 0 ] && [ "$FRESH" = 0 ] && [ "$RUNNER_ONLY" = 0 ] && [ "$APP_ONLY"
   fi
 fi
 
-# swift_needed [<regex>]: whether the frozen Swift app's build and tests
-# should run: with --app or --all, or when something it builds from changed
-# (<regex>, else SWIFT_NEEDS). Unlike needed, not on main with nothing
-# changed, nor for a change to this file.
-# grep to /dev/null rather than -q: -q stops reading at the first match, and
-# with pipefail the grep -v before it then fails on the closed pipe (Codex's
-# review, 12 Nov: a few thousand changed files said "nothing changed").
-#
-# What it builds from: app/ and dock/, and the iPhone kit's Swift files and
-# Sentry's package that app/ links to (found from its links, as below). Not
-# what the GPUI app shares with it (the mock runner, shared/'s art and Pele):
-# the Swift app is frozen, and a change to those doesn't build it. The mock
-# runner's own Swift tests still run (swift-freeze.sh --mock-tests).
 ROOT_REAL="$(cd "$ROOT" && pwd -P)"
 # links_out <folder> <into-regex>: the files and folders <folder>'s links
 # lead to outside it, matching <into-regex>, as a regex of paths.
@@ -421,12 +388,6 @@ links_out() {
   done < <(find "$ROOT_REAL/$from" -type l -not -path '*/.build/*' 2>/dev/null)
   printf '%s' "$out"
 }
-SWIFT_NEEDS="^(app|dock)/$(links_out app '^ios/')"
-swift_needed() {
-  [ "$ALL" = 1 ] || [ "$APP_ONLY" = 1 ] \
-    || printf '%s\n' "$CHANGED" | grep -E "${1:-$SWIFT_NEEDS}" >/dev/null
-}
-
 # What the iPhone kit's tests cover: ios/, the shared cases, and anything
 # outside ios/ that ThreadbearKit builds through links (none since 21 Nov
 # 2026, when the Swift files it linked from app/ moved into it; the Mac app
@@ -545,7 +506,7 @@ only_entry() {
 # ran_asked <step>: notes a step --only named as run, for the line a run
 # with --only ends with. tb land runs what failed on main too before it
 # blames a landing, and exit 0 alone wouldn't tell main passing a step from
-# main skipping it (the Swift steps never run on main with nothing changed).
+# main skipping it.
 ONLY_RAN=""
 ran_asked() {
   if [ -n "$ONLY" ] && only_entry "$1" >/dev/null; then ONLY_RAN="$ONLY_RAN${ONLY_RAN:+;}$1"; fi
@@ -823,7 +784,7 @@ if [ "$APP_ONLY" = 0 ] && [ "$RUNNER_ONLY" = 0 ]; then
   # it when the lint setup or packages changed, with --all, or on main.
   # Old problems fixed by hand don't fail it (--pass-on-unpruned-suppressions):
   # `npx eslint . --prune-suppressions` tidies the file whenever.
-  # grep to /dev/null, not -q (see swift_needed).
+  # grep to /dev/null, not -q, so a large diff doesn't break the pipe early.
   lint_before="$FAILED"
   if [ "$ALL" = 1 ] || [ -z "$CHANGED" ] \
     || printf '%s\n' "$CHANGED" | grep -E '^(eslint\.config\.mjs|eslint-suppressions\.json|package(-lock)?\.json)$' >/dev/null; then
@@ -1131,60 +1092,33 @@ if [ "$APP_ONLY" = 0 ] && [ "$RUNNER_ONLY" = 0 ]; then
     [ "$QUICK" = 1 ] || cargo_step "desktop build" check --locked --workspace --all-targets
   fi
 fi
-# --quick (what `tb land` runs) builds the Mac app too when app/ or dock/
-# changed: in release, as the installed app's self-update and app/install.sh
-# build it (app/build-app.sh), so debug-only code that slips out of its
-# #if DEBUG fails here. It did twice on main (28 and 29 Oct), and Mike's
-# self-update was stuck on an older build for a day. No tests, so it's a
-# minute or so on a warm build folder. The full check's own debug build and
-# tests cover the rest.
-if [ "$QUICK" = 1 ] && [ "$RUNNER_ONLY" = 0 ]; then
-  if swift_needed; then
+# The frozen Swift app and BearDock are opt-in. Keep their step names
+# available to --only so the release build or mock tests can run alone.
+legacy_requested() {
+  { [ "$APP_ONLY" = 1 ] || [ -n "$ONLY" ]; } && only_entry "$1" >/dev/null
+}
+if [ "$RUNNER_ONLY" = 0 ] && in_part "app tests"; then
+  if [ -n "$ONLY" ] && only_entry "app release build" >/dev/null; then
     step "app release build" "$ROOT/app" "${LIMITED[@]}" swift build -c release --product Threadbear --disable-keychain
-  else
-    skip "app release build" "the Swift app is frozen and nothing it builds changed"
   fi
-fi
-# The Swift tests that read the mock runner the GPUI app shares, by
-# themselves, --quick included, when the mock or they changed: the mock's
-# demo data was renamed on 15 Nov and three MockRunnerTests broke on main,
-# as nothing here ran them (the mock counts as GPUI-shared, so it doesn't
-# build the Swift app). The full check's own app tests cover them when it
-# runs those. Not on main with nothing changed, as swift_needed.
-read -r -d '' SWIFT_MOCK_NEEDS SWIFT_MOCK_FILTER < <("$ROOT/scripts/swift-freeze.sh" --mock-tests 2>/dev/null; printf '\0')
-if [ "$RUNNER_ONLY" = 0 ] && [ -n "$SWIFT_MOCK_NEEDS" ] && [ -n "$SWIFT_MOCK_FILTER" ] \
-  && ! { [ "$QUICK" = 0 ] && swift_needed; } \
-  && { [ "$ALL" = 1 ] || printf '%s\n' "$CHANGED" | grep -E "$SWIFT_MOCK_NEEDS" >/dev/null; }; then
-  # --e2e runs on the Mac someone's working on, for its claude login, and a
-  # test target's first build is minutes of Swift: leave these to the check
-  # that lands it (Codex's review, 15 Nov). With no check host at all
-  # (FALLBACK) they still run here, as the app's release build does, rather
-  # than let a mock change land unchecked.
-  if [ "$E2E" = 1 ] && [ "$FALLBACK" != 1 ]; then
-    skip "app mock tests" "--e2e runs on this Mac; ./check.sh --quick runs them on a check host"
-  else
-  if [ ! -d "$ROOT/mock-runner/node_modules" ]; then
-    step "mock runner packages" "$ROOT/mock-runner" npm ci --no-audit --no-fund
+  if [ -n "$ONLY" ] && only_entry "app mock tests" >/dev/null; then
+    SWIFT_MOCK_FILTER="$("$ROOT/scripts/swift-freeze.sh" --mock-tests | sed -n '2p')"
+    if [ ! -d "$ROOT/mock-runner/node_modules" ]; then
+      step "mock runner packages" "$ROOT/mock-runner" npm ci --no-audit --no-fund
+    fi
+    swift_test_step "app mock tests" "$ROOT/app" env THREADBEAR_REQUIRE_MOCK=1 "${LIMITED[@]}" swift test --disable-keychain --filter "${SWIFT_MOCK_FILTER:?missing mock test filter}"
   fi
-  swift_test_step "app mock tests" "$ROOT/app" env THREADBEAR_REQUIRE_MOCK=1 "${LIMITED[@]}" swift test --disable-keychain --filter "$SWIFT_MOCK_FILTER"
+  if legacy_requested "app build"; then
+    step "app build" "$ROOT/app" "${LIMITED[@]}" swift build --disable-keychain
   fi
-fi
-if [ "$QUICK" = 0 ] && ! swift_needed; then
-  skip "app build and tests" "the Swift app is frozen and nothing it builds changed"
-elif [ "$QUICK" = 0 ]; then
-  # The app's MockRunnerTests run the real WebSocket client (and the
-  # runner restart) against the mock, and skip without its packages: in a
-  # fresh checkout or worktree they used to skip while this said ok.
-  if [ ! -d "$ROOT/mock-runner/node_modules" ]; then
-    step "mock runner packages" "$ROOT/mock-runner" npm ci --no-audit --no-fund
+  if legacy_requested "app tests"; then
+    if [ ! -d "$ROOT/mock-runner/node_modules" ]; then
+      step "mock runner packages" "$ROOT/mock-runner" npm ci --no-audit --no-fund
+    fi
+    swift_test_step "app tests" "$ROOT/app" env THREADBEAR_REQUIRE_MOCK=1 "${LIMITED[@]}" swift test --disable-keychain
   fi
-  step "app build" "$ROOT/app" "${LIMITED[@]}" swift build --disable-keychain
-  swift_test_step "app tests" "$ROOT/app" env THREADBEAR_REQUIRE_MOCK=1 "${LIMITED[@]}" swift test --disable-keychain
-  # BearDock, the window's docking panels: its layout tests.
-  if needed '^dock/'; then
+  if legacy_requested "dock tests"; then
     swift_test_step "dock tests" "$ROOT/dock" "${LIMITED[@]}" swift test --disable-keychain
-  else
-    skip "dock tests" "nothing in dock/ changed"
   fi
 fi
 # The iPhone app's logic and source checks (ios/ThreadbearKit), on the Mac.
@@ -1197,7 +1131,9 @@ elif ! in_part "iphone kit tests"; then
   :
 elif [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ]; then
   printf 'skip  %-20s (%s)\n' "iphone kit tests" "Convex's Swift library is Apple silicon only"
-elif needed "$IOS_NEEDS"; then
+elif [ "$ALL" = 1 ] || [ -z "$CHANGED" ] \
+  || { [ -n "$ONLY" ] && only_entry "iphone kit tests" >/dev/null; } \
+  || printf '%s\n' "$CHANGED" | grep -E "$IOS_NEEDS" >/dev/null; then
   swift_test_step "iphone kit tests" "$ROOT/ios/ThreadbearKit" "${LIMITED[@]}" swift test --disable-keychain
 else
   skip "iphone kit tests" "nothing in ios/ changed"
