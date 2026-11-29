@@ -290,6 +290,9 @@ impl ChipKind {
 /// A piece of a bubble's line: words, or a chip.
 enum Token {
     Words(String),
+    /// A bare web link is one selectable run, so wrapping around a chip can't
+    /// turn its remaining lines into different link targets.
+    Link(String),
     Chip(ChipKind),
 }
 
@@ -348,91 +351,226 @@ fn text_width(text: &str, font_size: f32, window: &Window) -> Pixels {
         .width
 }
 
-/// A chip's width: its picture and gap, its label (a card's cut short), the
-/// room after it, and its edges.
-fn chip_width(kind: &ChipKind, window: &Window) -> Pixels {
-    let mut label = text_width(&kind.label(), CHIP_LABEL, window).ceil();
-    if !matches!(kind, ChipKind::Picture(_)) {
-        label = label.min(px(CARD_LABEL_MAX));
-    }
+/// The fixed parts of a chip: its picture and gaps, the room after it, and
+/// its edges.
+fn chip_chrome(kind: &ChipKind) -> Pixels {
     // A file's dot, after the same gap.
     let dot = if matches!(kind, ChipKind::File { .. }) {
         CHIP_GAP + crate::composer_inline::FILE_DOT
     } else {
         0.
     };
-    px(CHIP_INSET + CHIP_ICON + CHIP_GAP + CHIP_TRAILING + dot) + label
+    px(CHIP_INSET + CHIP_ICON + CHIP_GAP + CHIP_TRAILING + dot)
+}
+
+/// A chip's label is cut to its card's usual limit and to the bubble's full
+/// line width, so even a chip at the start of a very narrow row can fit.
+fn chip_label_width(kind: &ChipKind, window: &Window, max: Pixels) -> Pixels {
+    let mut label = text_width(&kind.label(), CHIP_LABEL, window).ceil();
+    if !matches!(kind, ChipKind::Picture(_)) {
+        label = label.min(px(CARD_LABEL_MAX));
+    }
+    label.min((max - chip_chrome(kind)).max(Pixels::ZERO))
+}
+
+/// A chip's width: its fixed parts and the label that fits beside them.
+fn chip_width(kind: &ChipKind, window: &Window, max: Pixels) -> Pixels {
+    chip_chrome(kind) + chip_label_width(kind, window, max)
+}
+
+/// Text runs around their web links, which stay together when a bubble wraps
+/// around a chip so each line still follows the same address.
+fn word_tokens(text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    for range in found::web_links(text) {
+        if start < range.start {
+            tokens.push(Token::Words(text[start..range.start].to_owned()));
+        }
+        tokens.push(Token::Link(text[range.clone()].to_owned()));
+        start = range.end;
+    }
+    if start < text.len() {
+        tokens.push(Token::Words(text[start..].to_owned()));
+    }
+    tokens
+}
+
+/// The byte ranges GPUI's Unicode line wrapper lays out, keeping each chip as
+/// one element of its measured width and each link as one selectable run.
+fn wrap_ranges(
+    tokens: &[Token],
+    max: Pixels,
+    window: &Window,
+    wrapper: &mut LineWrapperHandle,
+) -> Vec<Range<usize>> {
+    let fragments: Vec<_> = tokens
+        .iter()
+        .map(|token| match token {
+            Token::Words(words) => LineFragment::text(words),
+            Token::Link(link) => {
+                LineFragment::element(text_width(link, size::BODY, window), link.len())
+            }
+            Token::Chip(kind) => LineFragment::element(chip_width(kind, window, max), 1),
+        })
+        .collect();
+    let len = fragments
+        .iter()
+        .map(|fragment| match fragment {
+            LineFragment::Text { text } => text.len(),
+            LineFragment::Element { len_utf8, .. } => *len_utf8,
+        })
+        .sum::<usize>();
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    // `Boundary::ix` is the byte offset just after the line. An oversized
+    // last grapheme can also produce a boundary at `len`, which is already
+    // the paragraph's end and must not leave an extra empty line.
+    let boundaries: Vec<_> = wrapper
+        .wrap_line(&fragments, max, IndentAdjustment::NoIndent)
+        .map(|boundary| boundary.ix)
+        .collect();
+    for end in boundaries
+        .into_iter()
+        .filter(|&end| end > 0 && end < len)
+        .chain(std::iter::once(len))
+    {
+        if end > start {
+            ranges.push(start..end);
+            start = end;
+        }
+    }
+    ranges
+}
+
+/// The tokens whose text and chip placeholders lie in a byte range.
+fn tokens_in_range(tokens: &[Token], range: &Range<usize>) -> Vec<Token> {
+    let (mut offset, mut line) = (0, Vec::new());
+    for token in tokens {
+        let len = match token {
+            Token::Words(words) => words.len(),
+            Token::Link(link) => link.len(),
+            Token::Chip(_) => 1,
+        };
+        let end = offset + len;
+        let from = range.start.max(offset);
+        let to = range.end.min(end);
+        if from < to {
+            match token {
+                Token::Words(words) => {
+                    line.push(Token::Words(words[from - offset..to - offset].to_owned()));
+                }
+                Token::Link(link) => line.push(Token::Link(link.clone())),
+                Token::Chip(kind) => line.push(Token::Chip(kind.clone())),
+            }
+        }
+        offset = end;
+        if offset >= range.end {
+            break;
+        }
+    }
+    line
+}
+
+/// Splits a hard paragraph where GPUI's Unicode line wrapper can break, then
+/// retries with a little less room if shaped text measures wider than the
+/// characters' cached widths did.
+fn wrap_paragraph(
+    tokens: Vec<Token>,
+    max: Pixels,
+    window: &Window,
+    wrapper: &mut LineWrapperHandle,
+) -> Vec<Vec<Token>> {
+    if tokens.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut budget = max;
+    let mut ranges = wrap_ranges(&tokens, budget, window, wrapper);
+    let mut lines: Vec<_> = ranges
+        .iter()
+        .map(|range| tokens_in_range(&tokens, range))
+        .collect();
+    let mut overflow = lines
+        .iter()
+        .map(|line| shaped_overflow(line, max, window))
+        .fold(Pixels::ZERO, Pixels::max);
+    let mut step = overflow;
+    // Like gpui-base's inline flow, keep tightening until shape_line's real
+    // width fits or GPUI can no longer move a boundary (an indivisible
+    // grapheme or element wider than the line).
+    while overflow > Pixels::ZERO {
+        budget -= step.max(px(0.5));
+        if budget <= Pixels::ZERO {
+            break;
+        }
+        let tighter = wrap_ranges(&tokens, budget, window, wrapper);
+        if tighter == ranges {
+            step *= 2.;
+            continue;
+        }
+        ranges = tighter;
+        lines = ranges
+            .iter()
+            .map(|range| tokens_in_range(&tokens, range))
+            .collect();
+        overflow = lines
+            .iter()
+            .map(|line| shaped_overflow(line, max, window))
+            .fold(Pixels::ZERO, Pixels::max);
+        step = overflow;
+    }
+    lines
 }
 
 /// The bubble's lines, broken where the words would wrap at `max` with each
-/// chip as one unbreakable piece, as TextKit lays the Swift bubble's
-/// attachments out.
+/// chip as one unbreakable piece, using GPUI's ICU line boundaries and
+/// grapheme-safe emergency breaks.
 fn lay_out(pieces: Vec<Piece>, max: Pixels, window: &Window) -> Vec<Vec<Token>> {
-    let mut lines: Vec<Vec<Token>> = vec![Vec::new()];
-    // What the line's taken up to its last piece's end, its trailing spaces
-    // counted (they hang past the edge when it wraps).
-    let mut used = Pixels::ZERO;
-    #[expect(
-        clippy::expect_used,
-        reason = "the list starts with a line and only grows"
-    )]
-    let add = |lines: &mut Vec<Vec<Token>>,
-               used: &mut Pixels,
-               token: Token,
-               ink: Pixels,
-               full: Pixels| {
-        if lines.last().is_some_and(|l| !l.is_empty()) && *used + ink > max {
-            lines.push(Vec::new());
-            *used = Pixels::ZERO;
-        }
-        *used += full;
-        lines.last_mut().expect("a line").push(token);
-    };
+    let style = window.text_style();
+    let mut wrapper = window
+        .text_system()
+        .line_wrapper(style.font(), px(size::BODY));
+    let mut lines = Vec::new();
+    let mut paragraph = Vec::new();
     for piece in pieces {
         match piece {
             Piece::Words(text) => {
-                for (n, paragraph) in text.split('\n').enumerate() {
+                for (n, words) in text.split('\n').enumerate() {
                     if n > 0 {
-                        lines.push(Vec::new());
-                        used = Pixels::ZERO;
+                        lines.extend(wrap_paragraph(
+                            std::mem::take(&mut paragraph),
+                            max,
+                            window,
+                            &mut wrapper,
+                        ));
                     }
-                    for word in paragraph.split_inclusive(' ') {
-                        let full = text_width(word, size::BODY, window);
-                        let ink = text_width(word.trim_end_matches(' '), size::BODY, window);
-                        add(
-                            &mut lines,
-                            &mut used,
-                            Token::Words(word.to_owned()),
-                            ink,
-                            full,
-                        );
+                    if !words.is_empty() {
+                        paragraph.extend(word_tokens(words));
                     }
                 }
             }
             Piece::Picture(index) => {
                 let kind = ChipKind::Picture(index);
-                let width = chip_width(&kind, window);
-                add(&mut lines, &mut used, Token::Chip(kind), width, width);
+                paragraph.push(Token::Chip(kind));
             }
             Piece::Mention(mention) => {
                 let kind = chip_kind(&mention);
-                let width = chip_width(&kind, window);
-                add(&mut lines, &mut used, Token::Chip(kind), width, width);
+                paragraph.push(Token::Chip(kind));
             }
             Piece::PageComment(comment) => {
                 let kind = ChipKind::PageComment(comment);
-                let width = chip_width(&kind, window);
-                add(&mut lines, &mut used, Token::Chip(kind), width, width);
+                paragraph.push(Token::Chip(kind));
             }
         }
     }
+    lines.extend(wrap_paragraph(paragraph, max, window, &mut wrapper));
     lines
 }
 
 /// A line's width as it's drawn: each run of words between chips measured
 /// whole, as one text draws it, the line's last without its trailing
 /// spaces, and the chips.
-fn drawn_width(tokens: &[Token], window: &Window) -> Pixels {
+fn drawn_width(tokens: &[Token], max: Pixels, window: &Window) -> Pixels {
     let mut width = Pixels::ZERO;
     let mut run = String::new();
     let measure = |run: &mut String, last: bool| -> Pixels {
@@ -451,14 +589,32 @@ fn drawn_width(tokens: &[Token], window: &Window) -> Pixels {
     };
     for token in tokens {
         match token {
-            Token::Words(words) => run.push_str(words),
+            Token::Words(words) | Token::Link(words) => run.push_str(words),
             Token::Chip(kind) => {
                 width += measure(&mut run, false);
-                width += chip_width(kind, window);
+                width += chip_width(kind, window, max);
             }
         }
     }
     width + measure(&mut run, true)
+}
+
+/// Shaped text should fit the width offered to the line wrapper. A URL wider
+/// than the whole line is an indivisible run, though, and its unavoidable
+/// overflow must not make ordinary text elsewhere in the paragraph wrap
+/// tighter and tighter.
+fn shaped_overflow(tokens: &[Token], max: Pixels, window: &Window) -> Pixels {
+    let width = drawn_width(tokens, max, window);
+    let unavoidable = tokens
+        .iter()
+        .filter_map(|token| match token {
+            Token::Link(link) => {
+                Some((text_width(link, size::BODY, window) - max).max(Pixels::ZERO))
+            }
+            _ => None,
+        })
+        .fold(Pixels::ZERO, |total, excess| total + excess);
+    (width - max - unavoidable).max(Pixels::ZERO)
 }
 
 impl ThreadPane {
@@ -485,7 +641,7 @@ impl ThreadPane {
         let lines = lay_out(pieces, max, window);
         let widest = lines
             .iter()
-            .map(|l| drawn_width(l, window).min(max))
+            .map(|l| drawn_width(l, max, window).min(max))
             .fold(Pixels::ZERO, Pixels::max)
             .ceil();
         let mut body = v_flex();
@@ -515,7 +671,7 @@ impl ThreadPane {
             };
             for token in tokens {
                 match token {
-                    Token::Words(text) => words.push_str(&text),
+                    Token::Words(text) | Token::Link(text) => words.push_str(&text),
                     Token::Chip(kind) => {
                         line = flush(self, line, &mut words, &mut runs, cx);
                         chips += 1;
@@ -526,6 +682,8 @@ impl ThreadPane {
                             kind,
                             &message.images,
                             window.scale_factor() >= 2.,
+                            window,
+                            max,
                             cx,
                         ));
                     }
@@ -552,6 +710,8 @@ impl ThreadPane {
         kind: ChipKind,
         images: &[ImageRef],
         retina: bool,
+        window: &Window,
+        max: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (fill, secondary) = (style::chip_fill(cx), style::secondary_label(cx));
@@ -569,9 +729,8 @@ impl ThreadPane {
             .line_height(px(16.))
             .text_color(secondary)
             .whitespace_nowrap()
-            .when(!matches!(kind, ChipKind::Picture(_)), |d| {
-                d.max_w(px(CARD_LABEL_MAX)).truncate()
-            })
+            .max_w(chip_label_width(&kind, window, max))
+            .truncate()
             .child(kind.label());
         // SF's symbols fill the 14-point box; Lucide's draw a little inside theirs.
         let symbol = div()
@@ -1420,9 +1579,34 @@ pub(crate) fn chip_command(
         (ix, rows[ix].clone())
     };
     let chips = pane.read(cx).thread_chips_of(&row, cx);
+    // A message's titled thread mention is drawn in the bubble, not by
+    // `thread_chips_of` (which lists replies and agent headers). Let this
+    // command exercise that real inline target too.
+    let inline_threads = match &row.content {
+        RowContent::User(message)
+            if message.agent_header().is_none() && !message.shows_as_note() =>
+        {
+            found::message_pieces_with_comments(
+                &message.text,
+                message.images.len(),
+                &message.page_comments,
+            )
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Mention(mention) if mention.kind == MentionKind::Thread => {
+                    let id = mention.thread_id()?.to_owned();
+                    Some((mention.title, id))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        }
+        _ => Vec::new(),
+    };
     let Some(word) = cmd["word"].as_str() else {
         let listed: Vec<String> = chips
             .iter()
+            .chain(inline_threads.iter())
             .map(|(word, id)| format!("{word}={id}"))
             .collect();
         return Ok(json!(if listed.is_empty() {
@@ -1431,7 +1615,8 @@ pub(crate) fn chip_command(
             format!("ok {}", listed.join(" "))
         }));
     };
-    if !chips.iter().any(|(w, _)| w == word) {
+    let inline = inline_threads.iter().any(|(w, _)| w == word);
+    if !inline && !chips.iter().any(|(w, _)| w == word) {
         return Err(format!("{word} isn't a chip in {}", row.id));
     }
     if cmd["show"].as_bool() == Some(false) {
@@ -1444,7 +1629,9 @@ pub(crate) fn chip_command(
     window.render_frame(cx);
     // A reply's chips carry its row's id; an agent's message is drawn by its place.
     let agent = matches!(&row.content, RowContent::User(m) if m.agent_header().is_some());
-    let mine = if agent {
+    let mine = if inline {
+        vec![format!("bubble-chip-{ix}-")]
+    } else if agent {
         vec![
             format!("reply-chip-agent-{ix}-"),
             format!("agent-chip-agent-{ix}"),

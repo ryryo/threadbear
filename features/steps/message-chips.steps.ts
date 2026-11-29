@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { Then, When } from '@cucumber/cucumber';
+import { Given, Then, When } from '@cucumber/cucumber';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, type Dump, type Row } from '../support/driver.ts';
 
 /** My newest message starting with `words`. */
 const mine = (d: Dump, words: string): Row | undefined => [...d.transcript.rows].reverse().find((r) => r.kind === 'user' && r.text.startsWith(words));
+const oneLineHeights = new WeakMap<ThreadbearWorld, number>();
 
 async function chipsAre(world: ThreadbearWorld, words: string, want: string[]) {
   let seen: string[] | undefined;
@@ -24,6 +25,38 @@ Then('my message {string} shows the chips {string}', async function (this: Threa
 
 Then('my message {string} shows the chips {string} and {string}', async function (this: ThreadbearWorld, words: string, a: string, b: string) {
   await chipsAre(this, words, [a, b]);
+});
+
+Then('my message {string} records its one-line height', async function (this: ThreadbearWorld, words: string) {
+  const row = await this.until(`my message "${words}" drawn on screen`, (d) => {
+    const found = mine(d, words);
+    return found?.onScreen !== false && found?.height ? found : undefined;
+  });
+  const height = row.height ?? 0;
+  assert.ok(height > 0, `the reference row has no drawn height: ${JSON.stringify(row)}`);
+  oneLineHeights.set(this, height);
+});
+
+Given('the thread {string} has the one-line message {string}', async function (this: ThreadbearWorld, title: string, text: string) {
+  await this.app.do({ cmd: 'mock', method: 'thread', params: { id: 'japanese_wrap_reference', title, userText: text } });
+});
+
+Given('the thread {string} has a long Japanese message with a link titled {string} to {string}', async function (this: ThreadbearWorld, title: string, label: string, targetTitle: string) {
+  const target = await this.until(`the thread "${targetTitle}"`, (d) => this.thread(d, targetTitle));
+  const sentence = '表示幅に合わせる日本語の本文を、空白のないまま次の行へ折り返して読み進めます。';
+  const text = `${sentence.repeat(3)} [${label}](thread:${target.id}) ${sentence.repeat(3)}`;
+  await this.app.do({ cmd: 'mock', method: 'thread', params: { id: 'japanese_wrap_message', title, userText: text } });
+});
+
+Then('my message {string} is more than twice that height', async function (this: ThreadbearWorld, words: string) {
+  const reference = oneLineHeights.get(this);
+  assert.ok(reference, 'no one-line message height was recorded');
+  const row = await this.until(`my message "${words}" drawn on screen`, (d) => {
+    const found = mine(d, words);
+    return found?.onScreen !== false && found?.height ? found : undefined;
+  });
+  const height = row.height ?? 0;
+  assert.ok(height > reference * 2, `its drawn height ${height} is not more than twice the one-line height (${reference})`);
 });
 
 /** The row of my message with a chip labelled `label`. */
@@ -60,6 +93,23 @@ Then('pressing the chip {string} in my message opens picture {int} of {int}', as
   assert.ok(found, out);
   assert.equal(Number(found[1]) + 1, number, out);
   assert.equal((JSON.parse(found[2]) as string[]).length, count, out);
+});
+
+// Click a thread mention in the bubble itself, through the app's `chip` test
+// command so the actual pointer event and hit target are exercised.
+When('I press the thread chip {string} in my message {string}', async function (this: ThreadbearWorld, label: string, words: string) {
+  let out = '';
+  for (let attempt = 0; ; attempt += 1) {
+    const row = await rowWithChip(this, label);
+    try {
+      out = await this.app.do({ cmd: 'chip', row: row.id, word: label, click: true });
+      break;
+    } catch (error) {
+      if (attempt >= 5 || !/no (such )?row/.test(String(error))) throw error;
+      await new Promise((done) => setTimeout(done, 300));
+    }
+  }
+  assert.match(out, /^ok opened /, `the chip in "${words}" wasn't opened: ${out}`);
 });
 
 // A chip's link followed as a click on it would (both apps' `link`).

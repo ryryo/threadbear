@@ -2943,7 +2943,14 @@ async function dispatch(client, method, p) {
         needsYou: false, createdAt: now, updatedAt: now, lastActivityAt: now, preview: '', lastSeq: 0, lastSeenSeq: 0,
       };
       threads.set(threadId, { summary, events: [], inProgress: new Map(), timers: [] });
-      broadcastSummary(threadId);
+      // `userText` seeds a user message directly for UI specs that exercise a
+      // rendered row; they shouldn't have to type a long fixture into the
+      // composer just to get that row into the transcript.
+      if (typeof p.userText === 'string') {
+        persist(threadId, { type: 'user.message', text: p.userText, images: [] });
+      } else {
+        broadcastSummary(threadId);
+      }
       return { thread: summary };
     }
     case 'mock.wakes': {
