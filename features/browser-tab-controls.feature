@@ -19,7 +19,7 @@ Feature: Browser tab controls and page navigation
     Then the Browser tab strip shows "Panel home" selected
     When I close the Browser tab "Panel home"
     Then the Browser tab strip shows 1 tab with "Video" selected
-    And the page at "Video" is still showing
+    And the page at "Video" is showing
 
   @browser.pages @panel.web @web-runtime @swift-pending
   Scenario: Reopen a closed Browser tab and duplicate the selected one

@@ -124,6 +124,11 @@ Then('the Browser tab strip shows {int} tab(s) at {string}', async function (thi
     tabs(d).length === count && tabs(d).every((t) => t.title === title));
 });
 
+Then('the Browser tab strip shows {int} tab(s)', async function (this: ThreadbearWorld, count: number) {
+  await this.until(`the Browser strip with ${count} tab(s)`, d =>
+    browser(d) !== undefined && tabs(d).length === count);
+});
+
 Then('the Browser tab strip shows {string} selected', async function (this: ThreadbearWorld, title: string) {
   await this.until(`${title} selected in the Browser strip`, (d) => selectedTab(d)?.title === title);
 });
@@ -203,8 +208,10 @@ Then('Browser history is closed', async function (this: ThreadbearWorld) {
 });
 
 When('I find {string} in the page', async function (this: ThreadbearWorld, query: string) {
+  const draft = (await this.app.dump()).composer.text;
   await clickTip(this, 'Find in this page');
-  await this.app.do({ cmd: 'type', text: query });
+  await this.app.do({ cmd: 'type', text: query, here: true });
+  assert.equal((await this.app.dump()).composer.text, draft);
 });
 
 Then('the Browser find bar says {string}', async function (this: ThreadbearWorld, line: string) {
