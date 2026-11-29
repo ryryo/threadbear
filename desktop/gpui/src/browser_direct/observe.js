@@ -450,7 +450,7 @@ function makeDirectObservation(dependencies) {
         const labelled = prop(first, 'textContent');
         if (typeof labelled === 'string') raw = labelled;
       }
-      if (raw === null) {
+      if (raw === null && prop(node, 'isContentEditable') !== true) {
         raw = field(node) ? prop(node, 'placeholder') : prop(node, 'textContent');
       }
       if (typeof raw !== 'string') return '';
@@ -1234,6 +1234,7 @@ function makeDirectObservation(dependencies) {
       if (what === 'role') return { status: 'done', what, value: description.role };
       if (what === 'name' || what === 'label') return { status: 'done', what, value: label(node, values) };
       if (what === 'text') {
+        if (prop(node, 'isContentEditable') === true) return refuse('Editable text contents are not available.');
         const text = redact(prop(node, 'innerText') ?? prop(node, 'textContent') ?? '', values, 8_000);
         return { status: 'done', what, value: text };
       }

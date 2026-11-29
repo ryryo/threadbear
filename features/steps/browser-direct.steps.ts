@@ -905,9 +905,9 @@ When('the agent types into already-focused fields in hidden tab A', async functi
     fill.setAttribute('aria-label', 'Native keyboard fill');
     const editor = document.createElement('div');
     editor.id = 'native-keyboard-editor';
-    editor.setAttribute('role', 'button');
+    editor.setAttribute('contenteditable', 'true');
     editor.setAttribute('aria-label', 'Native keyboard editor');
-    editor.textContent = 'editor';
+    editor.textContent = 'editable-fixture-content';
     const privateField = document.createElement('input');
     privateField.id = 'native-keyboard-private';
     privateField.placeholder = 'Native keyboard private';
@@ -919,7 +919,7 @@ When('the agent types into already-focused fields in hidden tab A', async functi
     for (const field of [input, fill, privateField, stale]) {
       field.style.cssText = 'position:absolute;left:20px;top:220px;z-index:5';
     }
-    editor.style.cssText = 'position:absolute;left:20px;top:300px;min-height:40px;z-index:5';
+    editor.style.cssText = 'position:absolute;left:20px;top:300px;min-width:140px;min-height:40px;z-index:5';
     for (const [element, prefix] of [[input, 'input'], [editor, 'editor']]) {
       element.addEventListener('keydown', e => {
         document.body.dataset[prefix + 'KeyTrusted'] = String(e.isTrusted);
@@ -941,6 +941,7 @@ When('the agent types into already-focused fields in hidden tab A', async functi
     return true;
   })()`);
   const observed = await done(this, { action: 'observe', tab }) as Snapshot;
+  assert.doesNotMatch(JSON.stringify(observed), /editable-fixture-content/);
   const byLabel = (label: string) => {
     const found = observed.elements.find(element => element.label === label);
     assert.ok(found, label);
@@ -954,6 +955,10 @@ When('the agent types into already-focused fields in hidden tab A', async functi
     stale: byLabel('Native keyboard stale'),
   };
   this.directNative = native;
+  const editorText = await call(this, {
+    action: 'inspect_elements', tab, options: { operation: 'get', ref: native.editor, what: 'text' },
+  });
+  assert.equal(editorText.status, 'not_executed');
 
   await done(this, { action: 'fill', tab, ref: native.fill, text: 'filled by fill' });
   assert.equal(await contents(this, tab, 'document.querySelector("#native-keyboard-fill").value'), 'filled by fill');
@@ -972,7 +977,6 @@ When('the agent types into already-focused fields in hidden tab A', async functi
 
   await contents(this, tab, `(() => {
     const editor = document.querySelector('#native-keyboard-editor');
-    editor.setAttribute('contenteditable', 'true');
     editor.textContent = '';
     editor.focus();
     return true;

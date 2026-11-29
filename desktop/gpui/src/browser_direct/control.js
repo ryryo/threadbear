@@ -72,16 +72,16 @@
     const field = el.matches(fields);
     if (!field && !el.isContentEditable) return false;
     const mask = getComputedStyle(el).getPropertyValue('-webkit-text-security');
-    return (mask !== '' && mask !== 'none') || (field && (
-      ['password', 'hidden', 'file'].includes(el.type) ||
-      sensitiveType.test([el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '))
-    ));
+    return (mask !== '' && mask !== 'none') ||
+      (field && ['password', 'hidden', 'file'].includes(el.type)) ||
+      sensitiveType.test([el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '));
   }
 
   // Similar to the source preview's DOTTED_SCRIPT, keep raw and normalized
   // values only inside this world. A page can repeat one in other visible text.
   function inspectPrivate() {
     const values = new Set();
+    const editors = [];
     const roots = [document];
     let scanned = 0;
     let captureAllowed = true;
@@ -98,6 +98,10 @@
           captureAllowed = false;
         }
         if (el.matches('iframe, frame, object, embed, [contenteditable]')) captureAllowed = false;
+        if (i === 0 && editors.length < MAX_ELEMENTS && el.isContentEditable &&
+            el.hasAttribute('contenteditable') && !el.parentElement?.isContentEditable && actionable(el)) {
+          editors.push(el);
+        }
         if (!privateField(el)) continue;
         if (el.type !== 'hidden' && visible(el)) captureAllowed = false;
         for (const raw of el.matches(fields) ? [el.value, el.defaultValue] : [el.textContent]) {
@@ -108,7 +112,7 @@
         }
       }
     }
-    return { values: [...values].filter(Boolean).sort((a, b) => b.length - a.length), captureAllowed };
+    return { values: [...values].filter(Boolean).sort((a, b) => b.length - a.length), captureAllowed, editors };
   }
 
   function redact(value, secrets, limit) {
@@ -361,6 +365,15 @@
           ...(structured ? { ...observe.describe(node, secrets), ...(canScroll ? { scrollable: true } : {}) } : {}) });
       }
     }
+    if (structured) {
+      for (const el of inspection.editors) {
+        if (candidates.size >= MAX_ELEMENTS) break;
+        const ref = id + ':' + candidates.size;
+        const label = redact(el.getAttribute('aria-label') || 'Editable text', secrets, 120);
+        candidates.set(ref, el);
+        rows.push({ ref, label, click: false, fill: false, role: 'textbox', enabled: true });
+      }
+    }
     const combined = redact(text.join(' '), secrets, MAX_TEXT);
     const result = { status: 'done', text: combined, elements: rows,
       truncated: visited > MAX_NODES || candidates.size === MAX_ELEMENTS || length >= MAX_TEXT };
@@ -384,6 +397,9 @@
       openShadow: options.openShadow === true,
     };
     if (options.operation === 'tree') {
+      if (activeRefs.get(options.scopeRef)?.isContentEditable) {
+        return { status: 'not_executed', reason: 'Editable text contents are not available in the tree.' };
+      }
       const result = observe.tree(document.body, {
         ...context, shadow: context.openShadow ? 'open' : 'none',
         depth: options.depth, scopeRef: options.scopeRef, maxNodes: 120, maxName: 120,
