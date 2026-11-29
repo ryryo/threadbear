@@ -323,7 +323,8 @@
         return { status: 'not_executed', reason: 'This page may show sensitive or embedded input.' };
       }
       if (mutations.takeRecords().length) version++;
-      return { status: 'done', version, x: scrollX, y: scrollY, width: innerWidth, height: innerHeight };
+      return { status: 'done', version, x: scrollX, y: scrollY, width: innerWidth, height: innerHeight,
+        scale: devicePixelRatio };
     }
     if (Date.now() >= request.deadline) {
       return { status: 'not_executed', reason: 'The command expired before renderer dispatch.' };

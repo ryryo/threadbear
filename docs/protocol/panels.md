@@ -421,6 +421,13 @@ element reads use refs from the latest successful snapshot on that tab.
 focuses nor scrolls the page. Arbitrary DOM selectors, raw HTML, and hidden
 frame contents are outside this operation.
 
+`capture_full_page` reads the full document of a specified embedded tab as
+a PNG. It has a separate deadline and image-dimension cap. Chromium takes
+bounded document tiles without changing the visible tab or scrolling the
+page. If the document, host layout, inputs, ownership, or tile seams change
+before the image is complete, the operation returns no image. Protected
+pages remain unavailable for capture.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

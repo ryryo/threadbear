@@ -6,7 +6,10 @@ import zlib from 'node:zlib';
 export interface Picture { width: number; height: number; channels: number; data: Buffer }
 
 export function readPng(file: string): Picture {
-  const bytes = fs.readFileSync(file);
+  return decodePng(fs.readFileSync(file), file);
+}
+
+export function decodePng(bytes: Buffer, file: string): Picture {
   let at = 8;
   let width = 0, height = 0, channels = 0;
   const idat: Buffer[] = [];

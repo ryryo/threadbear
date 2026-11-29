@@ -2,6 +2,12 @@
 mod capture;
 #[cfg(target_os = "macos")]
 mod environment;
+#[cfg(target_os = "macos")]
+mod full_capture;
+#[cfg(target_os = "macos")]
+mod full_page;
+#[cfg(target_os = "macos")]
+mod native_full_capture;
 
 use crate::app::Threadbear;
 use crate::web_panels;
@@ -181,6 +187,7 @@ enum Command {
         format: CaptureFormat,
         clip: Option<CaptureClip>,
     },
+    CaptureFullPage,
     Handoff,
 }
 
@@ -356,7 +363,10 @@ impl Request {
 
     fn first_delivery(&self) -> bool {
         let now = millis();
-        let budget = if matches!(self.command, Command::Open { .. }) {
+        let budget = if matches!(
+            self.command,
+            Command::Open { .. } | Command::CaptureFullPage
+        ) {
             OPEN_MAX_MS
         } else {
             15_000
@@ -901,7 +911,7 @@ async fn page_command(
     );
     let takes_picture = matches!(
         request.command,
-        Command::Screenshot | Command::Capture { .. }
+        Command::Screenshot | Command::Capture { .. } | Command::CaptureFullPage
     );
     let checks_dom = reads_document || takes_picture;
     if checks_dom && !known_document(page, cx).await {
@@ -942,7 +952,9 @@ async fn page_command(
             json!({"action":"scroll_container","ref":reference,"x":x,"y":y,"epoch":epoch})
         }
         Command::Scroll { pixels } => json!({"action":"scroll","pixels":pixels}),
-        Command::Screenshot | Command::Capture { .. } => json!({"action":"screenshot"}),
+        Command::Screenshot | Command::Capture { .. } | Command::CaptureFullPage => {
+            json!({"action":"screenshot"})
+        }
         _ => return denied("Unsupported command."),
     };
     if request.command.changes_page() {
@@ -984,6 +996,20 @@ async fn page_command(
         return denied("The page changed while it was being read.");
     }
     if takes_picture && result["status"] == "done" {
+        #[cfg(target_os = "macos")]
+        if matches!(request.command, Command::CaptureFullPage) {
+            let capture = full_page::CapturePage {
+                request,
+                page,
+                control,
+                world,
+                epoch,
+                inputs,
+                loads,
+                address: &address,
+            };
+            return capture.run(result, cx).await;
+        }
         let Some((format, params)) = capture_parameters(&request.command, &result) else {
             return denied("The requested image region is outside the viewport.");
         };

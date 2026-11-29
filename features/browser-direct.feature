@@ -135,3 +135,10 @@ Feature: Direct control of embedded Browser tabs
     When the agent reads semantic elements and a fresh reference in hidden tab A
     Then the original reference still works
     And tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Full-page capture includes content below a hidden tab's viewport
+    Given the Browser has two live tabs in this thread
+    When the agent captures a tall page without selecting the hidden tab
+    Then the PNG includes all three sections and leaves the scroll position unchanged
+    And the tab with protected values cannot be captured in full

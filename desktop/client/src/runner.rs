@@ -1022,7 +1022,8 @@ impl Client {
                     "diagnostics",
                     "dialog",
                     "environment",
-                    "inspect_elements"
+                    "inspect_elements",
+                    "capture_full_page"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

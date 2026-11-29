@@ -5,6 +5,7 @@ import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
 import { pane } from '../support/pane.ts';
+import { coloursIn, decodePng } from '../support/png.ts';
 
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
 type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
@@ -16,6 +17,8 @@ type Fixture = ThreadbearWorld & {
   directRef: string;
   directBefore?: BrowserDump;
   directNext?: string;
+  directFullImage?: NonNullable<BrowserResult['image']>;
+  directCaptureScroll?: number;
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
@@ -666,4 +669,48 @@ When('the agent reads semantic elements and a fresh reference in hidden tab A', 
   const wrongTab = await call(this, { action: 'inspect_elements', tab: this.directB,
     options: { operation: 'get', ref: button.ref, what: 'name' } });
   assert.equal(wrongTab.status, 'not_executed');
+});
+
+When('the agent captures a tall page without selecting the hidden tab', async function (this: Fixture) {
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
+  await this.until('safe tab B is hidden while A is visible', d =>
+    page(this, d, this.directA)?.hidden === false && page(this, d, this.directB)?.hidden === true);
+  this.directCaptureScroll = Number(await contents(this, this.directB, `(() => {
+    document.body.replaceChildren();
+    document.body.style.margin = '0';
+    for (const color of ['#dc2020', '#21b230', '#2233d0']) {
+      const block = document.createElement('div');
+      Object.assign(block.style, { height: '800px', background: color });
+      document.body.append(block);
+    }
+    window.scrollTo(0, 220);
+    return scrollY;
+  })()`));
+  const full = await done(this, { action: 'capture_full_page', tab: this.directB });
+  assert.ok(full.image);
+  this.directFullImage = full.image;
+});
+
+Then('the PNG includes all three sections and leaves the scroll position unchanged', async function (this: Fixture) {
+  assert.ok(this.directFullImage);
+  const { data, width, height, mimeType } = this.directFullImage;
+  assert.equal(mimeType, 'image/png');
+  const picture = decodePng(Buffer.from(data, 'base64'), 'full Browser page');
+  assert.deepEqual([picture.width, picture.height], [width, height]);
+  assert.ok(height >= 2400, `full-page height was ${height}`);
+  for (const [index, expected] of [0xdc2020, 0x21b230, 0x2233d0].entries()) {
+    const x = Math.floor(width / 2);
+    const y = Math.floor((index + 0.5) / 3 * height);
+    const offset = (y * width + x) * picture.channels;
+    assert.equal(picture.data.readUIntBE(offset, 3), expected);
+    assert.equal(coloursIn(picture, x, y, 2, 2), 1);
+  }
+  assert.equal(await contents(this, this.directB, 'scrollY'), this.directCaptureScroll);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directA);
+});
+
+Then('the tab with protected values cannot be captured in full', async function (this: Fixture) {
+  const refused = await call(this, { action: 'capture_full_page', tab: this.directA });
+  assert.equal(refused.status, 'not_executed');
+  assert.equal(refused.image, undefined);
 });

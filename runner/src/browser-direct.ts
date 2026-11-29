@@ -5,7 +5,8 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics', 'dialog', 'environment', 'inspect_elements'] as const;
+const FULL_CAPTURE_REQUEST_MS = 60_000;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'capture_full_page', 'diagnostics', 'dialog', 'environment', 'inspect_elements'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -86,6 +87,7 @@ export const browserRead = z.discriminatedUnion('action', [
     'Only waits for URL, text, or an element take a query.'),
   z.strictObject({ action: z.literal('screenshot'), tab }),
   z.strictObject({ action: z.literal('capture'), tab, format: browserCaptureFormat, clip: browserCaptureClip.optional() }),
+  z.strictObject({ action: z.literal('capture_full_page'), tab }),
 ]);
 export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url }),
@@ -107,11 +109,16 @@ export const browserAct = z.discriminatedUnion('action', [
 ]);
 export type BrowserCommand = z.infer<typeof browserRead> | z.infer<typeof browserAct>;
 export type BrowserRequest = BrowserCommand & { id: string; thread: string; deadline: number };
-const captureImage = z.strictObject({
-  data: z.string().max(IMAGE_LIMIT), mimeType: z.enum(['image/png', 'image/jpeg']),
-  width: z.number().int().min(1).max(8192), height: z.number().int().min(1).max(8192),
-}).refine(({ data, mimeType, width, height }) => width * height <= 16 * 1024 * 1024 &&
-  (mimeType === 'image/png' ? /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/ : /^\/9j\/[A-Za-z0-9+/]*={0,2}$/).test(data));
+const imageMimeType = z.enum(['image/png', 'image/jpeg']);
+function captureImageOf(maxEdge: number, maxPixels: number) {
+  return z.strictObject({
+    data: z.string().max(IMAGE_LIMIT), mimeType: imageMimeType,
+    width: z.number().int().min(1).max(maxEdge), height: z.number().int().min(1).max(maxEdge),
+  }).refine(image => image.width * image.height <= maxPixels &&
+    (image.mimeType === 'image/png' ? /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/ : /^\/9j\/[A-Za-z0-9+/]*={0,2}$/).test(image.data));
+}
+const captureImage = captureImageOf(8192, 16 * 1024 * 1024);
+const fullCaptureImage = captureImageOf(16384, 32 * 1024 * 1024).refine(image => image.mimeType === 'image/png');
 export type BrowserResult = {
   status: 'done' | 'not_executed' | 'outcome_unknown';
   reason?: string;
@@ -123,7 +130,8 @@ export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Prom
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
     case 'dev_servers': case 'open_dev_server': return false;
-    case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics': case 'environment': case 'inspect_elements':
+    case 'history': case 'observe': case 'wait': case 'capture': case 'capture_full_page':
+    case 'diagnostics': case 'environment': case 'inspect_elements':
       return operations?.has(command.action) === true;
     case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
@@ -206,6 +214,7 @@ const success = {
     png: z.string().max(IMAGE_LIMIT).regex(/^iVBORw0KGgo[a-z0-9+/]*={0,2}$/i),
   }),
   capture: z.strictObject({ status: finished, image: captureImage }),
+  capture_full_page: z.strictObject({ status: finished, image: fullCaptureImage }),
   diagnostics: z.strictObject({ status: finished, diagnostics }),
   dialog: z.strictObject({ status: finished, dialog: z.strictObject({
     id: dialogId,
@@ -235,9 +244,10 @@ export class DesktopBrowserBroker<T> {
     if (signal?.aborted) return Promise.resolve(notExecuted('The tool call was cancelled.'));
     if (this.pending.size >= MAX_IN_FLIGHT) return Promise.resolve(notExecuted('The app has too many pending browser commands.'));
     const id = randomUUID();
-    const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
+    const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS
+      : cmd.action === 'capture_full_page' ? FULL_CAPTURE_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
-    const mutation = !['list', 'snapshot', 'observe', 'inspect_elements', 'wait', 'screenshot', 'capture', 'diagnostics', 'dialog'].includes(cmd.action);
+    const mutation = !['list', 'snapshot', 'observe', 'inspect_elements', 'wait', 'screenshot', 'capture', 'capture_full_page', 'diagnostics', 'dialog'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);

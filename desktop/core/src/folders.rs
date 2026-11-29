@@ -1130,6 +1130,13 @@ impl FileRead {
     }
 }
 
+/// Standard base64 for binary tool results sent over the runner's JSON wire.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 /// Plain base64, as the runner sends a file's bytes; `None` if it isn't.
 /// Written out rather than a crate for the one place that reads it.
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
