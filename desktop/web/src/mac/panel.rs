@@ -43,6 +43,9 @@ use std::os::raw::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod diagnostics;
+mod live_diagnostics;
+
 type DevToolsReply = oneshot::Sender<Result<Json, String>>;
 
 /// The one search whose CEF reports this page is listening for. Replacing it
@@ -82,6 +85,7 @@ pub(crate) struct Shared {
     calls: Mutex<HashMap<i32, (DevToolsReply, usize)>>,
     /// The search whose reports the app is listening for, once it asks.
     find: Mutex<Option<FindWatch>>,
+    diagnostics: Mutex<Option<live_diagnostics::LiveDiagnostics>>,
     /// A page to load once DevTools has answered this message: the Convex
     /// dashboard, once its credentials script is sure to run in it.
     load_after: Mutex<Option<(i32, String)>>,
@@ -146,6 +150,11 @@ impl Shared {
 
     pub(crate) fn fail_calls(&self, why: &str) {
         self.gone.store(true, Ordering::Release);
+        if let Ok(mut diagnostics) = self.diagnostics.lock() {
+            if let Some(diagnostics) = diagnostics.as_mut() {
+                diagnostics.close();
+            }
+        }
         let calls: Vec<_> = self
             .calls
             .lock()
@@ -253,6 +262,9 @@ impl PanelPage {
             events: Mutex::new(Some(tx)),
             calls: Mutex::new(HashMap::new()),
             find: Mutex::new(None),
+            diagnostics: Mutex::new(
+                matches!(kind, Kind::Browser).then(live_diagnostics::LiveDiagnostics::new),
+            ),
             load_after: Mutex::new(None),
             required: Mutex::new(Vec::new()),
             gone: AtomicBool::new(false),
@@ -410,6 +422,8 @@ impl PanelPage {
         if matches!(kind, Kind::Browser) {
             host.was_hidden(1);
             host.set_audio_muted(1);
+            drop(page.devtools("Network.enable", json!({"maxPostDataSize":0})));
+            drop(page.devtools("Runtime.enable", json!({})));
         }
         if let Kind::Preview(preview) = &kind {
             if preview.scripts {
@@ -563,6 +577,26 @@ impl PanelPage {
             .lock()
             .map(|a| a.clone())
             .unwrap_or_default()
+    }
+
+    /// Bounded metadata of this live page. Page console text and raw network
+    /// material never leave the native observer.
+    pub fn diagnostics(&self) -> Option<Json> {
+        self.shared.diagnostics.lock().ok()?.as_ref()?.snapshot()
+    }
+
+    pub fn record_diagnostic_action(
+        &self,
+        generation: u32,
+        name: &str,
+        started_at_ms: u64,
+        status: &str,
+    ) {
+        if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
+            if let Some(diagnostics) = diagnostics.as_mut() {
+                diagnostics.record_action(generation, name, started_at_ms, status);
+            }
+        }
     }
 
     pub fn go_back(&self) {
@@ -1150,7 +1184,10 @@ wrap_load_handler! {
         fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             if frame.is_some_and(|f| f.is_main() == 1) {
                 self.shared.apply_zoom(browser.as_deref());
-                self.shared.loads.fetch_add(1, Ordering::AcqRel);
+                let count = self.shared.loads.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
+                    if let Some(diagnostics) = diagnostics.as_mut() { diagnostics.loaded(count); }
+                }
             }
         }
     }
@@ -1166,7 +1203,14 @@ wrap_display_handler! {
         // (web-runtime.log), as the sealed pages' does: a dashboard's code,
         // or a script on its site, could log the deploy key (Codex review,
         // 11 Nov).
-        fn on_console_message(&self, _browser: Option<&mut Browser>, _level: LogSeverity, _message: Option<&CefString>, _source: Option<&CefString>, _line: c_int) -> c_int {
+        fn on_console_message(&self, _browser: Option<&mut Browser>, level: LogSeverity, message: Option<&CefString>, source: Option<&CefString>, line: c_int) -> c_int {
+            if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
+                if let Some(diagnostics) = diagnostics.as_mut() {
+                    let source = source.filter(|s| s.as_slice().is_some_and(|s| s.len() <= 512)).map(|s| s.to_string());
+                    let byte_count = message.and_then(CefString::as_slice).map_or(0, |s| s.len().saturating_mul(2));
+                    diagnostics.console(level.get_raw(), source.as_deref(), line.max(0) as u32, byte_count);
+                }
+            }
             1
         }
 
@@ -1211,6 +1255,15 @@ wrap_dev_tools_message_observer! {
     }
 
     impl DevToolsMessageObserver {
+        fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
+            let (Some(method), Some(params)) = (method, params) else { return };
+            if let Ok(mut diagnostics) = self.shared.diagnostics.lock() {
+                if let Some(diagnostics) = diagnostics.as_mut() {
+                    diagnostics.event(&method.to_string(), params);
+                }
+            }
+        }
+
         fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, message_id: c_int, success: c_int, result: Option<&[u8]>) {
             // Loaded from a task of its own on Chromium's loop, not from in
             // here: a navigation started inside DevTools' own callback sends

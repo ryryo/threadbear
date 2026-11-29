@@ -258,6 +258,17 @@ mod elsewhere {
         pub fn address(&self) -> String {
             String::new()
         }
+        pub fn diagnostics(&self) -> Option<serde_json::Value> {
+            None
+        }
+        pub fn record_diagnostic_action(
+            &self,
+            _generation: u32,
+            _name: &str,
+            _started_at_ms: u64,
+            _status: &str,
+        ) {
+        }
         pub fn go_back(&self) {}
         /// # Safety
         ///

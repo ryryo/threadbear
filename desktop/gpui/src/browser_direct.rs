@@ -117,6 +117,7 @@ enum Command {
     },
     Snapshot,
     Observe,
+    Diagnostics,
     Wait {
         condition: WaitCondition,
         query: Option<String>,
@@ -168,6 +169,18 @@ enum Command {
 }
 
 impl Command {
+    fn diagnostic_kind(&self) -> Option<&'static str> {
+        match self {
+            Self::Click { .. } | Self::SetChecked { .. } => Some("click"),
+            Self::Fill { .. } | Self::Clear { .. } => Some("type"),
+            Self::Select { .. } => Some("select"),
+            Self::ScrollIntoView { .. } | Self::ScrollContainer { .. } | Self::Scroll { .. } => {
+                Some("scroll")
+            }
+            _ => None,
+        }
+    }
+
     fn changes_page(&self) -> bool {
         matches!(
             self,
@@ -465,6 +478,16 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
 
     let control = &tab.control;
     control.observed_load(page.loads());
+    if matches!(request.command, Command::Diagnostics) {
+        if request.expired() || control.closed.get() || page.loading() || !web_url(&page.address())
+        {
+            return denied("The tab has no committed web page to inspect.");
+        }
+        return page
+            .diagnostics()
+            .map(|diagnostics| json!({"status":"done","diagnostics":diagnostics}))
+            .unwrap_or_else(|| denied("Diagnostics are unavailable for this page."));
+    }
     if let Command::Wait { timeout_ms, .. } = &request.command {
         return wait_for_page(request, control, &page, *timeout_ms, cx).await;
     }
@@ -524,7 +547,17 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
     if let Command::History { operation } = &request.command {
         return browser_history(*operation, tab_id, control, &page);
     }
-    page_command(request, &page, control, cx).await
+    let (generation, start) = (page.loads(), millis());
+    let result = page_command(request, &page, control, cx).await;
+    if let Some(kind) = request.command.diagnostic_kind() {
+        page.record_diagnostic_action(
+            generation,
+            kind,
+            start,
+            result["status"].as_str().unwrap_or(""),
+        );
+    }
+    result
 }
 
 fn browser_history(operation: History, tab: &str, control: &TabControl, page: &PanelPage) -> Value {

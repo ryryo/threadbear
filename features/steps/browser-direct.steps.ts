@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
 import type { BrowserCommand, BrowserResult } from '../../runner/src/browser-direct.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
-import { okValue, type Dump } from '../support/driver.ts';
+import { okValue, sleep, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
 import { pane } from '../support/pane.ts';
 
@@ -547,4 +547,42 @@ Then('the tab with protected values cannot be captured', async function (this: F
   const refused = await call(this, { action: 'capture', tab: this.directA, format: 'jpeg' });
   assert.equal(refused.status, 'not_executed');
   assert.equal(refused.image, undefined);
+});
+
+When('the hidden Browser tab logs a message and makes a request', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  await contents(this, this.directA, `(() => {
+    console.warn('private-console-marker');
+    void fetch('/?q=private-network-marker');
+    return true;
+  })()`);
+  const snapshot = await done(this, { action: 'observe', tab: this.directA }) as Snapshot;
+  const control = snapshot.elements.find(element => element.label === 'Count one click');
+  assert.ok(control);
+  await done(this, { action: 'click', tab: this.directA, ref: control.ref });
+});
+
+Then('Browser diagnostics include only the safe event metadata from that tab', async function (this: Fixture) {
+  type Diagnostics = {
+    console: { level: string }[];
+    network: { origin: string; method: string; status: number }[];
+    actions: { kind: string; status: string }[];
+  };
+  const origin = new URL(sites().home).origin;
+  const read = async () => (await done(this, { action: 'diagnostics', tab: this.directA })).diagnostics as Diagnostics;
+  const hasNetwork = (result: Diagnostics) => result.network.some(entry =>
+    entry.origin === origin && entry.method === 'GET' && entry.status === 200);
+  const deadline = Date.now() + 5000;
+  let diagnostics = await read();
+  while (!hasNetwork(diagnostics) && Date.now() < deadline) {
+    await sleep(100);
+    diagnostics = await read();
+  }
+  const safeMetadata = JSON.stringify(diagnostics);
+  assert.doesNotMatch(safeMetadata, /private-console-marker|private-network-marker|\?q=/);
+  assert.ok(hasNetwork(diagnostics), 'The Browser did not report the local GET');
+  assert.ok(diagnostics.console.some(entry => entry.level === 'warning'));
+  assert.ok(diagnostics.actions.some(entry => entry.kind === 'click' && entry.status === 'succeeded'));
+  const other = (await done(this, { action: 'diagnostics', tab: this.directB })).diagnostics as Diagnostics;
+  assert.ok(!other.actions.some(entry => entry.kind === 'click'));
 });

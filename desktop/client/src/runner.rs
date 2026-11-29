@@ -1018,7 +1018,8 @@ impl Client {
                     "observe",
                     "wait",
                     "form_input",
-                    "capture"
+                    "capture",
+                    "diagnostics"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

@@ -387,6 +387,12 @@ format and actual pixel dimensions. A capture discards a frame if the
 page, viewport, protected-value check or ownership changes during the
 read. The original `screenshot` reply still returns a PNG.
 
+The `diagnostics` extension reads bounded console, network and completed
+action metadata from one committed Browser document. Each stream reports
+the count of older entries it dropped. Console text, full request paths,
+query strings, headers and bodies stay inside the browser. The observer
+clears its retained metadata and request correlation on navigation.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

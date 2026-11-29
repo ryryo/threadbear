@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -43,6 +43,7 @@ export const browserRead = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
   z.strictObject({ action: z.literal('snapshot'), tab }),
   z.strictObject({ action: z.literal('observe'), tab }),
+  z.strictObject({ action: z.literal('diagnostics'), tab }),
   z.strictObject({
     action: z.literal('wait'), tab, condition: browserWaitCondition,
     query: z.string().trim().min(1).max(200).optional(),
@@ -83,7 +84,8 @@ export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Prom
 
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
-    case 'history': case 'observe': case 'wait': case 'capture': return operations?.has(command.action) === true;
+    case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics':
+      return operations?.has(command.action) === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
       return operations?.has('form_input') === true;
     default: return true;
@@ -104,6 +106,24 @@ const snapshot = {
   status: finished, text: z.string().max(8000), truncated: z.boolean(),
 };
 const changedElement = z.strictObject({ status: finished });
+const diagnosticCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const diagnosticClass = z.string().max(40);
+const diagnosticOrigin = z.string().max(255).nullable();
+const diagnostics = z.strictObject({
+  console: z.array(z.strictObject({
+    level: diagnosticClass, kind: diagnosticClass, source: diagnosticOrigin, line: diagnosticCount,
+    column: diagnosticCount, messageBytes: diagnosticCount, atMs: diagnosticCount,
+  })).max(200),
+  network: z.array(z.strictObject({
+    origin: diagnosticOrigin, method: diagnosticClass, status: z.number().int().min(100).max(599).nullable(),
+    failed: z.boolean(), failure: diagnosticClass.nullable(), resource: diagnosticClass,
+    mime: diagnosticClass.nullable(), atMs: diagnosticCount, durationMs: diagnosticCount.nullable(),
+  })).max(200),
+  actions: z.array(z.strictObject({
+    kind: diagnosticClass, status: diagnosticClass, startedAtMs: diagnosticCount, completedAtMs: diagnosticCount.nullable(),
+  })).max(50),
+  dropped: z.strictObject({ console: diagnosticCount, network: diagnosticCount, actions: diagnosticCount }),
+});
 const success = {
   list: z.strictObject({
     status: finished, visibleTab: tab.nullable(),
@@ -137,6 +157,7 @@ const success = {
     png: z.string().max(IMAGE_LIMIT).regex(/^iVBORw0KGgo[a-z0-9+/]*={0,2}$/i),
   }),
   capture: z.strictObject({ status: finished, image: captureImage }),
+  diagnostics: z.strictObject({ status: finished, diagnostics }),
 } satisfies Record<BrowserCommand['action'], z.ZodType>;
 
 type Pending<T> = {
@@ -158,7 +179,7 @@ export class DesktopBrowserBroker<T> {
     const id = randomUUID();
     const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
-    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot', 'capture'].includes(cmd.action);
+    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot', 'capture', 'diagnostics'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);
