@@ -215,7 +215,15 @@ When('I find {string} in the page', async function (this: ThreadbearWorld, query
 });
 
 Then('the Browser find bar says {string}', async function (this: ThreadbearWorld, line: string) {
-  await this.until(`the Browser find bar saying ${line}`, (d) => browser(d)?.find === line);
+  let actual: string | undefined;
+  try {
+    await this.until(`the Browser find bar saying ${line}`, (d) => {
+      actual = browser(d)?.find;
+      return actual === line;
+    });
+  } catch (error) {
+    throw new Error(`Expected Browser find ${JSON.stringify(line)}, got ${JSON.stringify(actual)}`, { cause: error });
+  }
 });
 
 When('I press Enter in the Browser find bar', async function (this: ThreadbearWorld) {
