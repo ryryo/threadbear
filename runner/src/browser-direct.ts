@@ -2,6 +2,7 @@
 // command and response to a single verified desktop WebSocket.
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type { BrowserCapturedImage } from './browser-image-artifacts.ts';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
@@ -104,8 +105,8 @@ export const browserRead = z.discriminatedUnion('action', [
   }).refine(command => (command.query === undefined) === (command.condition === 'ready'),
     'Only waits for URL, text, or an element take a query.'),
   z.strictObject({ action: z.literal('screenshot'), tab }),
-  z.strictObject({ action: z.literal('capture'), tab, format: browserCaptureFormat, clip: browserCaptureClip.optional() }),
-  z.strictObject({ action: z.literal('capture_full_page'), tab }),
+  z.strictObject({ action: z.literal('capture'), tab, format: browserCaptureFormat, clip: browserCaptureClip.optional(), save: z.literal(true).optional() }),
+  z.strictObject({ action: z.literal('capture_full_page'), tab, save: z.literal(true).optional() }),
 ]);
 export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url, isolated: z.literal(true).optional() }),
@@ -127,7 +128,8 @@ export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('handoff'), tab }),
 ]);
 export type BrowserCommand = z.infer<typeof browserRead> | z.infer<typeof browserAct>;
-export type BrowserRequest = BrowserCommand & { id: string; thread: string; deadline: number };
+type WithoutSave<C> = C extends BrowserCommand ? Omit<C, 'save'> : never;
+export type BrowserRequest = WithoutSave<BrowserCommand> & { id: string; thread: string; deadline: number };
 const imageMimeType = z.enum(['image/png', 'image/jpeg']);
 function captureImageOf(maxEdge: number, maxPixels: number) {
   return z.strictObject({
@@ -138,12 +140,38 @@ function captureImageOf(maxEdge: number, maxPixels: number) {
 }
 const captureImage = captureImageOf(8192, 16 * 1024 * 1024);
 const fullCaptureImage = captureImageOf(16384, 32 * 1024 * 1024).refine(image => image.mimeType === 'image/png');
+export type BrowserImageSave =
+  | { status: 'saved'; artifact: {
+      id: string;
+      mediaType: 'image/png' | 'image/jpeg';
+      width: number;
+      height: number;
+      bytes: number;
+    } }
+  | { status: 'not_saved'; reason: string };
+
 export type BrowserResult = {
   status: 'done' | 'not_executed' | 'outcome_unknown';
   reason?: string;
   png?: string;
   image?: z.infer<typeof captureImage>;
+  saved?: BrowserImageSave;
 } & Record<string, unknown>;
+
+export type BrowserImageRetentionContext = {
+  id: string;
+  thread: string;
+  tab: string;
+  deadline: number;
+  signal?: AbortSignal;
+};
+
+/** Runner-side only: called with the original result image, never by the desktop. */
+export type BrowserImageRetention = (
+  image: BrowserCapturedImage,
+  context: BrowserImageRetentionContext,
+) => BrowserImageSave;
+
 export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Promise<BrowserResult>;
 
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
@@ -252,6 +280,12 @@ type Pending<T> = {
   desktop: T;
   mutation: boolean;
   action: BrowserCommand['action'];
+  thread: string;
+  tab?: string;
+  deadline: number;
+  signal?: AbortSignal;
+  save: boolean;
+  retention?: BrowserImageRetention;
   format?: z.infer<typeof browserCaptureFormat>;
   finish: (result: BrowserResult) => void;
 };
@@ -261,7 +295,8 @@ export class DesktopBrowserBroker<T> {
 
   run(desktop: T, thread: string, cmd: BrowserCommand, signal: AbortSignal | undefined,
     send: (request: BrowserRequest) => void, cancel?: (id: string) => void,
-    operations?: ReadonlySet<BrowserDirectOperation>): Promise<BrowserResult> {
+    operations?: ReadonlySet<BrowserDirectOperation>,
+    retention?: BrowserImageRetention): Promise<BrowserResult> {
     if (signal?.aborted) return Promise.resolve(notExecuted('The tool call was cancelled.'));
     if (this.pending.size >= MAX_IN_FLIGHT) return Promise.resolve(notExecuted('The app has too many pending browser commands.'));
     const id = randomUUID();
@@ -269,6 +304,8 @@ export class DesktopBrowserBroker<T> {
       : cmd.action === 'capture_full_page' ? FULL_CAPTURE_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
     const mutation = !['list', 'snapshot', 'observe', 'inspect_elements', 'wait', 'screenshot', 'capture', 'capture_full_page', 'diagnostics', 'dialog'].includes(cmd.action);
+    const save = (cmd.action === 'capture' || cmd.action === 'capture_full_page') && cmd.save === true;
+    const tab = cmd.action === 'capture' || cmd.action === 'capture_full_page' ? cmd.tab : undefined;
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);
@@ -285,12 +322,17 @@ export class DesktopBrowserBroker<T> {
         finish(mutation ? unknownOutcome('The app did not confirm the result.') : notExecuted('The app did not reply.'));
       }, budget);
       this.pending.set(id, {
-        desktop, mutation, action: cmd.action, finish,
+        desktop, mutation, action: cmd.action, thread, tab, deadline, signal, save,
+        ...(save && retention ? { retention } : {}),
         ...(cmd.action === 'capture' ? { format: cmd.format } : {}),
+        finish,
       });
       signal?.addEventListener('abort', aborted, { once: true });
       try {
-        send({ ...cmd, id, thread, deadline });
+        // The desktop knows nothing about Runner-side retention. Strip the
+        // flag (and any caller fields) before building the typed request.
+        const { save: _save, ...desktopCommand } = cmd as BrowserCommand & { save?: boolean };
+        send({ ...desktopCommand, id, thread, deadline } as BrowserRequest);
       } catch {
         finish(mutation ? unknownOutcome('The desktop delivery ended without an acknowledgement.') : notExecuted('The desktop is unavailable.'));
       }
@@ -300,15 +342,55 @@ export class DesktopBrowserBroker<T> {
   complete(desktop: T, id: string, value: unknown): boolean {
     const pending = this.pending.get(id);
     if (!pending || pending.desktop !== desktop || !value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const { status } = value as { status?: unknown };
+    // A desktop may echo or invent `saved`; it is never evidence. Remove it
+    // before the strict result schema, then attach only the Runner's answer.
+    const { saved: _desktopSaved, ...clean } = value as Record<string, unknown>;
+    const { status } = clean;
     const schema = status === 'done' ? success[pending.action] : failed;
-    const result = schema.safeParse(value);
+    const result = schema.safeParse(clean);
     if (!result.success) return false;
     if (status === 'done' && pending.format) {
       const parsedImage = success.capture.safeParse(result.data);
       if (!parsedImage.success || parsedImage.data.image.mimeType !== `image/${pending.format}`) return false;
     }
-    pending.finish(result.data);
+    const data = result.data as BrowserResult;
+    if (status === 'done' && pending.save
+      && (pending.action === 'capture' || pending.action === 'capture_full_page')
+      && data.image) {
+      let saved: BrowserImageSave;
+      if (pending.signal?.aborted) {
+        saved = { status: 'not_saved', reason: 'The Browser capture was cancelled.' };
+      } else if (Date.now() >= pending.deadline) {
+        saved = { status: 'not_saved', reason: 'The Browser capture expired before it could be saved.' };
+      } else if (!pending.retention) {
+        saved = { status: 'not_saved', reason: 'Saving Browser images is unavailable.' };
+      } else {
+        try {
+          saved = pending.retention(data.image as BrowserCapturedImage, {
+            id,
+            thread: pending.thread,
+            tab: pending.tab ?? '',
+            deadline: pending.deadline,
+            ...(pending.signal ? { signal: pending.signal } : {}),
+          });
+        } catch {
+          saved = { status: 'not_saved', reason: 'The Browser image could not be saved.' };
+        }
+      }
+      data.saved = saved.status === 'saved'
+        ? {
+            status: 'saved',
+            artifact: {
+              id: saved.artifact.id,
+              mediaType: saved.artifact.mediaType,
+              width: saved.artifact.width,
+              height: saved.artifact.height,
+              bytes: saved.artifact.bytes,
+            },
+          }
+        : { status: 'not_saved', reason: saved.reason };
+    }
+    pending.finish(data);
     return true;
   }
 

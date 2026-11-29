@@ -5,6 +5,7 @@ import { identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { makeHarness } from '../helpers/fakes.ts';
+import { makePng } from '../helpers/png.ts';
 
 test('a result can only settle its original desktop request once', async () => {
   const broker = new DesktopBrowserBroker<object>();
@@ -57,6 +58,18 @@ test('only an open on a desktop with the startup extension has the longer deadli
     }, undefined, operations);
     assert.equal(result.status, 'done');
   }
+});
+
+test('save is an optional true on capture actions only', () => {
+  const base = { action: 'capture', tab: 'tab-abc-1', format: 'png' } as const;
+  assert.equal(browserRead.safeParse({ ...base, save: true }).success, true);
+  assert.equal(browserRead.safeParse({ ...base, save: false }).success, false);
+  assert.equal(browserRead.safeParse({ ...base, save: 'yes' }).success, false);
+  assert.equal(browserRead.safeParse({ action: 'capture_full_page', tab: 'tab-abc-1', save: true }).success, true);
+  assert.equal(browserRead.safeParse({ action: 'screenshot', tab: 'tab-abc-1', save: true }).success, false);
+  const peer = readBrowserDirectOperations(['capture', 'capture_full_page']);
+  assert.equal(browserDirectSupports(browserRead.parse({ ...base, save: true }), peer), true);
+  assert.equal(browserDirectSupports(browserRead.parse({ action: 'capture_full_page', tab: 'tab-abc-1', save: true }), peer), true);
 });
 
 test('history is typed, local to an exact tab, and requires desktop capability', () => {
@@ -132,7 +145,17 @@ test('provider tools keep the usual permission policy and preserve a screenshot 
   const tools = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, undefined, undefined, {
     provider: 'codex', browser: async command => {
       commands.push(command);
-      return command.action === 'screenshot' ? { status: 'done', png } : { status: 'done' };
+      if (command.action === 'screenshot') return { status: 'done', png };
+      if (command.action === 'capture_full_page' && command.save) {
+        return {
+          status: 'done',
+          image: { data: png, mimeType: 'image/png', width: 2, height: 3 },
+          saved: { status: 'saved', artifact: {
+            id: 'browser-abcd', mediaType: 'image/png', width: 2, height: 3, bytes: 8,
+          } },
+        };
+      }
+      return { status: 'done' };
     },
   });
   let mode: 'ask' | 'full' = 'ask';
@@ -156,5 +179,201 @@ test('provider tools keep the usual permission policy and preserve a screenshot 
   mode = 'full';
   assert.equal((await invoke('browser_act', navigate)).success, true);
   assert.equal(asks, 1);
-  assert.deepEqual(commands, [screenshot, navigate]);
+  const save = { action: 'capture_full_page', tab: 'tab-abc-1', save: true } as const;
+  const captured = await invoke('browser_read', save);
+  assert.equal(captured.success, true);
+  const receipt = captured.contentItems.find(item => item.type === 'inputText');
+  assert.ok(receipt);
+  assert.equal(JSON.parse(receipt.text).saved.artifact.id, 'browser-abcd');
+  assert.deepEqual(captured.contentItems.at(-1), { type: 'inputImage', imageUrl: `data:image/png;base64,${png}` });
+  assert.deepEqual(commands, [screenshot, navigate, save]);
+});
+
+test('save keeps its decision Runner-side and attaches only the original reply path-free', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const png = makePng(2, 2);
+  const command = browserRead.parse({ action: 'capture', tab: 'tab-abc-1', format: 'png', save: true });
+  let id = '';
+  let retained = 0;
+  const outcome = broker.run(desktop, 'thread-a', command, undefined, (request) => {
+    id = request.id;
+    assert.equal('save' in request, false, 'save is stripped before the desktop');
+  }, undefined, undefined, (image, context) => {
+    retained++;
+    assert.equal(context.id, id);
+    assert.equal(context.thread, 'thread-a');
+    assert.equal(context.tab, 'tab-abc-1');
+    return {
+      status: 'saved',
+      artifact: {
+        id: 'browser-image-1', mediaType: image.mimeType,
+        width: image.width, height: image.height, bytes: png.length,
+      },
+    };
+  });
+  const image = { data: png.toString('base64'), mimeType: 'image/png', width: 2, height: 2 };
+  const desktopClaim = {
+    status: 'done',
+    image,
+    saved: { status: 'saved', artifact: { id: 'desktop-claim' } },
+  };
+  assert.equal(broker.complete({}, id, desktopClaim), false, 'wrong desktop');
+  assert.equal(broker.complete(desktop, 'not-the-request', desktopClaim), false, 'wrong request');
+  assert.equal(broker.complete(desktop, id, desktopClaim), true);
+  const result = await outcome;
+  assert.equal(retained, 1);
+  assert.deepEqual(result.image, image);
+  assert.deepEqual(result.saved, {
+    status: 'saved',
+    artifact: { id: 'browser-image-1', mediaType: 'image/png', width: 2, height: 2, bytes: png.length },
+  });
+  assert.ok(!JSON.stringify(result).includes('path'), 'no path or temporary path is exposed');
+  assert.ok(!JSON.stringify(result).includes('desktop-claim'), 'the desktop cannot claim an artifact');
+});
+
+test('capture_full_page save attaches only Runner metadata to the original PNG', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const png = makePng(5, 3);
+  const image = { data: png.toString('base64'), mimeType: 'image/png', width: 5, height: 3 };
+  let id = '';
+  const outcome = broker.run(
+    desktop,
+    'thread-a',
+    browserRead.parse({ action: 'capture_full_page', tab: 'tab-abc-1', save: true }),
+    undefined,
+    (request) => {
+      id = request.id;
+      assert.equal('save' in request, false);
+    },
+    undefined,
+    undefined,
+    (original) => ({
+      status: 'saved',
+      artifact: {
+        id: 'full-page-1', mediaType: original.mimeType,
+        width: original.width, height: original.height, bytes: png.length,
+      },
+    }),
+  );
+  assert.equal(broker.complete(desktop, id, { status: 'done', image }), true);
+  const result = await outcome;
+  assert.deepEqual(result.image, image);
+  assert.deepEqual(result.saved, {
+    status: 'saved',
+    artifact: { id: 'full-page-1', mediaType: 'image/png', width: 5, height: 3, bytes: png.length },
+  });
+  assert.ok(!JSON.stringify(result).includes('path'));
+});
+
+test('a save never runs after its original owner desktop disconnects', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const png = makePng(2, 2);
+  const image = { data: png.toString('base64'), mimeType: 'image/png', width: 2, height: 2 };
+  let id = '';
+  let retained = 0;
+  const outcome = broker.run(
+    desktop,
+    'thread-a',
+    browserRead.parse({ action: 'capture', tab: 'tab-abc-1', format: 'png', save: true }),
+    undefined,
+    (request) => { id = request.id; },
+    undefined,
+    undefined,
+    () => { retained++; return { status: 'not_saved', reason: 'must not run' }; },
+  );
+  broker.disconnected(desktop);
+  assert.equal(broker.complete(desktop, id, { status: 'done', image }), false);
+  assert.equal((await outcome).status, 'not_executed');
+  assert.equal(retained, 0);
+});
+
+test('a save refusal or a late abort never changes the capture result', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const png = makePng(3, 2);
+  const image = { data: png.toString('base64'), mimeType: 'image/png', width: 3, height: 2 };
+
+  let id = '';
+  const controller = new AbortController();
+  let retained = 0;
+  const aborted = broker.run(
+    desktop,
+    'thread-a',
+    browserRead.parse({ action: 'capture_full_page', tab: 'tab-abc-1', save: true }),
+    controller.signal,
+    (request) => { id = request.id; },
+    undefined,
+    undefined,
+    () => { retained++; return { status: 'not_saved', reason: 'No room' }; },
+  );
+  controller.abort();
+  assert.equal(broker.complete(desktop, id, { status: 'done', image }), false);
+  assert.equal((await aborted).status, 'not_executed');
+  assert.equal(retained, 0, 'a late abort never starts a save');
+
+  const refused = broker.run(
+    desktop,
+    'thread-a',
+    browserRead.parse({ action: 'capture', tab: 'tab-abc-1', format: 'png', save: true }),
+    undefined,
+    (request) => { id = request.id; },
+    undefined,
+    undefined,
+    () => ({ status: 'not_saved', reason: 'This thread has no room for another picture.' }),
+  );
+  assert.equal(broker.complete(desktop, id, { status: 'done', image }), true);
+  const result = await refused;
+  assert.equal(result.status, 'done');
+  assert.deepEqual(result.image, image);
+  assert.deepEqual(result.saved, {
+    status: 'not_saved',
+    reason: 'This thread has no room for another picture.',
+  });
+  assert.ok(!JSON.stringify(result).includes('path'));
+
+  const unauthorized = broker.run(
+    desktop,
+    'thread-a',
+    browserRead.parse({ action: 'capture', tab: 'tab-abc-1', format: 'png', save: true }),
+    undefined,
+    (request) => { id = request.id; },
+    undefined,
+    undefined,
+    () => ({ status: 'not_saved', reason: 'The Browser capture is no longer authorized.' }),
+  );
+  assert.equal(broker.complete(desktop, id, { status: 'done', image }), true);
+  const denied = await unauthorized;
+  assert.equal(denied.status, 'done');
+  assert.deepEqual(denied.image, image);
+  assert.deepEqual(denied.saved, {
+    status: 'not_saved',
+    reason: 'The Browser capture is no longer authorized.',
+  });
+  assert.ok(!JSON.stringify(denied).includes('path'));
+});
+
+test('plain capture keeps its old reply and never invokes retention', async () => {
+  const broker = new DesktopBrowserBroker<object>();
+  const desktop = {};
+  const png = makePng(2, 2);
+  const image = { data: png.toString('base64'), mimeType: 'image/png', width: 2, height: 2 };
+  let id = '';
+  let retained = 0;
+  const outcome = broker.run(desktop, 'thread-a', { action: 'capture', tab: 'tab-abc-1', format: 'png' }, undefined, (request) => {
+    id = request.id;
+    assert.equal('save' in request, false);
+  }, undefined, undefined, () => {
+    retained++;
+    return { status: 'not_saved', reason: 'must not run' };
+  });
+  assert.equal(broker.complete(desktop, id, {
+    status: 'done', image, saved: { status: 'saved', artifact: { id: 'desktop-claim' } },
+  }), true);
+  const result = await outcome;
+  assert.deepEqual(result, { status: 'done', image });
+  assert.equal(retained, 0);
+  assert.equal('saved' in result, false);
 });

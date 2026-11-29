@@ -387,6 +387,33 @@ format and actual pixel dimensions. A capture discards a frame if the
 page, viewport, protected-value check or ownership changes during the
 read. The original `screenshot` reply still returns a PNG.
 
+`capture` and `capture_full_page` also accept an optional `save: true`.
+The Runner validates the flag, removes it before sending the command to
+the desktop, and keeps the save decision only on its own pending request.
+A saved capture still returns the original `image` unchanged and adds:
+
+```ts
+saved:
+  | { status: "saved"; artifact: {
+      id: string; mediaType: "image/png" | "image/jpeg";
+      width: number; height: number; bytes: number
+    } }
+  | { status: "not_saved"; reason: string }
+```
+
+The artifact is Runner-owned and opaque: no filesystem path, temporary
+path, desktop-supplied artifact or sharing URL is returned. The desktop
+cannot assert that an artifact was saved. Saving is performed only for a
+plain successful result of that same request ID from the original
+attested desktop connection, while the thread, tab, permission and
+request are still current and before the request deadline. It uses the
+existing bounded image payload and the same media quota as other
+non-Full-access picture additions. If saving is refused, unavailable,
+too large, cancelled or expired, the capture remains `done` with its
+original image and `saved.status` is `"not_saved"`; no path or newly
+persisted artifact is returned. Omitting `save` preserves the old reply
+and permissions exactly.
+
 The `diagnostics` extension reads bounded console, network and completed
 action metadata from one committed Browser document. Each stream reports
 the count of older entries it dropped. Console text, full request paths,
