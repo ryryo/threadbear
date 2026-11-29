@@ -1497,8 +1497,8 @@ impl SidePane {
         }
         let had_keys = page.has_keyboard();
         if let Some(find) = self.browser.find.as_mut() {
-            find.thread = thread.id.clone();
-            find.tab = id.clone();
+            find.thread = thread.id;
+            find.tab = id;
             find.page_had_keys = had_keys;
             find.loads = page.loads();
             find.address = page.address();
@@ -1523,8 +1523,8 @@ impl SidePane {
                 pending: false,
                 activate_first: false,
                 session: 0,
-                thread: thread.id.clone(),
-                tab: id.clone(),
+                thread: thread.id,
+                tab: id,
                 page_had_keys: had_keys,
                 loads: page.loads(),
                 address: page.address(),
@@ -1556,7 +1556,7 @@ impl SidePane {
         let empty = query.is_empty();
         find.pending = !empty;
         find.activate_first = !empty;
-        self.browser.find_last_query = query.clone();
+        self.browser.find_last_query = query;
         if empty {
             find.session += 1;
             find._results = None;
@@ -1914,48 +1914,7 @@ impl SidePane {
             .px(px(6.))
             .flex_none();
         for (index, tab) in tabs.iter().enumerate() {
-            let page = crate::web_panels::browser_tab_page(&thread.id, &tab.id, cx);
-            let title = page.map(|p| p.title()).filter(|title| !title.is_empty());
-            let title = title.unwrap_or_else(|| format!("{} {}", tr!("Tab"), index + 1));
-            let title = title.chars().take(32).collect::<String>();
-            let (thread_id, id) = (thread.id.clone(), tab.id.clone());
-            let select_focus = focus.clone();
-            let select = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                window.focus(&select_focus, cx);
-                this.cancel_browser_note();
-                crate::web_panels::browser_select(&thread_id, &id, cx);
-                this.browser_note_shown(&thread_id, cx);
-                this.browser_close_find_with(false, cx);
-                this.save_browser_lifetime(&thread_id, cx);
-                cx.notify();
-            });
-            let (close_key, close_id) = (format!("browser-close-{}", tab.id), tab.id.clone());
-            let show_tip = threadbear_core::trf!("Show Browser tab {title}", title = title.clone());
-            let close_tip =
-                threadbear_core::trf!("Close Browser tab {title}", title = title.clone());
-            let pinned = self.browser.pinned.contains(&tab.id);
-            let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.cancel_browser_note();
-                this.browser_close_tab(&close_id, window, cx);
-            });
-            row = row.child(
-                h_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(1.))
-                    .child(
-                        PushButton::new(tab.id.clone(), title, show_tip)
-                            .small()
-                            .disabled(selected == Some(tab.id.as_str()))
-                            .render(cx, select),
-                    )
-                    .child(
-                        PushButton::new(close_key, "×", close_tip)
-                            .small()
-                            .disabled(pinned)
-                            .render(cx, close),
-                    ),
-            );
+            row = row.child(self.render_embedded_tab(&thread.id, tab, index, selected, &focus, cx));
         }
         let full = crate::web_panels::browser_at_capacity(cx);
         let new_tip = if full {
@@ -2057,9 +2016,8 @@ impl SidePane {
         let pinned = selected.is_some_and(|id| self.browser.pinned.contains(id));
         let pin_thread = thread.id.clone();
         let pin_id = selected.map(str::to_owned);
-        let pin_focus = focus.clone();
         let pin = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&pin_focus, cx);
+            window.focus(&focus, cx);
             if let Some(id) = &pin_id {
                 this.browser.toggle_pin(&pin_thread, id, cx);
                 this.save_browser_lifetime(&pin_thread, cx);
@@ -2111,91 +2069,83 @@ impl SidePane {
         row
     }
 
-    fn render_browsing(
-        &mut self,
+    fn render_embedded_tab(
+        &self,
+        thread_id: &str,
+        tab: &crate::web_panels::BrowserTab,
+        index: usize,
+        selected: Option<&str>,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let page = crate::web_panels::browser_tab_page(thread_id, &tab.id, cx);
+        let title = page.map(|p| p.title()).filter(|title| !title.is_empty());
+        let title = title.unwrap_or_else(|| format!("{} {}", tr!("Tab"), index + 1));
+        let title = title.chars().take(32).collect::<String>();
+        let (thread_id, id) = (thread_id.to_owned(), tab.id.clone());
+        let select_focus = focus.clone();
+        let select = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            window.focus(&select_focus, cx);
+            this.cancel_browser_note();
+            crate::web_panels::browser_select(&thread_id, &id, cx);
+            this.browser_note_shown(&thread_id, cx);
+            this.browser_close_find_with(false, cx);
+            this.save_browser_lifetime(&thread_id, cx);
+            cx.notify();
+        });
+        let (close_key, close_id) = (format!("browser-close-{}", tab.id), tab.id.clone());
+        let show_tip = threadbear_core::trf!("Show Browser tab {title}", title = title.clone());
+        let close_tip = threadbear_core::trf!("Close Browser tab {title}", title = title.clone());
+        let pinned = self.browser.pinned.contains(&tab.id);
+        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.cancel_browser_note();
+            this.browser_close_tab(&close_id, window, cx);
+        });
+        h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(1.))
+            .child(
+                PushButton::new(tab.id.clone(), title, show_tip)
+                    .small()
+                    .disabled(selected == Some(tab.id.as_str()))
+                    .render(cx, select),
+            )
+            .child(
+                PushButton::new(close_key, "×", close_tip)
+                    .small()
+                    .disabled(pinned)
+                    .render(cx, close),
+            )
+    }
+
+    fn render_browser_controls(
+        &self,
         thread: &ThreadSummary,
-        window: &mut Window,
+        page: Option<&Rc<threadbear_web::PanelPage>>,
+        selected: Option<&str>,
+        url: String,
+        focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = palette(cx);
-        let pane_focus = self.browser.focus(cx);
-        let selected = crate::web_panels::browser_selected(&thread.id, cx);
-        let tabs = self.browser.ordered_tabs(&thread.id, cx);
-        let page = crate::web_panels::browser_page(&thread.id, cx);
-        self.browser_note_shown(&thread.id, cx);
-        // A page that navigated itself has a new document: the old CEF find
-        // result is not its own, so the bar goes before it draws.
-        let moved = self.browser.find.as_ref().is_some_and(|find| {
-            selected.as_deref() == Some(find.tab.as_str())
-                && page.as_ref().is_some_and(|page| {
-                    page.loads() != find.loads || page.address() != find.address
-                })
-        });
-        if moved {
-            self.browser_drop_find(cx);
-        }
-        let stored = tabs
-            .iter()
-            .find(|tab| Some(&tab.id) == selected.as_ref())
-            .map(|tab| tab.url.clone())
-            .unwrap_or_default();
-        let url = page
-            .as_ref()
-            .map(|p| p.address())
-            .filter(|a| !a.is_empty())
-            .unwrap_or_else(|| stored.clone());
-        let tab_row = self.render_embedded_tabs(thread, &tabs, selected.as_deref(), window, cx);
-        let input = self.browser_address(window, cx);
-        input.update(cx, |s, cx| {
-            s.set_placeholder(
-                if url.is_empty() {
-                    tr!("Enter a URL or search").to_owned()
-                } else {
-                    url.clone()
-                },
-                window,
-                cx,
-            )
-        });
-        let address_input = input.clone();
-        let address_keys = cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-            if ev.keystroke.key == "escape" {
-                this.browser_address_escape(&address_input, window, cx);
-                cx.stop_propagation();
-            }
-        });
-        let bar = h_flex().gap(px(5.)).p(px(6.)).flex_none().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .bg(p.hover)
-                .rounded(px(6.))
-                .on_key_down(address_keys)
-                .child(
-                    Input::new(&input)
-                        .appearance(false)
-                        .small()
-                        .text_size(px(style::size::LABEL)),
-                ),
-        );
+        let page = page.cloned();
+        let has_page = page.is_some();
+        let can_find = page.as_ref().is_some_and(|page| !page.loading());
         let chrome = url.clone();
         let find =
             cx.listener(|this, _: &ClickEvent, window, cx| this.browser_open_find(window, cx));
         let history_thread = thread.id.clone();
-        let history_focus = pane_focus.clone();
+        let history_focus = focus.clone();
         let history = cx.listener(move |this, _: &ClickEvent, window, cx| {
             window.focus(&history_focus, cx);
             this.browser_open_history(&history_thread, cx)
         });
-        let edit_focus = pane_focus.clone();
         let edit = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&edit_focus, cx);
+            window.focus(&focus, cx);
             this.browser.edit_open = !this.browser.edit_open;
             cx.notify();
         });
-        let has_page = page.is_some();
-        let can_find = page.as_ref().is_some_and(|page| !page.loading());
-        let buttons = h_flex()
+        h_flex()
             .flex_wrap()
             .gap(px(4.))
             .px(px(6.))
@@ -2355,7 +2305,85 @@ impl SidePane {
                         }),
                     )
                 },
-            );
+            )
+            .into_any_element()
+    }
+
+    fn render_browsing(
+        &mut self,
+        thread: &ThreadSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let pane_focus = self.browser.focus(cx);
+        let selected = crate::web_panels::browser_selected(&thread.id, cx);
+        let tabs = self.browser.ordered_tabs(&thread.id, cx);
+        let page = crate::web_panels::browser_page(&thread.id, cx);
+        self.browser_note_shown(&thread.id, cx);
+        // A page that navigated itself has a new document: the old CEF find
+        // result is not its own, so the bar goes before it draws.
+        let moved = self.browser.find.as_ref().is_some_and(|find| {
+            selected.as_deref() == Some(find.tab.as_str())
+                && page.as_ref().is_some_and(|page| {
+                    page.loads() != find.loads || page.address() != find.address
+                })
+        });
+        if moved {
+            self.browser_drop_find(cx);
+        }
+        let stored = tabs
+            .iter()
+            .find(|tab| Some(&tab.id) == selected.as_ref())
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let url = page
+            .as_ref()
+            .map(|p| p.address())
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| stored.clone());
+        let tab_row = self.render_embedded_tabs(thread, &tabs, selected.as_deref(), window, cx);
+        let input = self.browser_address(window, cx);
+        input.update(cx, |s, cx| {
+            s.set_placeholder(
+                if url.is_empty() {
+                    tr!("Enter a URL or search").to_owned()
+                } else {
+                    url.clone()
+                },
+                window,
+                cx,
+            )
+        });
+        let address_input = input.clone();
+        let address_keys = cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                this.browser_address_escape(&address_input, window, cx);
+                cx.stop_propagation();
+            }
+        });
+        let bar = h_flex().gap(px(5.)).p(px(6.)).flex_none().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .bg(p.hover)
+                .rounded(px(6.))
+                .on_key_down(address_keys)
+                .child(
+                    Input::new(&input)
+                        .appearance(false)
+                        .small()
+                        .text_size(px(style::size::LABEL)),
+                ),
+        );
+        let buttons = self.render_browser_controls(
+            thread,
+            page.as_ref(),
+            selected.as_deref(),
+            url,
+            pane_focus,
+            cx,
+        );
         let history_view = if self.browser.history_open {
             Some(self.render_browser_history(thread, cx))
         } else {
@@ -2610,7 +2638,6 @@ impl SidePane {
         };
         let pane = cx.weak_entity();
         let step = pane.clone();
-        let done = pane.clone();
         let bar = crate::file_find::find_bar(
             &find.input,
             count,
@@ -2620,7 +2647,7 @@ impl SidePane {
                     .ok();
             }),
             Rc::new(move |window, cx: &mut App| {
-                done.update(cx, |this, cx| this.browser_close_find(window, cx))
+                pane.update(cx, |this, cx| this.browser_close_find(window, cx))
                     .ok();
             }),
             cx,
