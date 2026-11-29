@@ -151,6 +151,7 @@ impl Composer {
                             .id("initial-bot-model-prompt")
                             .min_w_0()
                             .test_support()
+                            .role(Role::Label)
                             .aria_label(text.clone())
                             .child(text),
                     ),
@@ -159,60 +160,7 @@ impl Composer {
             if matches!(card.state, CardState::Unselected | CardState::Lost)
                 && !card.models.is_empty()
             {
-                let mut groups: Vec<(&str, &str, Vec<&Model>)> = Vec::new();
-                for model in &card.models {
-                    if let Some(group) = groups.iter_mut().find(|group| group.0 == model.provider) {
-                        group.2.push(model);
-                    } else {
-                        groups.push((&model.provider, &model.provider_name, vec![model]));
-                    }
-                }
-                let mut choices = div()
-                    .id("initial-bot-models")
-                    .max_h(px(148.))
-                    .overflow_y_scroll();
-                for (_, provider, models) in groups {
-                    let mut buttons = h_flex().flex_wrap().gap(px(5.));
-                    for model in models {
-                        let reference = model.reference.clone();
-                        let title = format!("{} · {provider}", model.name);
-                        let tip = if card.default_model.as_deref() == Some(reference.as_str()) {
-                            format!("{title} · {}", tr!("Default"))
-                        } else {
-                            title
-                        };
-                        let tip: SharedString = tip.into();
-                        buttons = buttons.child(
-                            div()
-                                .id(SharedString::from(reference.clone()))
-                                .test_support()
-                                .aria_label(tip.clone())
-                                .child(
-                                    Button::new("select-initial-model")
-                                        .small()
-                                        .outline()
-                                        .label(model.name.clone())
-                                        .disabled(busy)
-                                        .tooltip(tip)
-                                        .on_click(cx.listener(move |composer, _, _, cx| {
-                                            composer.choose_initial_bot_model(&reference, cx)
-                                        })),
-                                ),
-                        );
-                    }
-                    choices = choices.child(
-                        v_flex()
-                            .gap(px(3.))
-                            .pb(px(6.))
-                            .child(
-                                div()
-                                    .text_color(style::secondary_text(cx))
-                                    .child(provider.to_owned()),
-                            )
-                            .child(buttons),
-                    );
-                }
-                row = row.child(choices);
+                row = row.child(Self::render_initial_bot_model_choices(card, busy, cx));
             }
             let mut actions = h_flex().flex_wrap().gap(px(5.));
             if let Some(id) = card.login_to_repair.clone() {
@@ -237,6 +185,7 @@ impl Composer {
                 div()
                     .id("manage-initial-bot-models")
                     .test_support()
+                    .a11y_role(Role::GenericContainer)
                     .aria_label(tr!("Manage models"))
                     .child(
                         Button::new("settings-models")
@@ -284,6 +233,7 @@ impl Composer {
                 div()
                     .id("initial-bot-model-error")
                     .test_support()
+                    .role(Role::Alert)
                     .aria_label(error.clone())
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
@@ -302,6 +252,68 @@ impl Composer {
             }
         }
         Some(row.into_any_element())
+    }
+
+    fn render_initial_bot_model_choices(
+        card: &Card,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut groups: Vec<(&str, &str, Vec<&Model>)> = Vec::new();
+        for model in &card.models {
+            if let Some(group) = groups.iter_mut().find(|group| group.0 == model.provider) {
+                group.2.push(model);
+            } else {
+                groups.push((&model.provider, &model.provider_name, vec![model]));
+            }
+        }
+        let mut choices = div()
+            .id("initial-bot-models")
+            .max_h(px(148.))
+            .overflow_y_scroll();
+        for (_, provider, models) in groups {
+            let mut buttons = h_flex().flex_wrap().gap(px(5.));
+            for model in models {
+                let reference = model.reference.clone();
+                let title = format!("{} · {provider}", model.name);
+                let tip = if card.default_model.as_deref() == Some(reference.as_str()) {
+                    format!("{title} · {}", tr!("Default"))
+                } else {
+                    title
+                };
+                let tip: SharedString = tip.into();
+                buttons = buttons.child(
+                    div()
+                        .id(SharedString::from(reference.clone()))
+                        .test_support()
+                        .a11y_role(Role::GenericContainer)
+                        .aria_label(tip.clone())
+                        .child(
+                            Button::new("select-initial-model")
+                                .small()
+                                .outline()
+                                .label(model.name.clone())
+                                .disabled(busy)
+                                .tooltip(tip)
+                                .on_click(cx.listener(move |composer, _, _, cx| {
+                                    composer.choose_initial_bot_model(&reference, cx)
+                                })),
+                        ),
+                );
+            }
+            choices = choices.child(
+                v_flex()
+                    .gap(px(3.))
+                    .pb(px(6.))
+                    .child(
+                        div()
+                            .text_color(style::secondary_text(cx))
+                            .child(provider.to_owned()),
+                    )
+                    .child(buttons),
+            );
+        }
+        choices.into_any_element()
     }
 
     fn load_initial_bot_model(&mut self, cx: &mut Context<Self>) {

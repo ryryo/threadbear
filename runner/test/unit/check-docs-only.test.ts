@@ -67,6 +67,7 @@ function checkout() {
   put('features/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
   put('features/node_modules/.keep', '');
   put('scripts/build-bot-profile-panel.mjs', '');
+  put('scripts/build-bot-create-panel.mjs', '');
   put('scripts/i18n-check.ts', '');
   put('scripts/i18n.test.ts', "import { test } from 'node:test';\ntest('ok', () => {});\n");
   put('desktop/.keep', '');

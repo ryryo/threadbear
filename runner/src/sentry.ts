@@ -161,6 +161,7 @@ export const ERROR_CLASSES: ReadonlySet<string> = new Set([
   'AbortError', 'TimeoutError', 'SystemError', 'DOMException',
   'AcpExitedError', 'AcpRpcError', 'AmbiguousPeer', 'BoxBootRefused', 'BoxFolderBroken', 'CheckRefused', 'CodexExitedError', 'CodexRpcError',
   'ConvexAdminError', 'CronError', 'ForeignPeer', 'GaveUp', 'HeldLocal', 'KeysBusy', 'ModelListsPending', 'NoSwitches', 'Refused', 'RewindRefusedError',
+  'ProfileCreationUnconfirmed',
   'RpcClientError', 'RpcError', 'RunnerJsonError', 'RunnerNotProvedError', 'SessionNotFoundError', 'SessionUsageLimitError',
   'SpawnRefused', 'SpecialFile', 'StaleProcess', 'TooBig', 'Unknown', 'UnresolvedPeer', 'Waiting',
 ]);

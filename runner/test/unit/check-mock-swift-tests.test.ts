@@ -40,6 +40,7 @@ function checkout() {
   put('runner/test/deploy/run.sh', 'exit 0\n');
   put('site/scripts/build.mjs', '');
   put('scripts/build-bot-profile-panel.mjs', '');
+  put('scripts/build-bot-create-panel.mjs', '');
   put('scripts/i18n-check.ts', '');
   put('scripts/i18n.test.ts', '');
   put('features/verify-pairing.mjs', '');
