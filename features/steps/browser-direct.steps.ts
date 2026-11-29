@@ -6,7 +6,7 @@ import { okValue, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
 
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number };
-type BrowserDump = Dump & { keyboard?: string; panels?: unknown; webPanels?: { pages: Page[] } };
+type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] } };
 type Snapshot = { elements: { ref: string; label: string }[] } & BrowserResult;
 type Fixture = ThreadbearWorld & {
   directThread: string;
@@ -38,22 +38,21 @@ async function contents(world: Fixture, id: string, js: string) {
   }))) as { value: unknown }).value;
 }
 
-async function pin(world: Fixture, url: string, title: string) {
-  await world.app.do({ cmd: 'mock', method: 'pin', params: {
-    threadId: world.directThread, url, title, show: true,
-  } });
-  await world.until(`visible pin ${title}`, (d) =>
-    JSON.stringify((d as BrowserDump).panels ?? {}).includes(title), 10000);
-  await world.app.do({ cmd: 'highlight', choose: 'Open in Panel', row: title });
-  return world.until(`live Browser page at ${url}`, d =>
+async function openVisibleTab(world: Fixture, address: string) {
+  const url = new URL(address).href;
+  await world.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
+  await world.app.do({ cmd: 'type', text: url, here: true });
+  await world.app.do({ cmd: 'return' });
+  return world.until(`visible embedded tab at ${url}`, d =>
     pages(d).find(p => p.key.startsWith(`browser:${world.directThread}:`) &&
-      p.address === url && !p.hidden && !p.loading), 60000);
+      p.address === url && !p.hidden && !p.loading), 25000);
 }
 
 Given('the Browser has two live tabs in this thread', async function (this: Fixture) {
   this.directThread = (await this.open('Morning brief')).id;
   const fixture = sites();
-  const a = await pin(this, fixture.home, 'First Browser tab');
+  await this.app.do({ cmd: 'click', tipPrefix: "This thread's browser" });
+  const a = await openVisibleTab(this, fixture.home);
   this.directA = a.key.split(':').at(-1)!;
   await contents(this, this.directA, `(() => {
     const field = document.createElement('input');
@@ -79,13 +78,7 @@ Given('the Browser has two live tabs in this thread', async function (this: Fixt
     document.body.prepend(field, sensitive, button, shadowHost, mirror);
     return true;
   })()`);
-  await this.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
-  const secondUrl = new URL(fixture.other).href;
-  await this.app.do({ cmd: 'type', text: secondUrl, here: true });
-  await this.app.do({ cmd: 'return' });
-  const b = await this.until('new tab B with the address entered in the Browser bar', d =>
-    pages(d).find(p => p.key.startsWith(`browser:${this.directThread}:`) &&
-      p.address === secondUrl && !p.hidden && !p.loading), 25000);
+  const b = await openVisibleTab(this, fixture.other);
   this.directB = b.key.split(':').at(-1)!;
   assert.notEqual(this.directA, this.directB);
   await contents(this, this.directB, "document.body.dataset.identity = 'B'");
