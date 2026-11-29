@@ -482,12 +482,12 @@ and is visible, enabled and not private. The command never calls `focus()`,
 changes AppKit focus or the first responder, posts an OS key, reads the
 clipboard or opens a URL. It uses the existing tab ownership, document
 generation, main-frame identity and focused-frame checks before sending.
-A target that is not already focused is refused rather than focused. A
-successful receipt means Chromium accepted the key dispatch; inspect the
-page to learn the actual field effect. Partial or unconfirmed delivery is
-reported as `outcome_unknown`. Existing `fill` remains the value-setting
-route and is not replaced by native keys. Native wheel and drag behavior is
-unchanged and is not part of this command.
+A target that is not already focused is refused. Chromium must acknowledge
+the input, and the same field must receive the trusted input or Enter event.
+Committed text is a single insertion, with no keydown events for its
+individual characters. Inspect the page to learn the field's final value or
+an Enter action's effect. Unconfirmed delivery is reported as
+`outcome_unknown`. Existing `fill` is available for setting a field's value.
 
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the

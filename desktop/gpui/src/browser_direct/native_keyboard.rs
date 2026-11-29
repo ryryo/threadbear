@@ -2,8 +2,8 @@
 //
 // This adapter is deliberately narrow: one bounded committed-text insertion,
 // or one page-only key chord. It reuses the existing `browser_direct`
-// ownership, current-document, expiry, world and busy gates, then sends CEF
-// key events to the exact `PanelPage` through `CefInput`. It never moves the
+// ownership, current-document, expiry, world and busy gates, then sends two
+// fixed Chromium Input operations to the exact `PanelPage`. It never moves the
 // desktop pointer, changes AppKit focus, reads the clipboard, opens an
 // external app, runs a browser command, or posts an OS key event.
 //
@@ -25,10 +25,11 @@
 //   `guest-key-event-plan.ts`: page-only key runs, Enter's character event,
 //   modifier state, and native edit commands rather than OS keys.
 //
-// CEF's windowed `send_key_event` is the page path. Its IME and drag-target
-// methods are windowless-only, so committed Unicode is sent as `KEYEVENT_CHAR`
-// events, not an IME composition. Real IME (composing text, underlines, a
-// multi-character commit) remains outside this command.
+// CEF's windowed send_key_event did not reach the editor in the signed
+// macOS background-tab fixture. Chromium's bounded input methods focus
+// the renderer widget logically and return an acknowledgement. The exact
+// editor must also report trusted delivery through the isolated world.
+// Committed text does not start an IME composition.
 //
 // The desktop Browser command registers this module and routes its `Busy`
 // path here. The runner/MCP protocol shape, capability advertisement and
@@ -349,31 +350,6 @@ fn same_tab(page: &Rc<PanelPage>, request: &Request, cx: &AsyncApp) -> bool {
     })
 }
 
-struct PageGate<'a> {
-    request: &'a Request,
-    control: &'a TabControl,
-}
-
-impl threadbear_web::direct_input::Gate for PageGate<'_> {
-    fn generation(&self) -> u64 {
-        self.control.generation.get()
-    }
-
-    fn cancelled(&self) -> bool {
-        self.request.cancelled.get()
-            || self
-                .request
-                .client
-                .as_ref()
-                .and_then(|client| client.connected_session())
-                != Some(self.request.session)
-    }
-
-    fn expired(&self) -> bool {
-        super::millis() >= self.request.deadline
-    }
-}
-
 /// Run the native keyboard route after the parent's common ownership, expiry
 /// and `Busy` gates. The caller owns the `Busy` guard; this function rechecks
 /// the same page and never creates another one.
@@ -407,7 +383,7 @@ pub(crate) async fn dispatch(
     if !run.owned() {
         return denied("The tab changed before native keyboard dispatch.");
     }
-    run.dispatch_input()
+    run.dispatch_input(world).await
 }
 
 fn guard_refusal(
@@ -556,88 +532,97 @@ impl Run<'_> {
         Ok(second)
     }
 
-    fn dispatch_input(&self) -> Value {
-        let gate = PageGate {
-            request: self.request,
-            control: self.control,
+    async fn dispatch_input(&self, world: i64) -> Value {
+        let (kind, shift) = match &self.action.action {
+            Action::Text(_) => ("text", false),
+            Action::Chord { modifiers, .. } => ("enter", *modifiers != 0),
         };
+        let start = json!({
+            "action": "native_keyboard_start", "id": self.request.id, "ref": self.action.reference,
+            "epoch": self.state.generation, "deadline": self.request.deadline, "kind": kind, "shift": shift
+        });
+        if self
+            .witness(world, start)
+            .await
+            .is_none_or(|answer| answer["status"] != "done")
+            || !self.owned()
+        {
+            return denied("The focused field is no longer available for native keyboard input.");
+        }
         self.page.begin_direct_action();
-        let mut keys = threadbear_web::direct_input::InputState::default();
-        let receipt = match &self.action.action {
-            Action::Text(text) => self.input.type_text(&gate, &mut keys, text),
-            Action::Chord { modifiers, .. } => {
-                self.input.press_enter(&gate, &mut keys, *modifiers != 0)
+        let accepted = match &self.action.action {
+            Action::Text(text) => {
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                super::devtools(
+                    self.page,
+                    "Input.insertText",
+                    json!({"text": text}),
+                    self.cx,
+                )
+                .await
+                .is_some()
             }
+            Action::Chord { .. } => self.press_enter(shift).await,
         };
-
-        // The CefInput methods already try a same-document release. If the
-        // document/owner went away, tell CEF that capture is lost even when no
-        // tracked key remains, then retry any key-up that was left behind.
-        let document_changed = self.page.loads() != self.state.loads
-            || self.page.address() != self.state.address
-            || self.control.generation.get() != self.state.generation;
-        if document_changed {
-            let _ = keys.document_lost(&self.input);
-        }
-        if keys.held() {
-            let _ = keys.release_all(&self.input);
-        }
-        if keys.held() {
-            let _ = keys.document_lost(&self.input);
-        }
-        let stable_after =
-            self.state
-                .after(self.request, self.page, self.control, &self.input, self.cx);
-        self.result(receipt, stable_after, keys.held())
+        let observed = self
+            .witness(
+                world,
+                json!({
+                    "action": "native_keyboard_finish", "id": self.request.id,
+                }),
+            )
+            .await
+            .is_some_and(|answer| answer["delivered"] == true);
+        self.result(accepted, observed)
     }
 
-    fn result(
-        &self,
-        receipt: threadbear_web::direct_input::Receipt,
-        stable_after: bool,
-        held: bool,
-    ) -> Value {
-        let reason = receipt.reason.unwrap_or_else(|| {
-            "The native keyboard action did not confirm on the same page.".to_owned()
+    async fn witness(&self, world: i64, query: Value) -> Option<Value> {
+        let expression = format!("globalThis.threadbearDirect?.({query}) ?? null");
+        super::eval(self.page, world, &expression, self.cx).await
+    }
+
+    async fn press_enter(&self, shift: bool) -> bool {
+        let modifiers = if shift { 8 } else { 0 };
+        let mut event = json!({
+            "type": "keyDown", "key": "Enter", "code": "Enter",
+            "modifiers": modifiers, "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 36,
         });
-        match receipt_disposition(receipt.status, stable_after, held) {
-            Disposition::Done => return json!({"status":"done"}),
-            Disposition::NotExecuted => return denied(&reason),
-            Disposition::Unknown => {}
+        event["text"] = json!("\r");
+        let pressed = super::devtools(self.page, "Input.dispatchKeyEvent", event.clone(), self.cx)
+            .await
+            .is_some();
+        if !self.owned() {
+            return false;
+        }
+        event["type"] = json!("keyUp");
+        event
+            .as_object_mut()
+            .expect("fixed keyboard event")
+            .remove("text");
+        let released = super::devtools(self.page, "Input.dispatchKeyEvent", event, self.cx)
+            .await
+            .is_some();
+        pressed && released
+    }
+
+    fn result(&self, accepted: bool, observed: bool) -> Value {
+        let stable = self
+            .state
+            .after(self.request, self.page, self.control, &self.input, self.cx);
+        if confirmed(accepted, observed, stable) {
+            return json!({"status":"done"});
         }
         if self.control.generation.get() == self.state.generation
             && self.page.loads() == self.state.loads
         {
             self.control.uncertain.set(Some(self.state.loads));
         }
-        if held {
-            return unknown(&format!(
-                "{reason} A native key may still be held; reload this tab before typing again."
-            ));
-        }
-        unknown(&reason)
+        unknown("The exact field did not confirm native keyboard delivery.")
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Disposition {
-    Done,
-    NotExecuted,
-    Unknown,
-}
-
-fn receipt_disposition(
-    status: threadbear_web::direct_input::ReceiptStatus,
-    stable_after: bool,
-    held: bool,
-) -> Disposition {
-    use threadbear_web::direct_input::ReceiptStatus;
-
-    match (status, stable_after, held) {
-        (ReceiptStatus::NotExecuted, _, false) => Disposition::NotExecuted,
-        (ReceiptStatus::Done, true, false) => Disposition::Done,
-        _ => Disposition::Unknown,
-    }
+fn confirmed(accepted: bool, observed: bool, stable: bool) -> bool {
+    accepted && observed && stable
 }
 
 fn denied(reason: &str) -> Value {
@@ -836,27 +821,14 @@ mod tests {
 
     #[test]
     fn receipts_never_turn_a_partial_or_unstable_send_into_done() {
-        use threadbear_web::direct_input::ReceiptStatus;
-        assert_eq!(
-            receipt_disposition(ReceiptStatus::Done, true, false),
-            Disposition::Done
-        );
-        for (status, stable, held) in [
-            (ReceiptStatus::Done, false, false),
-            (ReceiptStatus::Done, true, true),
-            (ReceiptStatus::Partial, true, false),
-            (ReceiptStatus::OutcomeUnknown, true, false),
-            (ReceiptStatus::NotExecuted, true, true),
+        assert!(confirmed(true, true, true));
+        for (accepted, observed, stable) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
         ] {
-            assert_eq!(
-                receipt_disposition(status, stable, held),
-                Disposition::Unknown
-            );
+            assert!(!confirmed(accepted, observed, stable));
         }
-        assert_eq!(
-            receipt_disposition(ReceiptStatus::NotExecuted, false, false),
-            Disposition::NotExecuted
-        );
     }
 
     #[test]

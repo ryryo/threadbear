@@ -965,8 +965,7 @@ When('the agent types into already-focused fields in hidden tab A', async functi
     await sleep(35);
   }
   assert.equal(await contents(this, tab, 'document.querySelector("#native-keyboard-input").value'), 'aé');
-  assert.equal(await contents(this, tab, 'document.body.dataset.inputKeyTrusted'), 'true');
-  assert.equal(await contents(this, tab, 'document.body.dataset.inputKey'), 'a');
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-input-key")'), false);
   assert.equal(await contents(this, tab, 'document.body.dataset.inputBeforeTrusted'), 'true');
   assert.equal(await contents(this, tab, 'document.body.dataset.inputInputTrusted'), 'true');
   assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'native-keyboard-input');
@@ -984,7 +983,7 @@ When('the agent types into already-focused fields in hidden tab A', async functi
     await sleep(35);
   }
   assert.equal(await contents(this, tab, 'document.querySelector("#native-keyboard-editor").textContent'), 'cd');
-  assert.equal(await contents(this, tab, 'document.body.dataset.editorKeyTrusted'), 'true');
+  assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-editor-key")'), false);
   assert.equal(await contents(this, tab, 'document.body.dataset.editorBeforeTrusted'), 'true');
   assert.equal(await contents(this, tab, 'document.body.dataset.editorInputTrusted'), 'true');
 
