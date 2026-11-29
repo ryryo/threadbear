@@ -19,6 +19,7 @@ type Fixture = ThreadbearWorld & {
   directNext?: string;
   directFullImage?: NonNullable<BrowserResult['image']>;
   directCaptureScroll?: number;
+  directMotionBefore?: boolean;
 };
 const pages = (d: Dump) => (d as BrowserDump).webPanels?.pages ?? [];
 const key = (world: Fixture, id: string) => `browser:${world.directThread}:${id}`;
@@ -719,4 +720,48 @@ Then('the tab with protected values cannot be captured in full', async function 
   const refused = await call(this, { action: 'capture_full_page', tab: this.directA });
   assert.equal(refused.status, 'not_executed');
   assert.equal(refused.image, undefined);
+});
+
+const reducedMotion = (world: Fixture, tab: string) =>
+  contents(world, tab, 'matchMedia("(prefers-reduced-motion: reduce)").matches');
+
+async function fixtureFetch(world: Fixture, tab: string, selector: string) {
+  await contents(world, tab, `(() => {
+    document.body.dataset.directFetch = 'pending';
+    fetch('/?direct-network=${selector}', {cache: 'no-store'}).then(
+      response => { document.body.dataset.directFetch = String(response.status); },
+      () => { document.body.dataset.directFetch = 'failed'; },
+    );
+    return true;
+  })()`);
+  const stop = Date.now() + 4500;
+  do {
+    const result = await contents(world, tab, 'document.body.dataset.directFetch');
+    if (result !== 'pending') return result;
+    await sleep(80);
+  } while (Date.now() < stop);
+  throw new Error('The local fixture request did not settle.');
+}
+
+When('the agent takes hidden tab A offline and changes its motion preference', async function (this: Fixture) {
+  const tab = this.directA;
+  const motion = await reducedMotion(this, tab);
+  assert.equal(typeof motion, 'boolean');
+  this.directMotionBefore = motion as boolean;
+  await done(this, { action: 'environment', tab, setting: { setting: 'offline', offline: true } });
+  await done(this, { action: 'environment', tab, setting: {
+    setting: 'media', reduced_motion: motion ? 'no-preference' : 'reduce',
+  } });
+  assert.equal(await reducedMotion(this, tab), !motion);
+});
+
+Then('only tab A loses network access and the agent can restore it', async function (this: Fixture) {
+  const tab = this.directA;
+  assert.equal(await fixtureFetch(this, tab, 'hidden'), 'failed');
+  assert.equal(await fixtureFetch(this, this.directB, 'shown'), '200');
+  await done(this, { action: 'environment', tab, setting: { setting: 'offline', offline: false } });
+  await done(this, { action: 'environment', tab, setting: { setting: 'media', reduced_motion: 'system' } });
+  assert.equal(await fixtureFetch(this, tab, 'restored'), '200');
+  assert.equal(await reducedMotion(this, tab), this.directMotionBefore);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });

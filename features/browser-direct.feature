@@ -142,3 +142,9 @@ Feature: Direct control of embedded Browser tabs
     When the agent captures a tall page without selecting the hidden tab
     Then the PNG includes all three sections and leaves the scroll position unchanged
     And the tab with protected values cannot be captured in full
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Offline and reduced motion stay on the requested tab
+    Given the Browser has two live tabs in this thread
+    When the agent takes hidden tab A offline and changes its motion preference
+    Then only tab A loses network access and the agent can restore it
