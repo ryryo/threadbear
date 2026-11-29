@@ -10,6 +10,7 @@
 //! this file). The picker is the source of truth; this mirrors its wire form.
 
 use serde::{Deserialize, Serialize};
+use threadbear_core::tr;
 
 /// The tools the page picker offers. The first two keep the existing GPUI
 /// element/area switch; the rest extend the same note workflow.
@@ -70,16 +71,16 @@ impl Tool {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Select => "Select",
-            Self::Region => "Area",
-            Self::Marquee => "Group",
-            Self::Pen => "Draw",
-            Self::Highlight => "Highlight",
-            Self::Arrow => "Arrow",
-            Self::Rect => "Box",
-            Self::Ellipse => "Oval",
-            Self::Text => "Text",
-            Self::Eraser => "Erase",
+            Self::Select => tr!("Select"),
+            Self::Region => tr!("Area"),
+            Self::Marquee => tr!("Group"),
+            Self::Pen => tr!("Draw"),
+            Self::Highlight => tr!("Highlight"),
+            Self::Arrow => tr!("Arrow"),
+            Self::Rect => tr!(context "Drawing tool", "Box"),
+            Self::Ellipse => tr!("Oval"),
+            Self::Text => tr!(context "Drawing tool", "Text"),
+            Self::Eraser => tr!("Erase"),
         }
     }
 }
@@ -99,10 +100,20 @@ pub(crate) const WIDTHS: [f32; 3] = [2., 4., 8.];
 pub(crate) const FONT_SIZES: [f32; 5] = [14., 18., 24., 32., 48.];
 
 pub(crate) fn color_name(color: &str) -> &'static str {
-    COLORS
+    match COLORS
         .into_iter()
         .find_map(|(value, name)| (value == color).then_some(name))
         .unwrap_or("Colour")
+    {
+        "Red" => tr!("Red"),
+        "Orange" => tr!("Orange"),
+        "Yellow" => tr!("Yellow"),
+        "Green" => tr!("Green"),
+        "Blue" => tr!("Blue"),
+        "Black" => tr!("Black"),
+        "White" => tr!("White"),
+        _ => tr!("Colour"),
+    }
 }
 
 /// A point in CSS viewport pixels, the coordinate space the picker reports.
