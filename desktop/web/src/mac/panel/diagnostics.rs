@@ -105,10 +105,6 @@ impl PageId {
     pub const fn new(raw: u64) -> Self {
         Self(raw)
     }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
 }
 
 /// One document in one page: the pair every feed is checked against. It is
@@ -120,6 +116,7 @@ pub struct DocumentId {
 }
 
 impl DocumentId {
+    #[cfg(test)]
     pub const fn page(self) -> PageId {
         self.page
     }
@@ -138,6 +135,7 @@ pub struct Limits {
     pub actions: usize,
 }
 
+#[cfg(test)]
 impl Limits {
     pub const fn new(console: usize, network: usize, actions: usize) -> Self {
         Self {
@@ -176,14 +174,12 @@ impl<T> BoundedBuffer<T> {
         }
     }
 
-    pub fn limit(&self) -> usize {
-        self.limit
-    }
-
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -193,6 +189,7 @@ impl<T> BoundedBuffer<T> {
         self.dropped
     }
 
+    #[cfg(test)]
     pub fn truncated(&self) -> bool {
         self.dropped > 0
     }
@@ -216,6 +213,7 @@ impl<T> BoundedBuffer<T> {
         evicted
     }
 
+    #[cfg(test)]
     pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
         self.items.iter()
     }
@@ -932,20 +930,10 @@ impl ActionOutcome {
             Self::Interrupted => ActionStatus::Interrupted,
         }
     }
-
-    pub const fn as_str(self) -> &'static str {
-        self.status().as_str()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ActionId(u64);
-
-impl ActionId {
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
 
 /// The safe summary of what an action changed, following Orca's
 /// `BrowserActionEffects` but reduced to origins and counts. Titles, page text,
@@ -978,6 +966,7 @@ pub struct ActionEvent {
 }
 
 impl ActionEvent {
+    #[cfg(test)]
     pub const fn id(&self) -> ActionId {
         self.id
     }
@@ -998,6 +987,7 @@ impl ActionEvent {
         self.completed_at_ms
     }
 
+    #[cfg(test)]
     pub fn effects(&self) -> Option<&ActionEffects> {
         self.effects.as_ref()
     }
@@ -1014,16 +1004,6 @@ pub enum FeedError {
     StaleDocument,
 }
 
-impl FeedError {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::NoDocument => "no_document",
-            Self::StaleDocument => "stale_document",
-        }
-    }
-}
-
 /// Why a document could not be started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentChangeError {
@@ -1031,15 +1011,6 @@ pub enum DocumentChangeError {
     Closed,
     /// The offered generation is older than the one already being read.
     StaleGeneration,
-}
-
-impl DocumentChangeError {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::StaleGeneration => "stale_generation",
-        }
-    }
 }
 
 /// What happened to a finish request.
@@ -1060,7 +1031,6 @@ pub enum FinishOutcome {
 #[derive(Debug)]
 pub struct PageDiagnostics {
     page: PageId,
-    limits: Limits,
     document: Option<DocumentId>,
     console: BoundedBuffer<ConsoleEvent>,
     network: BoundedBuffer<NetworkEvent>,
@@ -1073,7 +1043,6 @@ impl PageDiagnostics {
     pub fn new(page: PageId, limits: Limits) -> Self {
         Self {
             page,
-            limits,
             document: None,
             console: BoundedBuffer::new(limits.console),
             network: BoundedBuffer::new(limits.network),
@@ -1083,18 +1052,7 @@ impl PageDiagnostics {
         }
     }
 
-    pub const fn page(&self) -> PageId {
-        self.page
-    }
-
-    pub const fn limits(&self) -> Limits {
-        self.limits
-    }
-
-    pub const fn document(&self) -> Option<DocumentId> {
-        self.document
-    }
-
+    #[cfg(test)]
     pub const fn is_closed(&self) -> bool {
         self.closed
     }

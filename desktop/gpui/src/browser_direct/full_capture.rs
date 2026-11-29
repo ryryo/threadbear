@@ -502,9 +502,13 @@ pub(super) struct FullPageImage {
     rgba: Vec<u8>,
     width: u32,
     height: u32,
+    #[cfg(test)]
     stamp: CaptureStamp,
+    #[cfg(test)]
     tiles: usize,
+    #[cfg(test)]
     seams_verified: usize,
+    #[cfg(test)]
     encoded_bytes: usize,
 }
 
@@ -517,6 +521,7 @@ impl FullPageImage {
         self.height
     }
 
+    #[cfg(test)]
     pub(super) fn rgba(&self) -> &[u8] {
         &self.rgba
     }
@@ -525,19 +530,23 @@ impl FullPageImage {
         self.rgba
     }
 
+    #[cfg(test)]
     pub(super) fn stamp(&self) -> CaptureStamp {
         self.stamp
     }
 
+    #[cfg(test)]
     pub(super) fn tiles(&self) -> usize {
         self.tiles
     }
 
+    #[cfg(test)]
     pub(super) fn seams_verified(&self) -> usize {
         self.seams_verified
     }
 
     /// Encoded PNG bytes accepted for this image, not the RGBA length.
+    #[cfg(test)]
     pub(super) fn encoded_bytes(&self) -> usize {
         self.encoded_bytes
     }
@@ -630,16 +639,19 @@ impl FullPageRun {
     /// stale stamp, wrong order or bad bytes. Zero means the parent can
     /// report `not_executed`; any higher number with an error means bytes
     /// were attempted and the result is incomplete.
+    #[cfg(test)]
     pub(super) fn attempted_tiles(&self) -> usize {
         self.attempted_tiles
     }
 
     /// Tiles accepted into the composition so far.
+    #[cfg(test)]
     pub(super) fn received_tiles(&self) -> usize {
         self.received_tiles
     }
 
     /// Accepted encoded PNG bytes so far.
+    #[cfg(test)]
     pub(super) fn received_bytes(&self) -> usize {
         self.received_bytes
     }
@@ -741,9 +753,13 @@ impl FullPageRun {
             rgba: self.canvas,
             width: self.width,
             height: self.height,
+            #[cfg(test)]
             stamp: self.stamp,
+            #[cfg(test)]
             tiles: self.received_tiles,
+            #[cfg(test)]
             seams_verified: self.seams_verified,
+            #[cfg(test)]
             encoded_bytes: self.received_bytes,
         })
     }
