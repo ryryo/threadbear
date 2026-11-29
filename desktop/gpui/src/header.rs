@@ -13,8 +13,9 @@ use crate::tips::Tip as _;
 use crate::{call, icons};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -509,6 +510,55 @@ impl Threadbear {
         self.rename_field = Some((field, subscription));
         self.renaming = Some(id);
         cx.notify();
+    }
+
+    /// Renames the thread selected by its row menu. That menu can target a
+    /// thread other than the one open in the main panel, and the panel may
+    /// have its title hidden, so this uses a dialog instead of the bar field.
+    pub(crate) fn rename_from_row_menu(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self.threads.get(&id).map(|thread| thread.title.clone()) else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(threadbear_core::tr!("Thread title"))
+                .default_value(title)
+        });
+        field.update(cx, |state, cx| state.select_all(window, cx));
+        crate::unsent::watch_in(&field, "the thread name", Some(id.clone()), cx);
+        let (entity, typed, id) = (cx.entity().downgrade(), field.clone(), id.clone());
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (entity, field, id) = (entity.clone(), typed.clone(), id.clone());
+            dialog
+                .title(threadbear_core::tr!("Rename thread"))
+                .child(
+                    div()
+                        .id("thread-rename-field")
+                        .tip(threadbear_core::tr!("Thread title"))
+                        .child(Input::new(&typed)),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(threadbear_core::tr!("Save"))
+                        .cancel_text(threadbear_core::tr!("Cancel"))
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, _, cx| {
+                    let title = field.read(cx).value().to_string();
+                    entity
+                        .update(cx, |this, cx| this.rename_thread(&id, &title, cx))
+                        .ok();
+                    true
+                })
+        });
+        let handle = field.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        crate::web_panels::keyboard_to_app(window);
     }
 
     /// Return or clicking away saves, Escape puts it back. A name given here

@@ -21,6 +21,38 @@ When('I rename the open thread to {string}', async function (this: ThreadbearWor
   await this.app.do({ cmd: 'rename', title });
 });
 
+When('the main thread title is hidden', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'hide-title' });
+});
+
+When('I type {string} into the focused dialog field', async function (this: ThreadbearWorld, text: string) {
+  await this.app.do({ cmd: 'type', text, here: true });
+});
+
+When('I click Rename in the open row menu', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'click', title: 'Rename' });
+});
+
+Then('the thread name dialog is open', async function (this: ThreadbearWorld) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const dialogs = JSON.parse(await this.app.do({ cmd: 'dialogs' })) as string[];
+    if (dialogs.length > 0) return;
+    if (Date.now() >= deadline) assert.fail('the rename dialog did not open');
+    await sleep(100);
+  }
+});
+
+Then('the thread name dialog is closed', async function (this: ThreadbearWorld) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const dialogs = JSON.parse(await this.app.do({ cmd: 'dialogs' })) as string[];
+    if (dialogs.length === 0) return;
+    if (Date.now() >= deadline) assert.fail(`the rename dialog stayed open: ${dialogs.join('; ')}`);
+    await sleep(100);
+  }
+});
+
 Then("the back button's tip says {string}", async function (this: ThreadbearWorld, tip: string) {
   await this.until(`the back button's tip "${tip}"`, (d) => d.header?.backTip === tip);
 });

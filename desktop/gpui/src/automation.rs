@@ -636,6 +636,12 @@ fn step(
                 serde_json::to_string(&menus).unwrap_or_default()
             )))
         }
+        // Any dialog currently drawn in this window, for behaviours that
+        // open one from a menu rather than a labelled click.
+        "dialogs" => {
+            window.render_frame(cx);
+            Ok(json!(dialogs_up(window)))
+        }
         "status" => Ok(json!("ok")),
         // Finish setting up (setup_panel.rs), as the Swift command.
         "setup" => Ok(json!(app.update(cx, |t, cx| t.setup_command(cmd, cx)))),
@@ -710,7 +716,7 @@ fn step(
         // The sidebar's commands (sidebar.rs). Guarded ones only take the forms
         // that name a section, a row or a tip; the others fall through below.
         "hover" | "sort" | "archive-more" | "should-have-shown" | "star" | "unstar"
-        | "unarchive" | "realMenu" | "menu-popover" | "group" => {
+        | "unarchive" | "realMenu" | "menu-popover" | "group" | "hide-title" => {
             crate::sidebar::automation(app, cmd, window, cx)
         }
         "new" | "options" => crate::new_thread::automation(app, cmd, window, cx),

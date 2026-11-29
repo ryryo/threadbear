@@ -20,6 +20,34 @@ Feature: The thread's bar, banners and notes
     Then the panel bar's title says "Evening brief"
     And the sidebar lists "Evening brief"
 
+  # Swift's automation has no way to hide the panel title; GPUI's setup
+  # command reproduces the layout from the dock's Hide Title menu.
+  @header.title @swift-pending
+  Scenario: The row menu renames its thread while the main title is hidden
+    When I open the thread "Rename the Settings tabs"
+    And the main thread title is hidden
+    And I right-click the row "Morning brief" and leave its menu open
+    And I click Rename in the open row menu
+    Then the thread name dialog is open
+    When I type "夕方の案内" into the focused dialog field
+    And I press Return
+    Then the sidebar lists "夕方の案内"
+    And the open thread is "Rename the Settings tabs"
+
+  # Escape cancels the row-menu dialog without changing either thread.
+  @header.title @swift-pending
+  Scenario: Escape cancels renaming from the row menu
+    When I open the thread "Rename the Settings tabs"
+    And the main thread title is hidden
+    And I right-click the row "Morning brief" and leave its menu open
+    And I click Rename in the open row menu
+    Then the thread name dialog is open
+    When I type "夕方の案内" into the focused dialog field
+    And I press Escape
+    Then the thread name dialog is closed
+    And the sidebar lists "Morning brief"
+    And the open thread is "Rename the Settings tabs"
+
   # The demo's "Draft the release notes" is on the Weekends pool, whose only
   # login is at its limit, so the runner is holding it until there's room.
   # Since 10 Nov this is a box at the top of the message field, which says

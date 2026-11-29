@@ -638,6 +638,7 @@
   "Remove {name} as Chief": "{name}をChiefから外す",
   "Removed": "削除",
   "Rename": "名前を変更",
+  "Rename thread": "スレッド名を変更",
   "Rename team": "チーム名を変更",
   "Rename this pool. It saves when you press Return or click away.": "プールの名前を変更します。Returnを押すか、別の場所をクリックすると保存します。",
   "Repeat": "繰り返し",

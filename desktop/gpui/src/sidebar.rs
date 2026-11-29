@@ -1420,9 +1420,10 @@ impl Threadbear {
             MenuAction::PickTime => self.open_pick_time(id, window, cx),
             MenuAction::WakeWhen => self.open_wake_when(id, window, cx),
             MenuAction::Delete => self.delete_row(id, window, cx),
-            // The bar's own title, opened on the thread and selected, as the
-            // Swift menu's Rename does (`startRenaming`).
-            MenuAction::Rename => self.start_renaming(id, window, cx),
+            // Row menus can name a thread even when its main-panel title is
+            // hidden, and keep the selected row's id independent of the open
+            // thread.
+            MenuAction::Rename => self.rename_from_row_menu(id, window, cx),
             MenuAction::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(id)),
             // BearDock isn't in this app yet, so a thread opens in the main pane.
             MenuAction::OpenInPanel => self.open_thread_in_panel(id, cx),
@@ -4499,6 +4500,17 @@ pub(crate) fn automation(
         }
     };
     match name {
+        // Test setup for the main-panel title-hidden layout. Keep this in the
+        // automation-only sidebar command surface so specs can reproduce the
+        // layout without depending on the dock menu's position.
+        "hide-title" => {
+            let hidden = cmd["hidden"].as_bool().unwrap_or(true);
+            let dock = app.read(cx).dock.clone();
+            dock.update(cx, |dock, cx| {
+                dock.set_title_hidden(crate::shell::MAIN, hidden, cx)
+            });
+            Ok(json!("ok"))
+        }
         "hover" => {
             // A schedule's row in the Scheduled view, by its id; else a thread.
             let id = match cmd["id"].as_str() {
