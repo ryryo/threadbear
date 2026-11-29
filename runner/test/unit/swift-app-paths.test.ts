@@ -33,12 +33,11 @@ const MOVED: Record<string, string> = {
 // file → why it still names the Swift app's folders. Deletion day: each of
 // these changes or goes with them.
 const ALLOWED: Record<string, string> = {
-  'check.sh': "builds and tests the Swift app (its steps, swift_needed's app/ and dock/)",
+  'check.sh': "builds and tests the Swift app and BearDock when explicitly requested",
   'scripts/check-cache.mjs': "which files check.sh's Swift app steps (and app tools parse) read, for their pass records",
   'scripts/swift-freeze.sh': 'the freeze itself: what in app/ stays open',
   'runner/test/unit/swift-freeze.test.ts': "the freeze's tests",
-  'runner/test/unit/check-mock-swift-tests.test.ts': 'tests check.sh running the Swift tests of the mock runner',
-  'runner/test/unit/check-remote-room.test.ts': 'tests check-remote.sh sending Swift changes to a Mac',
+  'runner/test/unit/check-remote-room.test.ts': 'tests check-remote.sh routing changes and explicitly requested Swift steps',
   '.github/workflows/xcode-26.yml': 'builds the Swift app on Xcode 26 (its path filter and package cache key)',
   'threadbear': 'hands the Swift-only commands (restart, mock, perf, stop) to app/threadbear while it exists',
   'runner/launcher/build-launcher.sh': "the runner launcher's icon, through app/icons; repointing it to shared/icons changes the launcher's source hash and rebuilds and re-signs it for everyone, so it goes with the next launcher change or on deletion day",

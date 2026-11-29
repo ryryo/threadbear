@@ -139,8 +139,9 @@ test('a large change to the frozen app can go to Linux', () => {
 
 test('shared cases still route the iPhone Kit check to a Mac', () => {
   const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
-  fs.mkdirSync(path.join(s.repo, 'shared/cases'), { recursive: true });
-  fs.writeFileSync(path.join(s.repo, 'shared/cases/turns.json'), '[]\n');
+  const cases = path.join(s.repo, 'shared/cases');
+  fs.mkdirSync(cases, { recursive: true });
+  fs.writeFileSync(path.join(cases, 'routing.json'), '[]\n');
   const r = s.run('h1,h2', 3600);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.copies, ['h2']);
