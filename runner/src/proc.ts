@@ -282,6 +282,44 @@ export class ProcessRegistry {
     return [...this.entries.keys()];
   }
 
+  /** Exact live descendants of this thread's registered agent processes.
+   * The Browser passes only these PIDs to its listener collector. A process
+   * whose parentage or start cannot be confirmed is never offered. */
+  async browserServerProcesses(threadId: string, limit: number): Promise<Array<{ pid: number; start: ReturnType<typeof startOf> }> | undefined> {
+    const roots = new Map([...this.entries].filter(([, e]) => !e.exited && e.threadId === threadId && sameStart(e, processInfo(e.pid))));
+    if (!roots.size) return [];
+    const table = await psTable();
+    const children = new Map<number, number[]>();
+    for (const { pid, ppid } of table) {
+      const list = children.get(ppid) ?? [];
+      list.push(pid);
+      children.set(ppid, list);
+    }
+    const selected = new Set(roots.keys());
+    for (const pid of selected) {
+      if (selected.size > limit) return undefined;
+      for (const child of children.get(pid) ?? []) {
+        if (!this.entries.has(child) || roots.has(child)) selected.add(child);
+      }
+    }
+    const inspected = [...selected].flatMap(pid => {
+      const info = processInfo(pid);
+      return info ? [{ pid, start: startOf(info) }] : [];
+    });
+    const parents = new Map((await psTable()).map(row => [row.pid, row.ppid]));
+    for (const [pid, entry] of roots) {
+      if (this.entries.get(pid) !== entry || !sameStart(entry, processInfo(pid))) roots.delete(pid);
+    }
+    return inspected.filter(({ pid }) => {
+      for (let current = pid, depth = 0; selected.has(current) && depth < limit; depth++) {
+        if (roots.has(current)) return true;
+        if (this.entries.has(current)) return false;
+        current = parents.get(current) ?? 0;
+      }
+      return false;
+    });
+  }
+
   // The thread whose CLI ran a tool command in this process group (noted by
   // scan), or whose CLI leads it. For a process that's lost its parents.
   threadOfGroup(pgid: number): string | undefined {

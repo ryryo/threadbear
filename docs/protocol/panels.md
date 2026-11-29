@@ -400,6 +400,12 @@ it can release the original action. A tab handoff, an expired offer, close
 or navigation retires the offer. This is separate from native authentication
 and file pickers.
 
+On the local Mac Runner, `dev_servers` lists TCP listeners for live agent
+processes owned by the conversation. The result carries an opaque server
+ID and a loopback URL. `open_dev_server` verifies that ID against fresh
+process and socket results before using the existing embedded Browser open
+route. These operations take no PID, host, port or path from the model.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity

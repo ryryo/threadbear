@@ -56,7 +56,7 @@ import { ThreadStore } from './store.ts';
 import { AccountRegistry } from './accounts.ts';
 import { ClaudeAdapter, cliEnv } from './adapters/claude/adapter.ts';
 import { REFUSALS_FILE, SignInState } from './sign-in-state.ts';
-import { ProcessRegistry, killGroup } from './proc.ts';
+import { ProcessRegistry, killGroup, processInfo, startOf } from './proc.ts';
 import { Runner } from './runner.ts';
 import { startOwnThread } from './own-threads.ts';
 import { heldBackBrief, heldBackTitle } from './updates/held-thread.ts';
@@ -124,6 +124,7 @@ import { devicesMethods } from './devices.ts';
 import { flushSentry, reportException, reportLoggedError, reportLoggedWarning, startSentry, useSentryMask } from './sentry.ts';
 import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decideErrorExit, errorMode, guardHolds, guardNotice, readErrorExits, takeErrorEnv, testThrow, writeErrorExits } from './error-exits.ts';
 import { notExecuted, type BrowserControl } from './browser-direct.ts';
+import { useOwnedDevelopmentServers } from './browser_devservers/runner-owned.ts';
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, SERVER_NAME, buildThreadbearTools, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
 import { CrossRunner } from './cross-runner.ts';
 import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
@@ -521,10 +522,24 @@ async function main(): Promise<void> {
         && !runner.coordinators?.forThread(thread) && !runner.coordinators?.helperOwner(thread)
         && !remoteMovingOf(thread) && !runner.get(thread).moving;
       if (!available()) return notExecuted('This thread cannot reach the local embedded Browser.');
-      const mode = runner.get(thread).permissionMode;
-      return rpcServer?.browserCommand(thread, command, () =>
-        available() && runner.get(thread).permissionMode === mode, signal)
-        ?? notExecuted('The local Runner is unavailable.');
+      const { permissionMode: mode, cwd } = runner.get(thread);
+      const authorize = () => available() && runner.get(thread).permissionMode === mode && runner.get(thread).cwd === cwd;
+      const desktop: BrowserControl = async (command, signal) =>
+        rpcServer?.browserCommand(thread, command, authorize, signal) ?? notExecuted('The local Runner is unavailable.');
+      if (command.action === 'dev_servers' || command.action === 'open_dev_server') {
+        const processIdentity = processInfo(process.pid);
+        if (!processIdentity) return notExecuted('The local Runner process could not be verified.');
+        let worktree: string;
+        try { worktree = fs.realpathSync(cwd); }
+        catch { return notExecuted('The conversation’s worktree is unavailable.'); }
+        return useOwnedDevelopmentServers({
+          scope: { threadId: thread, worktree: { key: worktree }, executionHost: { kind: 'local', id: syncRunnerId },
+            runner: { id: syncRunnerId, pid: process.pid, process: startOf(processIdentity) } },
+          registry, authorize, browser: desktop, signal,
+          serverId: command.action === 'open_dev_server' ? command.serverId : undefined,
+        });
+      }
+      return desktop(command, signal);
     };
   };
   const claude = new ClaudeAdapter({

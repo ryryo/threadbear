@@ -23,6 +23,7 @@ const MAX_IN_FLIGHT = 24;
 const tab = z.string().regex(/^tab-[a-f0-9]+-[0-9]+$/).max(80);
 const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
 const dialogId = z.string().regex(/^dialog-[0-9]+-[0-9]+-[0-9]+$/).max(80);
+const devServerId = z.string().regex(/^srv_[a-f0-9]{24}$/);
 const scrollDistance = z.number().int().min(-3000).max(3000);
 export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
 export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
@@ -42,6 +43,7 @@ const url = z.string().max(3000).refine((value) => {
 
 export const browserRead = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
+  z.strictObject({ action: z.literal('dev_servers') }),
   z.strictObject({ action: z.literal('snapshot'), tab }),
   z.strictObject({ action: z.literal('observe'), tab }),
   z.strictObject({ action: z.literal('diagnostics'), tab }),
@@ -57,6 +59,7 @@ export const browserRead = z.discriminatedUnion('action', [
 ]);
 export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url }),
+  z.strictObject({ action: z.literal('open_dev_server'), serverId: devServerId }),
   z.strictObject({ action: z.literal('navigate'), tab, url }),
   z.strictObject({ action: z.literal('history'), tab, operation: browserHistoryOperation }),
   z.strictObject({ action: z.literal('click'), tab, ref }),
@@ -88,6 +91,7 @@ export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Prom
 
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
+    case 'dev_servers': case 'open_dev_server': return false;
     case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics':
       return operations?.has(command.action) === true;
     case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
@@ -169,6 +173,8 @@ const success = {
     origin: z.string().max(2048).nullable(),
   }).nullable() }),
   answer_dialog: changedElement,
+  dev_servers: z.never(),
+  open_dev_server: z.never(),
 } satisfies Record<BrowserCommand['action'], z.ZodType>;
 
 type Pending<T> = {
