@@ -730,13 +730,13 @@ mod tests {
     }
 
     #[test]
-    fn hover_has_no_button_or_delta_and_wheel_is_bounded() {
+    fn a_hover_cannot_click_and_native_wheel_is_rejected() {
         let mut hover = spec(Kind::Hover);
         hover.button = Some("left".to_owned());
         assert!(hover.validate().is_err());
         let mut wheel = spec(Kind::Wheel);
         wheel.delta_y = 100.0;
-        assert!(wheel.validate().is_ok());
+        assert!(wheel.validate().is_err());
         wheel.delta_y = 0.0;
         assert!(wheel.validate().is_err());
         wheel.delta_y = 4000.0;
