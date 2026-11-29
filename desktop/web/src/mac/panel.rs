@@ -349,7 +349,7 @@ impl PanelPage {
         // shim ignores null), alive in `parent`, and open runs on the main
         // thread. The shim's map holds it weakly.
         unsafe { tb_view_watch_input(view) };
-        if matches!(&kind, Kind::Preview(_)) {
+        if matches!(&kind, Kind::Preview(_) | Kind::Browser) {
             // SAFETY: this page's Shared allocation is stable and retained
             // until Drop unregisters, and both calls run on the main thread.
             unsafe {

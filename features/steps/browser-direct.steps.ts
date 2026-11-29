@@ -324,4 +324,12 @@ Then('AppKit holds native input on tab A until the agent action ends', async fun
   assert.match(typed.composer.text, /Typing stays in the chat z/);
   assert.equal((await this.directPending)?.status, 'done');
   await this.until('the native page accepts input again after the click', d => page(this, d, this.directA)?.inputBlocked === false);
+  const released = JSON.parse(okValue(await this.app.do({
+    cmd: 'webPanel', do: 'native-focus', key: key(this, this.directA),
+  }))) as { accepted: boolean };
+  assert.equal(released.accepted, true);
+  await this.until('AppKit reported actual Browser focus after the release', d => {
+    const a = page(this, d, this.directA);
+    return typeof a?.focusEvents === 'number' && a.focusEvents > (blocked.focusEvents ?? 0);
+  });
 });
