@@ -1813,7 +1813,13 @@ impl SidePane {
         if !isolated {
             self.browser.note_visit(thread, url, "");
         }
-        self.save_browser_lifetime(thread, cx);
+        // A shown pin can arrive while the app is updating the side pane.
+        // Persist after that update releases the app's thread registry.
+        let thread = thread.to_owned();
+        let side = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = side.update(cx, |side, cx| side.save_browser_lifetime(&thread, cx));
+        });
         cx.notify();
     }
 
