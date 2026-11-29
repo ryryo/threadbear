@@ -698,16 +698,18 @@ Then('the PNG includes all three sections and leaves the scroll position unchang
   const picture = decodePng(Buffer.from(data, 'base64'), 'full Browser page');
   assert.deepEqual([picture.width, picture.height], [width, height]);
   assert.ok(height >= 2400, `full-page height was ${height}`);
-  for (const [index, expected] of [[0xdc, 0x20, 0x20], [0x21, 0xb2, 0x30], [0x22, 0x33, 0xd0]].entries()) {
+  for (const [section, primary] of [0, 1, 2].entries()) {
     const x = Math.floor(width / 2);
-    const y = Math.floor((index + 0.5) / 3 * height);
-    const offset = (y * width + x) * picture.channels;
-    const actual = Array.from(picture.data.subarray(offset, offset + 3));
-    // Chromium may encode in the Mac display's color space. The three colors
-    // are far enough apart for each section to remain distinct after conversion.
-    assert.ok(actual.every((channel, i) => Math.abs(channel - expected[i]) <= 30),
-      `section ${index + 1} was ${actual.join(',')}, expected near ${expected.join(',')}`);
-    assert.equal(coloursIn(picture, x, y, 2, 2), 1);
+    // Check both ends of each colored band. RGB numbers vary with the Mac
+    // display profile; the strongly dominant channel identifies the band.
+    for (const withinBand of [0.05, 0.95]) {
+      const y = Math.floor((section + withinBand) / 3 * height);
+      const offset = (y * width + x) * picture.channels;
+      const actual = Array.from(picture.data.subarray(offset, offset + 3));
+      assert.ok(actual.every((channel, i) => i === primary || actual[primary] - channel >= 60),
+        `section ${section + 1} at row ${y} had RGB ${actual.join(',')}`);
+      assert.equal(coloursIn(picture, x, y, 2, 2), 1);
+    }
   }
   assert.equal(await contents(this, this.directB, 'scrollY'), this.directCaptureScroll);
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directA);
