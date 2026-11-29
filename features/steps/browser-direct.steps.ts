@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
-import type { BrowserCommand, BrowserResult } from '../../runner/src/browser-direct.ts';
+import { browserAct, type BrowserCommand, type BrowserResult } from '../../runner/src/browser-direct.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
@@ -54,9 +54,14 @@ async function done(world: Fixture, command: BrowserCommand) {
 }
 
 async function nativeKeyboardCall(world: Fixture, command: NativeKeyboardCommand): Promise<BrowserResult> {
-  // The runner's shared type gains native_keyboard with its schema; the
-  // desktop fixture can exercise the command before that type is widened.
-  return call(world, command as unknown as BrowserCommand);
+  try {
+    return await call(world, command as BrowserCommand);
+  } catch (error) {
+    // The fixture's runner reports input validation as a mock transport error.
+    if (browserAct.safeParse(command).success || !(error instanceof Error) ||
+        !error.message.startsWith('mock: [')) throw error;
+    return { status: 'not_executed', reason: error.message };
+  }
 }
 
 async function nativeKeyboardDone(world: Fixture, command: NativeKeyboardCommand) {
