@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DesktopBrowserBroker, readBrowserDirectOperations, type BrowserCommand } from '../../src/browser-direct.ts';
+import { browserAct, browserDirectSupports, DesktopBrowserBroker, readBrowserDirectOperations, type BrowserCommand } from '../../src/browser-direct.ts';
 import { identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
@@ -57,6 +57,17 @@ test('only an open on a desktop with the startup extension has the longer deadli
     }, undefined, operations);
     assert.equal(result.status, 'done');
   }
+});
+
+test('history is typed, local to an exact tab, and requires desktop capability', () => {
+  const oldPeer = readBrowserDirectOperations(['open_wait']);
+  const newPeer = readBrowserDirectOperations(['open_wait', 'history']);
+  const history = browserAct.parse({ action: 'history', tab: 'tab-abc-1', operation: 'reload_without_cache' });
+  assert.equal(browserDirectSupports(history, oldPeer), false);
+  assert.equal(browserDirectSupports(history, newPeer), true);
+  assert.equal(browserDirectSupports({ action: 'list' }, oldPeer), true);
+  assert.equal(browserAct.safeParse({ ...history, url: 'https://example.com/' }).success, false);
+  assert.equal(browserAct.safeParse({ ...history, operation: 'eval' }).success, false);
 });
 
 test('OS process-generation and bundle checks reject moved sockets and replaced apps', async () => {

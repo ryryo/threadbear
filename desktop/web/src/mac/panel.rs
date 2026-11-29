@@ -508,6 +508,14 @@ impl PanelPage {
         self.browser.reload();
     }
 
+    pub fn reload_without_cache(&self) {
+        self.browser.reload_ignore_cache();
+    }
+
+    pub fn stop_loading(&self) {
+        self.browser.stop_load();
+    }
+
     pub fn can_go_forward(&self) -> bool {
         self.shared.can_go_forward.load(Ordering::Acquire)
     }

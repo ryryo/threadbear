@@ -222,6 +222,8 @@ mod elsewhere {
         pub fn load(&self, _url: &str) {}
         pub fn reload(&self) {}
         pub fn reload_current(&self) {}
+        pub fn reload_without_cache(&self) {}
+        pub fn stop_loading(&self) {}
         pub fn can_go_forward(&self) -> bool {
             false
         }

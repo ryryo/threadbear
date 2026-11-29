@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -22,6 +22,8 @@ const IMAGE_LIMIT = 2 * 1024 * 1024;
 const MAX_IN_FLIGHT = 24;
 const tab = z.string().regex(/^tab-[a-f0-9]+-[0-9]+$/).max(80);
 const ref = z.string().regex(/^[a-f0-9-]+:[0-9]+$/).max(80);
+export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
+export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
 const url = z.string().max(3000).refine((value) => {
   try {
     const url = new URL(value);
@@ -34,11 +36,19 @@ const url = z.string().max(3000).refine((value) => {
 export const browserRead = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
   z.strictObject({ action: z.literal('snapshot'), tab }),
+  z.strictObject({ action: z.literal('observe'), tab }),
+  z.strictObject({
+    action: z.literal('wait'), tab, condition: browserWaitCondition,
+    query: z.string().trim().min(1).max(200).optional(),
+    timeoutMs: z.number().int().min(100).max(9000).optional(),
+  }).refine(command => (command.query === undefined) === (command.condition === 'ready'),
+    'Only waits for URL, text, or an element take a query.'),
   z.strictObject({ action: z.literal('screenshot'), tab }),
 ]);
 export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url }),
   z.strictObject({ action: z.literal('navigate'), tab, url }),
+  z.strictObject({ action: z.literal('history'), tab, operation: browserHistoryOperation }),
   z.strictObject({ action: z.literal('click'), tab, ref }),
   z.strictObject({ action: z.literal('fill'), tab, ref, text: z.string().max(8000) }),
   z.strictObject({ action: z.literal('scroll'), tab, pixels: z.number().int().min(-3000).max(3000) }),
@@ -49,6 +59,12 @@ export type BrowserRequest = BrowserCommand & { id: string; thread: string; dead
 export type BrowserResult = { status: 'done' | 'not_executed' | 'outcome_unknown'; reason?: string; png?: string } & Record<string, unknown>;
 export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Promise<BrowserResult>;
 
+export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
+  const capability = command.action;
+  return (capability !== 'history' && capability !== 'observe' && capability !== 'wait')
+    || operations?.has(capability) === true;
+}
+
 export const notExecuted = (reason: string): BrowserResult => ({ status: 'not_executed', reason });
 const unknownOutcome = (reason: string): BrowserResult => ({ status: 'outcome_unknown', reason });
 
@@ -56,6 +72,12 @@ const finished = z.literal('done');
 const failed = z.strictObject({
   status: z.enum(['not_executed', 'outcome_unknown']), reason: z.string().max(500),
 });
+const element = z.strictObject({
+  ref, label: z.string().max(120), click: z.boolean(), fill: z.boolean(),
+});
+const snapshot = {
+  status: finished, text: z.string().max(8000), truncated: z.boolean(),
+};
 const success = {
   list: z.strictObject({
     status: finished, visibleTab: tab.nullable(),
@@ -65,16 +87,20 @@ const success = {
   }),
   open: z.strictObject({ status: finished, tab }),
   navigate: z.strictObject({ status: finished, tab, navigating: z.literal(true) }),
+  history: z.strictObject({ status: finished, tab }),
   click: z.strictObject({ status: finished }),
   fill: z.strictObject({ status: finished }),
   scroll: z.strictObject({ status: finished }),
   handoff: z.strictObject({ status: finished, tab, human: z.literal(true) }),
-  snapshot: z.strictObject({
-    status: finished, text: z.string().max(8000), truncated: z.boolean(),
-    elements: z.array(z.strictObject({
-      ref, label: z.string().max(120), click: z.boolean(), fill: z.boolean(),
+  snapshot: z.strictObject({ ...snapshot, elements: z.array(element).max(120) }),
+  observe: z.strictObject({
+    ...snapshot,
+    elements: z.array(element.extend({
+      role: z.string().max(40), enabled: z.boolean(), checked: z.boolean().optional(),
+      selected: z.boolean().optional(), expanded: z.boolean().optional(),
     })).max(120),
   }),
+  wait: z.strictObject({ status: finished, matched: z.boolean() }),
   screenshot: z.strictObject({
     status: finished,
     png: z.string().max(IMAGE_LIMIT).regex(/^iVBORw0KGgo[a-z0-9+/]*={0,2}$/i),
@@ -99,7 +125,7 @@ export class DesktopBrowserBroker<T> {
     const id = randomUUID();
     const budget = cmd.action === 'open' && operations?.has('open_wait') ? OPEN_REQUEST_MS : REQUEST_MS;
     const deadline = Date.now() + budget;
-    const mutation = !['list', 'snapshot', 'screenshot'].includes(cmd.action);
+    const mutation = !['list', 'snapshot', 'observe', 'wait', 'screenshot'].includes(cmd.action);
     return new Promise((resolve) => {
       const aborted = () => {
         cancel?.(id);

@@ -82,3 +82,16 @@ Feature: Direct control of embedded Browser tabs
     And hands hidden tab A to the user without selecting it
     Then the waiting mutation is not dispatched
     And tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: History operates on the hidden tab
+    Given the Browser has two live tabs in this thread
+    When the agent follows history in hidden tab A
+    Then tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: A wait observes hidden content without replacing a reference
+    Given the Browser has two live tabs in this thread
+    When the agent observes a control and waits for a result in hidden tab A
+    Then the original reference still works
+    And tab B is still visible and its page is unchanged

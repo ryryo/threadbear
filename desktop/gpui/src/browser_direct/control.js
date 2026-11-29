@@ -164,12 +164,17 @@
     return null;
   }
 
+  const observe = makeDirectObservation({ visible, actionable, privateField, redact, field });
+
   // The user-visible DOM only. Keep actual nodes for this snapshot and drop the
   // entire registry on the next one; never resolve a previous ref to a selector.
-  function snapshot(id, nextEpoch) {
-    address = location.href;
-    epoch = nextEpoch;
-    refs = new Map();
+  function snapshot(id, nextEpoch, structured = false, remember = true) {
+    const candidates = new Map();
+    if (remember) {
+      address = location.href;
+      epoch = nextEpoch;
+      refs = candidates;
+    }
     const inspection = inspectPrivate();
     if (!inspection) return { status: 'not_executed', reason: 'This page could not be safely scanned for protected values.' };
     const secrets = inspection.values;
@@ -182,6 +187,15 @@
     if (!root) return { status: 'not_executed', reason: 'The page has no loaded body.' };
     const nodes = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
+        if (structured) {
+          if (node.parentElement?.closest('select')) return NodeFilter.FILTER_REJECT;
+          if (node instanceof HTMLSelectElement && actionable(node)) return NodeFilter.FILTER_ACCEPT;
+          switch (observe.snapshotNodePolicy(node)) {
+            case 'accept': return NodeFilter.FILTER_ACCEPT;
+            case 'skip': return NodeFilter.FILTER_SKIP;
+            default: return NodeFilter.FILTER_REJECT;
+          }
+        }
         if (!(node instanceof Element)) return NodeFilter.FILTER_ACCEPT;
         if (node.matches('script, style, select, iframe, frame, object, embed, [contenteditable], [inert], [aria-hidden="true"]') ||
             privateField(node) || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
@@ -202,22 +216,31 @@
           text.push(value);
           length += value.length;
         }
-      } else if (node instanceof HTMLElement && refs.size < MAX_ELEMENTS &&
-          (node.matches(clickable) || field(node)) && actionable(node)) {
-        const ref = id + ':' + refs.size;
+      } else if (node instanceof HTMLElement && candidates.size < MAX_ELEMENTS &&
+          (node.matches(clickable) || field(node) || (structured && node instanceof HTMLSelectElement)) && actionable(node)) {
+        const ref = id + ':' + candidates.size;
         const label = redact(node.getAttribute('aria-label') ?? node.labels?.[0]?.textContent ??
           (field(node) ? node.placeholder : node.textContent), secrets, 120);
-        refs.set(ref, node);
-        rows.push({ ref, label, click: node.matches(clickable), fill: field(node) && !node.readOnly });
+        candidates.set(ref, node);
+        rows.push({ ref, label, click: node.matches(clickable), fill: field(node) && !node.readOnly,
+          ...(structured ? observe.describe(node, secrets) : {}) });
       }
     }
     const combined = redact(text.join(' '), secrets, MAX_TEXT);
     return { status: 'done', text: combined, elements: rows,
-      truncated: visited > MAX_NODES || refs.size === MAX_ELEMENTS || length >= MAX_TEXT };
+      truncated: visited > MAX_NODES || candidates.size === MAX_ELEMENTS || length >= MAX_TEXT };
   }
 
   globalThis.threadbearDirect = (request) => {
-    if (request.action === 'snapshot') return snapshot(request.id, request.epoch);
+    if (request.action === 'snapshot' || request.action === 'observe') {
+      return snapshot(request.id, request.epoch, request.action === 'observe');
+    }
+    if (request.action === 'probe_wait') {
+      const source = request.condition === 'ready' || request.condition === 'url'
+        ? { url: request.url }
+        : snapshot(request.id, request.epoch, true, false);
+      return { status: 'done', matched: observe.matchesWait(request, source) };
+    }
     if (request.action === 'screenshot') {
       const inspection = inspectPrivate();
       if (!inspection?.captureAllowed || inspection.values.length) {

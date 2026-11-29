@@ -1192,7 +1192,7 @@ async function dispatch(client, method, p) {
       return { available: true, url: null, visibility: null, changed: true };
     }
     case 'mock.browserDirect': {
-      const { browserAct, browserRead, DesktopBrowserBroker, readBrowserDirectOperations } = await import('../runner/src/browser-direct.ts');
+      const { browserAct, browserDirectSupports, browserRead, DesktopBrowserBroker, readBrowserDirectOperations } = await import('../runner/src/browser-direct.ts');
       const { attestDesktop } = await import('../runner/src/browser-desktop-peer.ts');
       directBrowser ??= new DesktopBrowserBroker();
       const desktop = [...clients].filter(c => c.directPid && c.ws.readyState === 1);
@@ -1204,11 +1204,15 @@ async function dispatch(client, method, p) {
       }
       const read = browserRead.safeParse(p.command);
       const cmd = read.success ? read.data : browserAct.parse(p.command);
+      const operations = readBrowserDirectOperations(target.directOps);
+      if (!browserDirectSupports(cmd, operations)) {
+        return { status: 'not_executed', reason: 'The connected fixture desktop does not support this Browser action.' };
+      }
       let sent;
       const pending = directBrowser.run(target, p.threadId, cmd, undefined, (request) => {
         sent = wsJson({ jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });
         target.ws.send(sent);
-      }, undefined, readBrowserDirectOperations(target.directOps));
+      }, undefined, operations);
       if (p.defer === true) {
         const operations = directResults.get(client) ?? new Map();
         operations.set(p.key ?? 'pending', pending);

@@ -8,7 +8,7 @@ import { pane } from '../support/pane.ts';
 
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; frame: [number, number, number, number] };
 type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
-type Snapshot = { elements: { ref: string; label: string }[] } & BrowserResult;
+type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean }[] } & BrowserResult;
 type Fixture = ThreadbearWorld & {
   directThread: string;
   directA: string;
@@ -427,4 +427,44 @@ Then('tab B is still visible and its page is unchanged', async function (this: F
   assert.equal(page(this, after, this.directB)?.hidden, false);
   assert.equal(after.keyboard, this.directBefore?.keyboard);
   assert.equal(await contents(this, this.directB, 'document.body.dataset.identity'), 'B');
+});
+
+When('the agent follows history in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const original = new URL(sites().home).href;
+  const next = new URL(original);
+  next.searchParams.set('history', 'second');
+  const reached = (address: string) => this.until(`hidden A is at ${address}`, d => {
+    const a = page(this, d, this.directA);
+    return a?.address === address && a.hidden && !a.loading;
+  });
+  await done(this, { action: 'navigate', tab: this.directA, url: next.href });
+  await reached(next.href);
+  await done(this, { action: 'history', tab: this.directA, operation: 'back' });
+  await reached(original);
+  await done(this, { action: 'history', tab: this.directA, operation: 'forward' });
+  await reached(next.href);
+});
+
+When('the agent observes a control and waits for a result in hidden tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const observation = await done(this, { action: 'observe', tab: this.directA }) as Snapshot;
+  const button = observation.elements.find(element => element.label === 'Count one click');
+  assert.ok(button);
+  assert.equal(button.role, 'button');
+  assert.equal(button.enabled, true);
+  this.directRef = button.ref;
+  await contents(this, this.directA, `(() => {
+    setTimeout(() => document.body.append('Later result for this tab'), 300);
+    return true;
+  })()`);
+  const ready = await done(this, { action: 'wait', tab: this.directA, condition: 'text', query: 'Later result for this tab', timeoutMs: 5000 });
+  assert.equal(ready.matched, true);
+  const missing = await done(this, { action: 'wait', tab: this.directA, condition: 'text', query: 'masked-split-needle-secret', timeoutMs: 500 });
+  assert.equal(missing.matched, false);
+});
+
+Then('the original reference still works', async function (this: Fixture) {
+  await done(this, { action: 'click', tab: this.directA, ref: this.directRef });
+  assert.equal(await contents(this, this.directA, 'document.body.dataset.clicks'), '1');
 });

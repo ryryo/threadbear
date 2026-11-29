@@ -3,7 +3,7 @@ use crate::app::Threadbear;
 use crate::web_panels;
 use crate::web_runtime;
 use gpui_kit::{AnyWindowHandle, AsyncApp, Context};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -13,7 +13,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use threadbear_client::runner::Client;
 use threadbear_web::PanelPage;
 
-const SCRIPT: &str = include_str!("browser_direct/control.js");
+const SCRIPT: &str = concat!(
+    "(() => {\n",
+    include_str!("browser_direct/observe.js"),
+    "\n",
+    include_str!("browser_direct/control.js"),
+    "\n})()",
+);
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 const OPEN_MAX_MS: u64 = 70_000;
 const REPLY_MARGIN_MS: u64 = 1_000;
@@ -102,7 +108,17 @@ enum Command {
     Navigate {
         url: String,
     },
+    History {
+        operation: History,
+    },
     Snapshot,
+    Observe,
+    Wait {
+        condition: WaitCondition,
+        query: Option<String>,
+        #[serde(rename = "timeoutMs")]
+        timeout_ms: Option<u64>,
+    },
     Click {
         #[serde(rename = "ref")]
         reference: String,
@@ -123,9 +139,32 @@ impl Command {
     fn changes_page(&self) -> bool {
         matches!(
             self,
-            Self::Navigate { .. } | Self::Click { .. } | Self::Fill { .. } | Self::Scroll { .. }
+            Self::Navigate { .. }
+                | Self::History { .. }
+                | Self::Click { .. }
+                | Self::Fill { .. }
+                | Self::Scroll { .. }
         )
     }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum History {
+    Back,
+    Forward,
+    Reload,
+    ReloadWithoutCache,
+    Stop,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WaitCondition {
+    Ready,
+    Url,
+    Text,
+    Element,
 }
 
 #[derive(Deserialize)]
@@ -306,6 +345,9 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
 
     let control = &tab.control;
     control.observed_load(page.loads());
+    if let Command::Wait { timeout_ms, .. } = &request.command {
+        return wait_for_page(request, control, &page, *timeout_ms, cx).await;
+    }
     if matches!(request.command, Command::Handoff) {
         control.set_human(true);
         window.update(cx, |_, window, _| window.refresh()).ok();
@@ -359,7 +401,74 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
             denied("The tab closed before navigation.")
         };
     }
+    if let Command::History { operation } = &request.command {
+        return browser_history(*operation, tab_id, control, &page);
+    }
     page_command(request, &page, control, cx).await
+}
+
+fn browser_history(operation: History, tab: &str, control: &TabControl, page: &PanelPage) -> Value {
+    let action: fn(&PanelPage) = match operation {
+        History::Back if page.can_go_back() => PanelPage::go_back,
+        History::Forward if page.can_go_forward() => PanelPage::go_forward,
+        History::Back | History::Forward => {
+            return denied("This tab has no more history in that direction.")
+        }
+        History::Reload => PanelPage::reload_current,
+        History::ReloadWithoutCache => PanelPage::reload_without_cache,
+        History::Stop => PanelPage::stop_loading,
+    };
+    control.invalidate();
+    control.world.set(None);
+    page.begin_direct_action();
+    action(page);
+    json!({"status":"done","tab":tab})
+}
+
+async fn wait_for_page(
+    request: &Request,
+    control: &Rc<TabControl>,
+    page: &Rc<PanelPage>,
+    timeout_ms: Option<u64>,
+    cx: &AsyncApp,
+) -> Value {
+    use futures::{pin_mut, FutureExt};
+
+    let end = millis()
+        .saturating_add(timeout_ms.unwrap_or(5_000).clamp(100, 9_000))
+        .min(request.deadline.saturating_sub(REPLY_MARGIN_MS));
+    loop {
+        if request.expired() || control.closed.get() {
+            return denied("The tab or Browser connection went away while waiting.");
+        }
+        if millis() >= end {
+            return json!({"status":"done","matched":false});
+        }
+        if !page.loading() && !control.busy.get() && control.waiting.borrow().is_empty() {
+            control.busy.set(true);
+            let _busy = Busy {
+                control: control.clone(),
+                page: page.clone(),
+            };
+            // Bound the whole probe, even if one of its CEF reads never replies.
+            let probe = page_command(request, page, control, cx).fuse();
+            let deadline = cx
+                .background_executor()
+                .timer(Duration::from_millis(end.saturating_sub(millis())))
+                .fuse();
+            pin_mut!(probe, deadline);
+            let matched = futures::select_biased! {
+                value = probe => value["matched"].as_bool(),
+                _ = deadline => None,
+            };
+            if matched == Some(true) && !request.expired() && !control.closed.get() {
+                return json!({"status":"done","matched":true});
+            }
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(end.saturating_sub(millis()).min(100)))
+            .await;
+    }
 }
 
 // Like T3 preview SessionControl at 46c0db9b, capture ownership at entry
@@ -513,7 +622,16 @@ async fn page_command(
         return denied("The tab changed or the user took control before dispatch.");
     }
 
-    let checks_dom = matches!(request.command, Command::Snapshot | Command::Screenshot);
+    let reads_document = matches!(
+        request.command,
+        Command::Snapshot
+            | Command::Observe
+            | Command::Wait {
+                condition: WaitCondition::Text | WaitCondition::Element,
+                ..
+            }
+    );
+    let checks_dom = reads_document || matches!(request.command, Command::Screenshot);
     if checks_dom && !known_document(page, cx).await {
         return denied(
             "The page has a closed component or its document could not be safely inspected.",
@@ -524,6 +642,13 @@ async fn page_command(
     }
     let args = match &request.command {
         Command::Snapshot => json!({"action":"snapshot","id":request.id,"epoch":epoch}),
+        Command::Observe => json!({"action":"observe","id":request.id,"epoch":epoch}),
+        Command::Wait {
+            condition, query, ..
+        } => {
+            json!({"action":"probe_wait","id":request.id,"epoch":epoch,
+                "condition":condition,"query":query,"url":display_url(&address)})
+        }
         Command::Click { reference } => json!({"action":"click","ref":reference,"epoch":epoch}),
         Command::Fill { reference, text } => {
             json!({"action":"fill","ref":reference,"text":text,"epoch":epoch})
@@ -560,7 +685,7 @@ async fn page_command(
             denied("The renderer stopped responding.")
         };
     };
-    if matches!(request.command, Command::Snapshot) && !known_document(page, cx).await {
+    if reads_document && !known_document(page, cx).await {
         return denied("The page changed or could not be safely inspected.");
     }
     if !current() && !request.command.changes_page() {

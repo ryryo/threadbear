@@ -22,7 +22,7 @@ import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
-import { DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserResult } from './browser-direct.ts';
+import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserResult } from './browser-direct.ts';
 import { threadEventForClient } from './runner/messages.ts';
 
 type Conn = {
@@ -354,6 +354,9 @@ export class RpcServer {
     const app = apps[0]!;
     if (!eligible(app) || !this.opts.runner.has(thread) || !authorize()) {
       return notExecuted('The last verified app or permission is no longer available.');
+    }
+    if (!browserDirectSupports(cmd, app.browserDirectOps)) {
+      return notExecuted('The connected desktop does not support this Browser action. Update the desktop app.');
     }
     return this.browser.run(app, thread, cmd, signal, (request) => {
       this.send(app, { jsonrpc: '2.0', method: 'desktop.browserCommand', params: request });

@@ -351,6 +351,27 @@ A missing or failed runtime returns a reason and does not open an external
 browser. The successful result retains the existing `{status:"done",tab}`
 shape and the resulting tab remains in the background.
 
+The `history` extension adds a mutation with explicit `tab` and `operation`.
+Operations are `back`, `forward`, `reload`, `reload_without_cache`, and
+`stop`. The operation targets that tab's current page and obeys the same
+human control and handoff guard. Back and forward require an available
+history entry. A reply of `{status:"done",tab}` confirms dispatch, not
+completion of a subsequent load.
+
+The `observe` extension adds a read action with an explicit `tab`. It
+returns the same protected text and snapshot-scoped references as
+`snapshot`, plus bounded element roles and available control states. It
+retains the same document and secret-screen checks. A legacy `snapshot`
+continues to return its original fields.
+
+The `wait` extension waits in a single tab for `ready`, a `url` match
+against its safe display URL, a `text` match, or an `element` label or
+role. Non-ready conditions take a bounded `query`. It returns
+`{status:"done",matched}` within `timeoutMs`, up to nine seconds. A wait
+does not replace the latest snapshot or block input while idle. Protected
+page text cannot be used as a match source. A closed tab or changed
+connection ends the wait without dispatching any page mutation.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity
