@@ -227,7 +227,7 @@ fn normalize(records: impl IntoIterator<Item = ThreadTabs>) -> Vec<ThreadTabs> {
             at,
         });
     }
-    out.sort_by(|left, right| right.at.cmp(&left.at));
+    out.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     out.truncate(MAX_THREADS);
     out
 }
@@ -711,7 +711,7 @@ mod tests {
             selected: 1,
             at: 7,
         };
-        save_to(&path, &[record.clone()]);
+        save_to(&path, std::slice::from_ref(&record));
         let back = load_from(&path);
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].tabs.len(), 3);
@@ -1018,8 +1018,8 @@ mod tests {
         let first = tabs.add("thread-1", "https://a.test/").unwrap();
         let unsafe_tab = tabs.add("thread-1", "https://u:p@b.test/").unwrap();
         let third = tabs.add("thread-1", "https://c.test/path?q=1").unwrap();
-        tabs.selected.insert("thread-1".into(), third.id.clone());
-        let pins = HashSet::from([first.id.clone()]);
+        tabs.selected.insert("thread-1".into(), third.id);
+        let pins = HashSet::from([first.id]);
         let record = tabs.lifetime_record("thread-1", &pins, 9).unwrap();
         assert_eq!(record.tabs.len(), 2);
         assert_eq!(record.tabs[0].url, "https://a.test/");

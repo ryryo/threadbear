@@ -595,10 +595,9 @@ impl Run<'_> {
             return false;
         }
         event["type"] = json!("keyUp");
-        event
-            .as_object_mut()
-            .expect("fixed keyboard event")
-            .remove("text");
+        if let Some(event) = event.as_object_mut() {
+            event.remove("text");
+        }
         let released = super::devtools(self.page, "Input.dispatchKeyEvent", event, self.cx)
             .await
             .is_some();

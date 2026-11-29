@@ -606,8 +606,7 @@ impl SidePane {
                 .text_input
                 .read(cx)
                 .value()
-                .replace('\n', " ")
-                .replace('\r', " ")
+                .replace(['\n', '\r'], " ")
                 .trim()
                 .to_owned();
             if text.is_empty() {
