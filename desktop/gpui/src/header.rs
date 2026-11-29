@@ -531,7 +531,7 @@ impl Threadbear {
         });
         field.update(cx, |state, cx| state.select_all(window, cx));
         crate::unsent::watch_in(&field, "the thread name", Some(id.clone()), cx);
-        let (entity, typed, id) = (cx.entity().downgrade(), field.clone(), id.clone());
+        let (entity, typed, id) = (cx.entity().downgrade(), field.clone(), id);
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (entity, field, id) = (entity.clone(), typed.clone(), id.clone());
             dialog
