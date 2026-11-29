@@ -624,3 +624,26 @@ Then('only that prompt can be answered while the click waits', async function (t
   assert.equal(await contents(this, this.directA, 'document.body.dataset.dialogAnswer'), 'fixture reply');
   assert.equal(await read(), null);
 });
+
+const emulation = (world: Fixture, tab: string) => contents(world, tab,
+  '({ width: innerWidth, height: innerHeight, scale: devicePixelRatio, dark: matchMedia("(prefers-color-scheme: dark)").matches })');
+
+When('the agent emulates a viewport and dark preference in tab A', async function (this: Fixture) {
+  this.directBefore = await this.app.dump() as BrowserDump;
+  const tab = this.directA;
+  await done(this, { action: 'environment', tab, setting: {
+    setting: 'viewport', width: 400, height: 500, deviceScaleFactor: 2,
+  } });
+  await done(this, { action: 'environment', tab, setting: { setting: 'media', color_scheme: 'dark' } });
+  assert.deepEqual(await emulation(this, tab), { width: 400, height: 500, scale: 2, dark: true });
+});
+
+Then('the emulation persists when the pane resizes and can be cleared', async function (this: Fixture) {
+  await this.app.do({ cmd: 'resize', w: 1210, h: 710 });
+  const tab = this.directA;
+  assert.deepEqual(await emulation(this, tab), { width: 400, height: 500, scale: 2, dark: true });
+  await done(this, { action: 'environment', tab, setting: { setting: 'reset_viewport' } });
+  await done(this, { action: 'environment', tab, setting: { setting: 'media', color_scheme: 'system' } });
+  assert.notDeepEqual(await emulation(this, tab), { width: 400, height: 500, scale: 2, dark: true });
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});

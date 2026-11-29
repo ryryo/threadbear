@@ -44,6 +44,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Mutex};
 
 mod diagnostics;
+pub mod environment;
 mod live_diagnostics;
 mod live_prompts;
 mod prompts;
@@ -215,6 +216,7 @@ pub(crate) fn release_contexts() {
 }
 
 pub struct PanelPage {
+    environment: environment::Environment,
     browser: Browser,
     view: *mut c_void,
     display_view: *mut c_void,
@@ -415,6 +417,7 @@ impl PanelPage {
             unsafe { tb_view_set_hidden(view, false) };
         }
         let page = PanelPage {
+            environment: environment::Environment::new(),
             browser,
             view,
             display_view,
@@ -594,6 +597,20 @@ impl PanelPage {
         self.shared.diagnostics.lock().ok()?.as_ref()?.snapshot()
     }
 
+    pub fn environment(&self) -> &environment::Environment {
+        &self.environment
+    }
+
+    pub fn environment_layout(&self) -> environment::Layout {
+        let (_, _, width, height) = self.bounds();
+        let settings = self.environment.settings();
+        environment::layout(
+            environment::Size::new(f64::from(width), f64::from(height)),
+            settings.viewport,
+            settings.zoom.unwrap_or(1.0),
+        )
+    }
+
     pub fn pending_dialog(&self) -> Option<Json> {
         self.shared.prompts.lock().ok()?.as_ref()?.pending()
     }
@@ -661,6 +678,7 @@ impl PanelPage {
         // view, alive until drop removes it.
         unsafe { tb_view_set_parent(self.display_view, parent) };
         self.frame.set((0., 0., 0., 0., 0.));
+        self.environment.note_layout_change();
     }
 
     pub fn parent(&self) -> *mut c_void {
@@ -676,6 +694,7 @@ impl PanelPage {
             return;
         }
         self.frame.set(frame);
+        self.environment.note_layout(self.environment_layout());
         // SAFETY: self.view is the browser's own NSView (or null, which the shim
         // ignores), kept alive by its parent until drop removes it; PanelPage
         // isn't Send, so this is on the main thread.

@@ -1,5 +1,7 @@
 // The local app side of the typed embedded Browser transport.
 mod capture;
+#[cfg(target_os = "macos")]
+mod environment;
 
 use crate::app::Threadbear;
 use crate::web_panels;
@@ -118,6 +120,10 @@ enum Command {
     Snapshot,
     Observe,
     Diagnostics,
+    #[cfg(target_os = "macos")]
+    Environment {
+        setting: environment::Request,
+    },
     Dialog,
     AnswerDialog {
         #[serde(rename = "dialogId")]
@@ -189,6 +195,10 @@ impl Command {
     }
 
     fn changes_page(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Environment { .. }) {
+            return true;
+        }
         matches!(
             self,
             Self::Navigate { .. }
@@ -559,6 +569,10 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
         control: control.clone(),
         page: page.clone(),
     };
+    #[cfg(target_os = "macos")]
+    if let Command::Environment { setting } = &request.command {
+        return set_environment(request, &page, setting.clone(), cx).await;
+    }
     if let Command::Navigate { url } = &request.command {
         if !web_url(url) {
             return denied("Use an HTTP or HTTPS URL without credentials.");
@@ -586,6 +600,43 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
         );
     }
     result
+}
+
+#[cfg(target_os = "macos")]
+async fn set_environment(
+    request: &Request,
+    page: &PanelPage,
+    setting: environment::Request,
+    cx: &AsyncApp,
+) -> Value {
+    use futures::{pin_mut, FutureExt};
+
+    if request.expired()
+        || page.loading()
+        || !web_url(&page.address())
+        || page.environment().capture_count() != 0
+    {
+        return denied("The tab is not ready for an environment change.");
+    }
+    let change = environment::execute(page, page.environment(), setting).fuse();
+    let timeout = cx
+        .background_executor()
+        .timer(Duration::from_secs(5))
+        .fuse();
+    pin_mut!(change, timeout);
+    match futures::select_biased! { result = change => Some(result), _ = timeout => None } {
+        Some(Ok(
+            response @ (environment::Response::Applied { .. }
+            | environment::Response::Unchanged { .. }),
+        )) => response.json(),
+        Some(Ok(environment::Response::Deferred { .. })) => {
+            denied("The tab is capturing an image.")
+        }
+        Some(Err(environment::Failure::NotExecuted(reason))) => denied(&limited(&reason, 400)),
+        _ => {
+            json!({"status":"outcome_unknown","reason":"The environment did not confirm its full change."})
+        }
+    }
 }
 
 async fn answer_dialog(
@@ -929,6 +980,12 @@ async fn page_command(
         let Some((format, params)) = capture_parameters(&request.command, &result) else {
             return denied("The requested image region is outside the viewport.");
         };
+        #[cfg(target_os = "macos")]
+        let Ok(lease) =
+            environment::CaptureLease::begin_at(page.environment(), page.environment_layout())
+        else {
+            return denied("The page's viewport is changing.");
+        };
         let photo = devtools(page, "Page.captureScreenshot", params, cx).await;
         if !known_document(page, cx).await {
             return denied("The page changed or could not be safely inspected.");
@@ -946,6 +1003,13 @@ async fn page_command(
             || check.as_ref() != Some(&result)
         {
             return denied("The page changed during capture.");
+        }
+        #[cfg(target_os = "macos")]
+        if !lease
+            .finish_at(page.environment_layout())
+            .is_ok_and(|capture| capture.valid)
+        {
+            return denied("The Browser pane changed during capture.");
         }
         return captured_image(&request.command, format, photo)
             .unwrap_or_else(|| denied("The image was unavailable or too large."));

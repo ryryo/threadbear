@@ -122,3 +122,9 @@ Feature: Direct control of embedded Browser tabs
     When the agent clicks a button that opens a prompt in hidden tab A
     Then only that prompt can be answered while the click waits
     And tab B is still visible and its page is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Emulation changes a hidden tab independently of the pane width
+    Given the Browser has two live tabs in this thread
+    When the agent emulates a viewport and dark preference in tab A
+    Then the emulation persists when the pane resizes and can be cleared

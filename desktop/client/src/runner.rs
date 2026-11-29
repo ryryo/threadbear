@@ -1020,7 +1020,8 @@ impl Client {
                     "form_input",
                     "capture",
                     "diagnostics",
-                    "dialog"
+                    "dialog",
+                    "environment"
                 ]);
             }
             if let Some(build) = HELLO_BUILD.get() {

@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
-export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics', 'dialog'] as const;
+export const browserDirectOperations = ['open_wait', 'history', 'observe', 'wait', 'form_input', 'capture', 'diagnostics', 'dialog', 'environment'] as const;
 export type BrowserDirectOperation = typeof browserDirectOperations[number];
 
 export function readBrowserDirectOperations(value: unknown): ReadonlySet<BrowserDirectOperation> {
@@ -27,6 +27,19 @@ const devServerId = z.string().regex(/^srv_[a-f0-9]{24}$/);
 const scrollDistance = z.number().int().min(-3000).max(3000);
 export const browserHistoryOperation = z.enum(['back', 'forward', 'reload', 'reload_without_cache', 'stop']);
 export const browserWaitCondition = z.enum(['ready', 'url', 'text', 'element']);
+const emulatedDimension = z.number().int().min(240).max(3840);
+export const browserEnvironmentSetting = z.discriminatedUnion('setting', [
+  z.strictObject({ setting: z.literal('viewport'), width: emulatedDimension, height: emulatedDimension,
+    deviceScaleFactor: z.number().min(0.1).max(10).optional(), mobile: z.boolean().optional(), touch: z.boolean().optional() }),
+  z.strictObject({ setting: z.literal('reset_viewport') }),
+  z.strictObject({ setting: z.literal('preset'), preset: z.enum(['mobile-s', 'mobile-m', 'mobile-l', 'tablet', 'laptop', 'laptop-l', 'desktop']) }),
+  z.strictObject({ setting: z.literal('media'), color_scheme: z.enum(['light', 'dark', 'system']).optional(),
+    reduced_motion: z.enum(['reduce', 'no-preference', 'system']).optional() }),
+  z.strictObject({ setting: z.literal('offline'), offline: z.boolean() }),
+  z.strictObject({ setting: z.literal('geolocation'), latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180), accuracy: z.number().min(0).optional() }),
+  z.strictObject({ setting: z.literal('reset_geolocation') }),
+]);
 export const browserCaptureFormat = z.enum(['png', 'jpeg']);
 export const browserCaptureClip = z.strictObject({
   x: z.number().min(0).max(8192), y: z.number().min(0).max(8192),
@@ -60,6 +73,7 @@ export const browserRead = z.discriminatedUnion('action', [
 export const browserAct = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('open'), url }),
   z.strictObject({ action: z.literal('open_dev_server'), serverId: devServerId }),
+  z.strictObject({ action: z.literal('environment'), tab, setting: browserEnvironmentSetting }),
   z.strictObject({ action: z.literal('navigate'), tab, url }),
   z.strictObject({ action: z.literal('history'), tab, operation: browserHistoryOperation }),
   z.strictObject({ action: z.literal('click'), tab, ref }),
@@ -92,7 +106,7 @@ export type BrowserControl = (cmd: BrowserCommand, signal?: AbortSignal) => Prom
 export function browserDirectSupports(command: BrowserCommand, operations?: ReadonlySet<BrowserDirectOperation>): boolean {
   switch (command.action) {
     case 'dev_servers': case 'open_dev_server': return false;
-    case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics':
+    case 'history': case 'observe': case 'wait': case 'capture': case 'diagnostics': case 'environment':
       return operations?.has(command.action) === true;
     case 'dialog': case 'answer_dialog': return operations?.has('dialog') === true;
     case 'select': case 'set_checked': case 'clear': case 'scroll_into_view': case 'scroll_container':
@@ -175,6 +189,7 @@ const success = {
   answer_dialog: changedElement,
   dev_servers: z.never(),
   open_dev_server: z.never(),
+  environment: z.strictObject({ status: finished, generation: diagnosticCount, unchanged: z.literal(true).optional() }),
 } satisfies Record<BrowserCommand['action'], z.ZodType>;
 
 type Pending<T> = {

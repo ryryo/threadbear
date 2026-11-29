@@ -30,6 +30,8 @@ pub use mac::offscreen::{picture, png_size, Offscreen, Options, Reply};
 #[cfg(target_os = "macos")]
 pub use mac::page::Page;
 #[cfg(target_os = "macos")]
+pub use mac::panel::environment;
+#[cfg(target_os = "macos")]
 pub use mac::panel::PanelPage;
 
 /// One report from CEF's own find-in-page (`cef_browser_host_t::find` and

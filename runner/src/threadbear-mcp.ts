@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { browserAct, browserCaptureClip, browserCaptureFormat, browserHistoryOperation, browserRead, browserWaitCondition, type BrowserControl } from './browser-direct.ts';
+import { browserAct, browserCaptureClip, browserCaptureFormat, browserEnvironmentSetting, browserHistoryOperation, browserRead, browserWaitCondition, type BrowserControl } from './browser-direct.ts';
 import type { Runner } from './runner.ts';
 import { diffLines, splitLines } from './diff.ts';
 import type { Ask, Account, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
@@ -2277,10 +2277,10 @@ export function buildThreadbearTools(
     ),
     tool(
       'browser_act',
-      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Select takes option values. History takes an operation. Answer_dialog takes the pending dialog ID and an explicit accepted value, with text for an accepted prompt. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
+      "Operate this thread's embedded Browser by tab ID without selecting it. Open takes a URL and returns the ID. Open_dev_server takes a server ID from dev_servers. Element actions take a fresh ref. Select takes option values. History takes an operation. Environment takes a typed setting for this page. Answer_dialog takes the pending dialog ID and an explicit accepted value, with text for an accepted prompt. Handoff returns control to the user. Inspect an unknown outcome before retrying.",
       {
         action: z.enum(['open', 'navigate', 'history', 'click', 'fill', 'scroll', 'select',
-          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server']),
+          'set_checked', 'clear', 'scroll_into_view', 'scroll_container', 'answer_dialog', 'handoff', 'open_dev_server', 'environment']),
         tab: z.string().optional(),
         url: z.string().optional(),
         ref: z.string().optional(),
@@ -2294,6 +2294,7 @@ export function buildThreadbearTools(
         dialogId: z.string().optional(),
         accepted: z.boolean().optional(),
         serverId: z.string().optional(),
+        setting: browserEnvironmentSetting.optional(),
       },
       async (args, extra) => {
         const { signal } = (extra ?? {}) as { signal?: AbortSignal };

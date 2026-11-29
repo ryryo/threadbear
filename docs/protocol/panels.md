@@ -406,6 +406,13 @@ ID and a loopback URL. `open_dev_server` verifies that ID against fresh
 process and socket results before using the existing embedded Browser open
 route. These operations take no PID, host, port or path from the model.
 
+The `environment` extension changes one embedded tab's viewport emulation,
+device preset, color scheme, reduced motion, offline state or explicit
+location override. It uses the same input ownership and queue as other
+mutations. Emulation dimensions describe the page. The app's panel retains
+its own resize behavior. Screenshots discard a frame if the panel layout
+or the emulated page changes before capture completes.
+
 The runner uses the OS socket holder on its owner loopback connection, the
 installed GPUI bundle and the running process signature to establish the
 recipient. It matches all four TCP endpoints and the single process identity
