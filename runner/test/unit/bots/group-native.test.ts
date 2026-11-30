@@ -1,11 +1,14 @@
 // DS-Bot group-work.test.js parallel batch, partial result, restart and
 // finalizing cases, adapted to the native CLI and approval fixture.
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BotGroups } from '../../../src/bots/groups.ts';
 import { groupMethods } from '../../../src/bots/group-rpc.ts';
 import { GroupStore } from '../../../src/bots/group-store.ts';
+import { reviewGroupMemory } from '../../../src/bots/group-auto-memory.ts';
+import { PersonalMemory } from '../../../src/bots/ported/personal-memory.js';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { TaskJournal } from '../../../src/bots/task-journal.ts';
 import { BotTaskThreads } from '../../../src/bots/task-threads.ts';
@@ -54,6 +57,62 @@ function finish(session: FakeSession, reply: string) {
   session.text('answer', reply);
   session.result();
 }
+
+test('Group settings apply to the next call, with a member update before delegation', async () => {
+  const { h, chief, writer, group, service } = fixture();
+  const groups = service();
+  const methods = groupMethods(service, () => {});
+  const workFolder = realpathSync(tmpDir());
+  await methods['bots.groups.update']({
+    groupId: group.id, expectedRevision: group.revision,
+    changes: { notice: 'Use metric units.', workFolder },
+  });
+
+  groups.post(group.id, 'settings-call', 'Draft the dimensions.');
+  await tick();
+  const session = h.adapter.last;
+  session.init();
+  assert.equal(session.opts.cwd, workFolder);
+  assert.match(session.sent[0]?.text ?? '', /Use metric units\./);
+  groups.say(session.opts.threadId, 'I have started the draft.');
+  groups.delegate(session.opts.threadId, 'settings-batch', [writer.id], 'Check the units.');
+  const timeline = groups.read(group.id);
+  const update = timeline.events.find(row => row.kind === 'say');
+  assert.equal(update?.text, 'I have started the draft.');
+  assert.equal(update?.memberId, chief.id);
+  assert.equal(timeline.round?.slots.find(slot => slot.id === chief.id)?.status, 'speaking');
+});
+
+test('an opted-in Group remembers a completed round in its own notes', async () => {
+  const { h, chief, group, service } = fixture();
+  const groups = service();
+  const memory = new PersonalMemory(tmpDir(), { scope: 'group' });
+  groups.post(group.id, 'auto-memory', 'Remember that the cut-off is noon.');
+  await tick();
+  const session = h.adapter.last;
+  session.init();
+  finish(session, 'The cut-off is noon.');
+  await tick();
+  groups.recover();
+  const book = groups.store.get(group.id);
+  assert.equal(book.round?.status, 'done');
+  let asks = 0;
+  const options = {
+    book, keeper: chief, memory, current: () => true, now: h.runner.isoNow(),
+    redact: (body: string) => body,
+    ask: async (_system: string, prompt: string) => {
+      asks++;
+      assert.match(prompt, /cut-off is noon/);
+      return '{"changes":[{"op":"add","text":"The cut-off is noon."}]}';
+    },
+  };
+  await reviewGroupMemory(options);
+  assert.equal(asks, 0);
+  book.group.autoMemory = true;
+  await reviewGroupMemory(options);
+  assert.equal(asks, 1);
+  assert.deepEqual(memory.list(options.now.slice(0, 10)).map(note => note.text), ['The cut-off is noon.']);
+});
 
 test('Group search pages the same saved events and ignores records without text', () => {
   const f = fixture();

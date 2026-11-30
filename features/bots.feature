@@ -546,6 +546,22 @@ Feature: Bot workspace
     When I stop the Group's work
     Then the Group can be resumed
 
+  @bots.group_settings @bots.creation_models @bots @web-runtime @swift-pending
+  Scenario: Group settings apply to its next conversation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Bot Runner offers "Fixture Sonnet"
+    When I create a Bot called "Writer" from the Bots page
+    And I open the original Bot profile editor
+    And I save "Fixture Sonnet" and High effort in the original Bot settings
+    And I close the original Bot profile editor
+    And I create a Group called "Editorial" with "Writer"
+    And I enable automatic memory and save Group instructions "Use metric units." with a working folder
+    And I post "Draft the dimensions." to the Group
+    Then the Group has the full saved reply
+    And the Group call used its saved settings
+    And the Group shows its working update and keeps an automatic note
+
   @bots.group_search @bots @swift-pending
   Scenario: The owner can continue Group history search beyond the newest page
     Given the app is connected to an isolated Bot Runner

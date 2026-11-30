@@ -2,6 +2,8 @@
 // uses Threadbear's Thread, queue and event log instead of a DSH group Session.
 // Copyright 2026 Fei2411 and the DS Bot contributors. Apache-2.0.
 import { randomUUID } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { ceilingMode, lowerMode } from '../access.ts';
 import type { BotInputRef } from '../protocol.ts';
 import type { Runner } from '../runner.ts';
@@ -61,9 +63,18 @@ export class GroupThreads {
     const link = book.threads[slot.id];
     const bot = groups.member(book.group, slot.id);
     if (!link || !bot || slot.threadId !== link.threadId || book.frozen || book.group.archivedAt) return undefined;
+    const selectedFolder = book.group.workFolder;
+    const cwd = selectedFolder ?? bot.workFolder ?? runner.cfg.defaults.cwd;
+    if (selectedFolder) {
+      if (!isAbsolute(selectedFolder) || realpathSync.native(selectedFolder) !== selectedFolder || !statSync(selectedFolder).isDirectory()) {
+        throw new Error('Choose the Group working folder again.');
+      }
+      runner.checkBotFolder(selectedFolder);
+    }
     const existing = runner.threads.get(link.threadId);
     if (existing) {
       this.check(existing.rec);
+      if (existing.rec.cwd !== cwd) runner.update({ threadId: link.threadId, cwd });
       return existing.rec;
     }
     // A draining Runner can still own a kept Thread. Never recreate its
@@ -71,7 +82,7 @@ export class GroupThreads {
     if (runner.store.load(link.threadId)) return undefined;
     const ceiling = lowerMode(book.group.ceiling, book.round?.schedule?.ceiling ?? 'full');
     const defaults = botThreadOptions(runner, bot, ceiling);
-    const rec = runner.makeThread({ ...defaults, text: '', title: `${book.group.title} · ${bot.name}`, worktree: false }, {
+    const rec = runner.makeThread({ ...defaults, cwd, text: '', title: `${book.group.title} · ${bot.name}`, worktree: false }, {
       id: link.threadId, sessionId: link.sessionId,
       botLink: { botId: bot.id, groupId: book.group.id, conversationId: link.id },
     }).st.rec;
@@ -89,14 +100,15 @@ export class GroupThreads {
     const ceiling = ceilingMode(lowerMode(savedLimit, bot.permissionCeiling ?? 'full'));
     // As in DS-Bot's unseenLines, the member already has its own messages.
     const others = book.events.filter(row => row.roundId === roundId && row.memberId !== bot.id &&
-      ['result', 'task-result'].includes(row.kind) && typeof row.text === 'string').slice(-12);
+      ['result', 'task-result', 'say'].includes(row.kind) && typeof row.text === 'string').slice(-12);
     const nearby = others.map(row => {
       const member = typeof row.memberId === 'string' && this.groups.member(book.group, row.memberId);
       return `${member ? member.name : 'Former member'}: ${String(row.text)}`;
     });
-    const body = nearby.length && !slot.summary ? [
+    const call = nearby.length && !slot.summary ? [
       text, '', 'Updates from the current Group call:', ...nearby,
     ].join('\n') : text;
+    const body = book.group.notice ? `Group notice (shared instructions for every member):\n${book.group.notice}\n\n${call}` : call;
     this.runner.send(rec.id, body, [], {
       origin: scheduled ? 'schedule' : 'runner', scheduleId: scheduled?.id, queue: true, messageId: this.messageId(slot.callId), ceiling,
       botSource: { kind: 'runner' }, botGroup: { groupId: book.group.id, roundId, callId: slot.callId },

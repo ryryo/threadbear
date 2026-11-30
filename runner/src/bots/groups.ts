@@ -1,6 +1,8 @@
 // Round and batch coordination adapts DS-Bot groups.js at d104d9ca18d69a35460f14e15dff4d553181433a.
 // Copyright 2026 Fei2411 and the DS Bot contributors. Apache-2.0.
 import { randomUUID } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { ErrorCode, RpcError, type PermissionMode } from '../protocol.ts';
 import { raises } from '../access.ts';
 import type { Runner } from '../runner.ts';
@@ -17,11 +19,13 @@ import type { GroupBook, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreati
 
 const ROUND_CALLS = 32;
 const IDLE_RELAY_LIMIT = 6;
+type GroupSettings = Omit<GroupDraft, 'workFolder'> & { workFolder?: string | null };
 type Options = {
   runner: Runner; store: GroupStore; owns: () => boolean; otherActive?: () => number;
   narrow?: (id: string, cap: PermissionMode) => void;
   tasks?: (id: string, roundId?: string) => SavedTask[];
   stopTasks?: (id: string, threads?: readonly string[]) => Promise<boolean>;
+  reviewRound?: (book: GroupBook) => void;
 };
 
 function live(slot: GroupCall): boolean {
@@ -37,8 +41,9 @@ export class BotGroups {
   private readonly narrow?: Options['narrow'];
   private readonly groupTasks: NonNullable<Options['tasks']>;
   private readonly stopTasks?: Options['stopTasks'];
+  private readonly reviewRound?: Options['reviewRound'];
 
-  constructor({ runner, store, owns, otherActive = () => 0, narrow, tasks = () => [], stopTasks }: Options) {
+  constructor({ runner, store, owns, otherActive = () => 0, narrow, tasks = () => [], stopTasks, reviewRound }: Options) {
     this.runner = runner;
     this.store = store;
     this.threads = new GroupThreads(runner, store);
@@ -47,17 +52,30 @@ export class BotGroups {
     this.narrow = narrow;
     this.groupTasks = tasks;
     this.stopTasks = stopTasks;
+    this.reviewRound = reviewRound;
   }
 
-  create(draft: GroupDraft, operationId?: string) { return this.store.create(draft, operationId); }
+  private canonicalFolder(folder: string | null | undefined): string | undefined {
+    if (folder == null) return undefined;
+    if (!isAbsolute(folder)) throw new Error('Choose an absolute Group working folder.');
+    const canonical = realpathSync.native(folder);
+    if (!statSync(canonical).isDirectory()) throw new Error('Choose an existing Group working folder.');
+    this.runner.checkBotFolder(canonical);
+    return canonical;
+  }
+
+  create({ workFolder, ...draft }: GroupSettings, operationId?: string) {
+    return this.store.create({ ...draft, ...(workFolder != null && { workFolder: this.canonicalFolder(workFolder) }) }, operationId);
+  }
 
   createChiefGroup(draft: GroupDraft, proof: ChiefGroupCreation, maxCreated: number, protect: () => void) {
     return this.store.createChiefGroup(draft, proof, maxCreated, protect, this.runner.isoNow());
   }
 
-  async update(id: string, revision: number, draft: Partial<Omit<GroupDraft, 'teamId'>>) {
+  async update(id: string, revision: number, { workFolder, ...draft }: Partial<Omit<GroupSettings, 'teamId'>>) {
     const old = this.store.get(id);
-    const profile = this.store.update(id, revision, draft);
+    const changes = { ...draft, ...(workFolder !== undefined && { workFolder: this.canonicalFolder(workFolder) }) };
+    const profile = this.store.update(id, revision, changes);
     const removed = old.group.memberIds.filter(member => !profile.memberIds.includes(member));
     const threads = removed.flatMap(member => old.threads[member]?.threadId ?? []);
     const stopped = this.stopThreads(id, threads);
@@ -244,11 +262,27 @@ export class BotGroups {
     return this.delegateFrom(record, turnId, operationId, to, note, true);
   }
 
-  private delegateFrom(record: ThreadRecord, turnId: string, operationId: string, to: string[], note: string, kept?: true) {
+  say(threadId: string, text: string): void {
+    const st = this.runner.threads.get(threadId);
+    if (!st?.rt.turn || st.rt.deleted) throw new Error('Only a speaking member can update its Group.');
+    const { group, round, origin } = this.speakingCall(st.rec, st.rt.turn.turnId, 'post');
+    const update = text.trim();
+    if (!update || update.length > 2000) throw new Error('Write a Group update of up to 2,000 characters.');
+    this.store.change(group.id, book => {
+      this.store.append(book, 'say', this.runner.isoNow(), { roundId: round.id, memberId: origin.id, text: update });
+    });
+  }
+
+  private speakingCall(record: ThreadRecord, turnId: string, action: 'post' | 'delegate') {
     if (!this.owns()) throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to take the Group.');
     const { group, round, frozen } = this.threads.check(record);
     const origin = round?.slots.find(slot => slot.status === 'speaking' && slot.threadId === record.id && slot.turnId === turnId);
-    if (frozen || !origin || origin.summary || round?.status !== 'running') throw new Error('This Group call cannot delegate.');
+    if (frozen || !origin || origin.summary || round?.status !== 'running') throw new Error(`This Group call cannot ${action}.`);
+    return { group, round, origin };
+  }
+
+  private delegateFrom(record: ThreadRecord, turnId: string, operationId: string, to: string[], note: string, kept?: true) {
+    const { group, origin } = this.speakingCall(record, turnId, 'delegate');
     const accepted = this.store.change(group.id, book => this.register(book, origin, operationId, to, note), kept);
     // A kept turn can leave a durable batch, but cannot start other work
     // while the primary is still taking the execution Threads.
@@ -386,7 +420,7 @@ export class BotGroups {
     const status = round.slots.some(slot => live(slot) && !slot.summary) ? 'running'
       : round.slots.some(live) || ready.length ? 'finalizing' : 'done';
     if (!ready.length && status === round.status) return false;
-    this.store.change(id, next => {
+    const completed = this.store.change(id, next => {
       const saved = next.round!;
       // Save summary admission with the round. Replaying child results
       // after a restart cannot create a second summary call.
@@ -402,7 +436,9 @@ export class BotGroups {
         slot.summary = saved.slots.at(-1)!.callId;
       }
       saved.status = status;
+      return status === 'done' && next.group.autoMemory ? next : undefined;
     });
+    if (completed) this.reviewRound?.(completed);
     return true;
   }
 

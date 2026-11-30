@@ -40,6 +40,8 @@ import type { BotScheduleScope } from './schedule-rpc.ts';
 import { BotScheduleTargets } from './schedule-target.ts';
 import type { RememberInput } from './memory-tool.ts';
 import { activeBotInput } from './turn-proof.ts';
+import { reviewGroupMemory } from './group-auto-memory.ts';
+import type { GroupBook } from './group-store.ts';
 
 import { BotWorkspaceTransfer } from './workspace-transfer.ts';
 import { captureManagedMemoryBackup, listManagedMemoryBackups, openManagedMemoryBackup, saveManagedMemoryBackup, savedManagedMemoryBackup, scopedBackupNotes, scrubManagedMemoryBackups, selectBackupMemoryNote, type BackupMemoryCreateInput, type BackupMemoryPreviewInput, type BackupMemoryRestoreInput } from './managed-memory-restore.ts';
@@ -162,9 +164,10 @@ export class BotRuntime {
 
   status() {
     const reason = this.unavailable();
+    const groups = this.groupsAvailable();
     return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
-      groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: reason === undefined && this.groupsAvailable(),
+      groups, groupSettings: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), reason };
   }
 
@@ -908,6 +911,33 @@ export class BotRuntime {
       narrow: (id, cap) => this.narrowBotThread(id, cap),
       tasks: (id, round) => this.tasksAvailable() ? this.tasks().groupTasks(id, round) : [],
       stopTasks: (id, threads) => this.tasks().stopGroup(id, threads),
+      reviewRound: book => {
+        this.reviewGroupRound(store, book).catch(() =>
+          runner().notice('warning', 'The Group could not save its automatic memory review.'));
+      },
+    });
+  }
+
+  private async reviewGroupRound(store: GroupStore, book: GroupBook): Promise<void> {
+    const deps = this.reviewDeps;
+    const { group } = book;
+    if (!deps || !this.options.canChangePrivacy?.()) return;
+    const keeper = store.member(group, group.adminId);
+    if (!keeper || this.reviews().unavailable(keeper)) return;
+    const { repo, conversations } = this.getWorkspace();
+    const current = () => {
+      if (this.reviewDeps !== deps || !this.groupsAvailable() || !this.options.canChangePrivacy?.()) return false;
+      const latest = store.get(group.id).group;
+      return this.repo() === repo && latest.autoMemory === true && !latest.archivedAt && latest.revision === group.revision &&
+        store.member(latest, keeper.id)?.revision === keeper.revision;
+    };
+    if (!current()) return;
+    const memory = conversations.scopedMemory.open({ kind: 'group', id: group.id }, { kind: 'owner' }, 'write');
+    await reviewGroupMemory({
+      book, keeper, memory, current, now: this.options.runner().isoNow(), redact: deps.redact,
+      ask: (system, prompt) => this.reviews().memoryPanelReply(keeper.id, system, prompt, () => {
+        if (!current()) throw new Error('The Group changed during its memory review.');
+      }),
     });
   }
 
@@ -1291,6 +1321,7 @@ export class BotRuntime {
         `Group members:
 ${names.join('\n')}`,
         'Use call_group_members once, naming all the member IDs needed for this piece of work. If this turn is the summary, use the recorded results and reply.',
+        'Use say if the Group needs a short update while you are still working.',
         notes.length ? `Notes approved for this Group:
 ${notes.map(note => `- ${note.text}`).join('\n')}` : '',
       ].filter(Boolean).join('\n\n');

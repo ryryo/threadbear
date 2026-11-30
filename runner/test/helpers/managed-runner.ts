@@ -48,6 +48,9 @@ export const BOT_CREATE_FIXTURE_MODELS = [
   { value: 'claude-sonnet-4-6', displayName: 'Fixture Sonnet', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
 ] as const;
 export const BOT_FIXTURE_MEMORY_REPLY = '黄色い付箋を使う。';
+export const BOT_GROUP_FIXTURE_POST = 'Draft the dimensions.';
+export const BOT_GROUP_FIXTURE_UPDATE = 'I am checking the units.';
+export const BOT_GROUP_FIXTURE_NOTE = 'Use metric units.';
 
 export function installBotFixtureCli(home: string, replyGate?: string, toolFixture?: {
   trigger: string; calls: { name: string; arguments: Record<string, unknown> }[];
@@ -71,7 +74,10 @@ if (format === 'json') {
   const system = process.argv[process.argv.indexOf('--system-prompt') + 1];
   process.stdin.resume();
   process.stdin.on('end', () => {
-    const result = system?.includes('You write the memory summary') ? '## 覚書\\n編集担当の覚書。'
+      const result = system?.includes('You write the memory summary') ? '## 覚書\\n編集担当の覚書。'
+        : system?.includes('You keep the long-term memory of one group chat') ? JSON.stringify({
+          changes: [{ op: 'add', text: ${JSON.stringify(BOT_GROUP_FIXTURE_NOTE)} }],
+        })
       : system?.includes('You keep the memory of one Bot') ? JSON.stringify({ reply: '覚書に追加しました。',
         changes: [{ op: 'add', text: ${JSON.stringify(BOT_FIXTURE_MEMORY_REPLY)} }] }) : '{}';
     console.log(JSON.stringify({ subtype: 'success', is_error: false, result }));
@@ -154,6 +160,9 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     writeFileSync(gate + '.tools-result', JSON.stringify(results));
   }
   const taskText = JSON.stringify(frame.message.content);
+  if (taskText.includes(${JSON.stringify(BOT_GROUP_FIXTURE_POST)})) {
+    await mcp('tools/call', { name: 'say', arguments: { text: ${JSON.stringify(BOT_GROUP_FIXTURE_UPDATE)} } });
+  }
   if (taskText.includes(${JSON.stringify(BOT_CHIEF_FIXTURE_REQUEST)})) {
     let text;
     try {

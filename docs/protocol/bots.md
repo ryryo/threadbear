@@ -500,6 +500,13 @@ permission ceiling and configuration revision. A Bot has its own Thread
 in each Group. Creating the Group starts no model. A Group message is
 recorded with its resolved member IDs before the first model call.
 
+The owner can use Group settings to save shared instructions (`notice`)
+and select an existing working folder (`workFolder`). These are optional
+settings on `bots.groups.create` and `bots.groups.update`. An empty notice
+clears the instructions. A null folder resets the Group to the members’
+usual working folders. The Runner checks folders using its Bot folder rules.
+The shared instructions and selected folder apply to the next Group call.
+
 A round owns its queued calls, replies and summaries. Explicit mentions
 can start in parallel. The everyone mode preserves the ordered calls.
 A member cannot speak twice at once in one Group. Posts received while a
@@ -522,14 +529,21 @@ Preview and reply references keep the same shape as `bots.groups.read`.
 An owner can review a reply as a Group note.
 `bots.groups.memory.approve {groupId, seq, operationId, text}` applies the
 approved text through the memory journal with the source event and a retry
-receipt. Posting and replying alone do not add notes.
+receipt. With automatic memory off, posting and replying do not add notes.
+
+The owner can opt a Group into automatic memory with `autoMemory: true` in
+Group settings. A missing or false value leaves automatic memory off. After
+a completed Group round, automatic review uses the Group keeper’s supported
+model and writes accepted changes to that Group’s own notes.
 
 Group creation and posting use caller-provided operation IDs to recover the
 same receipt when a connection drops.
 
 A member can use `call_group_members` within its own current native Group
 call. The group, member, parent call and permissions are resolved from that
-Thread. A background Task started in a Group is linked to that call,
+Thread. The same live Group call can use `say` with a short text update.
+It appears in the Group history as a `say` event attributed to that member
+and leaves the call running. A background Task started in a Group is linked to that call,
 retains its own Thread and approvals, and records its result in the Group.
 
 ### Scheduled Bot work

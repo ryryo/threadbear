@@ -13,6 +13,10 @@ pub(super) struct Group {
     mode: String,
     ceiling: String,
     archived_at: Option<String>,
+    notice: Option<String>,
+    work_folder: Option<String>,
+    #[serde(default)]
+    auto_memory: bool,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +96,9 @@ struct Draft {
     operation: String,
     old: Option<Group>,
     title: Entity<TextareaState>,
+    notice: Entity<TextareaState>,
+    work_folder: Entity<TextareaState>,
+    auto_memory: bool,
     team_id: String,
     members: Vec<String>,
     admin: Option<String>,
@@ -107,6 +114,7 @@ struct Fields {
 #[derive(Default)]
 pub(super) struct GroupsState {
     pub(super) available: bool,
+    pub(super) settings_available: bool,
     pub(super) visible: bool,
     roster: Option<Roster>,
     roster_session: Option<u64>,
@@ -495,6 +503,27 @@ impl Threadbear {
                 .placeholder("Group name")
                 .default_value(old.as_ref().map(|g| g.title.clone()).unwrap_or_default())
         });
+        let notice = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 4)
+                .placeholder(tr!("Shared instructions"))
+                .default_value(
+                    old.as_ref()
+                        .and_then(|g| g.notice.clone())
+                        .unwrap_or_default(),
+                )
+        });
+        let work_folder = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 2)
+                .placeholder(tr!("Working folder"))
+                .default_value(
+                    old.as_ref()
+                        .and_then(|g| g.work_folder.clone())
+                        .unwrap_or_default(),
+                )
+        });
+        let auto_memory = old.as_ref().is_some_and(|g| g.auto_memory);
         crate::unsent::watch(&title, "a Group being edited", cx);
         title.update(cx, |field, cx| field.focus(window, cx));
         crate::web_panels::keyboard_to_app(window);
@@ -520,6 +549,9 @@ impl Threadbear {
                 .unwrap_or_else(|| "ask".into()),
             old,
             title,
+            notice,
+            work_folder,
+            auto_memory,
         });
         cx.notify();
     }
@@ -528,10 +560,17 @@ impl Threadbear {
         let Some(draft) = &self.bots.groups.draft else {
             return;
         };
-        let changes = json!({
+        let mut changes = json!({
             "title": draft.title.read(cx).value().trim(), "memberIds": draft.members,
             "adminId": draft.admin, "mode": draft.mode, "ceiling": draft.ceiling,
         });
+        if self.bots.groups.settings_available {
+            let path = draft.work_folder.read(cx).value();
+            let folder = path.trim();
+            changes["notice"] = json!(draft.notice.read(cx).value().trim());
+            changes["workFolder"] = json!((!folder.is_empty()).then_some(folder));
+            changes["autoMemory"] = json!(draft.auto_memory);
+        }
         if let Some(old) = &draft.old {
             self.group_action(
                 "bots.groups.update",
@@ -890,6 +929,45 @@ impl Threadbear {
     fn render_group_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.bots.busy;
         let mut page = v_flex().gap(px(8.)).child(Textarea::new(&draft.title));
+        if self.bots.groups.settings_available {
+            page = page
+                .child(div().child(tr!("Shared instructions")))
+                .child(
+                    div()
+                        .id("group-shared-instructions")
+                        .test_support()
+                        .tip(tr!("Shared instructions"))
+                        .aria_label(tr!("Shared instructions"))
+                        .child(Textarea::new(&draft.notice)),
+                )
+                .child(div().child(tr!("Working folder")))
+                .child(
+                    div()
+                        .id("group-work-folder")
+                        .test_support()
+                        .tip(tr!("Working folder"))
+                        .aria_label(tr!("Working folder"))
+                        .child(Textarea::new(&draft.work_folder)),
+                )
+                .child(
+                    bot_button(
+                        "group-auto-memory",
+                        if draft.auto_memory {
+                            tr!("Automatic memory is on")
+                        } else {
+                            tr!("Automatic memory is off")
+                        },
+                        busy,
+                    )
+                    .when(draft.auto_memory, |button| button.primary())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(draft) = &mut this.bots.groups.draft {
+                            draft.auto_memory = !draft.auto_memory;
+                        }
+                        cx.notify();
+                    })),
+                );
+        }
         if let Some(roster) = &self.bots.groups.roster {
             let mut teams = h_flex().gap(px(6.)).flex_wrap();
             for team in &roster.teams {
@@ -1284,6 +1362,9 @@ impl Threadbear {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(author.to_owned()),
                         )
+                        .when(row.kind == "say", |line| {
+                            line.child(div().text_sm().child(tr!("Working update")))
+                        })
                         .when(reply && expanded.is_none(), |line| {
                             line.child(
                                 bot_button(

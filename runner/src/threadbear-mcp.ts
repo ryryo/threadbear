@@ -75,7 +75,10 @@ import type { MemoryNote } from './bots/ported/personal-memory.js';
 type BotTools = Pick<BotRequests, 'sendBot'>;
 type BotMemoryTool = (input: RememberInput) => Promise<{ revision: string; note?: MemoryNote }>;
 type GroupDelegate = import('./bots/groups.ts').BotGroups['delegate'];
-type BotGroupTools = { delegate: (...args: Parameters<GroupDelegate>) => ReturnType<GroupDelegate> | Promise<ReturnType<GroupDelegate>> };
+type BotGroupTools = {
+  delegate: (...args: Parameters<GroupDelegate>) => ReturnType<GroupDelegate> | Promise<ReturnType<GroupDelegate>>;
+  say?: import('./bots/groups.ts').BotGroups['say'];
+};
 type BotTaskTools = Pick<BotTaskThreads, 'start'>;
 type BotTeamTools = Pick<BotTeams, 'read' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'stopBot'>;
 
@@ -338,6 +341,7 @@ export function buildThreadbearTools(
   const botMemory = opts.botMemory;
   const botTasks = opts.botTasks;
   const botGroups = opts.botGroups;
+  const groupSay = botGroups?.say;
   const botTeams = opts.botTeams;
   const codex = opts.provider === 'codex';
   // A schedule's check (schedule-check.ts).
@@ -2722,6 +2726,15 @@ export function buildThreadbearTools(
       handle(async ({ members, note, operationId }) => {
         const batch = await botGroups.delegate(selfId, operationId, members, note);
         return `Called ${batch.count} Group members in batch ${batch.key}.`;
+      }),
+    )] : []),
+    ...(groupSay ? [tool(
+      'say',
+      'Post a short update to the Group while you continue working on the current call.',
+      { text: z.string().trim().min(1).max(2000) },
+      handle(async ({ text }) => {
+        groupSay(selfId, text);
+        return 'Posted to the Group.';
       }),
     )] : []),
     ...(botTasks ? [tool(

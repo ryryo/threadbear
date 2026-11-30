@@ -2338,6 +2338,11 @@ Open **Groups** to choose Bots on the same team and name the admin. A message go
 to the admin by default. Type `@Name` to call a member by name, or choose
 **Notify everyone in order** in Group settings. The Group keeps partial replies
 as they arrive, and you can open a member’s Thread to answer its approval.
+In **Group settings**, set **Shared instructions** for every member and
+set a **Working folder** for the Group's next calls. Members can post a
+working update while they continue a call or delegate work within the Group.
+Turn on **Automatic memory** to let the Group keeper use completed rounds
+to update the Group's shared notes.
 **Search history** looks through full replies. Use **Older results** to see
 earlier matches or **Open full result** to read a reply.
 **Stop work** freezes queued messages until you select **Resume**. Use **Review

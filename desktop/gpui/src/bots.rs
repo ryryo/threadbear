@@ -394,6 +394,8 @@ impl Threadbear {
                 this.bots.workspace_move.available =
                     value["workspaceMoves"].as_bool().unwrap_or(false);
                 this.bots.groups.available = value["groups"].as_bool().unwrap_or(false);
+                this.bots.groups.settings_available =
+                    value["groupSettings"].as_bool().unwrap_or(false);
                 this.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);
                 this.bots.restore.available =
                     value["managedMemoryRestore"].as_bool().unwrap_or(false);

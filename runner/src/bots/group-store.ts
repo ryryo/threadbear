@@ -12,6 +12,7 @@ import type { Bot, BotRepository } from './repository.ts';
 
 const id = z.uuid();
 const date = z.iso.datetime();
+export const groupFolder = z.string().trim().min(1).max(4096);
 export const groupDraft = z.object({
   title: z.string().trim().min(1).max(120),
   teamId: id,
@@ -19,10 +20,14 @@ export const groupDraft = z.object({
   adminId: id,
   mode: z.enum(['admin', 'everyone']).default('admin'),
   ceiling: z.enum(PERMISSION_MODES).default('ask'),
+  notice: z.string().trim().max(2000).optional(),
+  workFolder: groupFolder.optional(),
+  autoMemory: z.boolean().optional(),
 });
 const revision = z.int().positive();
 const chiefGroupDraft = z.strictObject({
-  ...groupDraft.shape, memberIds: z.array(id).min(2).max(12), mode: z.literal('admin'), ceiling: z.enum(['ask', 'plan']),
+  ...groupDraft.omit({ notice: true, workFolder: true, autoMemory: true }).shape,
+  memberIds: z.array(id).min(2).max(12), mode: z.literal('admin'), ceiling: z.enum(['ask', 'plan']),
 });
 const chiefCreationProof = z.strictObject({
   receiptId: id, fingerprint: z.hash('sha256'), workspaceId: id, ownerRunnerId: z.string().min(1), epoch: revision,

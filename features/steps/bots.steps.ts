@@ -5,7 +5,7 @@ import { Given, Then, When } from '@cucumber/cucumber';
 import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
-import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_FIXTURE_REPLY } from '../../runner/test/helpers/managed-runner.ts';
+import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE } from '../../runner/test/helpers/managed-runner.ts';
 import type { Team } from '../../runner/src/bots/team-state.ts';
 import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
@@ -1514,7 +1514,7 @@ Then('{string} is the Chief of the Bot team', async function (this: BotWorld, bo
   });
 });
 
-type GroupWorld = BotWorld & { groupId?: string };
+type GroupWorld = ExecutionWorld & { groupId?: string; groupNotice?: string };
 
 When('I create a Group called {string} with {string}', async function (this: GroupWorld, title: string, bot: string) {
   await click(this, 'Groups');
@@ -1531,6 +1531,51 @@ When('I create a Group called {string} on team {string} with {string}', async fu
   await click(this, team);
   await click(this, `Add ${bot}`);
   await click(this, 'Save group');
+});
+
+When('I enable automatic memory and save Group instructions {string} with a working folder', async function (this: GroupWorld, notice: string) {
+  this.workFolder = realpathSync.native(tempFolder('group-work-folder'));
+  this.groupNotice = notice;
+  await click(this, 'Group settings');
+  await click(this, 'Shared instructions');
+  await this.app.do({ cmd: 'type', here: true, text: notice });
+  await click(this, 'Working folder');
+  await this.app.do({ cmd: 'type', here: true, text: this.workFolder });
+  await click(this, 'Automatic memory is off');
+  await click(this, 'Save group');
+});
+
+Then('the Group call used its saved settings', async function (this: GroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.groupId && this.workFolder && this.groupNotice);
+  await this.app.withManagedRunner(async client => {
+    const { group, threads } = await client.call<{
+      group: { autoMemory?: boolean; notice?: string; workFolder?: string; adminId: string };
+      threads: Record<string, { threadId: string }>;
+    }>('bots.groups.read', { groupId: this.groupId });
+    assert.equal(group.autoMemory, true);
+    assert.equal(group.notice, this.groupNotice);
+    assert.equal(group.workFolder, this.workFolder);
+    const { threads: memberThreads } = await client.call<{ threads: { cwd: string }[] }>(
+      'threads.list', { ids: [threads[group.adminId]?.threadId] },
+    );
+    assert.equal(memberThreads[0]?.cwd, this.workFolder);
+  });
+});
+
+Then('the Group shows its working update and keeps an automatic note', async function (this: GroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.groupId);
+  const scope = { kind: 'group', id: this.groupId };
+  await this.app.withManagedRunner(async client => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const { notes } = await client.call<{ notes: { text: string }[] }>('bots.memory.scope.read', { scope });
+      if (notes.some(note => note.text === BOT_GROUP_FIXTURE_NOTE)) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('The Group did not keep the automatic note.');
+  });
+  const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+  assert.ok(labels.some(row => row.label === BOT_GROUP_FIXTURE_UPDATE), 'The saved update is visible in the Group.');
 });
 
 When('I save {int} Group history posts matching {string}', async function (this: GroupWorld, count: number, keyword: string) {

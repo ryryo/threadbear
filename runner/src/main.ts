@@ -499,7 +499,9 @@ async function main(): Promise<void> {
     } : undefined;
   };
   const groupTools = (threadId: string) => bots.groupsAvailable() && runner.threads.get(threadId)?.rec.botLink?.groupId
-    ? { delegate: async (id: string, operationId: string, members: string[], note: string) => {
+    ? {
+      say: (id: string, text: string) => bots.groups().say(id, text),
+      delegate: async (id: string, operationId: string, members: string[], note: string) => {
         if (!draining) return bots.groups().delegate(id, operationId, members, note);
         const turn = runner.threads.get(id)?.rt.turn;
         if (!primaryLink || !turn) throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to take Group calls.');
