@@ -426,22 +426,24 @@ pub(crate) async fn dispatch(
     run.dispatch_input(&spec, target)
 }
 
-/// The typed `file_offer` command's native route. It resolves exactly one
-/// fresh file-input ref through the existing ownership, viewport, stability
-/// and hit-target gates, then arms the short-lived offer capability and sends
-/// the same native left click a person's picker would receive. `arm` is called
-/// only after the second target query, immediately before the click.
-pub(crate) async fn dispatch_file_offer<F>(
+/// The exact production offer's ref proof. It uses the same ownership,
+/// viewport, stability and hit-target gates as the native pointer, then returns
+/// the existing `threadbear-direct` world/epoch/address for control.js to
+/// resolve the admitted ref itself. No backend node or second world is made.
+pub(crate) struct FileRef {
+    pub(crate) world: i64,
+    pub(crate) epoch: u64,
+    pub(crate) address: String,
+    pub(crate) multiple: bool,
+}
+
+pub(crate) async fn file_ref(
     request: &Request,
     page: &Rc<PanelPage>,
     control: &Rc<TabControl>,
     reference: &str,
     cx: &AsyncApp,
-    arm: F,
-) -> Value
-where
-    F: FnOnce(bool, super::file_chooser_witness::Target) -> Result<(), String>,
-{
+) -> Result<FileRef, String> {
     let spec = Spec {
         kind: Kind::Click,
         x: None,
@@ -453,10 +455,7 @@ where
         delta_x: 0.0,
         delta_y: 0.0,
     };
-    let (spec, input, state) = match prepare(request, page, control, &spec, cx) {
-        Ok(prepared) => prepared,
-        Err(reason) => return denied(&reason),
-    };
+    let (spec, input, state) = prepare(request, page, control, &spec, cx)?;
     let run = Run {
         request,
         page,
@@ -465,45 +464,14 @@ where
         state,
         cx,
     };
-    let world = match run.ensure_world().await {
-        Ok(world) => world,
-        Err(reason) => return denied(&reason),
-    };
-    let (host_x, host_y, css_x, css_y, multiple) =
-        match run.file_target_geometry(&spec, world).await {
-            Ok(point) => point,
-            Err(reason) => return denied(&reason),
-        };
-    let remaining = request.deadline.saturating_sub(super::millis());
-    let target = match super::file_chooser_witness::prepare(page, css_x, css_y, remaining, cx).await
-    {
-        Ok(target) => target,
-        Err(reason) => return denied(&reason),
-    };
-    // The passive DOM hit test and the two DevTools round trips took time.
-    // Resolve the exact snapshot reference once more, immediately before the
-    // arm and click: a replacement or move here would otherwise change the
-    // element under the same viewport point.
-    let after = match run.query_file_target(reference, world).await {
-        Ok(target) => target,
-        Err(reason) => return denied(&reason),
-    };
-    let (after_x, after_y) = match validate_target(&after, &spec, run.state.expected_viewport) {
-        Ok(point) => point,
-        Err(reason) => return denied(&reason),
-    };
-    let after_multiple = after["multiple"].as_bool() == Some(true);
-    if (after_x - css_x).abs() > 1.0 || (after_y - css_y).abs() > 1.0 || after_multiple != multiple
-    {
-        return denied("The file input changed after its browser identity was resolved.");
-    }
-    if super::blocked(control, page) || !run.state.stable(request, page, control, &run.input, cx) {
-        return denied("The tab changed before the file offer.");
-    }
-    if let Err(reason) = arm(multiple, target) {
-        return denied(&reason);
-    }
-    run.dispatch_input(&spec, (host_x, host_y))
+    let world = run.ensure_world().await?;
+    let (_, _, _, _, multiple) = run.file_target_geometry(&spec, world).await?;
+    Ok(FileRef {
+        world,
+        epoch: run.state.generation,
+        address: run.state.address.clone(),
+        multiple,
+    })
 }
 
 fn prepare<'a>(

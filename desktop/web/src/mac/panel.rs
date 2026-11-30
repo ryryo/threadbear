@@ -1474,6 +1474,41 @@ impl PanelPage {
             .collect()
     }
 
+    /// Open one app-owned exact offer with no CEF callback. The GPUI side has
+    /// already resolved the live object; `Files` still mints the one-use id
+    /// under the page/document deadline.
+    pub fn open_exact_file_offer(
+        &self,
+        mode: file_attachment::NativeChooserMode,
+        origin: &str,
+        accept: &str,
+        deadline: std::time::Instant,
+    ) -> Result<file_attachment::ChooserView, String> {
+        if std::time::Instant::now() >= deadline {
+            return Err("the file offer expired".to_owned());
+        }
+        self.shared
+            .files
+            .get()
+            .ok_or_else(|| "the page's file state is unavailable".to_owned())?
+            .open_exact_chooser(mode, Some(origin), accept)
+    }
+
+    /// Answer an exact app-owned offer. There is no CEF callback; the host
+    /// keeps the staged paths until the document changes, closes or the app
+    /// explicitly cancels them.
+    pub fn answer_exact_file_offer(
+        &self,
+        id: file_attachment::ChooserId,
+        files: Vec<file_attachment::FileHandle>,
+    ) -> Result<file_attachment::LiveChooserAnswer, file_attachment::CefFileError> {
+        self.shared
+            .files
+            .get()
+            .ok_or(file_attachment::CefFileError::Unavailable)?
+            .answer_exact_chooser(id, files)
+    }
+
     /// Answer the exact Browser file offer after staging each opaque handle
     /// and storing its `FileGrantKey`. The state rejects a stale page,
     /// document, deadline, owner-mismatched grant or over-cap selection.

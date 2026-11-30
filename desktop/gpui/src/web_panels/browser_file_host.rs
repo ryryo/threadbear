@@ -645,7 +645,8 @@ impl BrowserFileHost {
     /// consumes before CEF's file dialog. It carries only an expected document
     /// and mode; it cannot select a file, show a picker or copy anything. A
     /// second arm replaces the first, so only one offer can be made.
-    pub(crate) fn arm_agent_file_offer(
+    #[cfg(test)]
+    fn arm_agent_file_offer(
         &self,
         document: DocumentId,
         mode: NativeChooserMode,
@@ -682,7 +683,8 @@ impl BrowserFileHost {
 
     /// Drops an armed capability when the typed operation could not send its
     /// native click. It never touches an already admitted offer or a grant.
-    pub(crate) fn disarm_agent_file_offer(&self) {
+    #[cfg(test)]
+    fn disarm_agent_file_offer(&self) {
         self.lock().offer = None;
     }
 

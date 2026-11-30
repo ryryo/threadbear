@@ -576,6 +576,41 @@ impl<H: DownloadHost> LiveFiles<H> {
         }
     }
 
+    /// Open one app-owned offer with no CEF callback. The exact-node route
+    /// uses this after it has resolved a live remote object; the person's
+    /// picker and the one-use grants are the same `Files`/host path as a
+    /// brokered CEF offer.
+    pub fn open_exact_chooser(
+        &mut self,
+        mode: NativeChooserMode,
+        origin: Option<&str>,
+        accept: &str,
+        now: Instant,
+    ) -> Option<ChooserOpen> {
+        let upload = mode.upload()?;
+        Some(
+            self.files
+                .open_brokered_chooser(ChooserOwner::Agent, upload, origin, accept, now),
+        )
+    }
+
+    /// Answer an exact app-owned offer. There is no CEF callback to settle;
+    /// `Files` still checks page, document, deadline, owner and caps.
+    pub fn answer_exact_chooser(
+        &mut self,
+        id: ChooserId,
+        files: Vec<FileHandle>,
+        now: Instant,
+    ) -> LiveChooserAnswer {
+        match self.files.answer_chooser(id, files, now) {
+            ChooserAnswer::Accepted { id, files, dropped } => {
+                LiveChooserAnswer::Accepted { id, files, dropped }
+            }
+            ChooserAnswer::Cancelled { id, cause } => LiveChooserAnswer::Cancelled { id, cause },
+            ChooserAnswer::Rejected(reject) => LiveChooserAnswer::Rejected(reject),
+        }
+    }
+
     /// Explicit UI cancel. Returns true when this page had a pending chooser
     /// for `id`; its callback, if present, was cancelled exactly once.
     pub fn cancel_chooser(&mut self, id: ChooserId, cause: CancelCause) -> bool {

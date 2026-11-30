@@ -5,7 +5,7 @@ pub(crate) mod download;
 #[cfg(target_os = "macos")]
 mod environment;
 #[cfg(target_os = "macos")]
-mod file_chooser_witness;
+pub(crate) mod exact_file;
 #[cfg(target_os = "macos")]
 mod file_offer;
 #[cfg(target_os = "macos")]

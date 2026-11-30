@@ -580,22 +580,32 @@ browser credentials; the only profile metadata is the narrow named list above.
 Only HTTP(S) pages are eligible. An agent action never
 opens a native file chooser, download, external application or surprise window.
 An embedded upload is admitted only after the typed `file_offer` Browser
-operation takes one fresh top-frame snapshot reference to a file input, checks
-that the element is still that exact file input through the existing native
-ownership, viewport and hit-target gates, and arms one short-lived capability
-bound to the live CEF page and document. A child-frame observation never
-publishes a file-input reference. The top-frame snapshot's file row carries
-only a redacted label, its ref, `type: "file"` and `multiple`; click and fill
-stay false and no value, path, filename, FileList or raw HTML is returned.
-The file dialog can consume this capability only after Chromium reports the
-same backend node and main frame through its passive chooser event. The app
-matches one event to the same page, document, mode and deadline, and declines
-when the event is missing, late, ambiguous or from another input. The app
-shows the resulting offer to the person, and only the descriptors the
-person's ordinary native picker returns can become one-use grants. Neither the
-command nor the offer carries a path, a filename, a user selection, or copied
-bytes, and the standard `click`/`fill` routes still refuse file inputs and
-download links. An owned download starts with `download` and one fresh
+operation resolves one fresh top-frame snapshot reference to the exact visible
+file input through the existing native ownership, viewport, hit-target,
+selected-page, document, origin and deadline gates, then asks the existing
+internal `threadbear-direct` control action for the admitted ref's actual
+`HTMLInputElement` from that runtime's own refs map. There is no
+coordinate-to-backend lookup and no second isolated world, so a different node
+at the same point cannot be substituted. A child-frame observation never
+publishes a file-input reference. The top-frame snapshot's file row carries only a
+redacted label, its ref, `type: "file"` and `multiple`; click and fill stay
+false and no value, path, filename, FileList or raw HTML is returned.
+The app shows its own visible one-use offer for that exact tab and document,
+and only the descriptors the person's ordinary native picker returns can
+become one-use grants. Immediately before assignment the app revalidates the
+same live page, document, selection, control generation, frame, origin,
+deadline and remote object synchronously before sending one fixed
+`DOM.setFileInputFiles` to that object. No caller function or selector is
+evaluated, and the agent never supplies a
+path, picker result, object id, generic DevTools method, file content,
+approval, submit or alternate input. A person has the normal chooser lifetime
+to decide. After an assignment is sent, the staged private copies stay with
+the document until it changes or closes, including when the reply is lost.
+A second offer on that document is refused while those copies are live. A
+directory input, hidden page or unfixed document is refused before any
+mutation. The standard `click`/`fill` routes refuse file inputs and download
+links.
+An owned download starts with `download` and one fresh
 top-frame link reference; it takes no URL, path or byte count. Starting it
 takes the same page-change gate as a click, while `download_status`,
 `download_save` and `download_cancel` stay outside that page gate. The app reads

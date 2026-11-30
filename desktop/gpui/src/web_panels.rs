@@ -5189,10 +5189,9 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
             .strip_prefix("browser:")
             .and_then(|rest| rest.rsplit_once(':'))
             .ok_or("file-choose needs a Browser page")?;
-        return cx.update(|cx| {
-            browser_file::fixture_choose(thread, tab, cx)
-                .map(|()| json!({ "chosen": "fixture.txt" }))
-        });
+        return browser_file::fixture_choose(thread, tab, cx)
+            .await
+            .map(|()| json!({ "chosen": "fixture.txt" }));
     }
     match cmd["do"].as_str().unwrap_or("") {
         "eval" => {

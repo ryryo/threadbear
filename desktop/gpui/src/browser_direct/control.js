@@ -291,6 +291,23 @@
       scrollX, scrollY, hit: true, protected: false, multiple: el.multiple === true, version };
   }
 
+  // The exact production offer's one object lookup. It returns the actual
+  // admitted ref's input from this isolated runtime's own refs map, not a node
+  // found by coordinates. No caller function or selector is evaluated.
+  function fileOfferObject(request) {
+    if (Date.now() >= request.deadline || performance.now() - lastHumanInput < 1500) return null;
+    const view = window.visualViewport;
+    if (view && (view.scale !== 1 || view.offsetLeft !== 0 || view.offsetTop !== 0)) return null;
+    const el = location.href === address && request.epoch === epoch && refs.get(request.ref);
+    if (!offerableFile(el)) return null;
+    if (!(el instanceof HTMLInputElement) || el.type !== 'file') return null;
+    if (el.webkitdirectory || el.ownerDocument !== document || !el.isConnected) return null;
+    if (el.multiple !== (request.multiple === true)) return null;
+    if (!hitPoint(el)) return null;
+    if (mutations.takeRecords().length) version++;
+    return el;
+  }
+
   function click(el) {
     if (!el.matches(clickable) || !actionable(el)) return 'Element is unavailable or unsupported.';
     if (!hit(el)) return 'The element is outside the viewport or covered. Scroll or take a fresh snapshot.';
@@ -696,6 +713,7 @@
     }
     if (request.action === 'native_pointer_target') return nativePointerTarget(request);
     if (request.action === 'file_offer_target') return fileOfferTarget(request);
+    if (request.action === 'file_offer_object') return fileOfferObject(request);
     if (request.action === 'snapshot' || request.action === 'observe') {
       return snapshot(request.id, request.epoch, request.action === 'observe', true,
         request.action === 'observe' && request.includeShadow === true);

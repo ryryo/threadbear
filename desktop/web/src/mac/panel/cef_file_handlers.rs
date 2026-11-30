@@ -72,8 +72,8 @@
 
 use super::file_chooser_probe::{Decision, Observation, Probe, State};
 use super::files::{
-    ArtifactView, ChooserId, ChooserOwner, ChooserReject, DownloadId, DownloadView, FileGrantKey,
-    FileHandle, FilePending, Files, Limits, TransferFailure,
+    ArtifactView, ChooserId, ChooserOpen, ChooserOwner, ChooserReject, ChooserView, DownloadId,
+    DownloadView, FileGrantKey, FileHandle, FilePending, Files, Limits, TransferFailure,
 };
 use super::live_files::{
     BeforeDownloadReply, ChooserReply, DownloadControl, DownloadHost, DownloadSnapshot,
@@ -463,6 +463,54 @@ impl CefFiles {
             }
         }
         result
+    }
+
+    /// Open one app-owned exact offer with no CEF callback. The parent has
+    /// already resolved the live object and rechecked the page/document.
+    pub fn open_exact_chooser(
+        &self,
+        mode: NativeChooserMode,
+        origin: Option<&str>,
+        accept: &str,
+    ) -> Result<ChooserView, String> {
+        let mut state = self
+            .lock()
+            .map_err(|_| "the page's file state is unavailable".to_owned())?;
+        let opened = state.open_exact_chooser(mode, origin, accept, Instant::now());
+        drop(state);
+        match opened {
+            Some(ChooserOpen::Opened { view, replaced }) if replaced.is_empty() => Ok(view),
+            Some(ChooserOpen::Opened { view, .. }) => {
+                let _ = self.cancel_chooser(view.id);
+                Err("another file offer is already waiting".to_owned())
+            }
+            Some(ChooserOpen::Refused(reason)) => Err(reason.as_str().to_owned()),
+            None => Err("this file mode is not an upload".to_owned()),
+        }
+    }
+
+    /// Answer an exact app-owned offer. `Files` checks page, document,
+    /// deadline, owner and caps; there is no CEF callback to touch.
+    pub fn answer_exact_chooser(
+        &self,
+        id: ChooserId,
+        files: Vec<FileHandle>,
+    ) -> Result<LiveChooserAnswer, CefFileError> {
+        let result = self
+            .lock()
+            .map(|mut state| state.answer_exact_chooser(id, files, Instant::now()));
+        if let Ok(answer) = &result {
+            match answer {
+                LiveChooserAnswer::Accepted { .. } => self.host.agent_file_offer_answered(id),
+                LiveChooserAnswer::Rejected(
+                    ChooserReject::TooManyFiles
+                    | ChooserReject::FileTooLarge
+                    | ChooserReject::TotalTooLarge,
+                ) => {}
+                _ => self.host.agent_file_offer_cancelled(id),
+            }
+        }
+        result.map_err(|_| CefFileError::Unavailable)
     }
 
     pub fn cancel_chooser(&self, id: ChooserId) -> Result<bool, CefFileError> {

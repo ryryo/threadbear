@@ -1958,6 +1958,10 @@ Then('a stale reference or tab B cannot ask again', async function (this: Fixtur
 });
 
 Then('the fixture\'s chosen descriptor is transferred once', async function (this: Fixture) {
+  const current = await fixtureFileTarget(this, this.directA);
+  const repeated = await call(this, { action: 'file_offer', tab: this.directA, ref: current.ref });
+  assert.equal(repeated.status, 'not_executed');
+  assert.match(String(repeated.reason), /already received a file choice/);
   assert.deepEqual(await contents(this, this.directA, `(async () => {
     const input = document.querySelector('input[type=file]');
     const file = input?.files?.[0];
