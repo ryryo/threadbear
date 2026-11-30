@@ -521,7 +521,7 @@ fn choose(thread: &str, tab: &str, id: ChooserId, multiple: bool, cx: &mut App) 
             },
         );
         let Some((target, staged, id)) = work else {
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 end_choose(cx, id);
                 notify_changed(cx);
             });
@@ -529,14 +529,14 @@ fn choose(thread: &str, tab: &str, id: ChooserId, multiple: bool, cx: &mut App) 
         };
         if !slot.begin_assign(id) {
             slot.discard_exact(id);
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 end_choose(cx, id);
                 notify_changed(cx);
             });
             return;
         }
         let result = crate::browser_direct::exact_file::assign(&target, &staged, cx).await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             slot.finish_assign(id);
             if let Err(failure) = &result {
                 if !failure.dispatched {

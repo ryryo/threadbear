@@ -83,7 +83,7 @@ impl Target {
 /// Resolve the offered ref to one live input without clicking, opening a
 /// picker or sending any file. The caller already holds the page/request gates
 /// and is before the deadline.
-pub(crate) async fn resolve(
+pub(super) async fn resolve(
     request: &Request,
     page: &Rc<PanelPage>,
     control: &Rc<TabControl>,
@@ -332,8 +332,8 @@ async fn release(page: &PanelPage, object: &str, group: &str, cx: &AsyncApp) {
 }
 
 pub(crate) fn release_now(page: &PanelPage, object: &str, group: &str) {
-    let _ = page.devtools("Runtime.releaseObject", json!({"objectId": object}));
-    let _ = page.devtools("Runtime.releaseObjectGroup", json!({"objectGroup": group}));
+    drop(page.devtools("Runtime.releaseObject", json!({"objectId": object})));
+    drop(page.devtools("Runtime.releaseObjectGroup", json!({"objectGroup": group})));
 }
 
 async fn wait(
