@@ -8,15 +8,10 @@ const TURN: &str = "chief-turn";
 
 fn event(seq: i64, name: &str, turn: &str, extra: Value) -> Value {
     let mut event = json!({"seq": seq, "type": name, "turnId": turn, "threadId": "owner-thread", "ts": "2026-11-29T12:00:00Z"});
-    event
-        .as_object_mut()
-        .expect("event envelope is a JSON object")
-        .extend(
-            extra
-                .as_object()
-                .expect("event fields are a JSON object")
-                .clone(),
-        );
+    let (Value::Object(envelope), Value::Object(fields)) = (&mut event, extra) else {
+        panic!("event fixture requires JSON objects");
+    };
+    envelope.extend(fields);
     event
 }
 
@@ -33,7 +28,10 @@ fn receipt(seq: i64, id: &str, kind: &str, turn: &str) -> Value {
 }
 
 fn decode(raw: Value) -> Event {
-    Event::decode(&raw).expect("fixture has a valid event envelope")
+    let Some(event) = Event::decode(&raw) else {
+        panic!("fixture has an invalid event envelope");
+    };
+    event
 }
 
 fn results(model: &TranscriptModel) -> Vec<&Row> {
