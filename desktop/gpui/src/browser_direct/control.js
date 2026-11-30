@@ -622,6 +622,7 @@
     }
     const target = observe.locate({ ...options }, context);
     if (target.status === 'ambiguous') return { status: 'done', ambiguous: target.count };
+    if (target.status === 'not_found') return { status: 'not_executed', reason: target.reason };
     if (target.status !== 'done') return target;
     if (options.operation === 'locate') {
       if (!target.ref) return { status: 'not_executed', reason: 'Take a fresh snapshot to create an element reference.' };

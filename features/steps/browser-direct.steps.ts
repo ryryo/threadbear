@@ -832,8 +832,14 @@ When('the agent compares a basic snapshot and semantic observation of an open sh
 Then('semantic observation exposes only the live public shadow reference and tab B is unchanged', async function (this: Fixture) {
   const tab = this.directA;
   const ref = this.directRef;
-  const found = await done(this, {
+  const ordinary = await call(this, {
     action: 'inspect_elements', tab, options: { operation: 'locate', role: 'button', name: 'Shadow fixture control' },
+  });
+  assert.equal(ordinary.status, 'not_executed');
+  assert.match(String(ordinary.reason), /No admitted element matched/);
+  const found = await done(this, {
+    action: 'inspect_elements', tab,
+    options: { operation: 'locate', role: 'button', name: 'Shadow fixture control', openShadow: true },
   });
   assert.equal(found.ref, ref);
   await contents(this, tab, `(() => {
@@ -841,9 +847,11 @@ Then('semantic observation exposes only the live public shadow reference and tab
     root.replaceChildren(root.querySelector('button').cloneNode(true));
     return true;
   })()`);
-  assert.equal((await call(this, {
-    action: 'inspect_elements', tab, options: { operation: 'get', ref, what: 'name' },
-  })).status, 'not_executed');
+  const stale = await call(this, {
+    action: 'inspect_elements', tab, options: { operation: 'get', ref, what: 'name', openShadow: true },
+  });
+  assert.equal(stale.status, 'not_executed');
+  assert.notEqual(stale.reason, 'The app did not reply.');
   assert.deepEqual(await pageView(this, this.directB), this.directFrameBefore);
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });
