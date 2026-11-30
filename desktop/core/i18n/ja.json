@@ -1056,7 +1056,6 @@
   "This kind of site data can't be reset here.": "この種類のサイトデータはここではリセットできません。",
   "This page asks for a media permission.": "このページはメディアの権限を求めています。",
   "The file you choose is made available to this site. The page may act on its own file input.": "選んだファイルはこのサイトで利用できます。ページは自身のファイル入力に基づいて動作する場合があります。",
-  "This page asks for files. Choose them yourself; nothing is read until you do.": "このページがファイルを求めています。ご自身で選択してください。選択するまで何も読み取りません。",
   "This page asks for permission.": "このページは権限を求めています。",
   "This page asks to know your location.": "このページは現在地の取得を求めています。",
   "This page asks to manage windows.": "このページはウィンドウの管理を求めています。",
