@@ -1026,6 +1026,12 @@ if [ "$APP_ONLY" = 0 ] && [ "$RUNNER_ONLY" = 0 ]; then
     fi
   else
     CARGO="$(pick_cargo)"
+    # Match the check host's compact Cargo profile on a local Mac. Keep line
+    # numbers in backtraces and skip incremental artifacts by default.
+    if [ "$(uname -s)" = Darwin ]; then
+      export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+      export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+    fi
     # On a Mac with no check host (anyone else's copy), each worktree built
     # desktop/ from cold in a target of its own: minutes a check and gigabytes
     # a worktree (Ville, 21 Nov). So these go through the shared targets a

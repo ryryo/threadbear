@@ -72,6 +72,35 @@ function run(root: string, flags: string[], extra: NodeJS.ProcessEnv = {}, local
 
 const step = (out: string, name: string): string | undefined => out.split('\n').find((l) => new RegExp(`^(ok|FAIL|skip)\\s+${name}\\b`).test(l));
 
+test('local Mac Cargo checks use the compact profile by default and honor explicit overrides', () => {
+  const c = checkout();
+  try {
+    c.put('features/node_modules/.keep', '');
+    c.put('bin/uname', '#!/bin/bash\nif [ "$1" = -s ]; then echo Darwin; else exec /usr/bin/uname "$@"; fi\n', 0o755);
+    c.put('desktop/scripts/shared-cargo/cargo', '#!/bin/bash\nexec "$THREADBEAR_SHARED_CARGO_REAL" "$@"\n', 0o755);
+    const record = path.join(c.root, 'cargo-args');
+    c.put('bin/cargo', '#!/bin/bash\n[ "$1" != test ] || printf "%s\\n" "${CARGO_PROFILE_DEV_DEBUG-}" "${CARGO_INCREMENTAL-}" "$@" > "$CARGO_ARGS"\n', 0o755);
+    const check = (debug?: string, incremental?: string) => {
+      const r = run(c.root, ['--quick', '--only', 'desktop core tests'], {
+        THREADBEAR_CHECK_CHANGED_FILE: undefined,
+        THREADBEAR_SHARED_CARGO_BASE: '',
+        THREADBEAR_CHECK_SHARED_TARGET: '',
+        CARGO_ARGS: record,
+        CARGO_PROFILE_DEV_DEBUG: debug,
+        CARGO_INCREMENTAL: incremental,
+      });
+      assert.equal(r.status, 0, r.out);
+      assert.deepEqual([...(onlyRan(r.out) ?? [])], ['desktop core tests']);
+      return fs.readFileSync(record, 'utf8').trimEnd().split('\n');
+    };
+    const args = ['test', '--locked', '--no-fail-fast', '-p', 'threadbear-core', '-p', 'threadbear-client'];
+    assert.deepEqual(check(), ['line-tables-only', '0', ...args]);
+    assert.deepEqual(check('2', '1'), ['2', '1', ...args]);
+  } finally {
+    fs.rmSync(c.root, { recursive: true, force: true });
+  }
+});
+
 test('--only runs the steps it names and says the rest were left out', () => {
   const c = checkout();
   try {
