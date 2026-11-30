@@ -1948,11 +1948,37 @@ Then('a stale reference or tab B cannot ask again', async function (this: Fixtur
 });
 
 Then('the fixture\'s chosen descriptor is transferred once', async function (this: Fixture) {
-  assert.deepEqual(await contents(this, this.directA, `(() => {
+  assert.deepEqual(await contents(this, this.directA, `(async () => {
     const input = document.querySelector('input[type=file]');
     const file = input?.files?.[0];
-    return file ? file.name : null;
-  })()`), 'fixture.txt');
+    return file ? { name: file.name, text: await file.text(), count: input.files.length } : null;
+  })()`), { name: 'fixture.txt', text: 'threadbear file-offer fixture\n', count: 1 });
+});
+
+When('the page replaces that file input at the same position', async function (this: Fixture) {
+  const sameSpot = await contents(this, this.directA, `(() => {
+    const old = document.querySelector('input[aria-label="Fixture file"]');
+    const rect = old.getBoundingClientRect();
+    const next = old.cloneNode(true);
+    old.replaceWith(next);
+    globalThis.replacedFixtureFileInput = old;
+    const now = next.getBoundingClientRect();
+    return [rect.x, rect.y, rect.width, rect.height].every((value, index) =>
+      value === [now.x, now.y, now.width, now.height][index]);
+  })()`);
+  assert.equal(sameSpot, true);
+});
+
+Then('the fixture\'s choice is refused and both file inputs stay empty', async function (this: Fixture) {
+  await assert.rejects(
+    this.app.do({ cmd: 'webPanel', do: 'file-choose', key: key(this, this.directA) }),
+    (error: unknown) => error instanceof Error
+      && /^webPanel:[^\n]*(?:refused|changed|exact|no app file offer)/i.test(error.message),
+  );
+  assert.deepEqual(await contents(this, this.directA, `(() => [
+    globalThis.replacedFixtureFileInput.files.length,
+    document.querySelector('input[aria-label="Fixture file"]').files.length,
+  ])()`), [0, 0]);
 });
 
 

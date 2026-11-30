@@ -276,6 +276,14 @@ Feature: Direct control of embedded Browser tabs
     And a stale reference or tab B cannot ask again
     And the fixture's chosen descriptor is transferred once
 
+  @browser.direct @panel.web @web-runtime @swift-pending @gpui-pending
+  Scenario: A replacement file input cannot receive a choice for the original node
+    Given the Browser has two live tabs in this thread
+    When I select tab A for the file chooser
+    And the agent asks for a file from the input in visible tab A
+    And the page replaces that file input at the same position
+    Then the fixture's choice is refused and both file inputs stay empty
+
   # The loopback page exercises the macOS-owned download path in an isolated build.
   @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
   Scenario: A typed Browser download becomes one conversation attachment
