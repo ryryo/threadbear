@@ -163,9 +163,8 @@ impl Threadbear {
                 .iter()
                 .find(|team| team.member_ids.iter().any(|id| id == bot));
         }
-        roster
-            .teams
-            .get(if roster.teams.len() == 2 { 1 } else { 0 })
+        // The Runner lists the unassigned Workspace before the named teams.
+        roster.teams.first()
     }
 
     pub(super) fn workspace_primary_chief(&self) -> Option<&str> {

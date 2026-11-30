@@ -66,6 +66,8 @@ export type Thread = {
 export type Dump = {
   connection: string;
   selection?: Thread | null;
+  /** The GPUI home page covering the conversation, or null when the conversation is visible. */
+  homePage?: object | null;
   sidebar: {
     mode: string;
     sections: { name: string; collapsed?: boolean; count?: number | null; shown?: number | null; threads: Thread[] }[];

@@ -11,7 +11,7 @@ type CreationWorld = BotWorld & {
   createdBot?: { botId: string; threadId: string; conversationId: string };
   recordedAvatar?: { name: string; color?: string; avatar?: { shape?: string; image?: string } };
 };
-type WorkspaceWorld = BotWorld & { chiefThread?: string; writerThread?: string; chiefDraft?: string };
+type WorkspaceWorld = BotWorld & { chiefThread?: string; writerThread?: string; soloThread?: string; chiefDraft?: string };
 
 When('I remember the Chief conversation and its draft', async function (this: WorkspaceWorld) {
   this.chiefDraft = 'ここまで草稿';
@@ -24,6 +24,11 @@ When('I remember the Writer conversation', async function (this: WorkspaceWorld)
     dump.transcript.state === 'loaded' && dump.selection?.id);
 });
 
+When('I remember the Solo conversation', async function (this: WorkspaceWorld) {
+  this.soloThread = await this.until('the Solo conversation', dump =>
+    dump.homePage === null && dump.transcript.state === 'loaded' && dump.selection?.id);
+});
+
 When('I choose {string} in the shared Bot list', async function (this: BotWorld, name: string) {
   await click(this, name);
 });
@@ -31,14 +36,70 @@ When('I choose {string} in the shared Bot list', async function (this: BotWorld,
 Then('the same Chief conversation is open with its draft', async function (this: WorkspaceWorld) {
   assert.ok(this.chiefThread);
   await this.until('the original Chief conversation and draft', dump =>
-    dump.selection?.id === this.chiefThread && dump.transcript.state === 'loaded'
+    dump.homePage === null && dump.sidebar.mode === 'bots'
+      && dump.selection?.id === this.chiefThread && dump.transcript.threadId === this.chiefThread
+      && dump.transcript.state === 'loaded'
       && dump.composer.text === this.chiefDraft);
 });
 
 Then('the same Writer conversation is open', async function (this: WorkspaceWorld) {
   assert.ok(this.writerThread);
   await this.until('the original Writer conversation', dump =>
-    dump.selection?.id === this.writerThread && dump.transcript.state === 'loaded');
+    dump.homePage === null && dump.sidebar.mode === 'bots'
+      && dump.selection?.id === this.writerThread && dump.transcript.threadId === this.writerThread
+      && dump.transcript.state === 'loaded');
+});
+
+type WorkspaceButton = { label: string; x: number; y: number; role: string };
+
+async function workspaceButtons(world: BotWorld): Promise<WorkspaceButton[]> {
+  const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as WorkspaceButton[];
+  return labels.filter(row => row.role === 'Button');
+}
+
+Then('the appointed Chief has its own card above {string}', async function (this: BotWorld, name: string) {
+  const deadline = Date.now() + 5_000;
+  do {
+    const rows = await workspaceButtons(this);
+    const chief = rows.find(row => row.label === 'Chief');
+    const peer = rows.find(row => row.label === name);
+    // A 103px Chief card gives it a larger center-to-center gap than two 44px roster rows.
+    if (chief && peer && peer.y - chief.y >= 60) {
+      const out = process.env.TB_WORKSPACE_SHOTS;
+      if (out) {
+        const view = (await this.app.dump()).homePage === null ? 'conversation' : 'group';
+        await this.app.shot(`${out}/appointed-chief-${view}.png`);
+      }
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('The appointed Chief is still drawn as an ordinary Bot row');
+});
+
+Then('the shared Bot list shows {string} without {string}', async function (this: BotWorld, present: string, absent: string) {
+  const rows = await workspaceButtons(this);
+  assert.ok(rows.some(row => row.label === present), `Missing ${present}`);
+  assert.ok(!rows.some(row => row.label === absent), `Unexpected ${absent}`);
+  assert.ok(!rows.some(row => row.label === 'New group'), 'The Group management page is covering the conversation');
+});
+
+Then("the Group's composer is open", async function (this: BotWorld) {
+  const deadline = Date.now() + 5_000;
+  do {
+    if ((await workspaceButtons(this)).some(row => row.label === 'Post to group')) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('The Group composer did not open');
+});
+
+Then('the shared Bot list shows neither {string} nor {string}', async function (this: WorkspaceWorld, first: string, second: string) {
+  assert.ok(this.soloThread);
+  await this.until('the Solo conversation opens', dump =>
+    dump.homePage === null && dump.transcript.state === 'loaded'
+      && dump.selection?.id === this.soloThread && dump.transcript.threadId === this.soloThread);
+  const rows = await workspaceButtons(this);
+  assert.ok(!rows.some(row => row.label === first || row.label === second));
 });
 
 Then('the Bot conversation uses a compact composer and the right rail can open Highlights', async function (this: WorkspaceWorld) {
@@ -1165,6 +1226,15 @@ When('I create a Group called {string} with {string}', async function (this: Gro
   await click(this, 'Groups');
   await click(this, 'New group');
   await this.app.do({ cmd: 'type', here: true, text: title });
+  await click(this, `Add ${bot}`);
+  await click(this, 'Save group');
+});
+
+When('I create a Group called {string} on team {string} with {string}', async function (this: GroupWorld, title: string, team: string, bot: string) {
+  await click(this, 'Groups');
+  await click(this, 'New group');
+  await this.app.do({ cmd: 'type', here: true, text: title });
+  await click(this, team);
   await click(this, `Add ${bot}`);
   await click(this, 'Save group');
 });

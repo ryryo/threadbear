@@ -30,6 +30,39 @@ Feature: Bot workspace
     When I click the Group's post button
     Then the Group conversation shows the member's reply
 
+  @bots.workspace @bots.creation_models @bots @swift-pending
+  Scenario: The shared list shows the appointed Chief and Groups of the open conversation's team
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Chief" from the Bots page
+    And I open a new Bot conversation
+    And I type "ここまで草稿" in the composer
+    And I remember the Chief conversation and its draft
+    And I create a Bot called "Writer" from the Bots page
+    And I create a Bot called "Reviewer" from the Bots page
+    And I create a Bot called "Solo" from the Bots page
+    And I open a new Bot conversation
+    And I remember the Solo conversation
+    And I create the Bot team "Editorial"
+    And I add "Chief" to the Bot team
+    And I add "Writer" to the Bot team
+    And I appoint "Chief" as the first Chief
+    And I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+    And the appointed Chief has its own card above "Writer"
+    When I create a Group called "Draft Desk" on team "Editorial" with "Writer"
+    And I create the Bot team "Review"
+    And I add "Reviewer" to the Bot team
+    And I create a Group called "Review Desk" on team "Review" with "Reviewer"
+    And I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+    And the shared Bot list shows "Draft Desk" without "Review Desk"
+    When I choose "Draft Desk" in the shared Bot list
+    Then the Group's composer is open
+    And the appointed Chief has its own card above "Writer"
+    And the shared Bot list shows "Draft Desk" without "Review Desk"
+    When I choose "Solo" in the shared Bot list
+    Then the shared Bot list shows neither "Draft Desk" nor "Review Desk"
+
   @bots.home @bots @swift-pending
   Scenario: Two conversations share a Bot's notes across a reconnect
     Given the app is connected to an isolated Bot Runner

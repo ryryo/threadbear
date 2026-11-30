@@ -2614,6 +2614,9 @@ impl Threadbear {
                 self.bots.editor = None;
                 self.bots.selected_team = value["team"]["id"].as_str().map(str::to_owned);
                 self.load_bot_teams(cx);
+                if self.bots.groups.available {
+                    self.load_group_roster(cx);
+                }
             }
             After::Tasks => {
                 self.bots.editor = None;
