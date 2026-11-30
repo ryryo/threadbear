@@ -807,6 +807,47 @@ Then('only the admitted child frame is reported and tab B is unchanged', async f
   assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
 });
 
+When('the agent compares a basic snapshot and semantic observation of an open shadow root in hidden tab A', async function (this: Fixture) {
+  const tab = this.directA;
+  this.directFrameBefore = await pageView(this, this.directB);
+  await contents(this, tab, `(() => {
+    const host = document.createElement('div');
+    host.id = 'public-fixture-component';
+    const root = host.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    button.textContent = 'Shadow fixture control';
+    root.append(button);
+    document.body.prepend(host);
+    return true;
+  })()`);
+  const basic = await done(this, { action: 'snapshot', tab }) as Snapshot;
+  assert.doesNotMatch(JSON.stringify(basic), /Shadow fixture control/);
+  const semantic = await done(this, { action: 'observe', tab }) as Snapshot;
+  const button = semantic.elements.find(element => element.label === 'Shadow fixture control');
+  assert.ok(button?.ref);
+  assert.equal(button.role, 'button');
+  this.directRef = button.ref;
+});
+
+Then('semantic observation exposes only the live public shadow reference and tab B is unchanged', async function (this: Fixture) {
+  const tab = this.directA;
+  const ref = this.directRef;
+  const found = await done(this, {
+    action: 'inspect_elements', tab, options: { operation: 'locate', role: 'button', name: 'Shadow fixture control' },
+  });
+  assert.equal(found.ref, ref);
+  await contents(this, tab, `(() => {
+    const root = document.querySelector('#public-fixture-component').shadowRoot;
+    root.replaceChildren(root.querySelector('button').cloneNode(true));
+    return true;
+  })()`);
+  assert.equal((await call(this, {
+    action: 'inspect_elements', tab, options: { operation: 'get', ref, what: 'name' },
+  })).status, 'not_executed');
+  assert.deepEqual(await pageView(this, this.directB), this.directFrameBefore);
+  assert.equal((await done(this, { action: 'list' })).visibleTab, this.directB);
+});
+
 When('the agent changes controls and scrolls a container in hidden tab A', async function (this: Fixture) {
   this.directBefore = await this.app.dump() as BrowserDump;
   await contents(this, this.directA, `(() => {

@@ -163,6 +163,12 @@ Feature: Direct control of embedded Browser tabs
     Then only the admitted child frame is reported and tab B is unchanged
 
   @browser.direct @panel.web @web-runtime @swift-pending
+  Scenario: Semantic observation includes live controls in an open shadow root
+    Given the Browser has two live tabs in this thread
+    When the agent compares a basic snapshot and semantic observation of an open shadow root in hidden tab A
+    Then semantic observation exposes only the live public shadow reference and tab B is unchanged
+
+  @browser.direct @panel.web @web-runtime @swift-pending
   Scenario: Full-page capture includes content below a hidden tab's viewport
     Given the Browser has two live tabs in this thread
     When the agent captures a tall page without selecting the hidden tab
