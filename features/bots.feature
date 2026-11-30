@@ -42,11 +42,13 @@ Feature: Bot workspace
     And I create a Bot called "Solo" from the Bots page
     And I open a new Bot conversation
     And I remember the Solo conversation
+    And I choose "Chief" in the shared Bot list
     And I create the Bot team "Editorial"
     And I add "Chief" to the Bot team
     And I add "Writer" to the Bot team
     And I appoint "Chief" as the first Chief
-    And I choose "Chief" in the shared Bot list
+    Then the appointed Chief has its own card above "Writer"
+    When I choose "Chief" in the shared Bot list
     Then the same Chief conversation is open with its draft
     And the appointed Chief has its own card above "Writer"
     When I create a Group called "Draft Desk" on team "Editorial" with "Writer"

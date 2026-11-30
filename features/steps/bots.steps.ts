@@ -67,8 +67,11 @@ Then('the appointed Chief has its own card above {string}', async function (this
     if (chief && peer && peer.y - chief.y >= 60) {
       const out = process.env.TB_WORKSPACE_SHOTS;
       if (out) {
-        const view = (await this.app.dump()).homePage === null ? 'conversation' : 'group';
-        await this.app.shot(`${out}/appointed-chief-${view}.png`);
+        if ((await this.app.dump()).homePage === null) {
+          await this.app.shot(`${out}/appointed-chief-conversation.png`);
+        } else if (rows.some(row => row.label === 'Post to group')) {
+          await this.app.shot(`${out}/appointed-chief-group.png`);
+        }
       }
       return;
     }

@@ -292,10 +292,7 @@ impl Threadbear {
                     .text_color(style::secondary_text(cx))
                     .child(task.state.label()),
             );
-        if let Some(outcome) = &task.state.outcome {
-            if !outcome.summary.is_empty() {
-                row = row.child(outcome.summary.clone());
-            }
+        if task.state.outcome.is_some() {
             let result_id = id.clone();
             controls = controls.child(
                 bot_button(
@@ -366,6 +363,10 @@ impl Threadbear {
             );
             if !result.whole {
                 row = row.child(tr!("The full result is unavailable."));
+            }
+        } else if let Some(outcome) = &task.state.outcome {
+            if !outcome.summary.is_empty() {
+                row = row.child(outcome.summary.clone());
             }
         }
         row.into_any_element()
