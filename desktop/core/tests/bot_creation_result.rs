@@ -10,8 +10,13 @@ fn event(seq: i64, name: &str, turn: &str, extra: Value) -> Value {
     let mut event = json!({"seq": seq, "type": name, "turnId": turn, "threadId": "owner-thread", "ts": "2026-11-29T12:00:00Z"});
     event
         .as_object_mut()
-        .unwrap()
-        .extend(extra.as_object().unwrap().clone());
+        .expect("event envelope is a JSON object")
+        .extend(
+            extra
+                .as_object()
+                .expect("event fields are a JSON object")
+                .clone(),
+        );
     event
 }
 
@@ -28,7 +33,7 @@ fn receipt(seq: i64, id: &str, kind: &str, turn: &str) -> Value {
 }
 
 fn decode(raw: Value) -> Event {
-    Event::decode(&raw).unwrap()
+    Event::decode(&raw).expect("fixture has a valid event envelope")
 }
 
 fn results(model: &TranscriptModel) -> Vec<&Row> {
@@ -181,7 +186,10 @@ fn malformed_and_unknown_payloads_keep_the_sequence_but_draw_nothing() {
         ("turnId", vec![json!(9), json!("  ")]),
     ] {
         let mut missing = good.clone();
-        missing.as_object_mut().unwrap().remove(key);
+        missing
+            .as_object_mut()
+            .expect("receipt fixture is a JSON object")
+            .remove(key);
         for raw in std::iter::once(missing).chain(bad_values.into_iter().map(|bad| {
             let mut raw = good.clone();
             raw[key] = bad;
@@ -212,7 +220,9 @@ fn prepending_original_receipt_reuses_the_id_and_original_turn() {
     assert!(model.open_turn().is_none());
     let id = results(&model)[0].id.clone();
     model.prepend(vec![decode(receipt(5, RECEIPT, "bot", TURN))]);
-    let row = model.row(&id).unwrap();
+    let row = model
+        .row(&id)
+        .expect("the prepended creation row retains its ID");
     assert_eq!(row.seq, 5);
     assert_eq!(row.turn_id.as_deref(), Some(TURN));
     assert_eq!(results(&model).len(), 1);
