@@ -14,7 +14,7 @@
 //! again with `cx.update` at each assignment/cancel point.
 #![cfg(target_os = "macos")]
 
-use super::{devtools_timeout, AsyncApp, Request, TabControl};
+use super::{blocked, devtools_timeout, AsyncApp, Busy, Request, TabControl};
 use futures::{pin_mut, FutureExt};
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -196,13 +196,26 @@ pub(crate) async fn assign(
     cx: &AsyncApp,
 ) -> Result<(), AssignFailure> {
     let refused = || AssignFailure { dispatched: false };
-    let Some((page, _control)) = current(target, cx) else {
+    let Some((page, control)) = current(target, cx) else {
         return Err(refused());
     };
     if paths.is_empty() || (!target.multiple && paths.len() > 1) {
         release_now(page.as_ref(), target.object(), target.group());
         return Err(refused());
     }
+    // The picker can outlive the original tool request. Acquire the same
+    // per-tab guard that a fresh Browser mutation would use before the file
+    // answer yields to CEF, and leave older queued work its place.
+    if !control.waiting.borrow().is_empty() || control.busy.replace(true) {
+        release_now(page.as_ref(), target.object(), target.group());
+        return Err(refused());
+    }
+    control.mutation.set(true);
+    page.block_browser_input(true);
+    let _busy = Busy {
+        control: control.clone(),
+        page: page.clone(),
+    };
     match valid(&page, target.object(), target.multiple, cx).await {
         Ok(true) => {}
         _ => {
@@ -212,9 +225,10 @@ pub(crate) async fn assign(
     }
     // No await from this synchronous owner/selection/control/document check to
     // the send below.
-    let Some((page, _control)) = current(target, cx) else {
+    if current(target, cx).is_none() {
+        release_now(page.as_ref(), target.object(), target.group());
         return Err(refused());
-    };
+    }
     let reply = page.devtools(
         "DOM.setFileInputFiles",
         json!({"objectId": target.object, "files": paths}),
@@ -242,8 +256,8 @@ fn current(target: &Target, cx: &AsyncApp) -> Option<(Rc<PanelPage>, Rc<TabContr
         && same_control
         && control.generation.get() == target.generation
         && !control.closed.get()
-        && !control.human.get()
-        && !control.annotating.get()
+        && !blocked(&control, &page)
+        && control.uncertain.get().is_none()
         && !page.hidden()
         && !page.loading()
         && page.pending_dialog().is_none()
