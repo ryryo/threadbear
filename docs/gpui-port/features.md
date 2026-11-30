@@ -382,7 +382,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `bots.note_erasure` | Erase a Bot note | Confirm one scoped note, then check which managed copies are still pending. | Memory tab, confirmation dialog and History. | build | M | (GPUI only) |
 | `bots.scoped_notes` | Bot memory scopes | Keep a workspace team note separate from the current Bot’s notes. | Bots page, Memory tab, scope selector and notes editor. | build | L | (GPUI only) |
 | `bots.requests` | Bot request receipts | Open the original conversation's complete saved result after reconnecting to the owning Runner. | Conversation header, Requests tab and result. | build | L | (GPUI only) |
-| `bots.tasks` | Background Bot tasks | Reopen the original conversation and a separate task with its saved result after the Runner restarts. | Bot background tasks, result and task thread. | build | L | (GPUI only) |
+| `bots.tasks` | Background Bot tasks | Reopen the original conversation and a separate task with its saved result after the Runner restarts. From Bots, keep the list and the original draft while opening a personal task and returning. | Bot background tasks, result and task thread. | build | L | (GPUI only) |
 | `bots.teams` | Bot team and Chief | Create a team and replace its Chief from the Bots workspace. | Teams, members and management grants. | build | L | (GPUI only) |
 | `bots.groups` | Bot Groups | Post to a Group, approve a reply as a note and read both after reconnecting. | Groups, saved history and memory approval. | build | L | (GPUI only) |
 | `bots.group_search` | Group history search | Search posts in a Group and continue to older matches. | Groups, Search history and Older results. | build | M | (GPUI only) |

@@ -1275,10 +1275,11 @@ When('I start a background task from that conversation', async function (this: T
   this.taskThread = await this.app.withManagedRunner(async client => {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      const { rows } = await client.call<{ rows: { id: string; threadId: string; title: string }[] }>(
+      const { rows } = await client.call<{ rows: { id: string; threadId: string; sourceThreadId: string; title: string }[] }>(
         'bots.tasks.list', { botId: this.taskBot });
       const task = rows.find(row => row.title === '見出し案');
       if (task) {
+        assert.equal(task.sourceThreadId, this.taskOrigin);
         const { result } = await client.call<{ result?: { whole: boolean; text: string } }>('bots.tasks.read', { taskId: task.id });
         if (result?.whole && result.text === BOT_FIXTURE_REPLY) return task.threadId;
       }
@@ -1665,4 +1666,76 @@ Then('the Group composer can post its original draft and my next keystrokes', as
     }
     assert.fail('The Group composer did not post its preserved draft and added text');
   });
+});
+
+const dailyBotDraft = '今日の草稿です\n見出しを考えています';
+
+When('I mark that thread as the first Bot conversation', function (this: TaskWorld) {
+  assert.ok(this.taskOrigin);
+  this.firstBotThread = this.taskOrigin;
+});
+
+When('I prepare a background task in the second conversation of {string}', async function (this: TaskWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  assert.ok(this.secondBotThread);
+  this.taskOrigin = this.secondBotThread;
+  this.taskBot = await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { name: string; id: string }[] }>('bots.list', {});
+    const bot = bots.find(candidate => candidate.name === name);
+    assert.ok(bot);
+    return bot.id;
+  });
+});
+
+When('I write a two-line draft for the daily Bot actions', async function (this: BotWorld) {
+  await this.app.do({ cmd: 'type', text: dailyBotDraft });
+  await this.until('the two-line draft is ready', dump =>
+    dump.selection?.id === this.secondBotThread && dump.composer.text === dailyBotDraft);
+});
+
+When('I go back to the Bot conversation named {string}', async function (this: BotWorld, name: string) {
+  await click(this, `Back to ${name} (⌘[)`);
+});
+
+Then('the second Bot conversation still has my daily draft', async function (this: BotWorld) {
+  const draft = await this.until('the original conversation and its untouched draft', dump =>
+    dump.selection?.id === this.secondBotThread && dump.transcript.state === 'loaded' &&
+    dump.composer.text === dailyBotDraft && dump);
+  assert.equal(draft.homePage, null);
+  assert.equal(draft.sidebar.mode, 'bots', 'The original conversation left the Bots workspace');
+});
+
+Then('the background task stays in the Bots workspace', async function (this: TaskWorld) {
+  const dump = await this.app.dump();
+  assert.ok(this.taskThread);
+  assert.equal(dump.selection?.id, this.taskThread);
+  assert.equal(dump.homePage, null);
+  assert.equal(dump.sidebar.mode, 'bots', 'The separate task left the Bots workspace');
+});
+
+When('I add {string} and send the daily draft', async function (this: BotWorld, addition: string) {
+  await this.app.do({ cmd: 'native-keys', text: addition });
+  await this.until('the addition arrives in the original draft without refocusing', dump =>
+    dump.selection?.id === this.secondBotThread && dump.composer.text === dailyBotDraft + addition);
+  await this.app.do({ cmd: 'return' });
+});
+
+Then('the exact two-line draft and its reply are saved once in the second conversation', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.secondBotThread);
+  const sent = dailyBotDraft + '、見出し案をください';
+  const displayed = (text: string) => text.replace(/\s+/g, ' ');
+  await this.until('the posted draft and new Bot reply are visible', dump => {
+    if (dump.selection?.id !== this.secondBotThread) return false;
+    const rows = dump.transcript.rows;
+    const message = rows.findIndex(row => row.kind === 'user' && displayed(row.text) === displayed(sent));
+    return message !== -1 && rows.slice(message + 1).some(row =>
+      row.kind === 'assistant' && row.text.startsWith('日本語の見出し案。'));
+  });
+  const { events } = await this.app.withManagedRunner(client => client.call<{ events: PersistedEvent[] }>(
+    'threads.events', { threadId: this.secondBotThread }));
+  const messages = events.filter(event => event.type === 'user.message')
+    .filter(event => displayed(event.text) === displayed(sent));
+  assert.deepEqual(messages.map(event => event.text), [sent]);
+  assert.ok(events.some(event => event.type === 'assistant.text' &&
+    event.turnId === messages[0].turnId && event.text.startsWith('日本語の見出し案。')));
 });

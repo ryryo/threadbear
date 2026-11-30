@@ -420,7 +420,43 @@ Feature: Bot workspace
     And I read the saved background task result
     Then I see the full saved request result
     And I can open the background task's own thread
+    When I click "Threads" in the activity bar
     And I can return directly to its original conversation
+    Then the activity bar's "Threads" button is lit
+
+  @bots.tasks @bots @web-runtime @swift-pending
+  Scenario: Settings, Memory and a task return to the same Bots workspace and draft
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open a Bot conversation ready for a background task
+    And I mark that thread as the first Bot conversation
+    And I save a note from that conversation saying "見出しは短くする"
+    And I open the Bot's Conversations tab
+    And I open another Bot conversation
+    Then the two Bot conversations have separate threads
+    When I write a two-line draft for the daily Bot actions
+    And I open memory from the current Bot conversation
+    And I open the original Bot profile editor
+    Then the original profile cards show the Bot "編集者"
+    When I close the original Bot profile editor
+    And I go back to the Bot conversation named "編集者"
+    Then the second Bot conversation still has my daily draft
+    When I open conversation Memory from the thread menu
+    Then the private Memory page shows "見出しは短くする"
+    When I close the conversation Memory dialog
+    Then the second Bot conversation still has my daily draft
+    When I prepare a background task in the second conversation of "編集者"
+    And I start a background task from that conversation
+    Then the second Bot conversation still has my daily draft
+    And I open this Bot's background tasks
+    And I read the saved background task result
+    Then I see the full saved request result
+    And I can open the background task's own thread
+    And the background task stays in the Bots workspace
+    And I can return directly to its original conversation
+    And the second Bot conversation still has my daily draft
+    When I add "、見出し案をください" and send the daily draft
+    Then the exact two-line draft and its reply are saved once in the second conversation
 
   @bots.teams @bots @swift-pending
   Scenario: The owner can replace the Chief of a Bot team

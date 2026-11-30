@@ -46,6 +46,31 @@ fn task_origin(thread: &ThreadSummary) -> Option<&str> {
 }
 
 impl Threadbear {
+    pub(super) fn workspace_task_source<'a>(&self, thread: &'a ThreadSummary) -> Option<&'a str> {
+        let link = thread.bot_link.as_ref()?;
+        if thread.is_remote()
+            || thread.is_archived()
+            || thread.moving.is_some()
+            || link.group_id.is_some()
+            || link.task_id.as_deref() != Some(link.conversation_id.as_str())
+        {
+            return None;
+        }
+        let source = task_origin(thread)?;
+        let source_bot = workspace::personal_bot(self.threads.get(source)?)?;
+        (source_bot == link.bot_id).then_some(source)
+    }
+
+    fn workspace_task_card(&self, id: &str, thread: &str, source: &str) -> bool {
+        self.mode == SidebarMode::Bots
+            && self.threads.get(thread).is_some_and(|thread| {
+                thread.bot_link.as_ref().is_some_and(|link| {
+                    link.task_id.as_deref() == Some(id)
+                        && self.bots.selected.as_deref() == Some(link.bot_id.as_str())
+                }) && self.workspace_task_source(thread) == Some(source)
+            })
+    }
+
     pub(super) fn render_task_thread_action(
         &self,
         thread: &ThreadSummary,
@@ -57,6 +82,7 @@ impl Threadbear {
         }
         if link.task_id.is_some() {
             let source = task_origin(thread)?.to_owned();
+            let task = thread.id.clone();
             return Some(
                 bot_button(
                     "thread-task-source",
@@ -64,7 +90,17 @@ impl Threadbear {
                     !self.threads.contains_key(&source),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_thread_from_page(source.clone(), window, cx)
+                    if this.mode == SidebarMode::Bots
+                        && this
+                            .threads
+                            .get(&task)
+                            .and_then(|thread| this.workspace_task_source(thread))
+                            == Some(source.as_str())
+                    {
+                        this.open_workspace_thread(source.clone(), window, cx);
+                    } else {
+                        this.open_thread_from_page(source.clone(), window, cx);
+                    }
                 }))
                 .into_any_element(),
             );
@@ -254,6 +290,10 @@ impl Threadbear {
         let busy = self.bots.busy;
         let task_thread = task.thread_id.clone();
         let origin = task.source_thread_id.clone();
+        let open_id = id.clone();
+        let return_id = id.clone();
+        let open_origin = origin.clone();
+        let return_task = task_thread.clone();
         let mut controls = h_flex()
             .gap(px(7.))
             .flex_wrap()
@@ -264,7 +304,11 @@ impl Threadbear {
                     busy || !self.threads.contains_key(&task_thread),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_thread_from_page(task_thread.clone(), window, cx)
+                    if this.workspace_task_card(&open_id, &task_thread, &open_origin) {
+                        this.open(task_thread.clone(), window, cx);
+                    } else {
+                        this.open_thread_from_page(task_thread.clone(), window, cx);
+                    }
                 })),
             )
             .child(
@@ -274,7 +318,11 @@ impl Threadbear {
                     busy || !self.threads.contains_key(&origin),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_thread_from_page(origin.clone(), window, cx)
+                    if this.workspace_task_card(&return_id, &return_task, &origin) {
+                        this.open_workspace_thread(origin.clone(), window, cx);
+                    } else {
+                        this.open_thread_from_page(origin.clone(), window, cx);
+                    }
                 })),
             );
         let mut row = v_flex()

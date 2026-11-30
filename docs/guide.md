@@ -2307,8 +2307,9 @@ with its other work. If a reply arrives later, open the request to read it.
 Use **Background tasks** to start work on its own thread while continuing the
 original conversation. Open the task to answer its questions and approvals.
 You can send more instructions, stop the task, read the saved result or open
-the original conversation from the same list. Retrying keeps the previous
-attempt available.
+the original conversation from the same list. Opening a personal Bot task
+from Bots and returning to its conversation keeps the Bots list in place.
+Retrying keeps the previous attempt available.
 
 Open **Teams** to group Bots, appoint a Chief and allow specific management
 actions. In a local Claude conversation, you can ask the Chief to create

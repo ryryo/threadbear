@@ -44,7 +44,11 @@ impl Threadbear {
 
     pub(super) fn workspace_bot(&self) -> Option<&str> {
         if self.home_page().is_none() {
-            return personal_bot(self.open_thread()?);
+            let thread = self.open_thread()?;
+            return personal_bot(thread).or_else(|| {
+                self.workspace_task_source(thread)?;
+                thread.bot_link.as_ref().map(|link| link.bot_id.as_str())
+            });
         }
         self.bots.selected.as_deref()
     }
