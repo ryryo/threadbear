@@ -195,7 +195,7 @@ pub(crate) async fn reset(plan: Plan, cx: &mut AsyncApp) -> Outcome {
     }
 }
 
-async fn devtools_timeout(
+pub(super) async fn devtools_timeout(
     page: &PanelPage,
     method: &str,
     params: Value,

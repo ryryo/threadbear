@@ -60,6 +60,8 @@ pub(crate) mod browser_file_host;
 pub(crate) mod browser_permission;
 #[cfg(target_os = "macos")]
 pub(crate) mod browser_permission_os;
+#[cfg(all(feature = "automation", target_os = "macos"))]
+mod file_probe;
 #[cfg(target_os = "macos")]
 use self::browser_file::BrowserFileHostSlot;
 
@@ -5111,6 +5113,10 @@ pub(crate) async fn automation(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, 
             ),
             _ => Err("picture-in-picture needs route, sample, close or status".into()),
         };
+    }
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    if cmd["do"] == "file-probe" {
+        return file_probe::dispatch(cmd, cx).await;
     }
     let find = |cx: &mut AsyncApp| -> Option<(String, Rc<PanelPage>)> {
         cx.update(|cx| {
