@@ -665,7 +665,7 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{memory_focus_available, Lease};
 
     #[test]
     fn conversation_pages_only_accept_their_local_path_and_matching_lease() {
@@ -698,8 +698,13 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "automation")]
     #[gpui_kit::test]
-    fn returning_to_the_same_group_does_not_accept_a_previous_request(cx: &mut TestAppContext) {
+    fn returning_to_the_same_group_does_not_accept_a_previous_request(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{Origin, View};
+
         cx.update(|cx| {
             let origin = Origin::Group {
                 group: "Group".into(),

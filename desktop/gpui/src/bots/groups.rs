@@ -141,8 +141,8 @@ impl Threadbear {
 
     pub(super) fn focus_group_memory_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(fields) = &self.bots.groups.fields {
-            crate::web_panels::keyboard_to_app(window);
             fields.post.update(cx, |state, cx| state.focus(window, cx));
+            crate::web_panels::keyboard_to_app(window);
         }
     }
 
@@ -822,76 +822,7 @@ impl Threadbear {
                 })),
         );
         if group.archived_at.is_none() {
-            let previous = group.clone();
-            let pause = if detail.frozen {
-                "bots.groups.resume"
-            } else {
-                "bots.groups.stop"
-            };
-            let params = json!({ "groupId": group.id });
-            let memory_group = group.id.clone();
-            let scheduled = json!({"kind": "group", "groupId": group.id });
-            let schedule_title = group.title.clone();
-            let archive = json!({ "groupId": group.id, "expectedRevision": group.revision });
-            page = page.child(
-                h_flex()
-                    .gap(px(6.))
-                    .flex_wrap()
-                    .child(
-                        bot_button("group-settings", "Group settings", busy).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.edit_group(Some(previous.clone()), window, cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        bot_button(
-                            "group-stop-resume",
-                            if detail.frozen { "Resume" } else { "Stop work" },
-                            busy,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.group_action(pause, params.clone(), window, cx)
-                            },
-                        )),
-                    )
-                    .when(has_memory, |row| {
-                        row.child(
-                            bot_button("group-open-memory", tr!("Memory"), busy).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.open_conversation_memory(
-                                        super::conversation_memory::Target::Group(
-                                            memory_group.clone(),
-                                        ),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                    })
-                    .when(self.bots.schedules_available, |row| {
-                        row.child(
-                            bot_button("group-schedule", "Schedule a Group post", busy).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.edit_bot_schedule(
-                                        scheduled.clone(),
-                                        schedule_title.clone(),
-                                        None,
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                            ),
-                        )
-                    })
-                    .child(bot_button("group-archive", "Archive group", busy).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.group_action("bots.groups.archive", archive.clone(), window, cx)
-                        }),
-                    )),
-            );
+            page = page.child(self.render_group_detail_actions(detail, has_memory, cx));
         }
         if detail.queued != 0 {
             page = page.child(
@@ -1015,6 +946,81 @@ impl Threadbear {
             );
         }
         page.child(self.render_group_rows(detail, cx))
+            .into_any_element()
+    }
+
+    fn render_group_detail_actions(
+        &self,
+        detail: &Detail,
+        has_memory: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = &detail.group;
+        let busy = self.bots.busy;
+        let previous = group.clone();
+        let pause = if detail.frozen {
+            "bots.groups.resume"
+        } else {
+            "bots.groups.stop"
+        };
+        let params = json!({ "groupId": group.id });
+        let memory_group = group.id.clone();
+        let scheduled = json!({"kind": "group", "groupId": group.id });
+        let schedule_title = group.title.clone();
+        let archive = json!({ "groupId": group.id, "expectedRevision": group.revision });
+        h_flex()
+            .gap(px(6.))
+            .flex_wrap()
+            .child(
+                bot_button("group-settings", "Group settings", busy).on_click(cx.listener(
+                    move |this, _, window, cx| this.edit_group(Some(previous.clone()), window, cx),
+                )),
+            )
+            .child(
+                bot_button(
+                    "group-stop-resume",
+                    if detail.frozen { "Resume" } else { "Stop work" },
+                    busy,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.group_action(pause, params.clone(), window, cx)
+                })),
+            )
+            .when(has_memory, |row| {
+                row.child(
+                    bot_button("group-open-memory", tr!("Memory"), busy).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.open_conversation_memory(
+                                super::conversation_memory::Target::Group(memory_group.clone()),
+                                window,
+                                cx,
+                            );
+                        },
+                    )),
+                )
+            })
+            .when(self.bots.schedules_available, |row| {
+                row.child(
+                    bot_button("group-schedule", "Schedule a Group post", busy).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.edit_bot_schedule(
+                                scheduled.clone(),
+                                schedule_title.clone(),
+                                None,
+                                window,
+                                cx,
+                            )
+                        }),
+                    ),
+                )
+            })
+            .child(
+                bot_button("group-archive", "Archive group", busy).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.group_action("bots.groups.archive", archive.clone(), window, cx)
+                    },
+                )),
+            )
             .into_any_element()
     }
 
