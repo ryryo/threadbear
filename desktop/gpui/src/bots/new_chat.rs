@@ -785,7 +785,12 @@ impl Threadbear {
                     .min_w(px(100.))
                     .tip(tr!("Recipient"))
                     .aria_label(tr!("Recipient"))
-                    .child(Input::new(&draft.query).small().appearance(false)),
+                    .child(
+                        Input::new(&draft.query)
+                            .small()
+                            .appearance(false)
+                            .disabled(busy),
+                    ),
             );
         }
         let mut list = v_flex()
@@ -950,7 +955,11 @@ impl Threadbear {
                                     .px(px(8.))
                                     .tip(tr!("Message Bot"))
                                     .aria_label(tr!("Message Bot"))
-                                    .child(Textarea::new(&draft.message).appearance(false)),
+                                    .child(
+                                        Textarea::new(&draft.message)
+                                            .appearance(false)
+                                            .disabled(busy || saved_group),
+                                    ),
                             )
                             .child(send),
                     ),
