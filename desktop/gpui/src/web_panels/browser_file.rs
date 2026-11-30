@@ -282,6 +282,12 @@ fn staging_root() -> PathBuf {
         .join("browser-file-staging")
 }
 
+pub(crate) fn notify_changed(cx: &mut App) {
+    if let Some(panels) = super::panels(cx) {
+        panels.update(cx, |_, cx| cx.notify());
+    }
+}
+
 fn current_offer(
     thread: &str,
     tab: &str,
@@ -397,9 +403,7 @@ fn cancel(thread: &str, tab: &str, id: ChooserId, cx: &mut App) {
             }
         }
         let _ = page.cancel_file_offer(id);
-        if let Some(panels) = super::panels(cx) {
-            panels.update(cx, |_, cx| cx.notify());
-        }
+        notify_changed(cx);
     }
 }
 
@@ -519,9 +523,7 @@ fn choose(thread: &str, tab: &str, id: ChooserId, multiple: bool, cx: &mut App) 
         let Some((target, staged, id)) = work else {
             let _ = cx.update(|cx| {
                 end_choose(cx, id);
-                if let Some(panels) = super::panels(cx) {
-                    panels.update(cx, |_, cx| cx.notify());
-                }
+                notify_changed(cx);
             });
             return;
         };
@@ -529,9 +531,7 @@ fn choose(thread: &str, tab: &str, id: ChooserId, multiple: bool, cx: &mut App) 
             slot.discard_exact(id);
             let _ = cx.update(|cx| {
                 end_choose(cx, id);
-                if let Some(panels) = super::panels(cx) {
-                    panels.update(cx, |_, cx| cx.notify());
-                }
+                notify_changed(cx);
             });
             return;
         }
@@ -544,9 +544,7 @@ fn choose(thread: &str, tab: &str, id: ChooserId, multiple: bool, cx: &mut App) 
                 }
             }
             end_choose(cx, id);
-            if let Some(panels) = super::panels(cx) {
-                panels.update(cx, |_, cx| cx.notify());
-            }
+            notify_changed(cx);
         });
     })
     .detach();

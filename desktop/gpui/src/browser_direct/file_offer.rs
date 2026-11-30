@@ -83,11 +83,7 @@ pub(crate) async fn dispatch(
         let _ = page.cancel_file_offer(view.id);
         return super::denied(refusal.as_str());
     }
-    cx.update(|cx| {
-        if let Some(panels) = crate::web_panels::panels(cx) {
-            panels.update(cx, |_, cx| cx.notify());
-        }
-    });
+    cx.update(crate::web_panels::browser_file::notify_changed);
     serde_json::json!({
         "status": "done",
         "offered": true,
