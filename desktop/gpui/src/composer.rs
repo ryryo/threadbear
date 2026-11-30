@@ -116,6 +116,8 @@ pub struct Composer {
     /// The card's text style, one per appearance (`card_reading_style`).
     pub(crate) card_style: Option<(crate::style::ReadingStyleKey, gpui_kit::base::TextViewStyle)>,
     shown_placeholder: SharedString,
+    bot_compact: bool,
+    pub(crate) bot_options_open: bool,
     /// The slash palette's own state (`PaletteState`), and the list this
     /// opening of it has asked for (the thread's, or a new thread's login
     /// and folder's, which the chips can change while it's open).
@@ -372,6 +374,8 @@ impl Composer {
             pictures_dropped: 0,
             card_style: None,
             shown_placeholder: tr!("Message").into(),
+            bot_compact: false,
+            bot_options_open: false,
             editing: None,
             pending_box: None,
             pending_saved: None,
@@ -2649,6 +2653,22 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bot_name = self.thread_id.as_ref().and_then(|id| {
+            let app = self.app.upgrade()?;
+            let app = app.read(cx);
+            app.compact_bot_conversation(id)
+                .then(|| app.bot_chat_name(id).map(str::to_owned))
+                .flatten()
+        });
+        let bot_compact = bot_name.is_some();
+        if self.bot_compact != bot_compact {
+            self.bot_compact = bot_compact;
+            self.bot_options_open = false;
+            let minimum = if bot_compact { 1 } else { BOX_MIN_LINES };
+            self.input.update(cx, |input, cx| {
+                input.set_auto_grow(minimum, BOX_MAX_LINES, cx)
+            });
+        }
         // The box as it was before an edit that's just gone, first: it
         // replaces what's there, so anything given back goes after it.
         if let Some((text, images)) = self.pending_box.take() {
@@ -2673,6 +2693,11 @@ impl Render for Composer {
         let placeholder: SharedString = match &moving {
             Some(line) => line.clone().into(),
             None if self.editing.is_some() => tr!("Your message…").into(),
+            None if self.open_card(cx).is_none() && bot_name.is_some() => threadbear_core::trf!(
+                "Message {name}",
+                name = bot_name.as_deref().unwrap_or_default()
+            )
+            .into(),
             None => self.card_placeholder(cx).into(),
         };
         if self.shown_placeholder != placeholder {
@@ -2691,7 +2716,6 @@ impl Render for Composer {
         let send_button = self.render_send_button(running, creating, cx);
         // Right-click it to send the message later (composer_send.rs).
         let send_button = self.with_send_menu(send_button, cx);
-        let controls = self.render_controls(send_button, window, cx);
         // The box: the limit box and the open card, each over a line, then
         // the message.
         let limit = self.render_limit_box(window, cx);
@@ -2757,10 +2781,39 @@ impl Render for Composer {
             (Some(id), Some(app)) => crate::app::Threadbear::refusal_offer(&app, id, cx),
             _ => None,
         };
+        let input = div()
+            .relative()
+            .w_full()
+            .child(self.render_text_field(locked, cx))
+            .children(thread_picker);
+        let controls = if bot_compact && !self.bot_options_open {
+            self.render_compact_bot_controls(input.into_any_element(), send_button, window, cx)
+        } else {
+            let controls = self.render_controls(send_button, window, cx);
+            v_flex()
+                .w_full()
+                .gap(px(style::COMPOSER_GAP))
+                .child(if bot_compact {
+                    h_flex()
+                        .gap(px(6.))
+                        .items_start()
+                        .child(div().flex_1().min_w_0().child(input))
+                        .child(self.bot_options_button(cx))
+                        .into_any_element()
+                } else {
+                    input.into_any_element()
+                })
+                .child(controls)
+                .into_any_element()
+        };
         let body = v_flex()
             .w_full()
             .gap(px(style::COMPOSER_GAP))
-            .p(px(style::COMPOSER_PADDING))
+            .p(px(if bot_compact {
+                6.
+            } else {
+                style::COMPOSER_PADDING
+            }))
             .children(editing_banner)
             .children(answer_chips)
             .children(draft_chips)
@@ -2768,13 +2821,6 @@ impl Render for Composer {
             // The # picker hangs off the text, not the box's top: with a
             // card or chips over the text it sat a card's height away from
             // the # it was typed at (Mike, 24 Nov).
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(self.render_text_field(locked, cx))
-                    .children(thread_picker),
-            )
             .child(controls);
         // The transcript's reading column: 780 wide at most, centred, with
         // the same side insets once the window is narrower.
@@ -2792,7 +2838,7 @@ impl Render for Composer {
             .justify_center()
             .px(px(style::SIDE_INSET))
             .pt(px(4.))
-            .pb(px(20.))
+            .pb(px(if bot_compact { 10. } else { 20. }))
             .child(
                 v_flex()
                     .w_full()

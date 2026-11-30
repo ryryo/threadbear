@@ -1,6 +1,35 @@
 Feature: Bot workspace
   A Bot keeps notes the owner can see from each of its conversations.
 
+  @bots.workspace @bots.creation_models @bots @swift-pending
+  Scenario: Switch between Bot and Group conversations from the same list
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Chief" from the Bots page
+    And I open a new Bot conversation
+    And I type "ここまで草稿" in the composer
+    And I remember the Chief conversation and its draft
+    And I create a Bot called "Writer" from the Bots page
+    And I open a new Bot conversation
+    And I remember the Writer conversation
+    And I create a Group called "Content & Code" with "Writer"
+    And I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+    And the Bot conversation uses a compact composer and the right rail can open Highlights
+    When I choose "Writer" in the shared Bot list
+    Then the same Writer conversation is open
+    When I choose "Content & Code" in the shared Bot list
+    And I start a draft in the Group conversation
+    And I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+    When I type "から見出し案をください" in the composer
+    And I press Return
+    Then the transcript shows my message "ここまで草稿から見出し案をください"
+    And the transcript shows a reply starting "日本語の見出し案。"
+    And I record the Bot workspace after the reply
+    When I choose "Content & Code" in the shared Bot list
+    When I click the Group's post button
+    Then the Group conversation shows the member's reply
+
   @bots.home @bots @swift-pending
   Scenario: Two conversations share a Bot's notes across a reconnect
     Given the app is connected to an isolated Bot Runner

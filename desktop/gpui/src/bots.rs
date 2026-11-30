@@ -26,6 +26,7 @@ mod roster;
 mod schedules;
 mod tasks;
 mod teams;
+mod workspace;
 mod workspace_move;
 use tasks::TaskCard;
 use teams::TeamCard;
@@ -353,6 +354,8 @@ pub(crate) struct BotsState {
     operation: u64,
     busy: bool,
     error: Option<String>,
+    workspace_threads: std::collections::HashMap<String, String>,
+    pub(crate) highlights_requested: bool,
 }
 
 impl Threadbear {
@@ -392,8 +395,11 @@ impl Threadbear {
                 this.bots.profile_panel.creation_available =
                     value["createPanel"].as_bool().unwrap_or(false);
                 this.bots.reason = value["reason"].as_str().map(str::to_owned);
-                if this.bots.available && this.home_page() == Some(SidebarMode::Bots) {
+                if this.bots.available && this.mode == SidebarMode::Bots {
                     this.load_bot_list(cx);
+                    if this.bots.groups.available {
+                        this.load_group_roster(cx);
+                    }
                 }
                 cx.notify();
             })
@@ -424,7 +430,12 @@ impl Threadbear {
                         this.bots.list =
                             serde_json::from_value(value["bots"].clone()).unwrap_or_default();
                         this.bots.error = None;
-                        if let Some(id) = this.bots.selected.clone() {
+                        if let Some(id) = this.bots.selected.clone().filter(|_| {
+                            this.home_page() == Some(SidebarMode::Bots)
+                                && !this.bots.groups.visible
+                                && !this.bots.show_teams
+                                && !this.bots.show_schedules
+                        }) {
                             this.load_bot(id, cx);
                         }
                     }
@@ -780,99 +791,6 @@ fn bot_button(id: impl Into<ElementId>, label: impl Into<SharedString>, busy: bo
 }
 
 impl Threadbear {
-    pub(crate) fn render_bots_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let disabled = self.bots.busy || self.bots.editor.is_some();
-        let mut list = v_flex()
-            .id("bots-list")
-            .size_full()
-            .overflow_y_scroll()
-            .gap(px(6.))
-            .p(px(12.));
-        list = list.child(
-            div()
-                .text_size(px(17.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr!("Bots")),
-        );
-        if self.bots.available {
-            list = list.child(
-                bot_button("new-bot", tr!("New Bot"), disabled)
-                    .primary()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dismiss_conversation_memory(cx);
-                        this.bots.show_teams = false;
-                        this.bots.show_schedules = false;
-                        this.bots.groups.visible = false;
-                        this.bots.workspace_move.visible = false;
-                        if cfg!(target_os = "macos")
-                            && this.bots.profile_panel.creation_available
-                            && crate::web_runtime::dump(cx)["state"] == "ready"
-                        {
-                            this.open_original_creation(cx);
-                        } else {
-                            this.edit_bot(Edit::New, String::new(), window, cx);
-                        }
-                    })),
-            );
-        }
-        if self.bots.teams_available {
-            list = list.child(
-                bot_button("bot-teams", tr!("Teams"), disabled)
-                    .when(self.bots.show_teams, |button| button.primary())
-                    .on_click(cx.listener(|this, _, _, cx| this.open_bot_teams(cx))),
-            );
-        }
-        if self.bots.groups.available {
-            list = list.child(
-                bot_button("bot-groups", "Groups", disabled)
-                    .when(self.bots.groups.visible, |button| button.primary())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_bot_groups(window, cx))),
-            );
-        }
-        if self.bots.schedules_available {
-            list = list.child(
-                bot_button("bot-schedules", "Bot schedules", disabled)
-                    .when(self.bots.show_schedules, |button| button.primary())
-                    .on_click(cx.listener(|this, _, _, cx| this.open_bot_schedules(cx))),
-            );
-        }
-        if self.bots.workspace_move.available {
-            list = list.child(
-                bot_button("move-bot-workspace", tr!("Move Bot workspace"), disabled)
-                    .when(self.bots.workspace_move.visible, |button| button.primary())
-                    .on_click(cx.listener(|this, _, _, cx| this.open_workspace_move(cx))),
-            );
-        }
-        for bot in &self.bots.list {
-            let id = bot.id.clone();
-            let selected = self.bots.selected.as_ref() == Some(&id);
-            let name = if bot.archived_at.is_some() {
-                format!("{} · Archived", bot.name)
-            } else {
-                bot.name.clone()
-            };
-            let target = id.clone();
-            let row = Button::new(SharedString::from(format!("bot-{id}")))
-                .small()
-                .tooltip(name.clone())
-                .accessibility_label(name.clone())
-                .disabled(disabled)
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .children(marks::roster_picture(bot, cx.theme().mode.is_dark()))
-                        .child(div().min_w_0().text_ellipsis().child(name)),
-                )
-                .when(selected, |button| button.primary())
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.select_bot(target.clone(), None, cx)),
-                );
-            list = list.child(self.bot_roster_row(row, bot, disabled, cx));
-        }
-        list.into_any_element()
-    }
-
     pub(crate) fn render_bots_page(
         &mut self,
         window: &mut Window,
@@ -895,6 +813,9 @@ impl Threadbear {
             } else {
                 return self.render_original_profile(window, cx);
             }
+        }
+        if let Some(group) = self.render_direct_group(cx) {
+            return group;
         }
         let mut page = v_flex()
             .id("bots-page")
@@ -1331,7 +1252,7 @@ impl Threadbear {
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.open_thread_from_page(thread.clone(), window, cx)
+                                this.open_workspace_thread(thread.clone(), window, cx)
                             },
                         )),
                     )
@@ -2669,7 +2590,7 @@ impl Threadbear {
                 let id = thread.id.clone();
                 self.store_reply_summary(thread);
                 if self.home_page() == Some(SidebarMode::Bots) {
-                    self.open_thread_from_page(id, window, cx);
+                    self.open_workspace_thread(id, window, cx);
                 }
                 self.load_list(cx);
             }

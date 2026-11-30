@@ -784,7 +784,7 @@ impl Threadbear {
         };
         let dock = self.dock.read(cx);
         let showing = |panel: &str| dock.is_showing(panel);
-        let highlights_shown = showing(shell::HIGHLIGHTS);
+        let highlights_shown = self.is_panel_showing(shell::HIGHLIGHTS, cx);
         let files_shown = showing(shell::FILES);
         let patches_shown = showing(shell::PATCHES);
         let browser_shown = showing(shell::BROWSER);
@@ -955,7 +955,7 @@ impl Threadbear {
                 .any(|a| !a.ticked.unwrap_or(false))
                 && thread.asks_seq.is_some();
             if !project_page {
-                right.push(json!({ "title": "Highlights", "dot": open_ask, "active": showing(shell::HIGHLIGHTS) }));
+                right.push(json!({ "title": "Highlights", "dot": open_ask, "active": self.is_panel_showing(shell::HIGHLIGHTS, cx) }));
             }
             for p in thread.panels.iter().flatten() {
                 if let (Some(id), Some(title)) = (p["id"].as_str(), p["title"].as_str()) {

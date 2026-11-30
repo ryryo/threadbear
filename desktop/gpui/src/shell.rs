@@ -742,6 +742,9 @@ impl Threadbear {
     /// `available` in `RootView.content`: Highlights, Files and a thread's own
     /// panels for a thread that has them; the rest always.
     pub(crate) fn panel_available(&self, panel: &str, cx: &App) -> bool {
+        if panel == HIGHLIGHTS && self.hide_default_bot_highlights(cx) {
+            return false;
+        }
         // Folded away with ⌘/: the main panel takes its room, and it comes
         // back at the same width (thread_panels.rs).
         if panel == THREADS {
@@ -789,8 +792,39 @@ impl Threadbear {
         }
     }
 
-    fn is_panel_showing(&self, panel: &str, cx: &App) -> bool {
+    fn hide_default_bot_highlights(&self, cx: &App) -> bool {
+        if self.bots.highlights_requested || !self.compact_bot_workspace() {
+            return false;
+        }
+        let layout = self.dock.read(cx).layout();
+        if layout.root != default_layout().root || layout.is_floating(HIGHLIGHTS) {
+            return false;
+        }
+        let Some(thread) = self.pane_thread() else {
+            return true;
+        };
+        let has_asks = thread.asks_seq.is_some()
+            && thread
+                .asks
+                .iter()
+                .flatten()
+                .any(|ask| !ask.ticked.unwrap_or(false));
+        !has_asks
+            && !self
+                .side
+                .read(cx)
+                .highlights
+                .get(&thread.id)
+                .is_some_and(|items| {
+                    !items.highlights.is_empty()
+                        || !items.edited.is_empty()
+                        || items.brief.is_some()
+                })
+    }
+
+    pub(crate) fn is_panel_showing(&self, panel: &str, cx: &App) -> bool {
         self.dock.read(cx).is_showing(panel)
+            && (panel != HIGHLIGHTS || !self.hide_default_bot_highlights(cx))
     }
 
     /// The pane sections open in the dock, in layout order (`openPanes`),
@@ -807,12 +841,17 @@ impl Threadbear {
                     || crate::pinned_panels::pinned(p).is_some()
                     || self.thread_panels.thread_tabs.contains_key(p)
             })
+            .filter(|p| p != HIGHLIGHTS || !self.hide_default_bot_highlights(cx))
             .collect()
     }
 
     /// Shows a section's panel, beside another pane section if one's open,
     /// else down the right of the window (`showPane`).
     pub(crate) fn show_pane(&mut self, panel: &str, cx: &mut Context<Self>) {
+        if panel == HIGHLIGHTS {
+            self.bots.highlights_requested = true;
+            cx.notify();
+        }
         let near = self.open_panes(cx);
         let near_refs: Vec<&str> = near.iter().map(String::as_str).collect();
         self.dock.update(cx, |m, cx| {
@@ -979,6 +1018,7 @@ impl Threadbear {
     }
 
     pub(crate) fn reset_panel_layout(&mut self, cx: &mut Context<Self>) {
+        self.bots.highlights_requested = false;
         self.dock
             .update(cx, |m, cx| m.set_layout(default_layout(), cx));
     }

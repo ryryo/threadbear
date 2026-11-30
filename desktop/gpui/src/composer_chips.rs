@@ -6,12 +6,14 @@ use crate::composer::Composer;
 use crate::style::{self, size};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::new_thread::ChipBadge;
+use threadbear_core::tr;
 // The zoom-aware px (style.rs), in place of GPUI's.
 use crate::style::px;
 use crate::tips::Tip as _;
@@ -583,6 +585,46 @@ impl Composer {
                     }),
             );
         rows.into_any_element()
+    }
+
+    pub(crate) fn bot_options_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title = if self.bot_options_open {
+            tr!("Hide conversation options")
+        } else {
+            tr!("Conversation options")
+        };
+        Button::new("bot-conversation-options")
+            .ghost()
+            .small()
+            .icon(Icon::from(IconName::SlidersHorizontal))
+            .tooltip(title)
+            .accessibility_label(title)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.bot_options_open = !this.bot_options_open;
+                this.focus(window, cx);
+                crate::web_panels::keyboard_to_app(window);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_compact_bot_controls(
+        &self,
+        input: AnyElement,
+        send_button: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let data = self.chip_data(cx);
+        h_flex()
+            .w_full()
+            .gap(px(4.))
+            .items_center()
+            .child(div().flex_none().child(self.render_plus(&data, window, cx)))
+            .child(div().flex_1().min_w_0().child(input))
+            .child(div().flex_none().child(self.bot_options_button(cx)))
+            .child(div().flex_none().child(send_button))
+            .into_any_element()
     }
 
     pub(crate) fn render_controls(

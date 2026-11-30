@@ -2225,6 +2225,14 @@ you add is pinned and shared with the Bot's other conversations. **History**
 shows edits, removals and the option to undo a change. Each conversation
 keeps its own messages and can reopen after the Runner restarts.
 
+Open a Bot or Group from the same **Bots** list. Picking a Bot with one
+conversation opens it directly. If you have already opened one of its
+conversations in this window, it returns there. The Bot page lets you
+choose among its other conversations. Switching between a Bot and a Group
+keeps their separate drafts. In a Bot conversation, **Conversation options**
+opens its model and permission controls. Open **Highlights** from the right
+rail when you want to see them beside a conversation.
+
 The owning Runner needs its updated supervisor running before it can create a
 Bot. The desktop app has the full set of Bot controls. The conversations
 use the same model, permission and approval controls as ordinary threads.

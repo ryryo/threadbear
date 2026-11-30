@@ -11,6 +11,74 @@ type CreationWorld = BotWorld & {
   createdBot?: { botId: string; threadId: string; conversationId: string };
   recordedAvatar?: { name: string; color?: string; avatar?: { shape?: string; image?: string } };
 };
+type WorkspaceWorld = BotWorld & { chiefThread?: string; writerThread?: string; chiefDraft?: string };
+
+When('I remember the Chief conversation and its draft', async function (this: WorkspaceWorld) {
+  this.chiefDraft = 'ここまで草稿';
+  this.chiefThread = await this.until('the Chief draft', dump =>
+    dump.composer.text === this.chiefDraft && dump.selection?.id);
+});
+
+When('I remember the Writer conversation', async function (this: WorkspaceWorld) {
+  this.writerThread = await this.until('the Writer conversation', dump =>
+    dump.transcript.state === 'loaded' && dump.selection?.id);
+});
+
+When('I choose {string} in the shared Bot list', async function (this: BotWorld, name: string) {
+  await click(this, name);
+});
+
+Then('the same Chief conversation is open with its draft', async function (this: WorkspaceWorld) {
+  assert.ok(this.chiefThread);
+  await this.until('the original Chief conversation and draft', dump =>
+    dump.selection?.id === this.chiefThread && dump.transcript.state === 'loaded'
+      && dump.composer.text === this.chiefDraft);
+});
+
+Then('the same Writer conversation is open', async function (this: WorkspaceWorld) {
+  assert.ok(this.writerThread);
+  await this.until('the original Writer conversation', dump =>
+    dump.selection?.id === this.writerThread && dump.transcript.state === 'loaded');
+});
+
+Then('the Bot conversation uses a compact composer and the right rail can open Highlights', async function (this: WorkspaceWorld) {
+  const highlights = (dump: Awaited<ReturnType<typeof this.app.dump>>) =>
+    dump.rails?.right.find(row => row.title === 'Highlights')?.active;
+  await this.until('no initial empty Highlights pane', dump => highlights(dump) === false);
+  const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+  assert.ok(labels.some(row => row.label === 'Conversation options'));
+  const out = process.env.TB_WORKSPACE_SHOTS;
+  if (out) await this.app.shot(`${out}/bot-draft.png`);
+  await click(this, 'Highlights');
+  await this.until('an explicitly opened Highlights pane with the draft', dump =>
+    highlights(dump) === true && dump.composer.text === this.chiefDraft);
+  await click(this, 'Highlights');
+  await this.until('Highlights closes again', dump => highlights(dump) === false);
+});
+
+Then('I record the Bot workspace after the reply', async function (this: BotWorld) {
+  const out = process.env.TB_WORKSPACE_SHOTS;
+  if (out) await this.app.shot(`${out}/bot-reply.png`);
+});
+
+When("I click the Group's post button", async function (this: BotWorld) {
+  await click(this, 'Post to group');
+});
+
+Then("the Group conversation shows the member's reply", async function (this: BotWorld) {
+  const deadline = Date.now() + 22_000;
+  do {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    if (labels.some(row => row.label.includes('ここまで草稿')) &&
+        labels.some(row => row.label.includes('日本語の見出し案。'))) {
+      const out = process.env.TB_WORKSPACE_SHOTS;
+      if (out) await this.app.shot(`${out}/group-reply.png`);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('The Group did not display the saved draft and the member reply');
+});
 
 Given('the app is connected to an isolated Bot Runner', async function (this: BotWorld) {
   await this.until('the app connected to the Bot Runner', d => d.connection === 'connected', 30_000);

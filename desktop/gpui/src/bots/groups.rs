@@ -1,8 +1,9 @@
 use super::*;
+use gpui_kit::component::{input::InputEvent, Selectable as _};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Group {
+pub(super) struct Group {
     id: String,
     title: String,
     team_id: String,
@@ -20,6 +21,8 @@ struct Team {
     id: String,
     title: String,
     member_ids: Vec<String>,
+    #[serde(default)]
+    chief_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +109,9 @@ pub(super) struct GroupsState {
     pub(super) available: bool,
     pub(super) visible: bool,
     roster: Option<Roster>,
+    roster_session: Option<u64>,
+    roster_load: u64,
+    direct: bool,
     selected: Option<String>,
     detail: Option<Detail>,
     fields: Option<Fields>,
@@ -120,6 +126,113 @@ pub(super) struct GroupsState {
 }
 
 impl Threadbear {
+    pub(super) fn direct_group_is_open(&self) -> bool {
+        self.home_page() == Some(SidebarMode::Bots)
+            && self.bots.groups.visible
+            && self.bots.groups.direct
+    }
+
+    pub(super) fn group_edit_in_progress(&self) -> bool {
+        self.home_page() == Some(SidebarMode::Bots)
+            && self.bots.groups.visible
+            && (self.bots.groups.draft.is_some() || self.bots.groups.note.is_some())
+    }
+
+    fn workspace_group_catalog(&self) -> Option<&Roster> {
+        let groups = &self.bots.groups;
+        (groups.available
+            && groups.roster_session.is_some()
+            && groups.roster_session == self.client.connected_session())
+        .then_some(groups.roster.as_ref())
+        .flatten()
+    }
+
+    fn workspace_group_team<'a>(&self, roster: &'a Roster) -> Option<&'a Team> {
+        if self.home_page() == Some(SidebarMode::Bots) && self.bots.groups.visible {
+            if let Some(group) = roster
+                .groups
+                .iter()
+                .find(|g| Some(&g.id) == self.bots.groups.selected.as_ref())
+            {
+                return roster.teams.iter().find(|team| team.id == group.team_id);
+            }
+        }
+        if let Some(bot) = self.workspace_bot() {
+            return roster
+                .teams
+                .iter()
+                .find(|team| team.member_ids.iter().any(|id| id == bot));
+        }
+        roster
+            .teams
+            .get(if roster.teams.len() == 2 { 1 } else { 0 })
+    }
+
+    pub(super) fn workspace_primary_chief(&self) -> Option<&str> {
+        let roster = self.workspace_group_catalog()?;
+        self.workspace_group_team(roster)?
+            .chief_ids
+            .first()
+            .map(String::as_str)
+    }
+
+    pub(super) fn workspace_groups(&self) -> impl Iterator<Item = &Group> {
+        let roster = self.workspace_group_catalog();
+        let team = roster.and_then(|roster| self.workspace_group_team(roster));
+        roster
+            .into_iter()
+            .flat_map(|roster| roster.groups.iter())
+            .filter(move |group| {
+                group.archived_at.is_none() && team.is_some_and(|team| team.id == group.team_id)
+            })
+    }
+
+    pub(super) fn render_workspace_group(
+        &self,
+        group: &Group,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let id = group.id.clone();
+        let mut marks = h_flex().flex_none().gap(px(1.));
+        for member in group
+            .member_ids
+            .iter()
+            .filter_map(|id| self.bots.list.iter().find(|bot| bot.id == *id))
+            .take(3)
+        {
+            marks = marks.children(marks::picture(
+                &member.pictures,
+                &member.avatar,
+                member.roster_mark.as_ref(),
+                cx.theme().mode.is_dark(),
+                16.,
+            ));
+        }
+        Button::new(SharedString::from(format!("workspace-group-{id}")))
+            .small()
+            .ghost()
+            .w_full()
+            .min_h(px(44.))
+            .selected(
+                self.direct_group_is_open() && self.bots.groups.selected.as_ref() == Some(&id),
+            )
+            .tooltip(group.title.clone())
+            .accessibility_label(group.title.clone())
+            .disabled(disabled)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(marks)
+                    .child(div().min_w_0().text_ellipsis().child(group.title.clone())),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_workspace_group(id.clone(), window, cx)
+            }))
+    }
+
     pub(super) fn active_group_memory_origin(&self) -> Option<(String, u64)> {
         let groups = &self.bots.groups;
         let group = &groups.detail.as_ref()?.group;
@@ -163,17 +276,36 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.unfold_threads(cx);
-        self.set_mode(SidebarMode::Bots, cx);
-        self.select_group(id, window, cx);
-        self.open_bot_groups(window, cx);
+        self.open_workspace_group(id, window, cx);
     }
 
     pub(super) fn open_bot_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_groups(false, window, cx);
+        self.load_group_roster(cx);
+    }
+
+    fn open_workspace_group(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bots.busy || self.bots.editor.is_some() || self.group_edit_in_progress() {
+            return;
+        }
+        self.unfold_threads(cx);
+        self.show_groups(true, window, cx);
+        if self.bots.groups.selected.as_ref() == Some(&id) {
+            self.refresh_group(cx);
+        } else {
+            self.select_group(id, window, cx);
+        }
+        self.focus_group_memory_composer(window, cx);
+    }
+
+    fn show_groups(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_workspace_conversation();
+        self.set_mode(SidebarMode::Bots, cx);
         self.bots.workspace_move.visible = false;
         self.bots.show_teams = false;
         self.bots.show_schedules = false;
         self.bots.groups.visible = true;
+        self.bots.groups.direct = direct;
         self.bots.error = None;
         if self.bots.groups.fields.is_none() {
             let post = cx.new(|cx| {
@@ -187,31 +319,54 @@ impl Threadbear {
                     .placeholder("Search Group history")
             });
             crate::unsent::watch(&post, "a Group message being written", cx);
+            cx.subscribe_in(&post, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                    && this.direct_group_is_open()
+                {
+                    this.post_to_group(window, cx);
+                }
+            })
+            .detach();
             self.bots.groups.fields = Some(Fields { post, search });
         }
-        self.load_group_roster(cx);
+        if let Some(fields) = &self.bots.groups.fields {
+            fields.post.update(cx, |state, cx| {
+                state.set_auto_grow(if direct { 1 } else { 2 }, 8, cx);
+                state.set_submit_on_enter(direct, cx);
+            });
+        }
     }
 
-    fn load_group_roster(&mut self, cx: &mut Context<Self>) {
-        self.bots.busy = true;
-        cx.notify();
+    pub(super) fn load_group_roster(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        self.bots.groups.roster_load += 1;
+        let request = self.bots.groups.roster_load;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let result = call(client, "bots.groups.list", json!({})).await;
             this.update(cx, |this, cx| {
-                this.bots.busy = false;
+                if this.client.connected_session() != Some(session)
+                    || this.bots.groups.roster_load != request
+                {
+                    return;
+                }
                 match result {
                     Ok(value) => match serde_json::from_value::<Roster>(value) {
                         Ok(roster) => {
                             let groups = &mut this.bots.groups;
-                            if !roster
-                                .groups
-                                .iter()
-                                .any(|g| Some(&g.id) == groups.selected.as_ref())
+                            if groups.visible
+                                && !groups.direct
+                                && !roster
+                                    .groups
+                                    .iter()
+                                    .any(|g| Some(&g.id) == groups.selected.as_ref())
                             {
                                 groups.selected = roster.groups.first().map(|g| g.id.clone());
                             }
                             groups.roster = Some(roster);
+                            groups.roster_session = Some(session);
                             this.refresh_group(cx);
                         }
                         Err(_) => this.bots.error = Some("Could not read the Groups.".into()),
@@ -240,6 +395,7 @@ impl Threadbear {
     }
 
     fn refresh_group(&mut self, cx: &mut Context<Self>) {
+        let session = self.client.connected_session();
         let groups = &mut self.bots.groups;
         let Some(id) = groups.selected.clone().filter(|_| groups.visible) else {
             return;
@@ -256,7 +412,11 @@ impl Threadbear {
             this.update(cx, |this, cx| {
                 let groups = &mut this.bots.groups;
                 groups.loading = false;
-                if groups.selected.as_ref() == Some(&id) {
+                if session.is_some()
+                    && this.client.connected_session() == session
+                    && groups.visible
+                    && groups.selected.as_ref() == Some(&id)
+                {
                     match result {
                         Ok(value) => match serde_json::from_value::<Detail>(value) {
                             Ok(detail) => groups.detail = Some(detail),
@@ -615,7 +775,10 @@ impl Threadbear {
                 );
             }
         }
-        let mut page = v_flex().gap(px(14.)).max_w(px(760.)).child(tabs);
+        let mut page = v_flex()
+            .gap(px(14.))
+            .max_w(px(760.))
+            .children((!groups.direct).then_some(tabs));
         if let Some(draft) = &groups.draft {
             page = page.child(self.render_group_draft(draft, cx));
         } else if let Some((_, field)) = &groups.note {
@@ -644,6 +807,66 @@ impl Threadbear {
             page = page.child(self.render_group_detail(detail, cx));
         }
         page.into_any_element()
+    }
+
+    pub(super) fn render_direct_group(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.direct_group_is_open() || self.group_edit_in_progress() {
+            return None;
+        }
+        let detail = self.bots.groups.detail.as_ref()?;
+        let fields = self.bots.groups.fields.as_ref()?;
+        Some(
+            v_flex()
+                .size_full()
+                .children(self.bots.error.as_ref().map(|error| {
+                    div()
+                        .px(px(16.))
+                        .text_color(cx.theme().danger)
+                        .child(error.clone())
+                }))
+                .child(
+                    div()
+                        .id("group-conversation-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p(px(16.))
+                        .child(self.render_group_detail(detail, cx)),
+                )
+                .children(detail.group.archived_at.is_none().then(|| {
+                    h_flex()
+                        .items_end()
+                        .gap(px(6.))
+                        .w_full()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.group_post_field(fields)),
+                        )
+                        .child(self.group_post_button(cx).flex_none())
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn group_post_field(&self, fields: &Fields) -> impl IntoElement {
+        div()
+            .id("group-message-field")
+            .test_support()
+            .aria_label("Group message")
+            .a11y_role(gpui_kit::Role::GenericContainer)
+            .tip("Group message")
+            .child(Textarea::new(&fields.post))
+    }
+
+    fn group_post_button(&self, cx: &mut Context<Self>) -> Button {
+        bot_button("group-post", "Post to group", self.bots.busy)
+            .primary()
+            .on_click(cx.listener(|this, _, window, cx| this.post_to_group(window, cx)))
     }
 
     fn render_group_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> AnyElement {
@@ -899,24 +1122,10 @@ impl Threadbear {
                 .as_ref()
                 .filter(|found| found.page.has_more)
                 .and_then(|found| found.page.events.last().map(|row| row.seq));
-            if group.archived_at.is_none() {
+            if group.archived_at.is_none() && !self.direct_group_is_open() {
                 page = page
-                    .child(
-                        div()
-                            .id("group-message-field")
-                            .test_support()
-                            .aria_label("Group message")
-                            .a11y_role(gpui_kit::Role::GenericContainer)
-                            .tip("Group message")
-                            .child(Textarea::new(&fields.post)),
-                    )
-                    .child(
-                        bot_button("group-post", "Post to group", busy)
-                            .primary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.post_to_group(window, cx)),
-                            ),
-                    );
+                    .child(self.group_post_field(fields))
+                    .child(self.group_post_button(cx));
             }
             page = page.child(
                 h_flex()

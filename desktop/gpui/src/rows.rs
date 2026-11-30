@@ -22,7 +22,7 @@ use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
 use gpui_kit::base::{SelectableText, TextView};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 // The zoom-aware px (style.rs), in place of GPUI's.
@@ -449,6 +449,18 @@ impl ThreadPane {
             // not the width of a short "Send it".
             let draft_open = (0..edited.len())
                 .any(|n| self.rows.shown_drafts.contains(&format!("{}-{n}", row.id)));
+            // DS-Bot styles.js uses inverse ink for a plain user message.
+            // Answer summaries and edited-draft controls keep their own surface.
+            let compact = !answered && drafts.is_none() && self.compact_bot_rows(cx);
+            let (bubble_bg, label) = if compact {
+                if cx.theme().is_dark() {
+                    (rgb(0xf2f2f2).into(), rgb(0x141414).into())
+                } else {
+                    (rgb(0x070707).into(), rgb(0xfcfcfc).into())
+                }
+            } else {
+                (bubble_bg, label)
+            };
             let bubble = div()
                 .max_w(relative(BUBBLE_SHARE))
                 .when_some(fit.filter(|_| !draft_open), |d, (ink, _)| {
@@ -461,7 +473,7 @@ impl ThreadPane {
                 .when(draft_open, |d| d.w(relative(BUBBLE_SHARE)))
                 .px(px(BUBBLE_PAD_H))
                 .py(px(BUBBLE_PAD_V))
-                .rounded(px(BUBBLE_RADIUS))
+                .rounded(px(if compact { 18. } else { BUBBLE_RADIUS }))
                 .bg(bubble_bg)
                 .text_size(px(size::BODY))
                 .line_height(px(size::BODY_LINE))
@@ -562,17 +574,22 @@ impl ThreadPane {
         if links.is_empty() {
             return words;
         }
+        let link_color = if self.compact_bot_rows(cx) {
+            if cx.theme().is_dark() {
+                rgb(0x204d8b).into()
+            } else {
+                rgb(0xa8d0ff).into()
+            }
+        } else {
+            style::link_text(cx)
+        };
         let (weak, row_id) = (cx.weak_entity(), row_id.to_owned());
-        words.links(
-            links,
-            style::link_text(cx),
-            move |url, event, window, cx| {
-                let command = event.modifiers.secondary(cx);
-                let _ = weak.update(cx, |this, cx| {
-                    this.follow_link(&url, &row_id, command, window, cx)
-                });
-            },
-        )
+        words.links(links, link_color, move |url, event, window, cx| {
+            let command = event.modifiers.secondary(cx);
+            let _ = weak.update(cx, |this, cx| {
+                this.follow_link(&url, &row_id, command, window, cx)
+            });
+        })
     }
 
     /// A message just sent lifting off the composer into the thread: Return
@@ -876,16 +893,41 @@ impl ThreadPane {
         };
         // Its links' own menus and cards (reply_links.rs).
         let text = crate::reply_links::link_aware(text, ix, row, &self.summary.id, cx);
-        row_wrap(
-            row,
-            div()
-                .pt(px(top))
-                .pb(px(10.))
-                .text_size(px(size::BODY))
-                .line_height(px(size::BODY_LINE))
-                .text_color(style::label_text(cx))
-                .child(text),
-        )
+        let content = div()
+            .pt(px(top))
+            .pb(px(10.))
+            .text_size(px(size::BODY))
+            .line_height(px(size::BODY_LINE))
+            .text_color(style::label_text(cx))
+            .child(text);
+        if self.compact_bot_rows(cx) {
+            let background = if cx.theme().is_dark() {
+                0x262626
+            } else {
+                0xeeeeee
+            };
+            return row_wrap(
+                row,
+                h_flex().w_full().min_w_0().py(px(4.)).child(
+                    div()
+                        .min_w_0()
+                        .max_w(relative(0.84))
+                        .px(px(12.))
+                        .rounded(px(18.))
+                        .bg(rgb(background))
+                        .child(content),
+                ),
+            );
+        }
+        row_wrap(row, content)
+    }
+
+    fn compact_bot_rows(&self, cx: &App) -> bool {
+        self.subagent_id.is_none()
+            && self
+                .app
+                .upgrade()
+                .is_some_and(|app| app.read(cx).compact_bot_conversation(&self.summary.id))
     }
 
     /// The plan an agent is working through (`planText`): a title and its
