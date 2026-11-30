@@ -469,7 +469,7 @@ fn host_for(
     Some(Arc::new(host))
 }
 
-pub(crate) async fn resolve_link(
+async fn resolve_link(
     request: &Request,
     page: &PanelPage,
     control: &TabControl,
@@ -631,7 +631,7 @@ fn expire_session(id: OwnedDownloadId) {
 
 /// Starts one transfer and returns its receipt and opaque artifact id. It never
 /// waits for the body and never accepts a caller byte count.
-pub(crate) async fn start(
+pub(super) async fn start(
     request: &Request,
     page: Rc<PanelPage>,
     control: &TabControl,
@@ -711,7 +711,7 @@ pub(crate) async fn start(
 
 /// Pure status. It never takes, moves, registers, consumes or changes a
 /// permission, including after a failed/cancelled/expired/lost receipt.
-pub(crate) fn status(request: &Request, page: &PanelPage, handle: &str) -> Value {
+pub(super) fn status(request: &Request, page: &PanelPage, handle: &str) -> Value {
     let Some(id) = OwnedDownloadId::parse_token(handle) else {
         return denied(Refusal::Unknown);
     };
@@ -754,7 +754,7 @@ pub(crate) fn status(request: &Request, page: &PanelPage, handle: &str) -> Value
 /// Explicit write: consumes the completed native file and finalizes it in the
 /// existing private store. The receipt and artifact id must both match the
 /// same thread/tab/page/document.
-pub(crate) fn save(request: &Request, page: &PanelPage, handle: &str, artifact: &str) -> Value {
+pub(super) fn save(request: &Request, page: &PanelPage, handle: &str, artifact: &str) -> Value {
     let Some(id) = OwnedDownloadId::parse_token(handle) else {
         return denied(Refusal::Unknown);
     };
@@ -861,7 +861,7 @@ pub(crate) fn save(request: &Request, page: &PanelPage, handle: &str, artifact: 
     }
 }
 
-pub(crate) fn cancel(request: &Request, page: &PanelPage, handle: &str) -> Value {
+pub(super) fn cancel(request: &Request, page: &PanelPage, handle: &str) -> Value {
     let Some(id) = OwnedDownloadId::parse_token(handle) else {
         return denied(Refusal::Unknown);
     };

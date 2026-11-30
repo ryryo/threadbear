@@ -171,6 +171,7 @@ impl Default for Policy {
 }
 
 impl Policy {
+    #[cfg(test)]
     pub(super) fn interval_ms(&self) -> u64 {
         self.interval_ms
     }

@@ -1965,6 +1965,7 @@ pub(crate) fn browser_lifetime_load() -> Vec<tab_lifetime::ThreadTabs> {
 /// Restore one thread's saved tabs into the existing registry. Nothing is
 /// drawn and no page is made here: `BrowserTabs::add` only allocates fresh
 /// ids, and the selected one starts Chromium when the pane next draws it.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn restore_browser_lifetime(
     record: &tab_lifetime::ThreadTabs,
     profile_available: impl Fn(&str) -> bool,

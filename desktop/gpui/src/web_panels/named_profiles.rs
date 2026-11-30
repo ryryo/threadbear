@@ -82,7 +82,7 @@
 //! - use `host()` for the existing isolated `add_isolated`/`open_page` route so
 //!   there is still one `ProfileHost` and a corrupt named file leaves temporary
 //!   tabs working;
-//! - make a named Browser page through `prepare_page` with the binding
+//! - make a named Browser page through `prepare_page_with_file_host` with the binding
 //!   restored from a saved tab reference, await its `PreparedPage::ready`, then
 //!   open it; ordinary Browser pages keep `PanelPage::open`;
 //! - save `binding.profile().as_str()` in the durable tab record and restore it
@@ -713,18 +713,6 @@ impl NamedProfiles {
         Ok(())
     }
 
-    /// Reserves the page's lease and named context without making the page.
-    /// The returned [`PreparedPage`] carries the shared readiness that the
-    /// first open waits for; dropping it releases exactly its lease.
-    pub(crate) fn prepare_page(
-        &self,
-        conversation: &OwnerId,
-        binding: &NamedBinding,
-        tab: TabId,
-    ) -> Result<PreparedPage, NamedProfileError> {
-        self.prepare_page_with_file_host(conversation, binding, tab, None)
-    }
-
     /// The same readiness reservation, carrying the tab's one file host to
     /// the later exact `PreparedPage::open`. No profile or context switches.
     pub(crate) fn prepare_page_with_file_host(
@@ -745,7 +733,7 @@ impl NamedProfiles {
 
     /// Opens a Browser page for one binding with the existing `ProfileHost`.
     /// Only the controller's tests use this synchronous helper; production
-    /// named opens go through `prepare_page` and await readiness first.
+    /// named opens go through `prepare_page_with_file_host` and await readiness first.
     #[cfg(test)]
     pub(crate) fn open_page(
         &self,

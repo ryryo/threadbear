@@ -130,12 +130,6 @@ impl BrowserFileHostSlot {
             .approve_input(request)
     }
 
-    pub(crate) fn discard_chooser(&self, chooser: ChooserId) {
-        if let Some(inner) = self.lock().inner.as_ref() {
-            inner.discard_chooser(chooser);
-        }
-    }
-
     fn take(&self, page: PageId, mode: NativeChooserMode) -> Option<DocumentId> {
         let state = self.lock();
         if state.closed || state.page != Some(page) {

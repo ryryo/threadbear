@@ -334,6 +334,7 @@ fn encode(records: &[ThreadTabs]) -> Option<Vec<u8>> {
 /// Build a durable record from live tabs the pane owns. No ids or handles:
 /// only safe URLs, order, pin, optional narrow profile and the selected id's
 /// position. Duplicate URLs stay separate.
+#[cfg(test)]
 pub(crate) fn record_tabs(
     thread: &str,
     tabs: &[super::BrowserTab],
