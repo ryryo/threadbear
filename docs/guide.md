@@ -443,8 +443,8 @@ only the selected one starts loading until you choose another. An address's
 query string and fragment aren't kept, and a tab on anything but a web
 address isn't restored.
 
-Choose Pick element to mark an element on the page, or Select area to draw a
-rectangle. Type beside the selection. You can pick again or switch modes
+Use the comment button beside the address to mark an element. Its adjacent
+menu also offers **Select area** to draw a rectangle. Type beside the selection. You can pick again or switch modes
 while keeping the comment. Press Return or Attach to add one chip at the
 chat cursor. Shift-Return inserts a new line. Open the chip to see the
 comment and cutout or remove the picture. Delete the chip to remove the
@@ -453,9 +453,10 @@ the thread's draft through a restart. When sending is available,
 Command-Return or Control-Return sends the annotation with the existing
 draft. The sent message retains the annotation's details.
 
-With [BrowserBear](https://github.com/mikecann/browserbear), Agent tabs in
-Browser lists the pages the thread's agents have open. Each has a still and
-Show window, which brings the original window to the front. An address typed
+With [BrowserBear](https://github.com/mikecann/browserbear), choose **Agent
+tabs** from **More Browser actions** to see the pages the thread's agents
+have open. Each has a still and **Show window**, which brings the original
+window to the front. An address typed
 in Agent tabs opens a new page in the agents' browser.
 
 When the agent needs you to do something in a page (sign in, approve, pay),
@@ -465,9 +466,14 @@ turn and a Done button, even if the panel was closed; your selected thread
 stays yours. The agent waits for Done or for the page to settle after your step.
 Normal browsing by the agent doesn't open the panel.
 
-On Mac, **Profiles** in the Browser tab bar opens a normal, temporary or
-named tab. A named profile belongs to its conversation and keeps its own site
-data. Choose **New named profile…** to create one and open a tab in it.
+The Browser keeps tabs on one row and the address and navigation buttons on
+the next. Scroll the tab row when more tabs are open than it can show. Drag a
+tab to reorder it, or right-click it to pin, duplicate, move or close other
+tabs. The arrow beside the plus button also reopens closed tabs.
+
+On Mac, the arrow beside the plus button opens a normal, temporary or named
+tab. The current profile appears beside the address. A named profile belongs
+to its conversation and keeps its own site data. Choose **New named profile…** to create one and open a tab in it.
 **Manage named profiles** renames a profile, marks one with a star as the
 conversation's choice for new tabs, or removes an unused one after you
 confirm. The plus button opens a tab in the starred profile when you chose
@@ -477,21 +483,21 @@ Removing a profile takes it off your list but keeps its site data on disk, so
 cookies and sign-ins aren't deleted. Close its tabs and stop using it for new
 tabs first. Renaming doesn't move or delete any site data.
 
-**Reset site data** in the Browser tab bar clears one page's origin in its
-own temporary tab or in a profile with only that tab open. It asks first and
+**Reset site data for this page** in **More Browser actions** clears one page's origin
+in its own temporary tab or in a profile with only that tab open. It asks first and
 names the page's origin and profile; one reset can wait or run at a time per
 tab. It clears local and session storage, IndexedDB, Cache Storage and
 service workers for that origin. Cookies, passwords and the page cache stay,
 and other profiles and sites aren't changed. A profile with another tab open,
 or the normal Browser context, can't be reset this way.
 
-Choose the bug button (**Inspect**) in the Browser tab bar to open Chromium's
+Choose **Inspect** in **More Browser actions** to open Chromium's
 inspector for the selected page in its own window. Only a finished HTTP(S) page
 can be inspected. It only inspects that page. A sealed preview, the Convex
 panel, another tab and the app's own window can't be inspected this way. The
-agent can't act on that tab while its inspector is open. Choose the bug button
-again, switch tabs, hide Browser or close the tab to close it. A menu over the
-page does not close it.
+agent can't act on that tab while its inspector is open. Choose **Close
+inspector**, switch tabs, hide Browser or close the tab to close it. A menu
+over the page does not close it.
 
 An agent opening an embedded tab directly waits for Chromium to start.
 The new tab opens in the background and the page you're using stays selected.

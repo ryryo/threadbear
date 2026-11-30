@@ -805,7 +805,7 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
             .unwrap_or_else(|| denied("Diagnostics are unavailable for this page."));
     }
     if let Command::Wait { timeout_ms, .. } = &request.command {
-        return wait_for_page(request, control, &page, *timeout_ms, cx).await;
+        return wait_for_page(request, control, &page, *timeout_ms, window, cx).await;
     }
     if matches!(request.command, Command::Handoff) {
         control.set_human(true);
@@ -856,6 +856,9 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
         control: control.clone(),
         page: page.clone(),
     };
+    if !page.hidden() {
+        let _ = window.update(cx, |_, window, _| window.refresh());
+    }
     if request.command.changes_page() {
         // Mutations, native input and navigation must not carry our transient
         // closed root into their own document checks or captures.
@@ -1040,7 +1043,8 @@ async fn wait_for_page(
     control: &Rc<TabControl>,
     page: &Rc<PanelPage>,
     timeout_ms: Option<u64>,
-    cx: &AsyncApp,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
 ) -> Value {
     use futures::{pin_mut, FutureExt};
 
@@ -1060,6 +1064,9 @@ async fn wait_for_page(
                 control: control.clone(),
                 page: page.clone(),
             };
+            if !page.hidden() {
+                let _ = window.update(cx, |_, window, _| window.refresh());
+            }
             // Bound the whole probe, even if one of its CEF reads never replies.
             let probe = page_command(request, page, control, cx).fuse();
             let deadline = cx

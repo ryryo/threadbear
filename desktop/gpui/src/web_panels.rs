@@ -416,7 +416,9 @@ pub(crate) fn init(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
         // Native focus can change before a frame rebuilds GPUI's key tree.
         crate::review_window::guard_page_shortcut(&event.keystroke, window, cx);
-        if edit_key(&event.keystroke, window.window_handle(), cx) {
+        if edit_key(&event.keystroke, window.window_handle(), cx)
+            || browser_navigation_key(&event.keystroke, window, cx)
+        {
             cx.stop_propagation();
         }
     })
@@ -485,6 +487,45 @@ pub(crate) fn holds_a_restart(cx: &App) -> bool {
         }
         holds
     })
+}
+
+/// A native Browser page keeps the keyboard even when GPUI's focused
+/// element belongs to the conversation. Route its navigation shortcuts
+/// through the Browser only while that exact selected page has focus.
+fn browser_navigation_key(keystroke: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+    let m = keystroke.modifiers;
+    let primary = if cfg!(target_os = "macos") {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    };
+    let key = keystroke.key.as_str();
+    if !primary
+        || m.function
+        || !matches!(
+            (key, m.alt, m.shift),
+            ("l" | "r" | "[" | "]", false, _) | ("i", true, false)
+        )
+    {
+        return false;
+    }
+    let Some(Some(root)) = window.root::<gpui_kit::base::Root>() else {
+        return false;
+    };
+    let Ok(app) = root.read(cx).view().clone().downcast::<Threadbear>() else {
+        return false;
+    };
+    let side = app.read(cx).side.clone();
+    let Some(thread) = side.read(cx).thread(cx) else {
+        return false;
+    };
+    let Some(page) = browser_page(&thread.id, cx) else {
+        return false;
+    };
+    if page.hidden() || !page.has_keyboard() {
+        return false;
+    }
+    side.update(cx, |side, cx| side.browser_key(keystroke, window, cx))
 }
 
 /// ⌘C, ⌘X, ⌘V, ⌘A, ⌘Z and ⇧⌘Z while a page has the keyboard: that page's
@@ -2300,6 +2341,28 @@ pub(crate) fn named_profile_menu(thread: &str, cx: &mut App) -> Result<NamedProf
     {
         let _ = (thread, cx);
         Err("Named Browser profiles are unavailable on this platform.".to_owned())
+    }
+}
+
+/// The label of an already-bound tab, from the live catalog.
+pub(crate) fn browser_profile_label(thread: &str, tab: &BrowserTab, cx: &App) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let profile = tab.profile_id()?;
+        let owner = OwnerId::parse(thread).ok()?;
+        panels(cx)?
+            .read(cx)
+            .named_profiles
+            .list(&owner)
+            .ok()?
+            .into_iter()
+            .find(|entry| entry.id() == profile)
+            .map(|entry| entry.label().as_str().to_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (thread, tab, cx);
+        None
     }
 }
 

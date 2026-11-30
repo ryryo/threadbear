@@ -40,13 +40,40 @@ Feature: Browser tab controls and page navigation
     Then the Browser tab strip shows "Panel home" selected
 
   @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Drag a Browser tab to reorder it without changing selection
+    Given the Browser has two pages open in this thread
+    When I drag Browser tab "Panel home" onto "Video"
+    Then the Browser tab strip lists "Video" then "Panel home"
+    And the Browser tab strip shows "Video" selected
+
+  @browser.pages @panel.web @web-runtime @swift-pending
   Scenario: A pinned Browser tab stays first and does not close
     Given the Browser has two pages open in this thread
     When I pin the selected Browser tab
     Then the Browser tab strip lists "Video" then "Panel home"
     And the Browser tab strip shows "Video" pinned
-    When I close the selected Browser tab
+    When I try to close the pinned Browser tab with the keyboard
     Then the Browser tab strip shows 2 tabs with "Video" selected
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Extra tabs leave both Browser header rows in place
+    Given the Browser has two pages open in this thread
+    And the Browser also has four empty tabs
+    Then the Browser tab strip shows 6 tabs
+    And the Browser header keeps its controls on two rows
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: The tab menu duplicates the background tab under the pointer
+    Given the Browser has two pages open in this thread
+    When I duplicate the background Browser tab "Panel home"
+    Then the Browser tab strip shows 3 tabs with "Panel home" selected
+
+  @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: The Browser shows the manual control banner after taking control
+    Given the Browser has one page open in this thread
+    Then the Browser header keeps its controls on two rows
+    When I take control from the Browser menu
+    Then the Browser offers to return control to the agent
 
   @browser.pages @panel.web @web-runtime @swift-pending
   Scenario: Browser history lists visited pages and opens one

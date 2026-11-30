@@ -846,10 +846,12 @@ impl SidePane {
         });
         Some(
             h_flex()
+                .id("browser-note-toolbar")
+                .h(px(crate::agent_browser::ADDRESS_ROW_HEIGHT))
+                .overflow_x_scroll()
                 .gap(px(5.))
                 .items_center()
                 .px(px(6.))
-                .pb(px(6.))
                 .flex_none()
                 .child(
                     PushButton::new(

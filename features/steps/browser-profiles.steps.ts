@@ -583,7 +583,8 @@ When('I open the Browser site-data confirmation', async function (this: ProfileW
   assert.ok(tab, 'the Browser has a selected tab');
   const route = await siteDataRoute(this, tab.id);
   assert.equal(route.available, true, `site-data route refused: ${route.reason ?? 'unknown'}`);
-  await this.app.do({ cmd: 'click', tip: "Reset this page's Browser site data" });
+  await this.app.do({ cmd: 'click', tip: 'More Browser actions' });
+  await this.app.do({ cmd: 'click', title: 'Reset site data for this page' });
   await waitForButton(this, 'Reset site data');
 });
 

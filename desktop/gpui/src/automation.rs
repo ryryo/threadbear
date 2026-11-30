@@ -843,6 +843,32 @@ fn step(
             let (x, y) = label_point(window, label, prefix)?;
             Ok(json!(format!("ok {x} {y}")))
         }
+        // Send the same drag events as a mouse without moving the system pointer.
+        "drag-between-labels" => {
+            window.render_frame(cx);
+            let (x1, y1) = label_point(window, text(cmd, "from"), false)?;
+            let (x2, y2) = label_point(window, text(cmd, "to"), false)?;
+            let from = point(px(x1 as f32), px(y1 as f32));
+            let to = point(px(x2 as f32), px(y2 as f32));
+            window.pointer_move(from, None, cx);
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.render_frame(cx);
+            for step in 1..=4 {
+                let fraction = step as f32 / 4.;
+                window.pointer_move(
+                    point(
+                        from.x + (to.x - from.x) * fraction,
+                        from.y + (to.y - from.y) * fraction,
+                    ),
+                    Some(MouseButton::Left),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            window.pointer_up(to, MouseButton::Left, cx);
+            window.render_frame(cx);
+            Ok(json!("ok"))
+        }
         // What a screen reader is told of the control labelled so (`prefix`
         // as `label-point`): AccessKit's role and its states, or null.
         "a11y" => {

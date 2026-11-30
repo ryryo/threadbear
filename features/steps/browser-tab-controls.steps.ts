@@ -54,6 +54,19 @@ async function clickTip(world: ThreadbearWorld, tip: string): Promise<void> {
   await world.app.do({ cmd: 'click', tip });
 }
 
+async function tabMenu(world: ThreadbearWorld, title?: string): Promise<void> {
+  const target = title ?? selectedTab(await world.app.dump())?.title;
+  assert.ok(target, 'the Browser has no tab for the context menu');
+  const position = okValue(await world.app.do({ cmd: 'label-point', label: `Show Browser tab ${target}` }));
+  const [x, y] = position.trim().split(/\s+/).slice(-2).map(Number);
+  await world.app.do({ cmd: 'click-at', x, y, right: true });
+}
+
+async function pageMenu(world: ThreadbearWorld, title: string): Promise<void> {
+  await clickTip(world, 'More Browser actions');
+  await world.app.do({ cmd: 'click', title });
+}
+
 async function ensureBrowser(world: ControlsWorld): Promise<void> {
   const thread = await world.open('Morning brief');
   world.controlThread = thread.id;
@@ -309,19 +322,69 @@ Then('the Browser tabs and selection are unchanged', async function (this: Contr
 });
 
 When('I reopen the last closed Browser tab', async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'click', tipPrefix: 'Reopen' });
+  await this.app.do({ cmd: 'click', title: 'Profiles' });
+  await this.app.do({ cmd: 'click', title: 'Reopen closed tab' });
 });
 
 When('I duplicate the selected Browser tab', async function (this: ThreadbearWorld) {
-  await clickTip(this, 'Open this page in another Browser tab');
+  await tabMenu(this);
+  await this.app.do({ cmd: 'click', title: 'Duplicate' });
+});
+
+When('I duplicate the background Browser tab {string}', async function (this: ThreadbearWorld, title: string) {
+  await tabMenu(this, title);
+  await this.app.do({ cmd: 'click', title: 'Duplicate' });
+});
+
+When('I drag Browser tab {string} onto {string}', async function (this: ThreadbearWorld, from: string, to: string) {
+  await this.app.do({
+    cmd: 'drag-between-labels',
+    from: `Show Browser tab ${from}`,
+    to: `Show Browser tab ${to}`,
+  });
+});
+
+Given('the Browser also has four empty tabs', async function (this: ThreadbearWorld) {
+  for (let index = 0; index < 4; index += 1) {
+    await clickTip(this, 'New Browser tab');
+  }
+});
+
+Then('the Browser header keeps its controls on two rows', async function (this: ThreadbearWorld) {
+  const position = async (label: string) => {
+    const result = okValue(await this.app.do({ cmd: 'label-point', label }));
+    return result.trim().split(/\s+/).slice(-2).map(Number);
+  };
+  const [, tabY] = await position('New Browser tab');
+  const [, profileY] = await position('Profiles');
+  const [, navigationY] = await position('Go back');
+  const [, moreY] = await position('More Browser actions');
+  assert.ok(Math.abs(tabY - profileY) <= 1, 'new tab and profiles should share a row');
+  assert.ok(Math.abs(navigationY - moreY) <= 1, 'navigation and actions should share a row');
+  assert.ok(navigationY - tabY >= 26 && navigationY - tabY <= 38, 'the address row should immediately follow the tab row');
+  await assert.rejects(this.app.do({ cmd: 'label-point', label: 'Pause agent actions on this Browser tab' }));
+});
+
+When('I take control from the Browser menu', async function (this: ThreadbearWorld) {
+  await pageMenu(this, 'Take control');
+});
+
+Then('the Browser offers to return control to the agent', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'label-point', label: 'Let the agent resume this Browser tab' });
+});
+
+When('I try to close the pinned Browser tab with the keyboard', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'menu-key', key: 'w', modifiers: ['cmd'] });
 });
 
 When('I move the selected Browser tab left', async function (this: ThreadbearWorld) {
-  await clickTip(this, 'Move this Browser tab left');
+  await tabMenu(this);
+  await this.app.do({ cmd: 'click', title: 'Move left' });
 });
 
 When('I pin the selected Browser tab', async function (this: ThreadbearWorld) {
-  await clickTip(this, 'Keep this Browser tab first and open');
+  await tabMenu(this);
+  await this.app.do({ cmd: 'click', title: 'Pin' });
 });
 
 Then('the Browser tab strip shows {string} pinned', async function (this: ThreadbearWorld, title: string) {
@@ -348,7 +411,7 @@ Then('the Browser page is still showing', async function (this: ThreadbearWorld)
 });
 
 When('I open Browser history', async function (this: ThreadbearWorld) {
-  await clickTip(this, "Pages this thread's Browser has visited");
+  await pageMenu(this, 'History');
 });
 
 Then('Browser history lists {string} and {string}', async function (this: ThreadbearWorld, first: string, second: string) {
@@ -370,7 +433,7 @@ Then('Browser history is closed', async function (this: ThreadbearWorld) {
 
 When('I find {string} in the page', async function (this: ThreadbearWorld, query: string) {
   const draft = (await this.app.dump()).composer.text;
-  await clickTip(this, 'Find in this page');
+  await pageMenu(this, 'Find');
   await this.app.do({ cmd: 'type', text: query, here: true });
   assert.equal((await this.app.dump()).composer.text, draft);
 });
@@ -400,7 +463,7 @@ Then('the Browser find bar is closed', async function (this: ThreadbearWorld) {
 });
 
 When('I open the Browser editing controls', async function (this: ThreadbearWorld) {
-  await clickTip(this, 'Cut, copy, paste and select in this page');
+  await pageMenu(this, 'Edit');
 });
 
 When('I copy from the Browser page', async function (this: ThreadbearWorld) {

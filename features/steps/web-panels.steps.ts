@@ -104,7 +104,12 @@ Then('my draft has no page comment', async function (this: ThreadbearWorld) {
 });
 
 When('I press the browser control {string}', async function (this: ThreadbearWorld, title: string) {
-  await this.app.do({ cmd: 'click', title });
+  if (title === 'Mark a region for this thread') {
+    await this.app.do({ cmd: 'click', tip: 'Page comment options' });
+    await this.app.do({ cmd: 'click', title: 'Select area' });
+  } else {
+    await this.app.do({ cmd: 'click', title });
+  }
 });
 
 type XYWH = [number, number, number, number];

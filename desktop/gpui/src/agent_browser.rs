@@ -20,10 +20,10 @@ use crate::style::{self, px};
 use crate::web_panels::tab_lifetime::{self, SavedTab};
 use futures::channel::oneshot;
 use futures::StreamExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -38,7 +38,10 @@ use threadbear_core::find as core_find;
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::tr;
 
+mod header;
+
 pub(crate) use threadbear_core::browserbear::PANEL_ID as BROWSER;
+pub(crate) const ADDRESS_ROW_HEIGHT: f32 = 36.;
 
 /// How often tabs.json and the profiles' pages are looked at: a second's lag
 /// is fine, it's for which pages a thread has and what the agent's doing.
@@ -831,7 +834,6 @@ impl AgentBrowser {
 #[derive(Clone, Default)]
 struct ClosedTab {
     url: String,
-    title: String,
     #[cfg(target_os = "macos")]
     binding: Option<crate::web_panels::named_profiles::NamedBinding>,
 }
@@ -895,6 +897,8 @@ pub(crate) struct BrowserPaneState {
     agent_tabs: HashSet<String>,
     /// The list of pages' scroll, for its scroll bar.
     scroll: ScrollHandle,
+    tab_scroll: ScrollHandle,
+    tab_scroll_selection: Option<(String, usize)>,
     /// Where each thread's tabs are shown. The registry in web_panels.rs owns
     /// the tabs and their IDs; this only says the order the strip draws them
     /// in, so moving one never reopens a page.
@@ -1005,17 +1009,12 @@ impl BrowserPaneState {
         if tab.isolated {
             return;
         }
-        let title = page
-            .map(|p| p.title())
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| tab.url.clone());
         let closed = self.closed.entry(thread.to_owned()).or_default();
         closed.push(ClosedTab {
             url: page
                 .map(|p| p.address())
                 .filter(|url| !url.is_empty())
                 .unwrap_or_else(|| tab.url.clone()),
-            title,
             #[cfg(target_os = "macos")]
             binding: tab.binding.clone(),
         });
@@ -1294,7 +1293,6 @@ impl SidePane {
         let thread_id = thread.id.clone();
         let owner_handle = window.window_handle();
         let tip = tr!("New tab in a profile");
-        let full = crate::web_panels::browser_at_capacity(cx);
         let menu_choices = self
             .browser
             .profile_menu_choices
@@ -1306,12 +1304,11 @@ impl SidePane {
         let menu_thread = thread_id.clone();
         let menu_id = SharedString::from(format!("browser-new-tab-profile-{}", thread.id));
         Button::new(menu_id)
-            .label(tr!("Profiles"))
+            .icon(crate::icons::symbol("chevron.down"))
             .small()
-            .outline()
-            .dropdown_caret(true)
+            .ghost()
+            .accessibility_label(tr!("Profiles"))
             .tooltip(tip)
-            .disabled(full)
             .dropdown_menu(move |menu: PopupMenu, window, cx| {
                 let data: Result<crate::web_panels::NamedProfileMenu, ()> = (*menu_build_choices
                     .borrow())
@@ -1444,6 +1441,12 @@ impl SidePane {
                     }
                 }
                 let create = menu_side.clone();
+                menu = menu.separator().item(Self::browser_reopen_menu_item(
+                    &menu_thread,
+                    owner_handle,
+                    &menu_side,
+                    cx,
+                ));
                 let create_thread = menu_thread.clone();
                 let owner = owner_handle;
                 menu.separator().item(
@@ -2198,33 +2201,37 @@ impl SidePane {
         let Some(selected) = crate::web_panels::browser_selected(&thread.id, cx) else {
             return;
         };
-        let Some(tab) = crate::web_panels::browser_tab(&thread.id, &selected, cx) else {
+        self.browser_duplicate_target(&thread.id, &selected, cx);
+    }
+
+    fn browser_duplicate_target(&mut self, thread: &str, selected: &str, cx: &mut Context<Self>) {
+        let Some(tab) = crate::web_panels::browser_tab(thread, selected, cx) else {
             return;
         };
-        let url = crate::web_panels::browser_tab_page(&thread.id, &selected, cx)
+        let url = crate::web_panels::browser_tab_page(thread, selected, cx)
             .map(|page| page.address())
             .filter(|url| !url.is_empty())
             .unwrap_or(tab.url);
         #[cfg(target_os = "macos")]
         let opened = match tab.binding.clone() {
-            Some(binding) => crate::web_panels::browser_add_named(&thread.id, &url, binding, cx),
-            None => crate::web_panels::browser_add_mode(&thread.id, &url, tab.isolated, cx),
+            Some(binding) => crate::web_panels::browser_add_named(thread, &url, binding, cx),
+            None => crate::web_panels::browser_add_mode(thread, &url, tab.isolated, cx),
         };
         #[cfg(not(target_os = "macos"))]
-        let opened = crate::web_panels::browser_add_mode(&thread.id, &url, tab.isolated, cx);
+        let opened = crate::web_panels::browser_add_mode(thread, &url, tab.isolated, cx);
         let Some(copy) = opened else {
             self.browser.notice = Some(tr!("The Browser tab limit has been reached").into());
             cx.notify();
             return;
         };
-        crate::web_panels::browser_select(&thread.id, &copy.id, cx);
+        crate::web_panels::browser_select(thread, &copy.id, cx);
         self.browser_close_find_with(false, cx);
-        let tabs = self.browser.ordered_tabs(&thread.id, cx);
-        self.browser.set_order(&thread.id, &tabs);
-        self.save_browser_lifetime(&thread.id, cx);
+        let tabs = self.browser.ordered_tabs(thread, cx);
+        self.browser.set_order(thread, &tabs);
+        self.save_browser_lifetime(thread, cx);
         self.browser.notice = None;
         if !tab.isolated {
-            self.browser.note_visit(&thread.id, &url, "");
+            self.browser.note_visit(thread, &url, "");
         }
         cx.notify();
     }
@@ -2371,28 +2378,33 @@ impl SidePane {
     }
 
     /// × on one tab while others stay: all but the one selected close.
-    fn browser_close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread(cx) else {
+    fn browser_close_other_tabs(
+        &mut self,
+        thread: &str,
+        selected: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::web_panels::browser_tab(thread, selected, cx).is_none() {
             return;
-        };
-        let Some(selected) = crate::web_panels::browser_selected(&thread.id, cx) else {
-            return;
-        };
-        let tabs = self.browser.ordered_tabs(&thread.id, cx);
+        }
+        crate::web_panels::browser_select(thread, selected, cx);
+        self.cancel_browser_note();
+        let tabs = self.browser.ordered_tabs(thread, cx);
         for tab in &tabs {
             if tab.id == selected || self.browser.pinned.contains(&tab.id) {
                 continue;
             }
-            let page = crate::web_panels::browser_tab_page(&thread.id, &tab.id, cx);
-            self.browser.remember_closed(&thread.id, tab, page.as_ref());
-            crate::web_panels::browser_close(&thread.id, &tab.id, cx);
+            let page = crate::web_panels::browser_tab_page(thread, &tab.id, cx);
+            self.browser.remember_closed(thread, tab, page.as_ref());
+            crate::web_panels::browser_close(thread, &tab.id, cx);
         }
         let keep: Vec<_> = tabs
             .into_iter()
             .filter(|tab| tab.id == selected || self.browser.pinned.contains(&tab.id))
             .collect();
-        self.browser.set_order(&thread.id, &keep);
-        self.save_browser_lifetime(&thread.id, cx);
+        self.browser.set_order(thread, &keep);
+        self.save_browser_lifetime(thread, cx);
         if self
             .browser
             .find
@@ -2401,31 +2413,6 @@ impl SidePane {
         {
             self.browser_close_find(window, cx);
         }
-        cx.notify();
-    }
-
-    /// The selected tab one place left (`-1`) or right (`1`) in the strip.
-    /// The registry keeps the tabs; only the strip's order and its page
-    /// selection move, so a drag never reloads a page.
-    fn browser_move_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread(cx) else {
-            return;
-        };
-        let Some(selected) = crate::web_panels::browser_selected(&thread.id, cx) else {
-            return;
-        };
-        let mut tabs = self.browser.ordered_tabs(&thread.id, cx);
-        let Some(index) = tabs.iter().position(|tab| tab.id == selected) else {
-            return;
-        };
-        let target = index as isize + delta;
-        if target < 0 || target as usize >= tabs.len() {
-            return;
-        }
-        tabs.swap(index, target as usize);
-        self.browser.set_order(&thread.id, &tabs);
-        crate::web_panels::browser_select(&thread.id, &selected, cx);
-        self.save_browser_lifetime(&thread.id, cx);
         cx.notify();
     }
 
@@ -2732,14 +2719,14 @@ impl SidePane {
     /// The Browser's own keys, while its strip or toolbar has the focus. The
     /// page's keys stay the page's: a native page with the keyboard never
     /// reaches this (the CEF view owns them), as it shouldn't.
-    fn browser_key(
+    pub(crate) fn browser_key(
         &mut self,
-        ev: &KeyDownEvent,
+        keystroke: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let m = ev.keystroke.modifiers;
-        let key = ev.keystroke.key.as_str();
+        let m = keystroke.modifiers;
+        let key = keystroke.key.as_str();
         if key == "escape" {
             if self.browser.find.is_some() {
                 self.browser_close_find(window, cx);
@@ -2766,10 +2753,33 @@ impl SidePane {
             self.browser_cycle_tab(m.shift, cx);
             return true;
         }
-        if !primary || m.alt {
+        if !primary {
             return false;
         }
+        if m.alt {
+            if key != "i" || m.shift {
+                return false;
+            }
+            let Some(thread) = self.thread(cx) else {
+                return false;
+            };
+            let Some(id) = crate::web_panels::browser_selected(&thread.id, cx) else {
+                return false;
+            };
+            self.browser_toggle_inspector(&thread.id, &id, cx);
+            return true;
+        }
         match (key, m.shift) {
+            ("l", false) => {
+                crate::web_panels::keyboard_to_app(window);
+                let input = self.browser_address(window, cx);
+                window.focus(&input.read(cx).focus_handle(cx), cx);
+                window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+            }
+            ("r", false) => self.browser_navigate(header::Navigation::Reload, cx),
+            ("r", true) => self.browser_navigate(header::Navigation::HardReload, cx),
+            ("[", false) => self.browser_navigate(header::Navigation::Back, cx),
+            ("]", false) => self.browser_navigate(header::Navigation::Forward, cx),
             ("f", false) => self.browser_open_find(window, cx),
             ("t", false) => self.browser_new_tab(window, cx),
             ("t", true) => self.browser_reopen_tab(cx),
@@ -2910,586 +2920,14 @@ impl SidePane {
             .when(!agents, |s| {
                 s.track_focus(&focus).on_key_down(cx.listener(
                     |this, ev: &KeyDownEvent, window, cx| {
-                        if this.browser_key(ev, window, cx) {
+                        if this.browser_key(&ev.keystroke, window, cx) {
                             cx.stop_propagation();
                         }
                     },
                 ))
             })
-            .when(with_bear, |s| s.child(tabs))
+            .when(with_bear && agents, |s| s.child(tabs))
             .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
-
-    fn render_embedded_tabs(
-        &mut self,
-        thread: &ThreadSummary,
-        tabs: &[crate::web_panels::BrowserTab],
-        selected: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let focus = self.browser.focus(cx);
-        let mut row = h_flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.))
-            .px(px(6.))
-            .flex_none();
-        for (index, tab) in tabs.iter().enumerate() {
-            row = row.child(self.render_embedded_tab(&thread.id, tab, index, selected, &focus, cx));
-        }
-        let full = crate::web_panels::browser_at_capacity(cx);
-        let new_tip = if full {
-            tr!("The Browser tab limit has been reached")
-        } else {
-            tr!("New Browser tab")
-        };
-        let new = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.cancel_browser_note();
-            this.browser_new_tab(window, cx);
-        });
-        row = row
-            .child(
-                PushButton::new("browser-new-tab", "+", new_tip)
-                    .small()
-                    .disabled(full)
-                    .render(cx, new),
-            )
-            .child(self.browser_new_tab_menu(thread, window, cx));
-        let last_closed = self.browser.last_closed(&thread.id);
-        let reopen_tip = match &last_closed {
-            Some(closed) if !closed.title.is_empty() => threadbear_core::trf!(
-                "Reopen {title}",
-                title = closed.title.chars().take(32).collect::<String>()
-            ),
-            _ => tr!("Reopen closed tab").to_owned(),
-        };
-        let reopen_focus = focus.clone();
-        let reopen = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&reopen_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_reopen_tab(cx)
-        });
-        row = row.child(
-            PushButton::new("browser-reopen-tab", tr!("Reopen"), reopen_tip)
-                .small()
-                .disabled(last_closed.is_none())
-                .render(cx, reopen),
-        );
-        let duplicate_focus = focus.clone();
-        let duplicate = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&duplicate_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_duplicate_tab(cx)
-        });
-        row = row.child(
-            PushButton::new(
-                "browser-duplicate-tab",
-                tr!("Duplicate"),
-                tr!("Open this page in another Browser tab"),
-            )
-            .small()
-            .disabled(full || selected.is_none())
-            .render(cx, duplicate),
-        );
-        let close_focus = focus.clone();
-        let close_others = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&close_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_close_other_tabs(window, cx)
-        });
-        row = row.child(
-            PushButton::new(
-                "browser-close-others",
-                tr!("Close others"),
-                tr!("Close every other Browser tab"),
-            )
-            .small()
-            .disabled(tabs.len() < 2)
-            .render(cx, close_others),
-        );
-        let index = selected.and_then(|id| tabs.iter().position(|tab| tab.id == id));
-        let left_focus = focus.clone();
-        let left = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&left_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_move_tab(-1, cx)
-        });
-        let right_focus = focus.clone();
-        let right = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&right_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_move_tab(1, cx)
-        });
-        row = row
-            .child(
-                PushButton::new(
-                    "browser-tab-left",
-                    tr!("Move left"),
-                    tr!("Move this Browser tab left"),
-                )
-                .small()
-                .disabled(index.is_none_or(|at| at == 0))
-                .render(cx, left),
-            )
-            .child(
-                PushButton::new(
-                    "browser-tab-right",
-                    tr!("Move right"),
-                    tr!("Move this Browser tab right"),
-                )
-                .small()
-                .disabled(index.is_none_or(|at| at + 1 >= tabs.len()))
-                .render(cx, right),
-            );
-        for action in self.browser_tab_actions(thread, tabs, selected, &focus, cx) {
-            row = row.child(action);
-        }
-        row
-    }
-
-    /// The tab bar's tail controls, kept out of `render_embedded_tabs` so the
-    /// toolbar stays below Clippy's function-length limit. Each control is
-    /// still in the same wrapping row and keeps its previous order.
-    fn browser_tab_actions(
-        &mut self,
-        thread: &ThreadSummary,
-        tabs: &[crate::web_panels::BrowserTab],
-        selected: Option<&str>,
-        focus: &FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut actions = Vec::new();
-        let pinned = selected.is_some_and(|id| self.browser.pinned.contains(id));
-        let pin_thread = thread.id.clone();
-        let pin_id = selected.map(str::to_owned);
-        let pin_focus = focus.clone();
-        let pin = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&pin_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            if let Some(id) = &pin_id {
-                this.browser.toggle_pin(&pin_thread, id, cx);
-                this.save_browser_lifetime(&pin_thread, cx);
-            }
-        });
-        actions.push(
-            PushButton::new(
-                "browser-pin-tab",
-                if pinned { tr!("Unpin") } else { tr!("Pin") },
-                if pinned {
-                    tr!("Let this Browser tab close again")
-                } else {
-                    tr!("Keep this Browser tab first and open")
-                },
-            )
-            .small()
-            .disabled(selected.is_none())
-            .render(cx, pin)
-            .into_any_element(),
-        );
-
-        if let Some(selected) = selected {
-            let state = crate::web_panels::browser_inspector_state(&thread.id, cx);
-            let picking = self.browser_pick.is_some();
-            let (label, tip) = if picking {
-                (
-                    tr!("Inspect").to_owned(),
-                    tr!("Finish the page comment before inspecting this page").to_owned(),
-                )
-            } else {
-                match &state {
-                    Ok(true) => (
-                        tr!("Close inspector").to_owned(),
-                        tr!("Close the inspector for this Browser page").to_owned(),
-                    ),
-                    Ok(false) => (
-                        tr!("Inspect").to_owned(),
-                        tr!("Open the inspector for this Browser page in its own window")
-                            .to_owned(),
-                    ),
-                    Err(reason) => (tr!("Inspect").to_owned(), inspector_refusal(*reason)),
-                }
-            };
-            let open = matches!(&state, Ok(true));
-            let inspect_id = selected.to_owned();
-            let inspect_thread = thread.id.clone();
-            let inspect_focus = focus.clone();
-            let inspect = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                window.focus(&inspect_focus, cx);
-                crate::web_panels::keyboard_to_app(window);
-                this.browser_toggle_inspector(&inspect_thread, &inspect_id, cx);
-                window.refresh();
-            });
-            actions.push(
-                Button::new("browser-inspect")
-                    .icon(crate::icons::symbol("ladybug"))
-                    .small()
-                    .outline()
-                    .selected(open)
-                    .tooltip(tip)
-                    .accessibility_label(label)
-                    .disabled(state.is_err() || picking)
-                    .on_click(inspect)
-                    .into_any_element(),
-            );
-        }
-
-        #[cfg(target_os = "macos")]
-        if let Some(selected) = selected {
-            actions.push(self.browser_site_data_button(&thread.id, selected, focus, cx));
-        }
-
-        #[cfg(target_os = "macos")]
-        if let Some(selected) = selected {
-            let pip_state =
-                crate::web_panels::browser_picture_in_picture_state(&thread.id, selected, cx);
-            let (label, tip) = match &pip_state {
-                Ok(()) => (
-                    tr!("Picture in picture").to_owned(),
-                    tr!("Show a sampled picture of this Browser page in a small floating window")
-                        .to_owned(),
-                ),
-                Err(reason) => (
-                    tr!("Picture in picture").to_owned(),
-                    picture_in_picture_refusal(*reason),
-                ),
-            };
-            let picture_id = selected.to_owned();
-            let picture_thread = thread.id.clone();
-            // This is a person's explicit button action. Starting PiP must not
-            // ask GPUI/AppKit for focus or reclaim the source page's keyboard;
-            // an already focused button still activates from the keyboard.
-            let picture = cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.browser_open_picture_in_picture(&picture_thread, &picture_id, cx);
-            });
-            actions.push(
-                Button::new("browser-picture-in-picture")
-                    .icon(crate::icons::symbol("picture.in.picture"))
-                    .small()
-                    .outline()
-                    .tooltip(tip)
-                    .accessibility_label(label)
-                    .disabled(pip_state.is_err())
-                    .on_click(picture)
-                    .into_any_element(),
-            );
-        }
-
-        if let Some(selected) = selected {
-            if let Some(tab) = tabs
-                .iter()
-                .find(|tab| tab.id == selected && !tab.url.is_empty())
-            {
-                let control = tab.control.clone();
-                let human = control.human.get();
-                let (label, tip) = if human {
-                    (
-                        tr!("Return to agent"),
-                        tr!("Let the agent resume this Browser tab"),
-                    )
-                } else {
-                    (
-                        tr!("Take control"),
-                        tr!("Pause agent actions on this Browser tab"),
-                    )
-                };
-                actions.push(
-                    PushButton::new("browser-tab-control", label, tip)
-                        .small()
-                        .disabled(human && control.mutating())
-                        .render(cx, move |_, window, _| {
-                            control.set_human(!human);
-                            window.refresh();
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-        actions
-    }
-
-    /// The one site-data button. Its state is the same exact plan the dialog
-    /// and command recheck; a confirmation or command already in flight
-    /// disables it.
-    #[cfg(target_os = "macos")]
-    fn browser_site_data_button(
-        &mut self,
-        thread: &str,
-        selected: &str,
-        focus: &FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let state = crate::web_panels::site_data_button_plan(thread, selected, cx);
-        let label = tr!("Reset site data for this page");
-        let tip = match &state {
-            Ok(_) => tr!("Reset this page's Browser site data").to_owned(),
-            Err(reason) => site_data_refusal(*reason),
-        };
-        let reset_id = selected.to_owned();
-        let reset_thread = thread.to_owned();
-        let reset_focus = focus.clone();
-        let reset = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&reset_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_site_data_dialog(&reset_thread, &reset_id, window, cx);
-        });
-        crate::highlights::tipped_as(
-            div().id("browser-site-data-action"),
-            tip,
-            Role::GenericContainer,
-        )
-        .child(
-            Button::new("browser-reset-site-data")
-                .icon(crate::icons::symbol("trash"))
-                .small()
-                .outline()
-                .accessibility_label(label)
-                .disabled(state.is_err())
-                .on_click(reset),
-        )
-        .into_any_element()
-    }
-
-    fn render_embedded_tab(
-        &self,
-        thread_id: &str,
-        tab: &crate::web_panels::BrowserTab,
-        index: usize,
-        selected: Option<&str>,
-        focus: &FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let page = crate::web_panels::browser_tab_page(thread_id, &tab.id, cx);
-        let title = page.map(|p| p.title()).filter(|title| !title.is_empty());
-        let title = title.unwrap_or_else(|| format!("{} {}", tr!("Tab"), index + 1));
-        let title = title.chars().take(32).collect::<String>();
-        let (thread_id, id) = (thread_id.to_owned(), tab.id.clone());
-        let select_focus = focus.clone();
-        let select = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&select_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.cancel_browser_note();
-            crate::web_panels::browser_select(&thread_id, &id, cx);
-            this.browser_note_shown(&thread_id, cx);
-            this.browser_close_find_with(false, cx);
-            this.save_browser_lifetime(&thread_id, cx);
-            cx.notify();
-        });
-        let (close_key, close_id) = (format!("browser-close-{}", tab.id), tab.id.clone());
-        let show_tip = threadbear_core::trf!("Show Browser tab {title}", title = title);
-        let close_tip = threadbear_core::trf!("Close Browser tab {title}", title = title);
-        let pinned = self.browser.pinned.contains(&tab.id);
-        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.cancel_browser_note();
-            this.browser_close_tab(&close_id, window, cx);
-        });
-        h_flex()
-            .flex_none()
-            .items_center()
-            .gap(px(1.))
-            .child(
-                PushButton::new(tab.id.clone(), title, show_tip)
-                    .small()
-                    .disabled(selected == Some(tab.id.as_str()))
-                    .render(cx, select),
-            )
-            .child(
-                PushButton::new(close_key, "×", close_tip)
-                    .small()
-                    .disabled(pinned)
-                    .render(cx, close),
-            )
-    }
-
-    fn render_browser_controls(
-        &self,
-        thread: &ThreadSummary,
-        page: Option<&Rc<threadbear_web::PanelPage>>,
-        selected: Option<&str>,
-        url: String,
-        focus: FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let page = page.cloned();
-        let has_page = page.is_some();
-        let can_find = page.as_ref().is_some_and(|page| !page.loading());
-        let chrome = url.clone();
-        let find =
-            cx.listener(|this, _: &ClickEvent, window, cx| this.browser_open_find(window, cx));
-        let history_thread = thread.id.clone();
-        let history_focus = focus.clone();
-        let history = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&history_focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser_open_history(&history_thread, cx)
-        });
-        let edit = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            window.focus(&focus, cx);
-            crate::web_panels::keyboard_to_app(window);
-            this.browser.edit_open = !this.browser.edit_open;
-            cx.notify();
-        });
-        h_flex()
-            .flex_wrap()
-            .gap(px(4.))
-            .px(px(6.))
-            .pb(px(6.))
-            .flex_none()
-            .when_some(page, |row, page| {
-                let back = page.clone();
-                let forward = page.clone();
-                let control = selected
-                    .and_then(|id| crate::web_panels::browser_tab(&thread.id, id, cx))
-                    .map(|tab| tab.control);
-                let before_back = control.clone();
-                let before_forward = control.clone();
-                let can_back = back.can_go_back();
-                let can_forward = forward.can_go_forward();
-                let back_click = cx.listener(move |this, _, _, cx| {
-                    this.browser_close_find_with(false, cx);
-                    if let Some(control) = &before_back {
-                        control.invalidate();
-                    }
-                    back.go_back();
-                });
-                let forward_click = cx.listener(move |this, _, _, cx| {
-                    this.browser_close_find_with(false, cx);
-                    if let Some(control) = &before_forward {
-                        control.invalidate();
-                    }
-                    forward.go_forward();
-                });
-                row.child(
-                    PushButton::new("browser-back", tr!("Back"), tr!("Go back"))
-                        .small()
-                        .disabled(!can_back)
-                        .render(cx, back_click),
-                )
-                .child(
-                    PushButton::new("browser-forward", tr!("Forward"), tr!("Go forward"))
-                        .small()
-                        .disabled(!can_forward)
-                        .render(cx, forward_click),
-                )
-                .when(page.loading(), |row| {
-                    let stop_page = page.clone();
-                    let stop_control = control.clone();
-                    row.child(
-                        PushButton::new("browser-stop", tr!("Stop"), tr!("Stop loading this page"))
-                            .small()
-                            .render(cx, move |_, _, _| {
-                                if let Some(control) = &stop_control {
-                                    control.invalidate();
-                                }
-                                // DevTools' own stop: no navigation is left half done.
-                                drop(stop_page.devtools("Page.stopLoading", json!({})));
-                            }),
-                    )
-                })
-                .child({
-                    let reload_page = page.clone();
-                    let reload_control = control.clone();
-                    let reload_click = cx.listener(move |this, _, _, cx| {
-                        this.browser_close_find_with(false, cx);
-                        if let Some(control) = &reload_control {
-                            control.invalidate();
-                        }
-                        reload_page.reload_current();
-                    });
-                    PushButton::new("browser-reload", tr!("Reload"), tr!("Reload this page"))
-                        .small()
-                        .render(cx, reload_click)
-                })
-                .when(!page.loading(), |row| {
-                    let hard_page = page.clone();
-                    let hard_control = control.clone();
-                    row.child(
-                        PushButton::new(
-                            "browser-hard-reload",
-                            tr!("Hard reload"),
-                            tr!("Reload this page without its cache"),
-                        )
-                        .small()
-                        .render(cx, move |_, _, _| {
-                            if let Some(control) = &hard_control {
-                                control.invalidate();
-                            }
-                            drop(hard_page.devtools("Page.reload", json!({ "ignoreCache": true })));
-                        }),
-                    )
-                })
-            })
-            .child(
-                PushButton::new(
-                    "browser-find",
-                    tr!("Find"),
-                    if can_find {
-                        tr!("Find in this page")
-                    } else if has_page {
-                        tr!("Wait for the page to finish loading")
-                    } else {
-                        tr!("Open a page first")
-                    },
-                )
-                .small()
-                .disabled(!can_find)
-                .render(cx, find),
-            )
-            .child(
-                PushButton::new(
-                    "browser-history",
-                    tr!("History"),
-                    tr!("Pages this thread's Browser has visited"),
-                )
-                .small()
-                .render(cx, history),
-            )
-            .child(
-                PushButton::new(
-                    "browser-edit",
-                    tr!("Edit"),
-                    if has_page {
-                        tr!("Cut, copy, paste and select in this page")
-                    } else {
-                        tr!("Open a page first")
-                    },
-                )
-                .small()
-                .disabled(!has_page)
-                .render(cx, edit),
-            )
-            .when(!url.is_empty(), |row| {
-                row.child(
-                    PushButton::new(
-                        "browser-external",
-                        tr!("Open in browser"),
-                        tr!("Open this URL in your external browser"),
-                    )
-                    .small()
-                    .render(cx, move |_, _, cx| {
-                        crate::open_gate::open_web(&url, cx);
-                    }),
-                )
-            })
-            .when(
-                !chrome.is_empty()
-                    && crate::open_gate::can_open_chrome()
-                    && crate::reply_links::browser_name().as_deref() != Some("Google Chrome"),
-                |row| {
-                    row.child(
-                        PushButton::new(
-                            "browser-chrome",
-                            "Chrome",
-                            tr!("Open this URL in Google Chrome"),
-                        )
-                        .small()
-                        .render(cx, move |_, _, cx| {
-                            crate::open_gate::open_chrome(&chrome, cx)
-                        }),
-                    )
-                },
-            )
             .into_any_element()
     }
 
@@ -3500,7 +2938,6 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
-        let pane_focus = self.browser.focus(cx);
         let selected = crate::web_panels::browser_selected(&thread.id, cx);
         let tabs = self.browser.ordered_tabs(&thread.id, cx);
         let page = crate::web_panels::browser_page(&thread.id, cx);
@@ -3546,31 +2983,22 @@ impl SidePane {
                 cx.stop_propagation();
             }
         });
-        let bar = h_flex().gap(px(5.)).p(px(6.)).flex_none().child(
-            crate::highlights::tipped_as(
-                div().id("browser-address-field"),
-                tr!("Enter a URL or search"),
-                Role::GenericContainer,
-            )
-            .flex_1()
-            .min_w_0()
-            .bg(p.hover)
-            .rounded(px(6.))
-            .on_key_down(address_keys)
-            .child(
-                Input::new(&input)
-                    .appearance(false)
-                    .small()
-                    .text_size(px(style::size::LABEL)),
-            ),
-        );
-        let buttons = self.render_browser_controls(
-            thread,
-            page.as_ref(),
-            selected.as_deref(),
-            url,
-            pane_focus,
-            cx,
+        let active_tab = tabs.iter().find(|tab| Some(&tab.id) == selected.as_ref());
+        let address = crate::highlights::tipped_as(
+            div().id("browser-address-field"),
+            tr!("Enter a URL or search"),
+            Role::GenericContainer,
+        )
+        .flex_1()
+        .min_w_0()
+        .bg(p.hover)
+        .rounded(px(6.))
+        .on_key_down(address_keys)
+        .child(
+            Input::new(&input)
+                .appearance(false)
+                .small()
+                .text_size(px(style::size::LABEL)),
         );
         let history_view = if self.browser.history_open {
             Some(self.render_browser_history(thread, cx))
@@ -3592,45 +3020,19 @@ impl SidePane {
         let note_toolbar = self.render_browser_note_toolbar(cx);
         let note_overlay = self.render_browser_note_overlay(cx);
         let note_error = self.browser_note_error;
-        let note_buttons = if page.as_ref().is_some_and(|p| !p.loading()) && note_toolbar.is_none()
-        {
-            let attaching = self.browser_pick.is_some();
-            let element = cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.start_browser_note(true, window, cx)
-            });
-            let region = cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.start_browser_note(false, window, cx)
-            });
-            Some(
-                h_flex()
-                    .gap(px(5.))
-                    .px(px(6.))
-                    .pb(px(6.))
-                    .flex_none()
-                    .child(
-                        PushButton::new(
-                            "browser-comment-element",
-                            tr!("Pick element"),
-                            tr!("Mark an element for this thread"),
-                        )
-                        .small()
-                        .disabled(attaching)
-                        .render(cx, element),
-                    )
-                    .child(
-                        PushButton::new(
-                            "browser-comment-area",
-                            tr!("Select area"),
-                            tr!("Mark a region for this thread"),
-                        )
-                        .small()
-                        .disabled(attaching)
-                        .render(cx, region),
-                    ),
+        // The annotation tools take the address row's slot so opening the
+        // picker never moves the page or changes the crop's viewport.
+        let bar = note_toolbar.unwrap_or_else(|| {
+            self.render_browser_address_row(
+                &thread.id,
+                address.into_any_element(),
+                active_tab,
+                window,
+                cx,
             )
-        } else {
-            None
-        };
+            .into_any_element()
+        });
+        let control = Self::render_browser_control_banner(active_tab, cx);
         let body = if stored.is_empty() {
             crate::files::pane_note(
                 tr!("Enter an address to open a page beside the conversation."),
@@ -3643,6 +3045,8 @@ impl SidePane {
         v_flex()
             .size_full()
             .child(tab_row)
+            .child(bar)
+            .children(control)
             .when_some(notice, |d, notice| {
                 d.child(
                     div()
@@ -3652,13 +3056,9 @@ impl SidePane {
                         .child(notice),
                 )
             })
-            .child(bar)
-            .child(buttons)
             .children(edit_row)
             .children(history_view)
             .children(find_bar)
-            .children(note_buttons)
-            .children(note_toolbar)
             .when_some(note_error.filter(|_| note_overlay.is_none()), |d, error| {
                 d.child(div().px(px(6.)).text_color(p.failed).child(error))
             })
