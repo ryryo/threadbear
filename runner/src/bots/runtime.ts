@@ -10,7 +10,7 @@ import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
 import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
@@ -109,6 +109,18 @@ export class BotRuntime {
       protect: () => this.protectTeamData(), setCeiling: (bot, rev, cap) => this.setBotCeiling(bot, rev, cap),
     })), groupMethods(() => this.groups(), (groupId, seq, operationId, text) => this.approveGroupNote(groupId, seq, operationId, text)), {
     'bots.status': (_params: Record<string, unknown>) => this.status(),
+    'bots.roster.flags': method(z.strictObject({
+      target: z.strictObject({ kind: z.enum(['bot', 'group']), id: z.uuid() }),
+      expectedRevision: z.int().positive(),
+      flags: z.strictObject({ pinned: z.boolean().optional(), hidden: z.boolean().optional() })
+        .refine(flags => flags.pinned !== undefined || flags.hidden !== undefined),
+    }), ({ target, expectedRevision, flags }) => {
+      if (!this.rosterFlagsAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Wait for the owning Runner to be ready to save list preferences.');
+      const protect = () => protectBotData(this.options.home, BOT_ROSTER_FLAGS_FORMAT);
+      return target.kind === 'bot'
+        ? { bot: this.repo().setRosterFlags(target.id, expectedRevision, flags, protect) }
+        : { group: this.groups().store.setRosterFlags(target.id, expectedRevision, flags, protect) };
+    }),
     'bots.conversations.retryKickoff': method(z.object({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid(), failedTurnId: z.uuid() }), input => {
       if (!this.creationAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot repair an initial Bot conversation.');
       return this.options.runner().retryBotKickoff(input);
@@ -173,7 +185,12 @@ export class BotRuntime {
     return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
       groups, groupSettings: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: groups,
-      createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), reason };
+      createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
+  }
+
+  private rosterFlagsAvailable(): boolean {
+    return this.unavailable() === undefined && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_ROSTER_FLAGS_FORMAT);
   }
 
   profilePanelControl() {

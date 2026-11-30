@@ -186,6 +186,63 @@ async function workspaceButtons(world: BotWorld): Promise<WorkspaceButton[]> {
   return labels.filter(row => row.role === 'Button');
 }
 
+When('I choose {string} from the roster row for {string}', async function (this: BotWorld, action: string, name: string) {
+  await waitForRoster(this, name, true);
+  const row = (await workspaceButtons(this)).find(button => button.label === name);
+  assert.ok(row, `No roster row for ${name}`);
+  await this.app.do({ cmd: 'click-at', x: row.x, y: row.y, right: true });
+  await click(this, action);
+});
+
+async function waitForRoster(world: BotWorld, name: string, shown: boolean) {
+  const deadline = Date.now() + 10_000;
+  do {
+    if ((await workspaceButtons(world)).some(row => row.label === name) === shown) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail(`The list should ${shown ? 'show' : 'hide'} ${name}`);
+}
+
+Then('the Runner has saved {string} as pinned', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const driver = this.app;
+  const deadline = Date.now() + 10_000;
+  do {
+    const { bots } = await driver.withManagedRunner(client => client.call<{ bots: { name: string; pinned?: boolean }[] }>('bots.list', {}));
+    if (bots.some(bot => bot.name === name && bot.pinned)) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail(`The Runner did not pin ${name}`);
+});
+
+Then('the Bots list does not show {string}', async function (this: BotWorld, name: string) {
+  await waitForRoster(this, name, false);
+});
+
+When('I search the Bots list for {string}', async function (this: BotWorld, term: string) {
+  await click(this, 'Search Bots and Groups');
+  await this.app.do({ cmd: 'type', here: true, text: term });
+});
+
+When('I open {string} from the roster search and close search', async function (this: BotWorld, name: string) {
+  await click(this, name);
+  await click(this, 'Close Bot search');
+  assert.ok(this.app instanceof GpuiDriver);
+  const driver = this.app;
+  const deadline = Date.now() + 10_000;
+  do {
+    const { bots } = await driver.withManagedRunner(client => client.call<{ bots: { name: string; hidden?: boolean }[] }>('bots.list', {}));
+    if (bots.some(bot => bot.name === name && bot.hidden === false)) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail(`The Runner did not show ${name} again`);
+});
+
+Then('the Bots list shows {string} and {string} again', async function (this: BotWorld, first: string, second: string) {
+  await waitForRoster(this, first, true);
+  await waitForRoster(this, second, true);
+});
+
 Then('the appointed Chief has its own card above {string}', async function (this: BotWorld, name: string) {
   const deadline = Date.now() + 5_000;
   do {
@@ -1710,6 +1767,26 @@ When('I schedule a new Bot conversation saying {string}', async function (this: 
   await click(this, 'Save the schedule (Return)');
 });
 
+When('I schedule this Bot conversation saying {string}', async function (this: BotWorld, body: string) {
+  await click(this, 'Schedule this conversation');
+  await this.app.do({ cmd: 'type', here: true, text: body });
+  await click(this, 'Save the schedule (Return)');
+});
+
+Then('the schedule belongs to the same Bot conversation and the draft is still open', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread);
+  const driver = this.app;
+  const deadline = Date.now() + 10_000;
+  do {
+    const { schedules } = await driver.withManagedRunner(client => client.call<{ schedules: { botTarget?: { kind: string; threadId: string } }[] }>('bots.schedules.list', {}));
+    const dump = await driver.dump();
+    if (schedules.some(row => row.botTarget?.kind === 'conversation' && row.botTarget.threadId === this.firstBotThread)
+      && dump.selection?.id === this.firstBotThread && dump.composer.text === dailyBotDraft) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('The schedule or the original conversation draft was not found.');
+});
+
 When('I run the saved Bot schedule now', async function (this: BotWorld) {
   assert.ok(this.app instanceof GpuiDriver);
   const deadline = Date.now() + 10_000;
@@ -1930,8 +2007,10 @@ When('I prepare a background task in the second conversation of {string}', async
 
 When('I write a two-line draft for the daily Bot actions', async function (this: BotWorld) {
   await this.app.do({ cmd: 'type', text: dailyBotDraft });
+  const conversation = this.secondBotThread ?? this.firstBotThread;
+  assert.ok(conversation);
   await this.until('the two-line draft is ready', dump =>
-    dump.selection?.id === this.secondBotThread && dump.composer.text === dailyBotDraft);
+    dump.selection?.id === conversation && dump.composer.text === dailyBotDraft);
 });
 
 When('I go back to the Bot conversation named {string}', async function (this: BotWorld, name: string) {

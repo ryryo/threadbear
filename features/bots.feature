@@ -597,6 +597,30 @@ Feature: Bot workspace
     And I run the saved Bot schedule now
     Then the scheduled message ran in a new conversation with "Editor"
 
+  @bots.roster_controls @bots @swift-pending
+  Scenario: Pin a Bot, hide it and show it again from search
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Bot called "Editor" from the Bots page
+    And I choose "Pin" from the roster row for "Writer"
+    Then the Runner has saved "Writer" as pinned
+    When I choose "Hide from list" from the roster row for "Writer"
+    Then the Bots list does not show "Writer"
+    When I search the Bots list for "wri"
+    Then the Bots list does not show "Editor"
+    When I open "Writer" from the roster search and close search
+    Then the Bots list shows "Writer" and "Editor" again
+
+  @bots.schedules @bots @swift-pending
+  Scenario: Open the schedule editor from the conversation and return to the same draft
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Editor" from the Bots page
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    And I write a two-line draft for the daily Bot actions
+    And I schedule this Bot conversation saying "Send the summary"
+    Then the schedule belongs to the same Bot conversation and the draft is still open
+
   @bots.worker @remote-threads @swift-pending
   Scenario: The owner opens a completed worker's result from the Bot conversation
     Given the app is connected to an isolated Bot Runner

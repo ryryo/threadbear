@@ -1,9 +1,12 @@
 use super::*;
 use crate::sidebar::{MenuAction, MenuRow};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 #[derive(Default)]
 pub(super) struct RosterOperations {
     pub(super) available: bool,
+    pub(super) flags_available: bool,
+    search: Option<Entity<InputState>>,
     choosing_thread: bool,
     thread: Option<String>,
 }
@@ -16,6 +19,174 @@ impl RosterOperations {
 }
 
 impl Threadbear {
+    pub(super) fn render_roster_search(&self, cx: &mut Context<Self>) -> Button {
+        let open = self.bots.roster.search.is_some();
+        let label = if open {
+            tr!("Close Bot search")
+        } else {
+            tr!("Search Bots and Groups")
+        };
+        Button::new("search-bots-list")
+            .small()
+            .ghost()
+            .rounded_full()
+            .tooltip(label)
+            .accessibility_label(label)
+            .child(
+                crate::icons::symbol(if open { "xmark" } else { "magnifyingglass" })
+                    .with_size(px(14.)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.bots.roster.search.take().is_none() {
+                    let search = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder(tr!("Search Bots and Groups"))
+                    });
+                    cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
+                        .detach();
+                    search.update(cx, |state, cx| state.focus(window, cx));
+                    crate::web_panels::keyboard_to_app(window);
+                    this.bots.roster.search = Some(search);
+                }
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn roster_search_field(&self) -> Option<AnyElement> {
+        self.bots.roster.search.as_ref().map(|state| {
+            div()
+                .id("bot-roster-query")
+                .test_support()
+                .a11y_role(gpui_kit::Role::GenericContainer)
+                .aria_label(tr!("Search Bots and Groups"))
+                .tip(tr!("Search Bots and Groups"))
+                .child(Input::new(state).small())
+                .into_any_element()
+        })
+    }
+
+    pub(super) fn roster_query(&self, cx: &App) -> String {
+        self.bots
+            .roster
+            .search
+            .as_ref()
+            .map_or_else(String::new, |state| {
+                state.read(cx).value().trim().to_lowercase()
+            })
+    }
+
+    fn roster_entry(&self, target: &RosterTarget) -> Option<(u64, bool, bool)> {
+        match target {
+            RosterTarget::Bot(id) => self
+                .bots
+                .list
+                .iter()
+                .find(|bot| bot.id == *id && bot.archived_at.is_none())
+                .map(|bot| (bot.revision, bot.pinned, bot.hidden)),
+            RosterTarget::Group(id) => self
+                .workspace_groups()
+                .find(|group| group.id == *id)
+                .map(|group| (group.revision, group.pinned, group.hidden)),
+        }
+    }
+
+    pub(super) fn select_workspace_roster(
+        &mut self,
+        target: RosterTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((revision, _, true)) = self.roster_entry(&target) {
+            if self.bots.roster.flags_available {
+                self.write_roster_flags(
+                    target,
+                    revision,
+                    json!({"hidden": false}),
+                    true,
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
+        match target {
+            RosterTarget::Bot(id) => self.open_workspace_bot(id, window, cx),
+            RosterTarget::Group(id) => self.open_workspace_group(id, window, cx),
+        }
+    }
+
+    pub(crate) fn write_roster_flags(
+        &mut self,
+        target: RosterTarget,
+        revision: u64,
+        flags: Value,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bots.roster.flags_available {
+            return;
+        }
+        let (kind, id) = match &target {
+            RosterTarget::Bot(id) => ("bot", id),
+            RosterTarget::Group(id) => ("group", id),
+        };
+        let params = json!({ "target": { "kind": kind, "id": id }, "expectedRevision": revision, "flags": flags });
+        self.bot_write(
+            "bots.roster.flags",
+            params,
+            After::Roster(target, open),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn roster_flags_written(
+        &mut self,
+        target: RosterTarget,
+        open: bool,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &target {
+            RosterTarget::Bot(id) => {
+                let Some(saved) = serde_json::from_value::<Profile>(value["bot"].clone())
+                    .ok()
+                    .filter(|saved| saved.id == *id)
+                else {
+                    return;
+                };
+                if let Some(bot) = self.bots.list.iter_mut().find(|row| row.id == *id) {
+                    bot.revision = saved.revision;
+                    bot.pinned = saved.pinned;
+                    bot.hidden = saved.hidden;
+                }
+                if let Some(detail) = self
+                    .bots
+                    .detail
+                    .as_mut()
+                    .filter(|detail| detail.bot.id == *id)
+                {
+                    detail.bot.revision = saved.revision;
+                    detail.bot.pinned = saved.pinned;
+                    detail.bot.hidden = saved.hidden;
+                }
+            }
+            RosterTarget::Group(id) => {
+                let Some(saved) = serde_json::from_value::<groups::Group>(value["group"].clone())
+                    .ok()
+                    .filter(|saved| saved.id == *id)
+                else {
+                    return;
+                };
+                self.apply_group_roster_flags(saved);
+            }
+        }
+        if open {
+            self.select_workspace_roster(target, window, cx);
+        }
+    }
+
     pub(super) fn bot_roster_row(
         &self,
         row: Button,
@@ -23,27 +194,57 @@ impl Threadbear {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.bots.roster.available
-            || disabled
-            || bot.privacy.is_some()
-            || bot.archived_at.is_some()
-        {
+        let mut rows = Vec::new();
+        if self.bots.roster.available && bot.privacy.is_none() && bot.archived_at.is_none() {
+            rows.push(MenuRow::item(
+                tr!("Duplicate"),
+                "square.on.square",
+                MenuAction::DuplicateBot(bot.id.clone(), bot.revision),
+            ));
+        }
+        self.roster_row_menu(row, RosterTarget::Bot(bot.id.clone()), disabled, rows, cx)
+    }
+
+    pub(super) fn roster_row_menu(
+        &self,
+        row: Button,
+        target: RosterTarget,
+        disabled: bool,
+        mut rows: Vec<MenuRow>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = match &target {
+            RosterTarget::Bot(id) | RosterTarget::Group(id) => id,
+        };
+        let chief = matches!(&target, RosterTarget::Bot(id) if self.workspace_primary_chief() == Some(id.as_str()));
+        if self.bots.roster.flags_available && !chief {
+            if let Some((revision, pinned, hidden)) = self.roster_entry(&target) {
+                rows.push(MenuRow::item(
+                    if pinned { tr!("Unpin") } else { tr!("Pin") },
+                    "pin",
+                    MenuAction::RosterFlags(target.clone(), revision, json!({"pinned": !pinned})),
+                ));
+                rows.push(MenuRow::item(
+                    if hidden {
+                        tr!("Show in list")
+                    } else {
+                        tr!("Hide from list")
+                    },
+                    "eye",
+                    MenuAction::RosterFlags(target.clone(), revision, json!({"hidden": !hidden})),
+                ));
+            }
+        }
+        if disabled || rows.is_empty() {
             return row.into_any_element();
         }
-        let bot_id = bot.id.clone();
-        let revision = bot.revision;
         div()
-            .id(SharedString::from(format!("bot-menu-{bot_id}")))
+            .id(SharedString::from(format!("bot-menu-{id}")))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let rows = vec![MenuRow::item(
-                        tr!("Duplicate"),
-                        "square.on.square",
-                        MenuAction::DuplicateBot(bot_id.clone(), revision),
-                    )];
-                    this.open_menu(None, rows, ev.position, false, window, cx);
+                    this.open_menu(None, rows.clone(), ev.position, false, window, cx);
                 }),
             )
             .child(row.w_full())

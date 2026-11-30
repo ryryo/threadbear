@@ -22,6 +22,8 @@ const modelBinding = z.object({
 const bot = z.looseObject({
   id, name: z.string().min(1), role: z.string(), instructions: z.string(), revision,
   archivedAt: z.iso.datetime().optional(),
+  pinned: z.boolean().optional(),
+  hidden: z.boolean().optional(),
   copyOf: id.optional(),
   copyOperation: z.object({ id: botOperationId, sourceRevision: revision }).optional(),
   modelBinding: modelBinding.loose().optional(),
@@ -76,6 +78,7 @@ const state = z.looseObject({
   reviewOperations: z.array(z.object({ id: botOperationId, enabled: z.boolean(), setting: z.enum(['reviewEnabled', 'tidyEnabled']).optional(), bot })).optional(),
 });
 export type Bot = z.infer<typeof bot>;
+export type RosterFlags = { pinned?: boolean; hidden?: boolean };
 export type Conversation = z.infer<typeof conversation>;
 type PendingConversation = z.infer<typeof pendingConversation>;
 type State = z.infer<typeof state>;
@@ -563,6 +566,15 @@ export class BotRepository {
 
   update(id: string, expectedRevision: number, settings: Partial<BotSettings>): Bot {
     return this.saveBot(this.editProfile(id, expectedRevision, settings));
+  }
+
+  setRosterFlags(id: string, expectedRevision: number, flags: RosterFlags, protect?: () => void): Bot {
+    const entry = this.editable(id, expectedRevision);
+    if ((flags.hidden || flags.pinned) && this.current.teams?.some(team => team.chiefIds.includes(id))) {
+      throw new Error('A Chief already has a fixed place in the list.');
+    }
+    protect?.();
+    return this.saveBot({ ...entry, ...flags });
   }
 
   updateAppearance(id: string, revision: number, changes: BotAppearancePatch): Bot {

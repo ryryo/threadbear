@@ -429,6 +429,7 @@ pub(crate) enum MenuAction {
     /// A project's menu, or one of a thread's that acts on projects (projects.rs).
     Project(crate::projects::ProjectAction),
     DuplicateBot(String, u64),
+    RosterFlags(crate::bots::RosterTarget, u64, serde_json::Value),
     /// Runs on: where the new thread starts, its default, and a folder on
     /// the chosen runner (new_thread.rs).
     Runner(Option<String>),
@@ -1378,6 +1379,9 @@ impl Threadbear {
             MenuAction::DuplicateBot(bot, revision) => {
                 return self.duplicate_bot(bot, revision, window, cx)
             }
+            MenuAction::RosterFlags(target, revision, flags) => {
+                return self.write_roster_flags(target, revision, flags, false, window, cx);
+            }
             _ => {}
         }
         let Some(id) = thread else { return };
@@ -1470,7 +1474,8 @@ impl Threadbear {
             | MenuAction::PauseSchedule(..)
             | MenuAction::DeleteSchedule(_)
             | MenuAction::Project(_)
-            | MenuAction::DuplicateBot(..) => {}
+            | MenuAction::DuplicateBot(..)
+            | MenuAction::RosterFlags(..) => {}
         }
         cx.notify();
     }

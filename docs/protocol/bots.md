@@ -92,6 +92,13 @@ When true, each returned Bot includes a static `rosterMark` with a `light`
 SVG and, when the color changes with the theme, a `dark` SVG. The Bot's
 existing `avatar.image` takes priority when it is a drawable raster image.
 
+`bots.status` advertises `rosterFlags` when the owning Runner is ready to save
+roster preferences. `bots.roster.flags` takes `target: { kind: "bot" | "group",
+id }`, `expectedRevision`, and `flags: { pinned?, hidden? }`. The write uses the
+revision of the selected Bot or Group and returns its updated row as `bot` or
+`group`. Pin and Hide affect the desktop list. A hidden row remains searchable,
+and selecting it shows it in the list again. Chiefs remain visible.
+
 ### Memory in a Bot or Group conversation
 
 The owner desktop uses the same Memory dialog from the current conversation

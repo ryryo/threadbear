@@ -49,6 +49,10 @@ struct Profile {
     #[serde(skip)]
     pictures: std::sync::OnceLock<marks::Pictures>,
     archived_at: Option<String>,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    hidden: bool,
     model_binding: Option<ModelBinding>,
     work_folder: Option<String>,
     permission_ceiling: Option<String>,
@@ -397,6 +401,7 @@ impl Threadbear {
                 this.bots.groups.settings_available =
                     value["groupSettings"].as_bool().unwrap_or(false);
                 this.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);
+                this.bots.roster.flags_available = value["rosterFlags"].as_bool().unwrap_or(false);
                 this.bots.restore.available =
                     value["managedMemoryRestore"].as_bool().unwrap_or(false);
                 this.bots.conversation_memory.available =
@@ -2319,6 +2324,7 @@ impl Threadbear {
         let (request_bot, request_source) = (bot_id.clone(), thread_id.clone());
         let task = link.task_id.is_some();
         let task_action = self.render_task_thread_action(thread, link, cx);
+        let schedule_action = self.render_conversation_schedule(thread, cx);
         let label = self
             .bots
             .list
@@ -2370,6 +2376,7 @@ impl Threadbear {
                     }))
                 }))
                 .children(task_action)
+                .children(schedule_action)
                 .when(self.bots.requests_available && !task, |row| {
                     row.child(
                         bot_button(
@@ -2401,11 +2408,18 @@ enum After {
     Tasks,
     Teams,
     Profile,
+    Roster(RosterTarget, bool),
     Conversation,
     Memory,
     BackupIndex,
     BackupNotes(String),
     Reviews,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum RosterTarget {
+    Bot(String),
+    Group(String),
 }
 
 impl Threadbear {
@@ -2733,6 +2747,9 @@ impl Threadbear {
                 } else {
                     self.load_bot(id, cx);
                 }
+            }
+            After::Roster(target, open) => {
+                self.roster_flags_written(target, open, value, window, cx)
             }
             After::Conversation => {
                 let Ok(thread) = serde_json::from_value::<ThreadSummary>(value["thread"].clone())

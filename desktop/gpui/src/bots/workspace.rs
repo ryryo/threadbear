@@ -167,8 +167,19 @@ impl Threadbear {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr!("Bots")),
             )
-            .children(self.bots.available.then_some(new_bot));
+            .children(self.bots.available.then(|| {
+                h_flex()
+                    .gap(px(4.))
+                    .child(self.render_roster_search(cx))
+                    .child(new_bot)
+            }));
         let primary = self.workspace_primary_chief();
+        let query = self.roster_query(cx);
+        let match_bot = |bot: &Profile| {
+            query.is_empty()
+                || bot.name.to_lowercase().contains(&query)
+                || bot.role.to_lowercase().contains(&query)
+        };
         let mut list = v_flex()
             .id("bots-list")
             .flex_1()
@@ -179,26 +190,40 @@ impl Threadbear {
             .bots
             .list
             .iter()
-            .find(|bot| Some(bot.id.as_str()) == primary)
+            .find(|bot| Some(bot.id.as_str()) == primary && match_bot(bot))
         {
             list = list.child(self.render_workspace_bot(chief, true, disabled, cx));
         }
-        for group in self.workspace_groups() {
-            list = list.child(self.render_workspace_group(group, disabled, cx));
-        }
-        for bot in self
-            .bots
-            .list
-            .iter()
-            .filter(|bot| Some(bot.id.as_str()) != primary)
-        {
-            list = list.child(self.render_workspace_bot(bot, false, disabled, cx));
+        for pinned in [true, false] {
+            for group in self.workspace_groups().filter(|group| {
+                group.pinned == pinned
+                    && if query.is_empty() {
+                        !group.hidden
+                            || (self.direct_group_is_open()
+                                && self.bots.groups.selected.as_deref() == Some(group.id.as_str()))
+                    } else {
+                        group.title.to_lowercase().contains(&query)
+                    }
+            }) {
+                list = list.child(self.render_workspace_group(group, disabled, cx));
+            }
+            for bot in self.bots.list.iter().filter(|bot| {
+                Some(bot.id.as_str()) != primary
+                    && bot.pinned == pinned
+                    && match_bot(bot)
+                    && (!bot.hidden
+                        || !query.is_empty()
+                        || self.workspace_bot() == Some(bot.id.as_str()))
+            }) {
+                list = list.child(self.render_workspace_bot(bot, false, disabled, cx));
+            }
         }
         v_flex()
             .size_full()
             .gap(px(6.))
             .p(px(12.))
             .child(header)
+            .children(self.roster_search_field())
             .child(list)
             .child(self.render_workspace_management(disabled, cx))
             .into_any_element()
@@ -212,6 +237,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = bot.id.clone();
+        let target = RosterTarget::Bot(id.clone());
         let name = if bot.archived_at.is_some() {
             format!("{} · Archived", bot.name)
         } else {
@@ -254,6 +280,7 @@ impl Threadbear {
                         .text_color(style::secondary_text(cx))
                         .child(bot.role.clone())
                 }))
+                .children(self.workspace_roster_badge(&target, false, cx))
                 .into_any_element()
         } else {
             h_flex()
@@ -261,7 +288,8 @@ impl Threadbear {
                 .min_w_0()
                 .gap(px(8.))
                 .children(marks::roster_picture(bot, dark))
-                .child(div().min_w_0().text_ellipsis().child(name.clone()))
+                .child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
+                .children(self.workspace_roster_badge(&target, bot.pinned, cx))
                 .into_any_element()
         };
         let row = Button::new(SharedString::from(format!("bot-{id}")))
@@ -274,7 +302,7 @@ impl Threadbear {
             .disabled(disabled)
             .child(content)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_workspace_bot(id.clone(), window, cx)
+                this.select_workspace_roster(target.clone(), window, cx)
             }));
         if chief {
             h_flex()

@@ -2267,6 +2267,14 @@ keeps their separate drafts. In a Bot conversation, **Conversation options**
 opens its model and permission controls. Open **Highlights** from the right
 rail when you want to see them beside a conversation.
 
+Use the magnifying glass in **Bots** to search by Bot name or role, or by
+Group title. The list shows unread activity, ongoing work and conversations
+waiting for your approval or answer. Right-click a Bot or Group to **Pin** it
+above the other entries or **Hide from list**. Search can still find a hidden
+entry. Open it from the results to show it in the list again. From the
+conversation header, open its **Background tasks** or **Schedule this
+conversation**.
+
 Use **＋** in the Bots list to start a chat. Search by name or role, type an
 optional message, and choose a Bot. When it has several conversations, choose
 which one to open. A message sent this way leaves that conversation's draft

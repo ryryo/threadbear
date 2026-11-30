@@ -58,6 +58,21 @@ function finish(session: FakeSession, reply: string) {
   session.result();
 }
 
+test('Bot and Group roster flags are saved on the selected rows and preserve settings', () => {
+  const { h, writer, group, restore, service } = fixture();
+  const root = join(h.home, 'bots');
+  const repo = new BotRepository(root, 'runner');
+  const bot = repo.setRosterFlags(writer.id, writer.revision, { pinned: true, hidden: true });
+  service().store.setRosterFlags(group.id, group.revision, { pinned: true, hidden: true });
+  const desk = restore().store.list().find(row => row.id === group.id);
+  assert.equal(desk?.title, 'Desk');
+  assert.equal(desk?.pinned, true);
+  assert.equal(desk?.hidden, true);
+  assert.equal(desk?.revision, group.revision + 1);
+  assert.equal(new BotRepository(root, 'runner').get(writer.id).pinned, true);
+  assert.equal(repo.setRosterFlags(writer.id, bot.revision, { hidden: false }).pinned, true);
+});
+
 test('Group settings apply to the next call, with a member update before delegation', async () => {
   const { h, chief, writer, group, service } = fixture();
   const groups = service();

@@ -8,7 +8,7 @@ import { PERMISSION_MODES } from '../protocol.ts';
 import { bookFile, parseBook } from './group-ledger.ts';
 import { callIn, type GroupRound } from './group-round.ts';
 import { groupMentions } from './group-mentions.ts';
-import type { Bot, BotRepository } from './repository.ts';
+import type { Bot, BotRepository, RosterFlags } from './repository.ts';
 
 const id = z.uuid();
 const date = z.iso.datetime();
@@ -39,7 +39,7 @@ const chiefCreationReceipt = chiefCreationProof.extend({ groupId: id, groupRevis
 export type ChiefGroupCreationReceipt = z.infer<typeof chiefCreationReceipt>;
 type ChiefGroupCreationResult = Pick<ChiefGroupCreationReceipt, 'receiptId' | 'groupId' | 'groupRevision'>;
 
-const group = groupDraft.extend({ id, revision: z.int().positive(), archivedAt: date.optional() });
+const group = groupDraft.extend({ id, revision, archivedAt: date.optional(), pinned: z.boolean().optional(), hidden: z.boolean().optional() });
 const entry = z.looseObject({ seq: z.int().positive(), id: z.string(), kind: z.string(), at: date });
 const schedule = z.object({ id, ceiling: z.enum(PERMISSION_MODES), settingsRevision: z.int().positive() });
 export type GroupSchedule = z.infer<typeof schedule>;
@@ -300,6 +300,15 @@ export class GroupStore {
         if (!next.memberIds.includes(slot.id) && (slot.status === 'waiting' || slot.status === 'speaking')) slot.status = 'stopped';
       }
       return next;
+    });
+  }
+
+  setRosterFlags(id: string, expectedRevision: number, flags: RosterFlags, protect?: () => void): Group {
+    return this.change(id, book => {
+      if (book.group.revision !== expectedRevision || book.group.archivedAt) throw new Error('The Group changed.');
+      protect?.();
+      book.group = { ...book.group, ...flags, revision: book.group.revision + 1 };
+      return book.group;
     });
   }
 

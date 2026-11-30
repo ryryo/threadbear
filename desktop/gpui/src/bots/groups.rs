@@ -8,6 +8,10 @@ pub(super) struct Group {
     pub(super) title: String,
     team_id: String,
     pub(super) revision: u64,
+    #[serde(default)]
+    pub(super) pinned: bool,
+    #[serde(default)]
+    pub(super) hidden: bool,
     pub(super) member_ids: Vec<String>,
     admin_id: String,
     mode: String,
@@ -120,7 +124,7 @@ pub(super) struct GroupsState {
     roster_session: Option<u64>,
     roster_load: u64,
     direct: bool,
-    selected: Option<String>,
+    pub(super) selected: Option<String>,
     detail: Option<Detail>,
     fields: Option<Fields>,
     draft: Option<Draft>,
@@ -200,12 +204,25 @@ impl Threadbear {
             })
     }
 
+    pub(super) fn apply_group_roster_flags(&mut self, group: Group) {
+        if let Some(roster) = &mut self.bots.groups.roster {
+            if let Some(row) = roster.groups.iter_mut().find(|row| row.id == group.id) {
+                *row = group.clone();
+            }
+        }
+        if let Some(detail) = &mut self.bots.groups.detail {
+            if detail.group.id == group.id {
+                detail.group = group;
+            }
+        }
+    }
+
     pub(super) fn render_workspace_group(
         &self,
         group: &Group,
         disabled: bool,
         cx: &mut Context<Self>,
-    ) -> Button {
+    ) -> AnyElement {
         let id = group.id.clone();
         let mut marks = h_flex().flex_none().gap(px(1.));
         for member in group
@@ -222,7 +239,9 @@ impl Threadbear {
                 16.,
             ));
         }
-        Button::new(SharedString::from(format!("workspace-group-{id}")))
+        let target = RosterTarget::Group(id.clone());
+        let select = target.clone();
+        let row = Button::new(SharedString::from(format!("workspace-group-{id}")))
             .small()
             .ghost()
             .w_full()
@@ -239,11 +258,19 @@ impl Threadbear {
                     .min_w_0()
                     .gap(px(8.))
                     .child(marks)
-                    .child(div().min_w_0().text_ellipsis().child(group.title.clone())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_ellipsis()
+                            .child(group.title.clone()),
+                    )
+                    .children(self.workspace_roster_badge(&target, group.pinned, cx)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_workspace_group(id.clone(), window, cx)
-            }))
+                this.select_workspace_roster(select.clone(), window, cx)
+            }));
+        self.roster_row_menu(row, target, disabled, Vec::new(), cx)
     }
 
     pub(super) fn active_group_memory_origin(&self) -> Option<(String, u64)> {

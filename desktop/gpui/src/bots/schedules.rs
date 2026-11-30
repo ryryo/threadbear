@@ -1,6 +1,35 @@
 use super::*;
 
 impl Threadbear {
+    pub(super) fn render_conversation_schedule(
+        &self,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.bots.schedules_available || workspace::personal_bot(thread).is_none() {
+            return None;
+        }
+        let link = thread.bot_link.as_ref()?;
+        let profile = self
+            .bots
+            .list
+            .iter()
+            .find(|bot| bot.id == link.bot_id && bot.archived_at.is_none())?;
+        let target = json!({ "kind": "conversation", "botId": profile.id, "conversationId": link.conversation_id, "threadId": thread.id });
+        let label = thread.title.clone();
+        Some(
+            bot_button(
+                "thread-bot-create-schedule",
+                tr!("Schedule this conversation"),
+                self.bots.busy,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.edit_bot_schedule(target.clone(), label.clone(), None, window, cx);
+            }))
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn open_bot_schedules(&mut self, cx: &mut Context<Self>) {
         self.bots.workspace_move.visible = false;
         self.bots.show_schedules = true;

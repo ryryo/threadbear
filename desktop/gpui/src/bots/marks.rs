@@ -56,6 +56,68 @@ pub(super) fn roster_picture(bot: &Profile, dark: bool) -> Option<AnyElement> {
     )
 }
 
+impl Threadbear {
+    pub(super) fn workspace_roster_badge(
+        &self,
+        target: &RosterTarget,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut activity = 0;
+        for thread in self.threads.values() {
+            let matches = match target {
+                RosterTarget::Bot(id) => workspace::personal_bot(thread) == Some(id.as_str()),
+                RosterTarget::Group(id) => {
+                    thread
+                        .bot_link
+                        .as_ref()
+                        .and_then(|link| link.group_id.as_deref())
+                        == Some(id.as_str())
+                        && !thread.is_remote()
+                        && !thread.is_archived()
+                }
+            };
+            if !matches {
+                continue;
+            }
+            activity = activity.max(if thread.on_card() {
+                3
+            } else if thread.busy() {
+                2
+            } else if thread.unread() {
+                1
+            } else {
+                0
+            });
+            if activity == 3 {
+                break;
+            }
+        }
+        let state = match activity {
+            3 => Some((tr!("Approval needed"), style::status_warning(cx))),
+            2 => Some((tr!("Working"), style::secondary_text(cx))),
+            1 => Some((tr!("Unread"), style::secondary_text(cx))),
+            _ => None,
+        };
+        (pinned || state.is_some()).then(|| {
+            h_flex()
+                .flex_none()
+                .gap(px(4.))
+                .children(pinned.then(|| {
+                    crate::icons::symbol("pin")
+                        .with_size(px(11.))
+                        .text_color(style::secondary_text(cx))
+                }))
+                .children(
+                    state.map(|(label, color)| {
+                        div().text_size(px(10.)).text_color(color).child(label)
+                    }),
+                )
+                .into_any_element()
+        })
+    }
+}
+
 pub(crate) fn picture(
     cache: &std::sync::OnceLock<Pictures>,
     avatar: &Value,
