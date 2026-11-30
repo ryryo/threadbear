@@ -45,7 +45,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [threads.md](protocol/threads.md) | Pictures in a message, Queued calls, Plan first, Slash commands, Context breakdown, Page comments in a message, Editing a message, Who started a thread, Who archived a thread, Search, Searching Agent Archive, What Mike last asked, What Mike first asked (taken out), Loose ends, Nested threads, A quiet inbox, Inbox guess, Secrets |
 | [patches.md](protocol/patches.md) | Patches, The Convex panel |
 | [trust.md](protocol/trust.md) | Trusting a folder's patches, What changed, Trusting a folder's Claude Code hooks, Git used for worktrees and deployment |
-| [panels.md](protocol/panels.md) | Highlights, Worktrees, Showing panels, The Browser panel, Direct control of embedded Browser tabs, Pull requests, Connectors |
+| [panels.md](protocol/panels.md) | Highlights, Worktrees, Showing panels, The Browser panel, Named Browser profiles, Resetting one Browser origin's site data, Human inspection of a Browser page, Picture in picture of a Browser page, Pull requests, Connectors |
 | [projects.md](protocol/projects.md) | Projects, Project tasks, Schedules, Recipes, Habits, Project coordinators, Tasks and work items, Handing a project to its coordinator |
 | [runners.md](protocol/runners.md) | Other runners' threads, Other runners' threads through the backend, Asking another runner, Sharing |
 | [moves.md](protocol/moves.md) | Moving a thread to another runner, Sync, Devices |
@@ -53,6 +53,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
 | [tools.md](protocol/tools.md) | Tools for agents |
 | [bots.md](protocol/bots.md) | Bot conversations, Memory in a Bot or Group conversation, Bot memory update notifications, Creation with an initial conversation, Bot memory review and visibility, Requests between Bot conversations, Background Bot tasks, Teams and Chiefs, Groups and rounds, Scheduled Bot work, Connected devices, Workers on another Runner, Workspace moves |
+| [browser-control.md](protocol/browser-control.md) | Direct control of embedded Browser tabs, Browser site and OS permissions, Browser HTTP authentication, Transient highlight and ref legend (OBS-06 draft), Page annotation drawings in drafts |
 <!-- /sections -->
 
 ## Ordering and reconnects
