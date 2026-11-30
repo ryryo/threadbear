@@ -14,7 +14,7 @@ Feature: Browser permission callback decisions
   # CEF's temporary and normal Browser contexts are off-the-record; Chromium
   # denies notifications there before the CEF callback (incognito policy).
   # The positive scenarios use a named profile inside the fixture's private home.
-  @browser.permission @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.permission @panel.web @web-runtime @swift-pending
   Scenario: A selected named profile Browser page's notification callback is answered once
     When I open the conversation "Morning brief" in its Browser
     And I create a named Browser profile "Permission test allow"

@@ -119,5 +119,6 @@ Feature: Named Browser profiles in the Browser pane
     Then the selected Browser tab has synthetic site data "personal-other"
     And the selected Browser tab has an inert service worker registration
     When I open a named Browser tab in "Work notes"
+    And I load the docs page of the other fixture in the selected Browser tab
     And I choose the Browser tab "Second page"
     Then the site-data route for the remembered "work" tab is unavailable as "NotExclusive"
