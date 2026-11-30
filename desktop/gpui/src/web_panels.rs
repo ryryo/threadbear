@@ -1890,7 +1890,18 @@ pub(crate) fn owner_memory(
         return note("Could not open this conversation’s memory.", cx);
     }
     match running(key, "this panel's page", true, None, window, cx) {
-        Ok(parent) => slot(&panels, key, address, || PanelKind::Patch, parent, None, cx),
+        Ok(parent) => slot(
+            Slot {
+                panels: &panels,
+                key,
+                url: address,
+                parent,
+                window: window.window_handle(),
+                open: None,
+            },
+            || PanelKind::Patch,
+            cx,
+        ),
         Err(instead) => instead,
     }
 }
