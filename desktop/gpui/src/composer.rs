@@ -2651,8 +2651,8 @@ impl Composer {
     }
 }
 
-impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Composer {
+    fn update_bot_layout(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let bot_name = self.thread_id.as_ref().and_then(|id| {
             let app = self.app.upgrade()?;
             let app = app.read(cx);
@@ -2669,6 +2669,43 @@ impl Render for Composer {
                 input.set_auto_grow(minimum, BOX_MAX_LINES, cx)
             });
         }
+        bot_name
+    }
+
+    fn render_message_controls(
+        &mut self,
+        input: AnyElement,
+        send_button: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.bot_compact && !self.bot_options_open {
+            self.render_compact_bot_controls(input, send_button, window, cx)
+        } else {
+            let controls = self.render_controls(send_button, window, cx);
+            v_flex()
+                .w_full()
+                .gap(px(style::COMPOSER_GAP))
+                .child(if self.bot_compact {
+                    h_flex()
+                        .gap(px(6.))
+                        .items_start()
+                        .child(div().flex_1().min_w_0().child(input))
+                        .child(self.bot_options_button(cx))
+                        .into_any_element()
+                } else {
+                    input
+                })
+                .child(controls)
+                .into_any_element()
+        }
+    }
+}
+
+impl Render for Composer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bot_name = self.update_bot_layout(cx);
+        let bot_compact = self.bot_compact;
         // The box as it was before an edit that's just gone, first: it
         // replaces what's there, so anything given back goes after it.
         if let Some((text, images)) = self.pending_box.take() {
@@ -2786,26 +2823,8 @@ impl Render for Composer {
             .w_full()
             .child(self.render_text_field(locked, cx))
             .children(thread_picker);
-        let controls = if bot_compact && !self.bot_options_open {
-            self.render_compact_bot_controls(input.into_any_element(), send_button, window, cx)
-        } else {
-            let controls = self.render_controls(send_button, window, cx);
-            v_flex()
-                .w_full()
-                .gap(px(style::COMPOSER_GAP))
-                .child(if bot_compact {
-                    h_flex()
-                        .gap(px(6.))
-                        .items_start()
-                        .child(div().flex_1().min_w_0().child(input))
-                        .child(self.bot_options_button(cx))
-                        .into_any_element()
-                } else {
-                    input.into_any_element()
-                })
-                .child(controls)
-                .into_any_element()
-        };
+        let controls =
+            self.render_message_controls(input.into_any_element(), send_button, window, cx);
         let body = v_flex()
             .w_full()
             .gap(px(style::COMPOSER_GAP))

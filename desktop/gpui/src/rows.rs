@@ -449,19 +449,8 @@ impl ThreadPane {
             // not the width of a short "Send it".
             let draft_open = (0..edited.len())
                 .any(|n| self.rows.shown_drafts.contains(&format!("{}-{n}", row.id)));
-            // DS-Bot styles.js uses inverse ink for a plain user message.
-            // Answer summaries and edited-draft controls keep their own surface.
             let compact = !answered && drafts.is_none() && self.compact_bot_rows(cx);
-            let (bubble_bg, label) = if compact {
-                if cx.theme().is_dark() {
-                    (rgb(0xf2f2f2).into(), rgb(0x141414).into())
-                } else {
-                    (rgb(0x070707).into(), rgb(0xfcfcfc).into())
-                }
-            } else {
-                (bubble_bg, label)
-            };
-            let bubble = div()
+            let bubble = Self::user_bubble_surface(compact, bubble_bg, label, cx)
                 .max_w(relative(BUBBLE_SHARE))
                 .when_some(fit.filter(|_| !draft_open), |d, (ink, _)| {
                     d.w(ink + px(BUBBLE_PAD_H * 2.))
@@ -473,11 +462,8 @@ impl ThreadPane {
                 .when(draft_open, |d| d.w(relative(BUBBLE_SHARE)))
                 .px(px(BUBBLE_PAD_H))
                 .py(px(BUBBLE_PAD_V))
-                .rounded(px(if compact { 18. } else { BUBBLE_RADIUS }))
-                .bg(bubble_bg)
                 .text_size(px(size::BODY))
                 .line_height(px(size::BODY_LINE))
-                .text_color(label)
                 .when(faded, |d| d.opacity(0.5))
                 // A point over, as the layout rounds widths and a line that
                 // fits exactly would wrap.
@@ -928,6 +914,20 @@ impl ThreadPane {
                 .app
                 .upgrade()
                 .is_some_and(|app| app.read(cx).compact_bot_conversation(&self.summary.id))
+    }
+
+    /// DS-Bot uses inverse ink for a plain user message. Answer summaries
+    /// and edited drafts keep their own surface.
+    fn user_bubble_surface(compact: bool, background: Hsla, text: Hsla, cx: &App) -> Div {
+        let (background, text) = match (compact, cx.theme().is_dark()) {
+            (true, true) => (rgb(0xf2f2f2).into(), rgb(0x141414).into()),
+            (true, false) => (rgb(0x070707).into(), rgb(0xfcfcfc).into()),
+            (false, _) => (background, text),
+        };
+        div()
+            .rounded(px(if compact { 18. } else { BUBBLE_RADIUS }))
+            .bg(background)
+            .text_color(text)
     }
 
     /// The plan an agent is working through (`planText`): a title and its
