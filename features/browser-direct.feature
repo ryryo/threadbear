@@ -276,8 +276,8 @@ Feature: Direct control of embedded Browser tabs
     And a stale reference or tab B cannot ask again
     And the fixture's chosen descriptor is transferred once
 
-  # The loopback page exercises the typed Browser tools in an isolated build.
-  @browser.direct @panel.web @web-runtime @swift-pending @mac-pending
+  # The loopback page exercises the macOS-owned download path in an isolated build.
+  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
   Scenario: A typed Browser download becomes one conversation attachment
     Given the Browser has two live tabs in this thread
     When the fixture starts a typed owned download
@@ -287,8 +287,8 @@ Feature: Direct control of embedded Browser tabs
     And another receipt or thread cannot save or read it
     And a cancelled typed download cannot publish
 
-  # The exact native adapter is also checked without the Runner tool path.
-  @browser.direct @panel.web @web-runtime @swift-pending @mac-pending
+  # The exact macOS CEF adapter is also checked without the Runner tool path.
+  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
   Scenario: The owned download fixture is exact and cancels safely
     Given the Browser has two live tabs in this thread
     When the fixture starts the "attachment" owned download
