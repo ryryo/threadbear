@@ -2513,7 +2513,9 @@ impl Threadbear {
     ) -> impl IntoElement {
         let page = self.home_page();
         let banners = self.render_banners(window, cx);
-        if page != Some(SidebarMode::Bots) || self.open_project().is_some() {
+        if (page != Some(SidebarMode::Bots) || self.open_project().is_some())
+            && !self.new_chat_creating()
+        {
             self.dismiss_bot_profile(false, cx);
         }
         // The new-thread page comes up afresh each time it's shown
@@ -2527,7 +2529,9 @@ impl Threadbear {
             self.opening.page_shown = None;
         }
         let conversation_memory = self.render_conversation_memory(window, cx);
-        let main: AnyElement = if let Some(memory) = conversation_memory {
+        let main: AnyElement = if let Some(chat) = self.render_bots_new_chat(window, cx) {
+            chat
+        } else if let Some(memory) = conversation_memory {
             memory
         } else {
             match (&self.pane, page) {

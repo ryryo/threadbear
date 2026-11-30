@@ -2267,6 +2267,13 @@ keeps their separate drafts. In a Bot conversation, **Conversation options**
 opens its model and permission controls. Open **Highlights** from the right
 rail when you want to see them beside a conversation.
 
+Use **＋** in the Bots list to start a chat. Search by name or role, type an
+optional message, and choose a Bot. When it has several conversations, choose
+which one to open. A message sent this way leaves that conversation's draft
+in place. To start a Group, choose its administrator and another Bot on the
+same team. You can send a first message or create the Group empty. Choose
+**Create new Bot** to open the existing creation form.
+
 The owning Runner needs its updated supervisor running before it can create a
 Bot. The desktop app has the full set of Bot controls. The conversations
 use the same model, permission and approval controls as ordinary threads.

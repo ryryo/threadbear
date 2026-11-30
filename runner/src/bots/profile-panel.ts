@@ -116,7 +116,9 @@ const memoryChangeInput = z.strictObject({
 });
 const questionInput = z.strictObject({ language, text: z.string().trim().min(1).max(memoryQuestionMax), operationId: z.uuid() });
 export const openProfilePanelInput = z.union([
-  z.strictObject({ botId: z.uuid() }), z.strictObject({ create: z.literal(true) }),
+  z.strictObject({ botId: z.uuid() }), z.strictObject({ create: z.literal(true), start: z.strictObject({
+    name: z.string().trim().max(40), brief: z.string().trim().max(30_000),
+  }).optional() }),
   z.strictObject({ botMemory: z.strictObject({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid() }) }),
   z.strictObject({ groupMemory: z.strictObject({ groupId: z.uuid(), memberBotId: z.uuid().optional() }) }),
 ]);

@@ -6,6 +6,7 @@ const PANEL: &str = "bot.original-profile";
 pub(super) struct ProfilePanel {
     pub(super) available: bool,
     pub(super) creation_available: bool,
+    pub(super) creation_start: bool,
     current: Option<View>,
     opening_created_bot: Option<CreationReceipt>,
 }
@@ -73,43 +74,66 @@ impl Threadbear {
         {
             return;
         }
-        self.open_bot_panel(Some(detail.bot.id.clone()), cx);
+        self.open_bot_panel(Some(detail.bot.id.clone()), None, cx);
     }
 
-    pub(super) fn open_original_creation(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_new_chat_creation(
+        &mut self,
+        name: String,
+        brief: String,
+        cx: &mut Context<Self>,
+    ) {
         if !self.bots.busy && self.bots.profile_panel.creation_available {
-            self.open_bot_panel(None, cx);
+            let start = self
+                .bots
+                .profile_panel
+                .creation_start
+                .then(|| json!({ "name": name, "brief": brief }));
+            self.open_bot_panel(None, start, cx);
         }
     }
 
-    fn open_bot_panel(&mut self, bot: Option<String>, cx: &mut Context<Self>) {
+    fn open_bot_panel(
+        &mut self,
+        bot: Option<String>,
+        start: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
         let create = bot.is_none();
+        let new_chat = self.new_chat_creating();
         let selected = self.bots.selected.clone();
         let client = self.client.clone();
         self.bots.busy = true;
         self.bots.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let params = if let Some(ref id) = bot { json!({ "botId": id }) } else { json!({ "create": true }) };
+            let params = if let Some(ref id) = bot { json!({ "botId": id }) }
+                else if let Some(start) = start { json!({ "create": true, "start": start }) }
+                else { json!({ "create": true }) };
             let result = call(client, "bots.profilePanel.open", params).await;
             this.update(cx, |this, cx| {
                 this.bots.busy = false;
                 let value = match result {
                     Ok(value) => value,
                     Err(error) => {
-                        this.bots.error = Some(error.message);
+                        if new_chat {
+                            this.new_chat_creation_error(error.message);
+                        } else {
+                            this.bots.error = Some(error.message);
+                        }
                         cx.notify();
                         return;
                     }
                 };
                 let Ok(lease) = serde_json::from_value::<Lease>(value) else {
                     this.bots.error = Some(tr!("Could not open the Bot profile.").into());
+                    this.new_chat_creation_closed(false);
                     cx.notify();
                     return;
                 };
-                if this.home_page() == Some(SidebarMode::Bots)
+                if (new_chat && this.new_chat_creating()) || (!new_chat && this.home_page() == Some(SidebarMode::Bots)
                     && this.bots.selected == selected && this.open_project().is_none()
-                    && (create || this.bots.tab == Tab::Settings)
+                    && (create || this.bots.tab == Tab::Settings))
                 {
                     let language = threadbear_core::i18n::active_locale().name();
                     let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
@@ -126,6 +150,7 @@ impl Threadbear {
                     }
                     this.bots.error = Some(tr!("Could not open the Bot profile.").into());
                 }
+                this.new_chat_creation_closed(false);
                 this.revoke_profile(lease.id, None, cx);
                 cx.notify();
             }).ok();
@@ -165,7 +190,7 @@ impl Threadbear {
     }
 
     pub(crate) fn finish_bot_creation(&mut self, params: &Value, cx: &mut Context<Self>) {
-        if self.home_page() != Some(SidebarMode::Bots)
+        if (self.home_page() != Some(SidebarMode::Bots) && !self.new_chat_creating())
             || self.open_project().is_some()
             || !self
                 .bots
@@ -193,6 +218,8 @@ impl Threadbear {
                 lease: view.id,
                 operation: operation.to_owned(),
             });
+            self.new_chat_creation_closed(true);
+            self.set_mode(SidebarMode::Bots, cx);
             self.select_bot(bot.to_owned(), None, cx);
             self.bots.tab = Tab::Settings;
         } else {
@@ -233,6 +260,7 @@ impl Threadbear {
         let Some(view) = self.bots.profile_panel.current.take() else {
             return;
         };
+        self.new_chat_creation_closed(false);
         self.revoke_profile(view.id, None, cx);
         if refresh {
             if let Some(bot) = self.bots.selected.clone() {

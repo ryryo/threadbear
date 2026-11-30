@@ -95,7 +95,8 @@ function Creation({ initial }) {
         h('button', { type: 'button', className: 'bt-send', disabled: retrying, onClick: retry }, language === 'ja' ? 'Botを開く' : 'Open Bot'),
         h('button', { type: 'button', className: 'bt-soft', disabled: retrying, onClick: actions.closeOverlay }, t('Close')))));
   return h('main', null,
-    h(CreateBot, { roster: catalog, actions, onBack: actions.closeOverlay, onCreated: () => setSaved(true) }),
+    h(CreateBot, { roster: catalog, actions, start: initial.start, brief: initial.start?.brief,
+      onBack: actions.closeOverlay, onCreated: () => setSaved(true) }),
     canRetry ? h('button', { type: 'button', className: 'bt-soft', disabled: retrying, onClick: retry }, t('Retry')) : null,
     error ? h('p', { role: 'alert' }, error.message) : null);
 }

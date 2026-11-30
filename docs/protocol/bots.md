@@ -135,7 +135,11 @@ the same already saved operation does not emit another update.
 ### Creation with an initial conversation
 
 The local owner desktop can request a creation view with
-`bots.profilePanel.open { create: true }`. This is a different lease from a
+`bots.profilePanel.open { create: true }`. When opened from New Chat the
+request can also carry `start: { name, brief }` for the form's initial name
+and brief if `bots.status` advertises `createPanelStart`. The catalog on that lease returns this draft. It does not create a
+Bot or run its greeting until the normal creation submission succeeds.
+This is a different lease from a
 Bot's edit view. It can read a creation catalog and submit one draft at a time
 on the loopback origin, and use the existing local photo library. It cannot
 read or edit any existing Bot. Closing it or dropping the owner connection

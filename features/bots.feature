@@ -1,6 +1,40 @@
 Feature: Bot workspace
   A Bot keeps notes the owner can see from each of its conversations.
 
+  @bots.new_chat @bots.creation_models @bots @web-runtime @swift-pending
+  Scenario: Start a conversation from the usual Bots add button
+    Given the app is connected to an isolated Bot Runner
+    When I open New Chat from the Bots add button
+    Then New Chat has the recipient search, creation choices and message field
+
+  @bots.new_chat @bots.creation_models @bots @swift-pending
+  Scenario: Send to one exact Bot conversation without using its existing draft
+    Given the app is connected to an isolated Bot Runner
+    And Writer has two saved conversations for New Chat
+    When I open the second Writer conversation with a draft
+    And I use New Chat to send "日本語で見出しをください" to the second Writer conversation
+    Then the exact Writer conversation has that message and reply and keeps its earlier draft
+
+  @bots.new_chat @bots.creation_models @bots @swift-pending
+  Scenario: Start a Group from New Chat with a first message
+    Given the app is connected to an isolated Bot Runner
+    And two Bots are available to start a Group from New Chat
+    When I open New Chat from the Bots add button
+    And I start a Group with Writer and 編集者 and the message "ここまで草稿"
+    Then the Group conversation shows the member's reply
+    And the new Group has both selected members and one copy of its first message
+
+  @bots.new_chat @bots.creation_models @bots @web-runtime @swift-pending
+  Scenario: Carry a proposed Bot name into the existing creation form and back
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open New Chat from the Bots add button
+    And I propose a Bot called "校正係" with the brief "短い見出しを作る"
+    Then the existing New Bot form carries that name
+    When I cancel the original Bot draft
+    Then New Chat still offers to create the proposed Bot
+    And there is no Bot named "校正係"
+
   @bots.workspace @bots.creation_models @bots @swift-pending
   Scenario: Switch between Bot and Group conversations from the same list
     Given the app is connected to an isolated Bot Runner

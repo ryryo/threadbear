@@ -289,7 +289,12 @@ impl Threadbear {
         self.load_group_roster(cx);
     }
 
-    fn open_workspace_group(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_workspace_group(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.bots.busy || self.bots.editor.is_some() || self.group_edit_in_progress() {
             return;
         }
@@ -301,6 +306,14 @@ impl Threadbear {
             self.select_group(id, window, cx);
         }
         self.focus_group_memory_composer(window, cx);
+    }
+
+    pub(super) fn new_chat_group_team(&self, bot_id: &str) -> Option<&str> {
+        self.workspace_group_catalog()?
+            .teams
+            .iter()
+            .find(|team| team.member_ids.iter().any(|member| member == bot_id))
+            .map(|team| team.id.as_str())
     }
 
     fn show_groups(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {

@@ -21,6 +21,7 @@ mod conversation_memory;
 mod groups;
 mod managed_restore;
 pub(crate) mod marks;
+mod new_chat;
 mod note_erasure;
 mod profile_panel;
 mod roster;
@@ -328,6 +329,7 @@ pub(crate) struct BotsState {
     note_erasure: Option<note_erasure::ErasureStatus>,
     profile_panel: profile_panel::ProfilePanel,
     conversation_memory: conversation_memory::ConversationMemory,
+    new_chat: new_chat::NewChat,
     teams: Vec<TeamCard>,
     selected_team: Option<String>,
     reason: Option<String>,
@@ -398,6 +400,8 @@ impl Threadbear {
                     value["profilePanel"].as_bool().unwrap_or(false);
                 this.bots.profile_panel.creation_available =
                     value["createPanel"].as_bool().unwrap_or(false);
+                this.bots.profile_panel.creation_start =
+                    value["createPanelStart"].as_bool().unwrap_or(false);
                 this.bots.reason = value["reason"].as_str().map(str::to_owned);
                 if this.bots.available && this.mode == SidebarMode::Bots {
                     this.load_bot_list(cx);

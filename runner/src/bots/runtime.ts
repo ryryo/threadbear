@@ -165,7 +165,7 @@ export class BotRuntime {
     return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
       groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: reason === undefined && this.groupsAvailable(),
-      createPanel: this.creationAvailable(), reason };
+      createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), reason };
   }
 
   profilePanelControl() {
@@ -201,6 +201,7 @@ export class BotRuntime {
           }
         };
         if ('create' in input.data) {
+          const start = input.data.start;
           const catalog = new BotCreationCatalog(this.options.runner());
           const publish = (operationId: string, fingerprint: string, draft: Parameters<BotConversations['createWithConversation']>[2]) => {
             const { repo, conversations } = this.getWorkspace();
@@ -219,6 +220,7 @@ export class BotRuntime {
               const { repo } = this.getWorkspace();
               const previous = repo.unacknowledgedCreation();
               return { ...catalog.view(), bots: repo.list().map(({ name }) => ({ name })),
+                ...(start && { start }),
                 ...(previous && { previousCreation: { operationId: previous.operationId, name: previous.name } }) };
             },
             notify,

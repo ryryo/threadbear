@@ -14,7 +14,8 @@ impl Threadbear {
     }
 
     pub(crate) fn compact_bot_workspace(&self) -> bool {
-        self.direct_group_is_open()
+        self.new_chat_current()
+            || self.direct_group_is_open()
             || self
                 .open_thread()
                 .is_some_and(|thread| self.compact_bot_conversation(&thread.id))
@@ -152,26 +153,11 @@ impl Threadbear {
             .small()
             .ghost()
             .rounded_full()
-            .tooltip(tr!("New Bot"))
-            .accessibility_label(tr!("New Bot"))
+            .tooltip(tr!("New chat"))
+            .accessibility_label(tr!("New chat"))
             .child(crate::icons::symbol("plus").with_size(px(14.)))
             .disabled(disabled)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.remember_workspace_conversation();
-                this.set_mode(SidebarMode::Bots, cx);
-                this.bots.show_teams = false;
-                this.bots.show_schedules = false;
-                this.bots.groups.visible = false;
-                this.bots.workspace_move.visible = false;
-                if cfg!(target_os = "macos")
-                    && this.bots.profile_panel.creation_available
-                    && crate::web_runtime::dump(cx)["state"] == "ready"
-                {
-                    this.open_original_creation(cx);
-                } else {
-                    this.edit_bot(Edit::New, String::new(), window, cx);
-                }
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.open_bots_new_chat(window, cx)));
         let header = h_flex()
             .justify_between()
             .items_center()

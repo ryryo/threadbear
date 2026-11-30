@@ -382,7 +382,8 @@ Then(/^I can see that the Bot workspace transfer (is waiting for the destination
 
 When('I create a Bot called {string} from the Bots page', async function (this: BotWorld, name: string) {
   await click(this, 'Bots: assistants with their own settings and notes');
-  await click(this, 'New Bot');
+  await click(this, 'New chat');
+  await click(this, 'Create new Bot');
   const dump = await this.app.dump() as { webRuntime?: { state?: string } };
   if (dump.webRuntime?.state === 'ready' && this.app instanceof GpuiDriver && process.platform === 'darwin') {
     await fillOriginalCreate(this, name);
@@ -416,9 +417,136 @@ When("I open the Bot's Memory tab", async function (this: BotWorld) {
 type ProfilePage = { key: string; hidden?: boolean; loading?: boolean; hasKeyboard?: boolean };
 const profilePages = (dump: unknown) => (dump as { webPanels?: { pages?: ProfilePage[] } }).webPanels?.pages ?? [];
 
+When('I open New Chat from the Bots add button', async function (this: BotWorld) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await click(this, 'New chat');
+});
+
+Then('New Chat has the recipient search, creation choices and message field', async function (this: BotWorld) {
+  const labels: { label: string }[] = JSON.parse(await this.app.do({ cmd: 'labels' }));
+  for (const label of ['Recipient', 'Create new Bot', 'Create group chat', 'Message Bot']) {
+    assert.ok(labels.some(row => row.label === label), `New Chat has no ${label} control`);
+  }
+  const out = process.env.TB_R03_NEW_CHAT_SHOT_DIR;
+  if (out) await this.app.shot(`${out}/recipients.png`);
+});
+
+async function clickNewChatControl(world: BotWorld, label: string) {
+  const deadline = Date.now() + 10_000;
+  do {
+    const rows = (await workspaceButtons(world)).filter(row => row.label === label).sort((a, b) => b.x - a.x);
+    const [button] = rows;
+    if (button) {
+      await world.app.do({ cmd: 'point', x: button.x, y: button.y });
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('New Chat has no selectable ' + label);
+}
+
+Given('Writer has two saved conversations for New Chat', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  [this.firstBotThread, this.secondBotThread] = await this.app.withManagedRunner(async client => {
+    const { bot } = await client.call<{ bot: { id: string } }>('bots.create', { name: 'Writer', role: '校正係' });
+    const ids = [];
+    for (const title of ['Writer first', 'Writer second']) {
+      const { thread } = await client.call<{ thread: { id: string } }>('bots.conversations.create', { botId: bot.id, operationId: randomUUID() });
+      await client.call('threads.update', { threadId: thread.id, title, titleBy: 'mike' });
+      ids.push(thread.id);
+    }
+    return ids;
+  });
+});
+
+When('I open the second Writer conversation with a draft', async function (this: BotWorld) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await clickNewChatControl(this, 'Writer');
+  await click(this, 'Writer second');
+  await this.until('the second Writer conversation', dump => dump.transcript.threadId === this.secondBotThread);
+  await this.app.do({ cmd: 'type', here: true, text: '続きの草稿' });
+});
+
+When('I use New Chat to send {string} to the second Writer conversation', async function (this: BotWorld, message: string) {
+  await click(this, 'New chat');
+  await this.app.do({ cmd: 'type', here: true, text: '校正' });
+  await click(this, 'Message Bot');
+  await this.app.do({ cmd: 'type', here: true, text: message });
+  await clickNewChatControl(this, 'Writer');
+  await click(this, 'Writer second');
+});
+
+Then('the exact Writer conversation has that message and reply and keeps its earlier draft', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const message = '日本語で見出しをください';
+  await this.until('the second Writer conversation with response and old draft', dump =>
+    dump.transcript.threadId === this.secondBotThread && dump.composer.text === '続きの草稿' &&
+    dump.transcript.rows.some(row => row.kind === 'user' && row.text.includes(message)) &&
+    dump.transcript.rows.some(row => row.text.startsWith(BOT_FIXTURE_REPLY.slice(0, 12))), 30_000);
+  for (const threadId of [this.firstBotThread, this.secondBotThread]) {
+    const { events }: { events: PersistedEvent[] } = await this.app.withManagedRunner(client =>
+      client.call<{ events: PersistedEvent[] }>('threads.events', { threadId }));
+    assert.equal(events.filter(event => event.type === 'user.message' && event.text === message).length,
+      threadId === this.secondBotThread ? 1 : 0);
+  }
+});
+
+Given('two Bots are available to start a Group from New Chat', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    for (const name of ['Writer', '編集者']) await client.call('bots.create', { name });
+  });
+});
+
+When('I start a Group with Writer and 編集者 and the message {string}', async function (this: BotWorld, message: string) {
+  await click(this, 'Create group chat');
+  await clickNewChatControl(this, 'Writer');
+  await clickNewChatControl(this, '編集者');
+  const out = process.env.TB_R03_NEW_CHAT_SHOT_DIR;
+  if (out) await this.app.shot(`${out}/group-recipients.png`);
+  await click(this, 'Message Bot');
+  await this.app.do({ cmd: 'type', here: true, text: message });
+  await click(this, 'Send message');
+});
+
+Then('the new Group has both selected members and one copy of its first message', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const bots = await chiefBots(this.app);
+  const { groups } = await this.app.withManagedRunner(client => client.call<{
+    groups: { id: string; adminId: string; memberIds: string[] }[];
+  }>('bots.groups.list', {}));
+  assert.equal(groups.length, 1);
+  const [group] = groups;
+  const ids = ['Writer', '編集者'].map(name => bots.find(bot => bot.name === name)?.id);
+  assert.deepEqual(group.memberIds, ids);
+  assert.equal(group.adminId, ids[0]);
+  const { events } = await this.app.withManagedRunner(client => client.call<{
+    events: { kind: string; text?: string }[];
+  }>('bots.groups.read', { groupId: group.id }));
+  assert.equal(events.filter(event => event.kind === 'post' && event.text === 'ここまで草稿').length, 1);
+});
+
+When('I propose a Bot called {string} with the brief {string}', async function (this: BotWorld, name: string, brief: string) {
+  await this.app.do({ cmd: 'type', here: true, text: name });
+  await click(this, 'Message Bot');
+  await this.app.do({ cmd: 'type', here: true, text: brief });
+  await click(this, `Create new Bot “${name}”`);
+});
+
+Then('the existing New Bot form carries that name', async function (this: BotWorld) {
+  await waitForCreate(this);
+  assert.equal(await profileValue(this, `${creationName}.value`), '校正係');
+});
+
+Then('New Chat still offers to create the proposed Bot', async function (this: BotWorld) {
+  const labels: { label: string }[] = JSON.parse(await this.app.do({ cmd: 'labels' }));
+  assert.ok(labels.some(row => row.label === 'Create new Bot “校正係”'));
+});
+
 When('I open the original New Bot form', async function (this: BotWorld) {
   await click(this, 'Bots: assistants with their own settings and notes');
-  await click(this, 'New Bot');
+  await click(this, 'New chat');
+  await click(this, 'Create new Bot');
   await waitForCreate(this);
 });
 
