@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use threadbear_core::browser_data::Origin;
 use threadbear_core::private_file;
 use threadbear_web::PanelPage;
 
@@ -69,8 +70,7 @@ pub(super) async fn dispatch(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, St
             return Ok(None);
         }
         let address = page.address();
-        if !threadbear_web::Origin::from_url(&address)
-            .is_ok_and(|origin| origin.as_str() == fixture.origin)
+        if !Origin::from_url(&address).is_ok_and(|origin| origin.as_str() == fixture.origin)
             || !threadbear_web::is_local_fixture_origin_url(&address)
         {
             return Ok(None);
