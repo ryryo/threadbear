@@ -527,6 +527,58 @@ When('I manage the memory from the original profile', async function (this: BotW
   okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-mem-row-go' }));
 });
 
+When('I select a model for the Bot {string} to use for memory', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { id: string; name: string; revision: number }[] }>('bots.list', {});
+    const bot = bots.find(item => item.name === name);
+    assert.ok(bot);
+    const { thread } = await client.call<{ thread: { id: string } }>('bots.conversations.create', { botId: bot.id, operationId: randomUUID() });
+    await client.call('threads.update', { threadId: thread.id, accountId: 'claude-main', model: 'claude-haiku-5-5' });
+    await client.call('bots.settings.conversationModel', { botId: bot.id, expectedRevision: bot.revision, threadId: thread.id });
+  });
+});
+
+Then('the original memory summary opens with its question field', async function (this: BotWorld) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (await profileValue(this, 'document.querySelector(".bt-mem[role=dialog] input")?.placeholder') === 'Ask or update') return;
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  assert.fail('The original memory dialog did not open');
+});
+
+When('I open all entries from the original memory summary', async function (this: BotWorld) {
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-mem-head .bt-soft' }));
+});
+
+async function waitForOriginalMemory(world: BotWorld, selector: string, text: string) {
+  let seen: unknown;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    seen = await profileValue(world, 'document.querySelector(' + JSON.stringify(selector) + ')?.textContent');
+    if (typeof seen === 'string' && seen.includes(text)) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail(`The original memory dialog did not show ${text}. It showed: ${seen}`);
+}
+
+Then('the original memory summary includes {string}', async function (this: BotWorld, text: string) {
+  await waitForOriginalMemory(this, '.bt-mem-summary', text);
+});
+
+When('I ask the original memory dialog to remember {string}', async function (this: BotWorld, text: string) {
+  const field = 'document.querySelector(".bt-mem-input")';
+  await profileValue(this, field + '.focus()');
+  await this.app.do({ cmd: 'webPanel', do: 'focus', key: this.profileUrl });
+  await this.until('the original memory dialog has the keyboard', dump => profilePages(dump).some(page => page.key === this.profileUrl && page.hasKeyboard));
+  await this.app.do({ cmd: 'native-keys', text });
+  assert.equal(await profileValue(this, field + '.value'), text);
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-mem-send' }));
+});
+
+Then('the original memory reply includes {string}', async function (this: BotWorld, text: string) {
+  await waitForOriginalMemory(this, '.bt-mem-reply', text);
+});
+
 async function originalAvatarEditor(world: BotWorld) {
   okValue(await world.app.do({ cmd: 'webPanel', do: 'click', key: world.profileUrl, selector: '.bt-avatar-trigger' }));
   for (let attempt = 0; attempt < 60; attempt += 1) {
@@ -1224,5 +1276,124 @@ Then('the scheduled message ran in a new conversation with {string}', async func
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.fail('The saved Bot schedule did not start its conversation.');
+  });
+});
+
+const beforeMemory = 'ここまで草稿';
+const afterMemory = 'と追記';
+
+When('I start a draft in the second Bot conversation', async function (this: BotWorld) {
+  await this.until('the second Bot conversation', dump => dump.selection?.id === this.secondBotThread);
+  await this.app.do({ cmd: 'type', text: beforeMemory });
+  await this.until('the Bot draft in the composer', dump => dump.selection?.id === this.secondBotThread && dump.composer.text === beforeMemory);
+});
+
+When('I start a draft in the Group conversation', async function (this: GroupWorld) {
+  await click(this, 'Group message');
+  await this.app.do({ cmd: 'type', here: true, text: beforeMemory });
+});
+
+async function waitForConversationMemory(world: BotWorld) {
+  world.profileUrl = await world.until('the private conversation Memory page', dump =>
+    profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key, 75_000);
+  assert.match(world.profileUrl, /^owner-memory:\d+$/);
+  const page = profilePages(await world.app.dump()).find(candidate => candidate.key === world.profileUrl) as
+    (ProfilePage & { address: string; url: string }) | undefined;
+  assert.ok(page);
+  assert.equal(page.address, '');
+  assert.equal(page.url, world.profileUrl);
+}
+
+When('I open conversation Memory from the thread menu', async function (this: BotWorld) {
+  await click(this, 'More');
+  await click(this, 'Open memory');
+  await waitForConversationMemory(this);
+});
+
+When('I open conversation Memory from the Group details', async function (this: GroupWorld) {
+  await click(this, 'Memory');
+  await waitForConversationMemory(this);
+});
+
+Then('the private Memory page shows {string}', async function (this: BotWorld, note: string) {
+  const key = this.profileUrl;
+  const selector = '[aria-label="Memory options"]';
+  const deadline = Date.now() + 12_000;
+  for (;;) {
+    if (await profileValue(this, `Boolean(document.querySelector(${JSON.stringify(selector)}))`)) break;
+    if (Date.now() >= deadline) assert.fail('The original Memory controls did not mount');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key, selector }));
+  const buttons = 'Array.from(document.querySelectorAll(".bt-mem-head button,[role=menuitem]"))';
+  assert.equal(await profileValue(this, `(() => {
+    const entry = (${buttons}).find(b => /All entries/.test(b.textContent ?? ""));
+    if (!entry) return false;
+    entry.click();
+    return true;
+  })()`), true);
+  for (;;) {
+    if (await profileValue(this, `document.body.innerText.includes(${JSON.stringify(note)})`)) return;
+    if (Date.now() >= deadline) assert.fail('Memory did not render the saved note');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+});
+
+async function waitForMemoryKeyboard(world: BotWorld) {
+  try {
+    await world.until('the same Memory dialog has the keyboard', dump =>
+      profilePages(dump).some(page => page.key === world.profileUrl && !page.hidden && page.hasKeyboard));
+  } catch (error) {
+    const dump = await world.app.dump();
+    const page = profilePages(dump).find(candidate => candidate.key === world.profileUrl) as
+      (ProfilePage & { loads?: number; focusEvents?: number; placedThisFrame?: boolean; frame?: number[] }) | undefined;
+    throw new Error(JSON.stringify({
+      keyboard: (dump as { keyboard?: string }).keyboard,
+      page: page && { hidden: page.hidden, loading: page.loading, loads: page.loads, hasKeyboard: page.hasKeyboard,
+        focusEvents: page.focusEvents, placedThisFrame: page.placedThisFrame, frame: page.frame },
+    }), { cause: error });
+  }
+}
+
+When('I open Open Anything over conversation Memory', async function (this: BotWorld) {
+  await waitForMemoryKeyboard(this);
+  okValue(await this.app.do({ cmd: 'anything', open: true }));
+  await this.until('search takes the keyboard from Memory', dump =>
+    !!dump.anything && (dump as { keyboard?: string }).keyboard === 'app' &&
+    profilePages(dump).some(page => page.key === this.profileUrl && page.hasKeyboard === false));
+  await this.app.do({ cmd: 'native-keys', text: 'editor' });
+  await this.until('the search field receives the keystrokes', dump => dump.anything?.query === 'editor');
+});
+
+Then('the same conversation Memory dialog has the keyboard again', async function (this: BotWorld) {
+  await waitForMemoryKeyboard(this);
+});
+
+When('I close the conversation Memory dialog', async function (this: BotWorld) {
+  await waitForMemoryKeyboard(this);
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: 'button[aria-label="Close memory"]' }));
+  await this.until('Memory leaves the web panel pool', dump => !profilePages(dump).some(page => page.key === this.profileUrl));
+});
+
+Then('the same Bot conversation receives my next keystrokes in its draft', async function (this: BotWorld) {
+  await this.app.do({ cmd: 'native-keys', text: afterMemory });
+  await this.until('the same Bot conversation keeps and extends its draft', dump =>
+    dump.selection?.id === this.secondBotThread && dump.composer.text === beforeMemory + afterMemory);
+});
+
+Then('the Group composer can post its original draft and my next keystrokes', async function (this: GroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  assert.ok(this.groupId);
+  await this.app.do({ cmd: 'native-keys', text: afterMemory });
+  await click(this, 'Post to group');
+  await this.app.withManagedRunner(async client => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const { events } = await client.call<{ events: { kind: string; text?: string }[] }>(
+        'bots.groups.read', { groupId: this.groupId });
+      if (events.some(event => event.kind === 'post' && event.text === beforeMemory + afterMemory)) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('The Group composer did not post its preserved draft and added text');
   });
 });

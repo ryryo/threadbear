@@ -29,6 +29,7 @@ impl Threadbear {
         if self.bots.busy || self.bots.editor.is_some() {
             return;
         }
+        self.dismiss_conversation_memory(cx);
         self.bots.groups.visible = false;
         self.bots.show_schedules = false;
         self.bots.show_teams = true;

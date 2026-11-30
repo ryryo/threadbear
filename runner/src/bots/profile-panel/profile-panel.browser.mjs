@@ -1,6 +1,8 @@
-import { createElement as h } from 'react';
+import { createElement as h, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ProfilePanel } from './profile-panel.mjs';
+import { MemoryDialog } from './memory-dialog.mjs';
+import { memoryChanges } from './memory-change-retry.mjs';
 import { language, t } from './avatar-i18n.mjs';
 
 const code = window.location.hash.slice(1);
@@ -18,11 +20,45 @@ async function request(path, method, data) {
     ...(data ? { body: JSON.stringify(data) } : {}),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;
 }
 
-try {
+const changeMemory = memoryChanges(input => request('/api/memory-change', 'POST', { language, ...input }));
+
+const memoryView = flags => request('/api/memory-view', 'POST', { language, ...flags });
+const memoryHistory = (pageContext, before, revision) =>
+  request('/api/memory-history', 'POST', { language, pageContext, before, revision });
+function memoryAsk(text) {
+  const input = { language, text, operationId: crypto.randomUUID() };
+  return request('/api/memory-question', 'POST', input).catch(error => {
+    if (!(error instanceof TypeError)) throw error;
+    return request('/api/memory-question', 'POST', input);
+  });
+}
+
+function ConversationMemoryDialog({ owner }) {
+  const closing = useRef(false);
+  const [error, setError] = useState('');
+  async function closeMemory() {
+    if (closing.current) return;
+    closing.current = true;
+    setError('');
+    try { await request('/api/conversation-memory/close', 'POST'); }
+    catch (failure) { closing.current = false; setError(failure.message); }
+  }
+  return h('main', null, h(MemoryDialog, {
+    owner, actions: {
+      memoryView: (_id, flags) => memoryView(flags),
+      memoryChange: (_id, input) => changeMemory(input),
+      memoryHistory: (_id, context, before, revision) => memoryHistory(context, before, revision),
+      memoryAsk: (_id, text) => memoryAsk(text),
+      closeMemory,
+    },
+  }), error ? h('p', { role: 'alert' }, error) : null);
+}
+
+async function mountProfile() {
   const initial = await request('/api/profile', 'GET');
   const selected = botId => {
     if (botId !== initial.id) throw new Error('Reopen this Bot profile in Threadbear.');
@@ -52,8 +88,33 @@ try {
         selected(botId);
         await request('/api/open-memory', 'POST');
       },
+      dialogView(botId, flags) {
+        selected(botId);
+        return memoryView(flags);
+      },
+      memoryChange(botId, input) {
+        selected(botId);
+        return changeMemory(input);
+      },
+      memoryHistory(botId, pageContext, before, revision) {
+        selected(botId);
+        return memoryHistory(pageContext, before, revision);
+      },
+      memoryAsk(botId, text) {
+        selected(botId);
+        return memoryAsk(text);
+      },
     },
   }));
+}
+
+try {
+  if (pathname === '/bot-memory' || pathname === '/group-memory') {
+    const owner = await request('/api/conversation-memory', 'GET');
+    root.render(h(ConversationMemoryDialog, { owner }));
+  } else {
+    await mountProfile();
+  }
 } catch (error) {
   root.render(h('p', { role: 'alert' }, error.message));
 }

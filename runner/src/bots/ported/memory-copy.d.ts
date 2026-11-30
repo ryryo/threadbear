@@ -1,4 +1,9 @@
 export const REVIEW_CHANGES_MAX: number;
+export const SUMMARY_SYSTEM: string;
+export function summaryRequest(options: { name: string; own: string[]; team: string[]; language: string }): string;
+export function groupSummaryRequest(options: { name: string; lines: string[]; language: string }): string;
+export function askSystem(group: boolean): string;
+export function askRequest(options: { name: string; group: boolean; numbered: { scope: string; text: string; file: { topic?: string } }[]; language: string; text: string }): string;
 export function reviewSystem(options?: { teamWrites?: boolean; group?: boolean; routes?: boolean; rooms?: string[] }): string;
 export function writtenIn(texts: string[], fallback: string): string;
 export function tidySystem(options: { who: string; max: number }): string;

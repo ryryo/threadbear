@@ -45,6 +45,7 @@ export const BOT_CREATE_FIXTURE_MODELS = [
   { value: 'claude-haiku-5-5', displayName: 'Fixture Haiku' },
   { value: 'claude-sonnet-4-6', displayName: 'Fixture Sonnet', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
 ] as const;
+export const BOT_FIXTURE_MEMORY_REPLY = '黄色い付箋を使う。';
 
 export function installBotFixtureCli(home: string, replyGate?: string, toolFixture?: {
   trigger: string; calls: { name: string; arguments: Record<string, unknown> }[];
@@ -63,6 +64,18 @@ const models = ${JSON.stringify(models ?? null)};
 const limited = ${JSON.stringify(rejectFirstTurn ? path.join(home, 'fixture-first-turn-rejected') : null)};
 const modelArg = process.argv.indexOf('--model');
 const model = models && modelArg >= 0 ? process.argv[modelArg + 1] : 'claude-haiku-5-5';
+const format = process.argv[process.argv.indexOf('--output-format') + 1];
+if (format === 'json') {
+  const system = process.argv[process.argv.indexOf('--system-prompt') + 1];
+  process.stdin.resume();
+  process.stdin.on('end', () => {
+    const result = system?.includes('You write the memory summary') ? '## 覚書\\n編集担当の覚書。'
+      : system?.includes('You keep the memory of one Bot') ? JSON.stringify({ reply: '覚書に追加しました。',
+        changes: [{ op: 'add', text: ${JSON.stringify(BOT_FIXTURE_MEMORY_REPLY)} }] }) : '{}';
+    console.log(JSON.stringify({ subtype: 'success', is_error: false, result }));
+  });
+  return;
+}
 const pending = new Map();
 const mcp = (method, params) => {
   const id = randomUUID();

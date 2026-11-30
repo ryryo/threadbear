@@ -1071,6 +1071,7 @@ impl Threadbear {
                     self.load_coordinators(cx);
                 }
                 if !connected {
+                    self.disconnect_conversation_memory(cx);
                     crate::browser_direct::disconnect();
                 }
                 if connected {
@@ -1108,6 +1109,8 @@ impl Threadbear {
                     }
                 }
                 "bots.profilePanel.memory" => self.manage_profile_memory(&params, cx),
+                "bots.profilePanel.memoryClosed" => self.conversation_memory_closed(&params, cx),
+                "bots.memory.updated" => self.note_conversation_memory_update(&params, cx),
                 "bots.profilePanel.creation" => self.finish_bot_creation(&params, cx),
                 "thread.updated" => {
                     if let Some(mut t) =
@@ -1838,6 +1841,7 @@ impl Threadbear {
         } else {
             self.opening.take()
         };
+        self.dismiss_conversation_memory(cx);
         // A thread (its own row, say) in place of one of its sub-agents.
         self.close_subagent(cx);
         // A thread in place of an archived session (archive_search.rs).
@@ -2048,6 +2052,7 @@ impl Threadbear {
                 this.open_thread_link(&event.0, window, cx)
             },
         ));
+        self.dismiss_conversation_memory(cx);
         self.subagent = Some((thread_id, subagent_id));
         self.subagent_pane = Some(pane);
         cx.notify();
@@ -2075,6 +2080,7 @@ impl Threadbear {
     /// The main panel's thread stops being shown there: it's kept loaded
     /// (pane_cache.rs), still subscribed, for switching back to it.
     pub(crate) fn leave_pane(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_conversation_memory(cx);
         self.side.update(cx, |side, cx| {
             side.cancel_browser_note();
             cx.notify();

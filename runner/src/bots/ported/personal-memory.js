@@ -96,7 +96,7 @@ export class PersonalMemory {
 
   lastErasure() { return this.history().find(row => row.op === 'erase')?.id; }
 
-  change(mutation, operationId, expectedRevision, time, source) {
+  change(mutation, operationId, expectedRevision, time, source, committed) {
     // Steered input can add a later event to the same active turn. A replay
     // keeps the first saved source event for that operation.
     const { sourceSeq: _sourceSeq, ...identity } = source ?? {};
@@ -121,7 +121,9 @@ export class PersonalMemory {
       case 'restore': this.restore(mutation.changeId, time, transaction); break;
       default: throw new Error('Unknown memory change');
     }
-    return { revision: this.revision(), ...(result ? { note: result } : {}) };
+    const revision = this.revision();
+    if (revision !== expectedRevision) committed?.();
+    return { revision, ...(result ? { note: result } : {}) };
   }
 
   load(file = MAIN) {
@@ -141,6 +143,13 @@ export class PersonalMemory {
 
   list(today) {
     return this.allEntries().filter(entry => !isExpired(entry, today)).map(note);
+  }
+
+  panelEntries(today) {
+    const files = this.files();
+    return { size: files[0].content.length, entries: this.allEntries(files).map(entry => ({
+      ...note(entry), added: entry.meta.added, by: entry.meta.by, source: entry.meta.source, expired: isExpired(entry, today),
+    })) };
   }
 
   search(query, today) {

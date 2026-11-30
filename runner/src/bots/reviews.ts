@@ -113,6 +113,26 @@ export class BotReviews {
     return result;
   }
 
+  memoryPanelReply(botId: string, system: string, prompt: string, authorize: () => void): Promise<string> {
+    return this.enqueue(async () => {
+      authorize();
+      const { enabled, runner, repo, askers } = this.options;
+      if (!enabled()) throw new Error('Bot memory is unavailable.');
+      const bot = repo.get(botId);
+      if (bot.archivedAt) throw new Error('This Bot is archived.');
+      const reason = this.unavailable(bot);
+      const binding = bot.modelBinding;
+      const account = binding && runner.accounts.get(binding.accountId);
+      const ask = binding && askers[binding.provider];
+      if (reason || !binding || !account || !ask) throw new Error(reason ?? 'The Bot’s model is unavailable.');
+      const answer = await ask({ account, model: binding.model, system, prompt });
+      authorize();
+      if (!enabled() || repo.get(botId).revision !== bot.revision) throw new Error('The Bot changed while the model read the notes.');
+      if (!answer.ok) throw new Error('The Bot’s model could not read the notes.');
+      return answer.text;
+    });
+  }
+
   review(threadId: string): Promise<void> { return this.enqueue(() => this.reviewNew(threadId)); }
 
   retry(botId: string, threadId: string, reportId: string, operationId: string): Promise<void> {

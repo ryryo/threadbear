@@ -71,7 +71,11 @@ test('the profile cards, CSS and Japanese labels come from the pinned client sou
   for (const rule of rules) assert.ok(settings.includes(rule) || shared.includes(rule), rule);
   const originals = readFileSync(new URL('locales/ja.js', upstream), 'utf8');
   const labels = JSON.parse(readFileSync(new URL('profile-ja.json', port), 'utf8')) as Record<string, string>;
-  for (const [key, label] of Object.entries(labels)) assert.ok(originals.includes(`${JSON.stringify(key)}: ${JSON.stringify(label)}`), key);
+  const unavailable = 'Questions and summary are unavailable for this memory.';
+  assert.equal(labels[unavailable], 'このメモリでは質問と要約を利用できません。');
+  for (const [key, label] of Object.entries(labels)) {
+    if (key !== unavailable) assert.ok(originals.includes(`${JSON.stringify(key)}: ${JSON.stringify(label)}`), key);
+  }
   const extract = (source: string, name: string) => source.match(new RegExp(`^${name}.*?^}\\n`, 'ms'))?.[0];
   const memory = readFileSync(new URL('memory-panel.js', upstream), 'utf8');
   const hook = readFileSync(new URL('memory-count.mjs', port), 'utf8');
@@ -86,6 +90,25 @@ test('the profile cards, CSS and Japanese labels come from the pinned client sou
   const chevron = /^export const ChevronRightIcon = .*$/m;
   assert.ok(icons.match(chevron));
   assert.equal(cards.match(chevron)?.[0], icons.match(chevron)?.[0]);
+  const dialog = readFileSync(new URL('memory-dialog.mjs', port), 'utf8');
+  for (const name of ['function ago', 'function Skeleton', 'function Summary', 'function changeLine', 'function Reply', 'function useNow']) {
+    assert.ok(extract(memory, name), name);
+    assert.equal(extract(dialog, name), extract(memory, name), name);
+  }
+  const originalView = extract(memory, 'function useMemoryView');
+  assert.ok(originalView);
+  // The same host-backed hook clears the local view on a failed read because
+  // this HTTP lease can expire independently of the component's lifetime.
+  const expectedView = originalView
+    .replace('  const alive = useRef(true)', '  const alive = useRef(true)\n  const readFailures = useRef(0)')
+    .replace("      if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure))", "      if (alive.current && ticket === latest.current) {\n        readFailures.current += 1\n        setView(null)\n        setError(failure?.message ?? String(failure))\n      }")
+    .replace("  return { view, error, load, show }", "  const clearView = useCallback(() => {\n    latest.current += 1\n    clearTimeout(timer.current)\n    setView(null)\n  }, [])\n  return { view, error, load, show, readFailures, clearView }");
+  assert.equal(extract(dialog, 'function useMemoryView'), expectedView);
+  for (const [module, name, component] of [['text.js', 'memory-summary-text.mjs', 'export function summaryBlocks'],
+    ['overlay-hooks.js', 'memory-escape.mjs', 'export function useEscape']]) {
+    assert.ok(extract(readFileSync(new URL(module, upstream), 'utf8'), component));
+    assert.equal(extract(readFileSync(new URL(name, port), 'utf8'), component), extract(readFileSync(new URL(module, upstream), 'utf8'), component));
+  }
 });
 
 test('the native editor uses the pinned DS-Bot avatar controls, assets and raster checks', () => {

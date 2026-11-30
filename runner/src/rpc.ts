@@ -20,13 +20,14 @@ import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
-import type { ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
+import type { ConversationMemoryConnection, ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
 import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserResult } from './browser-direct.ts';
 import { threadEventForClient } from './runner/messages.ts';
 
 type Conn = {
   id: number;
+  profileOwner: symbol;
   ws: WebSocket;
   authed: boolean;
   subs: Set<string>;
@@ -183,8 +184,9 @@ export type RpcServerOptions = {
   methods?: Record<string, (params: Record<string, unknown>) => unknown>;
   botProfilePanel?: {
     open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-      creation: (notice: ProfileCreationNotice) => void) => Promise<{ id: string; url: string }>;
-    close: (params: Record<string, unknown>) => unknown;
+      creation: (notice: ProfileCreationNotice) => void, connection: ConversationMemoryConnection) => Promise<{ id: string; url: string }>;
+    close: (params: Record<string, unknown>, owner: symbol) => unknown;
+    disconnect?: (owner: symbol) => void;
   };
   helloNotices?: () => { level: 'info' | 'warning' | 'error'; message: string }[];
   // E's CliUpdates, for clis.*. Without it they answer -32601, as an older
@@ -556,7 +558,7 @@ export class RpcServer {
   }
 
   private onConnection(ws: WebSocket, headerAuthed: boolean, peer?: PeerSocket): void {
-    const conn: Conn = { id: this.nextId++, ws, authed: false, subs: new Set(), since: Date.now(), peer, queue: [] };
+    const conn: Conn = { id: this.nextId++, profileOwner: Symbol(), ws, authed: false, subs: new Set(), since: Date.now(), peer, queue: [] };
     this.conns.add(conn);
     if (headerAuthed) {
       this.unlock(conn);
@@ -578,6 +580,7 @@ export class RpcServer {
       this.onMessage(conn, data.toString());
     });
     ws.on('close', () => {
+      this.opts.botProfilePanel?.disconnect?.(conn.profileOwner);
       this.browser.disconnected(conn);
       conn.authTimer?.clear();
       conn.queue.length = 0;
@@ -617,6 +620,12 @@ export class RpcServer {
     conn.ws.send(wellFormedJson(msg));
   }
 
+  private localOwnerDesktop(conn: Conn): boolean {
+    return conn.owner === true && conn.caller === undefined && conn.client === 'threadbear-desktop' &&
+      (conn.peer?.remoteAddress === '127.0.0.1' || conn.peer?.remoteAddress === '::1' || conn.peer?.remoteAddress === '::ffff:127.0.0.1') &&
+      !conn.dropped && conn.ws.readyState === WebSocket.OPEN && this.conns.has(conn);
+  }
+
   private broadcast(n: Notification): void {
     const params = n.method === 'thread.event' && n.params.event.type === 'user.message'
       ? { ...n.params, event: threadEventForClient(n.params.event) } : n.params;
@@ -629,6 +638,7 @@ export class RpcServer {
       // Not while the process lookup runs, nor after it refused (Gemini's
       // review of finding 175): it hasn't been placed yet.
       if (!c.authed || c.identifying || c.dropped || c.ws.readyState !== WebSocket.OPEN) continue;
+      if (n.method === 'bots.memory.updated' && !this.localOwnerDesktop(c)) continue;
       if (c.caller !== undefined) {
         const thread = n.method === 'thread.updated' ? n.params.thread : undefined;
         if (thread && !this.opts.gate?.canReadThread(c.caller, thread.id, thread.privateBotId)) continue;
@@ -878,15 +888,15 @@ export class RpcServer {
       case 'bots.profilePanel.close': {
         const panel = this.opts.botProfilePanel;
         if (!panel) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
-        const connected = () => conn.owner === true && conn.caller === undefined && conn.client === 'threadbear-desktop' &&
-          (conn.peer?.remoteAddress === '127.0.0.1' || conn.peer?.remoteAddress === '::1' || conn.peer?.remoteAddress === '::ffff:127.0.0.1') &&
-          !conn.dropped && conn.ws.readyState === WebSocket.OPEN && this.conns.has(conn);
+        const connected = () => this.localOwnerDesktop(conn);
         if (!connected()) throw new RpcError(ErrorCode.notAllowed, 'Open this profile from the local Threadbear app.');
         return method === 'bots.profilePanel.open' ? panel.open(p, connected, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memory', params });
         }, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.creation', params });
-        }) : panel.close(p);
+        }, { owner: conn.profileOwner, closed: params => {
+          if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memoryClosed', params });
+        } }) : panel.close(p, conn.profileOwner);
       }
       case 'auth':
         return {};

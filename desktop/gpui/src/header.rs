@@ -1061,6 +1061,13 @@ impl Threadbear {
         // Swift's menu has threadbear_core::tr!("Copy thread id") last and Copy transcript above it;
         // the row's menu ends with that divider and item.
         rows.truncate(rows.len().saturating_sub(2));
+        if window.window_handle() == self.main_window && self.can_open_current_bot_memory(&id, cx) {
+            rows.push(MenuRow::item(
+                threadbear_core::tr!("Open memory"),
+                "book",
+                MenuAction::OpenBotMemory,
+            ));
+        }
         rows.push(MenuRow::separator());
         rows.push(MenuRow::item(
             threadbear_core::tr!("Copy transcript as Markdown"),

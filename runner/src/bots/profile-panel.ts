@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
@@ -6,20 +6,66 @@ import type { BotAppearancePatch } from './repository.ts';
 import { copyAppearance, MAX_AVATAR_IMAGE } from './ported/roster-copy.js';
 import type { AvatarLibrary } from './ported/avatar-library.js';
 import { EFFORT_LEVELS } from '../protocol.ts';
+import { memoryQuestionMax, type MemoryPanel, type MemoryPanelLanguage } from './memory-panel.ts';
 
 type Profile = { id: string; name: string; role: string; instructions: string; revision: number; color?: unknown; avatar?: unknown };
 type Patch = Pick<Profile, 'name'> | Pick<Profile, 'role'> | Pick<Profile, 'instructions'>;
 type Ports = {
   read: (botId: string) => Profile | undefined;
   countMemory: (botId: string) => number;
+  memoryPanel?: (botId: string, language: MemoryPanelLanguage) => MemoryPanel;
   update: (botId: string, revision: number, patch: Patch) => Profile;
   updateAppearance?: (botId: string, revision: number, patch: BotAppearancePatch) => Profile;
   avatarLibrary?: AvatarLibrary;
   now?: () => number;
 };
 export type ProfileMemoryRequest = { id: string; botId: string };
-type Lease = ProfileMemoryRequest & {
+type SummaryResult = { text: string; at: number };
+type SummaryState = {
+  saved?: { key: string; boundary?: string; sources?: readonly string[]; result: SummaryResult };
+  attempt?: { key: string; pending: true } | { key: string; pending: false };
+};
+function summarySnapshot(service: MemoryPanel) {
+  const snapshot = service.snapshot();
+  const { fingerprint, summaryVisibility: visibility } = snapshot;
+  const key = visibility ? JSON.stringify([fingerprint, visibility.boundary, visibility.sources]) : fingerprint;
+  return { fingerprint, key, visibility, entries: snapshot.entries, activeCount: snapshot.entries.length, canAsk: service.canSummarize };
+}
+
+function pruneSummary(state: SummaryState, current: ReturnType<typeof summarySnapshot>) {
+  if (!current.canAsk || !current.activeCount) {
+    delete state.saved;
+    delete state.attempt;
+    return;
+  }
+  if (state.attempt?.key !== current.key) delete state.attempt;
+  const { saved } = state;
+  if (!saved) return;
+  const { visibility } = current;
+  if (visibility && saved.boundary === visibility.boundary && saved.sources && visibility.allowsText(saved.result.text)) {
+    const available = new Set(visibility.sources);
+    if (saved.sources.every(source => available.delete(source))) return;
+  } else if (!visibility && saved.key === current.key) {
+    // A panel without the proof keeps its original exact-snapshot cache only.
+    return;
+  }
+  delete state.saved;
+}
+type MemorySession = {
+  id: string;
+  summary?: SummaryState;
+  questions?: Map<string, { hash: string; result: Promise<Awaited<ReturnType<MemoryPanel['ask']>> & { fingerprint: string }> }>;
+};
+type Lease = MemorySession & ProfileMemoryRequest & {
   expires: number; connected: () => boolean; openMemory: (request: ProfileMemoryRequest) => void; memoryOpened?: true;
+};
+type MemoryOwner = { id: string; name: string; group?: true };
+export type ConversationMemoryConnection = { owner: symbol; closed: (notice: { id: string }) => void };
+type ConversationMemory = MemorySession & ConversationMemoryConnection & {
+  expires: number;
+  describe: () => MemoryOwner | undefined;
+  panel: (language: MemoryPanelLanguage) => MemoryPanel;
+  connected: () => boolean;
 };
 const draftAppearance = {
   color: z.string().max(32).nullable().optional(),
@@ -54,7 +100,26 @@ const batchSize = 20;
 const libraryPage = z.strictObject({ offset: z.coerce.number().int().min(0).max(500).optional(), limit: z.coerce.number().int().min(1).max(48).optional() });
 const photos = z.strictObject({ items: z.array(z.strictObject({ name: z.string().max(1024), image: z.string().max(MAX_AVATAR_IMAGE) })).min(1).max(batchSize) });
 const photoId = z.strictObject({ id: z.string().regex(/^[a-f0-9]{64}$/) });
-export const openProfilePanelInput = z.union([z.strictObject({ botId: z.uuid() }), z.strictObject({ create: z.literal(true) })]);
+const language = z.enum(['en', 'ja']);
+const summaryInput = z.strictObject({ language, summarize: z.boolean().optional(), regenerate: z.boolean().optional(), entries: z.boolean().optional() });
+const historyInput = z.strictObject({ language, pageContext: z.string().regex(/^[a-f0-9]{64}$/),
+  before: z.string().max(64).optional(), revision: z.string().regex(/^[a-f0-9]{64}$/).optional() })
+  .refine(input => (input.before === undefined) === (input.revision === undefined));
+const memoryChangeInput = z.strictObject({
+  language, pageContext: z.string().regex(/^[a-f0-9]{64}$/),
+  scope: z.enum(['own', 'team', 'group']), operationId: z.uuid(),
+  expectedRevision: z.union([z.literal('empty'), z.uuid()]),
+  mutation: z.discriminatedUnion('op', [
+    z.strictObject({ op: z.literal('remove'), entryId: z.string().min(1).max(128) }),
+    z.strictObject({ op: z.literal('restore'), changeId: z.uuid() }),
+  ]),
+});
+const questionInput = z.strictObject({ language, text: z.string().trim().min(1).max(memoryQuestionMax), operationId: z.uuid() });
+export const openProfilePanelInput = z.union([
+  z.strictObject({ botId: z.uuid() }), z.strictObject({ create: z.literal(true) }),
+  z.strictObject({ botMemory: z.strictObject({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid() }) }),
+  z.strictObject({ groupMemory: z.strictObject({ groupId: z.uuid(), memberBotId: z.uuid().optional() }) }),
+]);
 export const closeProfilePanelInput = z.strictObject({ id: z.string().regex(/^[a-f0-9]{64}$/), acknowledgedCreation: z.uuid().optional() });
 const revision = z.int().positive();
 const edit = z.union([
@@ -67,7 +132,7 @@ const appearance = z.strictObject({
   ...draftAppearance,
 }).refine(patch => patch.color !== undefined || patch.avatar !== undefined);
 const source = new URL('./profile-panel/', import.meta.url);
-const html = '<!doctype html><meta charset="utf-8"><title>Bot profile</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/profile.css"><link rel="stylesheet" href="/avatar.css"><link rel="stylesheet" href="/layout.css"><div id="root"></div><script type="module" src="/profile.js"></script>';
+const html = '<!doctype html><meta charset="utf-8"><title>Bot profile</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/profile.css"><link rel="stylesheet" href="/avatar.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/layout.css"><div id="root"></div><script type="module" src="/profile.js"></script>';
 const createHtml = '<!doctype html><meta charset="utf-8"><title>New Bot</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/create.css"><div id="root"></div><script type="module" src="/create.js"></script>';
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
@@ -110,6 +175,8 @@ export class ProfilePanelServer {
   private origin?: string;
   private lease?: Lease;
   private createLease?: CreateLease;
+  private readonly conversationRequests = new Map<symbol, symbol>();
+  private readonly conversations = new Map<string, ConversationMemory>();
   private readonly ports: Ports;
   private readonly now: () => number;
 
@@ -138,7 +205,43 @@ export class ProfilePanelServer {
     return { id, url: `${origin}/create#${id}` };
   }
 
-  close(id: string, acknowledgedCreation?: string) {
+  async openConversationMemory(
+    path: '/bot-memory' | '/group-memory', connection: ConversationMemoryConnection,
+    connected: ConversationMemory['connected'], describe: ConversationMemory['describe'], panel: ConversationMemory['panel'],
+  ): Promise<{ id: string; url: string }> {
+    const unavailable = () => new Error('This conversation’s memory cannot be opened now.');
+    if (!connected() || !describe()) throw unavailable();
+    const request = Symbol();
+    const { owner } = connection;
+    this.conversationRequests.set(owner, request);
+    try {
+      const binding = this.binding ??= this.listen();
+      const origin = await binding;
+      if (this.conversationRequests.get(owner) !== request || this.binding !== binding || this.origin !== origin ||
+          !connected() || !describe()) throw unavailable();
+      const id = randomBytes(32).toString('hex');
+      const previous = [...this.conversations.values()].find(view => view.owner === owner);
+      this.conversations.set(id, { ...connection, id, expires: this.now() + lifetime, connected, describe, panel });
+      if (previous) {
+        this.conversations.delete(previous.id);
+        previous.closed({ id: previous.id });
+      }
+      return { id, url: `${origin}${path}#${id}` };
+    } finally {
+      if (this.conversationRequests.get(owner) === request) this.conversationRequests.delete(owner);
+    }
+  }
+
+  closeConversationMemoryFor(owner: symbol) {
+    this.conversationRequests.delete(owner);
+    for (const [id, view] of this.conversations) {
+      if (owner === view.owner) this.conversations.delete(id);
+    }
+  }
+
+  close(id: string, acknowledgedCreation?: string, owner?: symbol) {
+    const memory = this.conversations.get(id);
+    if (memory && memory.owner === owner) this.conversations.delete(id);
     if (this.lease?.id === id) this.lease = undefined;
     const view = this.createLease;
     if (view?.id !== id) return;
@@ -149,6 +252,8 @@ export class ProfilePanelServer {
   }
 
   async dispose() {
+    this.conversationRequests.clear();
+    this.conversations.clear();
     this.lease = undefined;
     this.createLease = undefined;
     const server = this.server;
@@ -199,7 +304,9 @@ export class ProfilePanelServer {
 
   private approved(req: IncomingMessage): Lease | undefined {
     const current = this.lease;
-    if (current && current.id === req.headers['x-threadbear-profile'] && current.expires > this.now() && current.connected()) return current;
+    if (!current || current.id !== req.headers['x-threadbear-profile']) return undefined;
+    if (current.expires > this.now() && current.connected()) return current;
+    current.summary = undefined;
     return undefined;
   }
 
@@ -213,6 +320,9 @@ export class ProfilePanelServer {
       return json(res, 403, { error: 'Open the Bot profile from Threadbear.' });
     }
     if (req.method === 'GET') {
+      if (/^\/(?:bot|group)-memory(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) {
+        return send(res, 200, 'text/html; charset=utf-8', html);
+      }
       if (/^\/create(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', createHtml);
       if (req.url === '/create.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('create.css', source)));
       if (req.url === '/create.js') {
@@ -222,6 +332,7 @@ export class ProfilePanelServer {
       if (req.url === '/' || /^\/\?lang=(?:en|ja)&theme=(?:light|dark)$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', html);
       if (req.url === '/profile.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('profile-cards.css', source)));
       if (req.url === '/avatar.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('avatar.css', source)));
+      if (req.url === '/memory.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('memory-dialog.css', source)));
       if (req.url === '/layout.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('profile-layout.css', source)));
       if (req.url === '/profile.js') {
         res.setHeader('Content-Encoding', 'gzip');
@@ -230,6 +341,16 @@ export class ProfilePanelServer {
     }
     const count = req.method === 'GET' && req.url === '/api/memory-count';
     const navigate = req.method === 'POST' && req.url === '/api/open-memory';
+    const memoryRequest = req.method === 'POST' && (
+      req.url === '/api/memory-view' || req.url === '/api/memory-question' ||
+      req.url === '/api/memory-history' || req.url === '/api/memory-change'
+    );
+    const memory = memoryRequest ? this.ports.memoryPanel : undefined;
+    const code = req.headers['x-threadbear-profile'];
+    const direct = typeof code === 'string' ? this.conversations.get(code) : undefined;
+    if (direct || req.url === '/api/conversation-memory' || req.url === '/api/conversation-memory/close') {
+      return this.serveConversationMemory(req, res, direct, memoryRequest);
+    }
     const profileRequest = req.url === '/api/profile' && (req.method === 'GET' || req.method === 'PATCH');
     const setAppearance = req.url === '/api/appearance' && req.method === 'PATCH' ? this.ports.updateAppearance : undefined;
     const library = req.url?.split('?')[0] === libraryPath ? this.ports.avatarLibrary : undefined;
@@ -242,7 +363,7 @@ export class ProfilePanelServer {
       if (!active()) return json(res, 403, { error: 'Reopen Bot creation in Threadbear.' });
       return this.serveLibrary(req, res, library, active);
     }
-    if (!profileRequest && !count && !navigate && !setAppearance && !library) {
+    if (!profileRequest && !count && !navigate && !setAppearance && !library && !memory) {
       return json(res, 404, { error: 'There is no such Bot profile resource.' });
     }
     const lease = this.approved(req);
@@ -253,6 +374,10 @@ export class ProfilePanelServer {
     if (count) return json(res, 200, { count: this.ports.countMemory(lease.botId) });
     if (req.method === 'GET') return json(res, 200, publicProfile(profile));
     if (req.headers.origin !== this.origin) return forbidden();
+    if (memory) {
+      const current = () => this.approved(req) === lease && this.read(lease.botId) !== undefined;
+      return this.serveMemory(req, res, lease, lang => memory(lease.botId, lang), current);
+    }
     if (navigate) {
       if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? '0') !== 0) {
         return json(res, 400, { error: 'Choose Manage on the selected Bot.' });
@@ -319,7 +444,131 @@ export class ProfilePanelServer {
     json(res, 200, result);
     lease.notify?.({ id: lease.id, operationId, result });
   }
+  private async serveConversationMemory(req: IncomingMessage, res: ServerResponse, view: ConversationMemory | undefined,
+    memoryRequest: boolean) {
+    const forbidden = () => json(res, 403, { error: 'Reopen this conversation’s memory in Threadbear.' });
+    if (!view) return forbidden();
+    const connected = () => this.conversations.get(view.id) === view && view.connected();
+    if (req.method === 'POST' && req.url === '/api/conversation-memory/close') {
+      if (req.headers.origin !== this.origin || !connected()) return forbidden();
+      this.conversations.delete(view.id);
+      json(res, 200, {});
+      view.closed({ id: view.id });
+      return;
+    }
+    const describe = () => {
+      if (this.conversations.get(view.id) !== view) return undefined;
+      let owner: ReturnType<ConversationMemory['describe']> = undefined;
+      try {
+        if (connected() && view.expires > this.now()) owner = view.describe();
+      } catch { /* The conversation no longer has a usable memory view. */ }
+      if (!owner && this.conversations.delete(view.id)) view.closed({ id: view.id });
+      return owner;
+    };
+    const owner = describe();
+    if (!owner) return forbidden();
+    if (req.method === 'GET' && req.url === '/api/conversation-memory') return json(res, 200, owner);
+    if (!memoryRequest || req.headers.origin !== this.origin) return forbidden();
+    return this.serveMemory(req, res, view, view.panel, () => describe() !== undefined);
+  }
 
+  private async serveMemory(req: IncomingMessage, res: ServerResponse, lease: MemorySession,
+    panel: (language: MemoryPanelLanguage) => MemoryPanel, isCurrent: () => boolean) {
+    const authorize = () => { if (!isCurrent()) throw new Error('Reopen this Bot profile in Threadbear.'); };
+    try {
+      const body = await jsonBody(req, 16 * 1024);
+      authorize();
+      if (req.url === '/api/memory-change') {
+        const input = memoryChangeInput.safeParse(body).data;
+        if (!input) return json(res, 400, { error: 'Choose a change to the selected Bot’s memory.' });
+        const result = panel(input.language).change(input, lease.id);
+        authorize();
+        return json(res, 200, result);
+      }
+      if (req.url === '/api/memory-history') {
+        const input = historyInput.safeParse(body).data;
+        if (!input) return json(res, 400, { error: 'Choose how to read the selected Bot’s memory history.' });
+        const history = panel(input.language).history(input, lease.id);
+        authorize();
+        return json(res, 200, history);
+      }
+      if (req.url === '/api/memory-view') {
+        const input = summaryInput.safeParse(body).data;
+        if (!input) return json(res, 400, { error: 'Choose how to open the selected Bot’s memory.' });
+        try {
+          const service = panel(input.language);
+          const snapshot = summarySnapshot(service);
+          const sections = input.entries ? service.entrySections() : undefined;
+          authorize();
+          const state = lease.summary ??= {};
+          pruneSummary(state, snapshot);
+          const { key, fingerprint, activeCount, canAsk, visibility, entries } = snapshot;
+          const fresh = () => !activeCount || state.saved?.key === key;
+          if (activeCount && canAsk && !state.attempt?.pending &&
+            (input.regenerate || (input.summarize && !fresh() && !state.attempt))) {
+            if (!visibility) delete state.saved;
+            const attempt = { key, pending: true } as const;
+            state.attempt = attempt;
+            const currentAttempt = () => isCurrent() && lease.summary === state && state.attempt === attempt;
+            const currentSnapshot = () => {
+              if (!currentAttempt()) return undefined;
+              try {
+                const latest = summarySnapshot(panel(input.language));
+                pruneSummary(state, latest);
+                if (currentAttempt()) return latest;
+              } catch {
+                lease.summary = undefined;
+              }
+              return undefined;
+            };
+            const authorizeAttempt = () => {
+              if (!currentSnapshot()) throw new Error('These notes changed while the model read them.');
+            };
+            service.summary(authorizeAttempt).then(result => {
+              const latest = currentSnapshot();
+              if (!latest) return;
+              if (result.fingerprint !== fingerprint || (latest.visibility && !latest.visibility.allowsText(result.text))) {
+                state.attempt = { key, pending: false };
+                return;
+              }
+              state.saved = { key, boundary: visibility?.boundary, sources: visibility?.sources, result: { text: result.text, at: result.at } };
+              delete state.attempt;
+            }, () => {
+              if (currentSnapshot()) state.attempt = { key, pending: false };
+            }).catch(() => { if (currentAttempt()) lease.summary = undefined; });
+          }
+          return json(res, 200, { fingerprint, entries: entries.map(() => ({})), ...(sections && { sections }), canSummarize: canAsk,
+            pageContext: service.pageContext(lease.id),
+            summary: state.saved?.result ?? null,
+            fresh: fresh(), summarizing: state.attempt?.pending === true,
+            error: state.attempt?.pending === false ? 'The summary could not be written.' : null });
+        } catch {
+          lease.summary = undefined;
+          throw new Error('Could not use the selected Bot’s memory.');
+        }
+      }
+      const input = questionInput.safeParse(body).data;
+      if (!input) return json(res, 400, { error: 'Enter a question or change for the selected Bot.' });
+      const service = panel(input.language);
+      if (!service.canSummarize) return json(res, 409, { error: 'Questions and summary are unavailable for this memory.' });
+      const questions = lease.questions ??= new Map();
+      const hash = createHash('sha256').update(JSON.stringify([input.language, input.text])).digest('hex');
+      let previous = questions.get(input.operationId);
+      if (previous && previous.hash !== hash) throw new Error('The operation id already belongs to another question.');
+      if (!previous) {
+        if (questions.size >= 100) throw new Error('Reopen the Bot’s memory to ask another question.');
+        previous = { hash, result: service.ask(input.text, input.operationId, authorize).then(result => ({ ...result, fingerprint: service.snapshot().fingerprint })) };
+        questions.set(input.operationId, previous);
+      }
+      const result = await previous.result;
+      authorize();
+      if (result.fingerprint !== service.snapshot().fingerprint) throw new Error('These notes changed. Ask again with the current notes.');
+      return json(res, 200, result);
+    } catch (error) {
+      if (!isCurrent()) return json(res, 403, { error: 'Reopen this Bot profile in Threadbear.' });
+      return json(res, 409, { error: error instanceof Error ? error.message : 'Could not use the selected Bot’s memory.' });
+    }
+  }
 
   private async serveLibrary(req: IncomingMessage, res: ServerResponse, library: AvatarLibrary, isCurrent: () => boolean) {
     const forbidden = () => json(res, 403, { error: 'Reopen this Bot profile in Threadbear.' });

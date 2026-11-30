@@ -2237,6 +2237,14 @@ see its notes and history. **Tidy this memory** uses the selected Bot's model
 to review the scope. Its changes keep pinned notes in place and can be undone
 from History while the affected notes are unchanged.
 
+In a Bot conversation, use **More** and **Open memory**. In a Group, use
+**Memory** in the Group details. Closing the dialog brings you back to the
+same conversation and draft. In the original Bot profile, **Manage** also
+opens the memory summary. Use **Ask or update** to ask about the saved notes or request changes using the Bot's
+saved login and model. The **Memory options** menu switches between the
+summary, all entries and change history in the same dialog. Use **Open in
+Memory tab** for native scope management, backups and permanent deletion.
+
 **Memory review** can propose changes from the user's messages after a
 conversation. Turn it on after choosing the Bot's model and login. You can
 accept, edit or reject a proposed change and review the same messages again.

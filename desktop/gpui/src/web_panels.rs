@@ -654,7 +654,12 @@ impl WebPanels {
                 }
             }
             Err(why) => {
-                self.failed.insert(key, why);
+                let reason = if key.starts_with("owner-memory:") {
+                    "Could not open conversation memory".to_owned()
+                } else {
+                    why
+                };
+                self.failed.insert(key, reason);
             }
         }
         cx.notify();
@@ -731,6 +736,9 @@ impl WebPanels {
     fn page_said(&mut self, key: &str, event: PanelEvent, cx: &mut Context<Self>) {
         match event {
             PanelEvent::Leave(url) => {
+                if key.starts_with("owner-memory:") {
+                    return;
+                }
                 // As a link from a highlight goes: the browser, for now (the
                 // Swift app can also open it over the panel, with Back).
                 self.left.push(url.clone());
@@ -1247,6 +1255,59 @@ pub(crate) fn section(
             .child(body)
             .into_any_element(),
     )
+}
+
+// This page is a first-party local Runner dialog. It has no external opener and
+// its pool key contains only the desktop's request number.
+pub(crate) fn owner_memory(
+    key: &str,
+    address: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(panels) = panels(cx) else {
+        return note("This page needs Threadbear’s web runtime.", cx);
+    };
+    if panels.read(cx).failed.contains_key(key) {
+        return note("Could not open this conversation’s memory.", cx);
+    }
+    match running(key, "this panel's page", true, None, window, cx) {
+        Ok(parent) => slot(&panels, key, address, || PanelKind::Patch, parent, None, cx),
+        Err(instead) => instead,
+    }
+}
+
+pub(crate) fn focus_owner_memory(key: &str, window: &Window, cx: &App) -> bool {
+    let Some(page) = panels(cx).and_then(|panels| panels.read(cx).page(key).cloned()) else {
+        return false;
+    };
+    if page.hidden() || page.loading() || page.loads() == 0 {
+        return false;
+    }
+    if !page.has_keyboard() {
+        // SAFETY: This window’s content view is live on the main thread.
+        let holder = unsafe {
+            threadbear_web::keyboard_holder(native_view(window).unwrap_or(std::ptr::null_mut()))
+        };
+        use threadbear_web::KeyboardHolder;
+        if matches!(holder, KeyboardHolder::App | KeyboardHolder::Window) {
+            let _ = page.try_native_focus();
+            page.focus();
+        }
+    }
+    page.has_keyboard()
+}
+
+pub(crate) fn owner_memory_has_keyboard(key: &str, cx: &App) -> bool {
+    panels(cx)
+        .and_then(|panels| panels.read(cx).page(key).cloned())
+        .is_some_and(|page| page.has_keyboard())
+}
+
+pub(crate) fn forget_owner_memory(key: &str, cx: &mut App) {
+    if let Some(panels) = panels(cx) {
+        panels.update(cx, |panels, _| panels.forget(key));
+    }
 }
 
 /// What a patch's url panel can be: a web page, or one of the app's own
@@ -2592,8 +2653,8 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
             json!({
                 "key": key,
                 "url": dumped_url(&k.key),
-                "address": k.page.address(),
-                "title": k.page.title(),
+                "address": if k.key.starts_with("owner-memory:") { String::new() } else { k.page.address() },
+                "title": if k.key.starts_with("owner-memory:") { String::new() } else { k.page.title() },
                 "loading": k.page.loading(),
                 "loads": k.page.loads(),
                 "canGoBack": k.page.can_go_back(),

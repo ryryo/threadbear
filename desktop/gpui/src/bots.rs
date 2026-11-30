@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::tr;
 
+mod conversation_memory;
 mod groups;
 mod managed_restore;
 pub(crate) mod marks;
@@ -324,6 +325,7 @@ pub(crate) struct BotsState {
     restore: managed_restore::ManagedRestore,
     note_erasure: Option<note_erasure::ErasureStatus>,
     profile_panel: profile_panel::ProfilePanel,
+    conversation_memory: conversation_memory::ConversationMemory,
     teams: Vec<TeamCard>,
     selected_team: Option<String>,
     reason: Option<String>,
@@ -381,6 +383,10 @@ impl Threadbear {
                 this.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);
                 this.bots.restore.available =
                     value["managedMemoryRestore"].as_bool().unwrap_or(false);
+                this.bots.conversation_memory.available =
+                    value["memoryPanel"].as_bool().unwrap_or(false);
+                this.bots.conversation_memory.group_available =
+                    value["groupMemoryPanel"].as_bool().unwrap_or(false);
                 this.bots.profile_panel.available =
                     value["profilePanel"].as_bool().unwrap_or(false);
                 this.bots.profile_panel.creation_available =
@@ -435,6 +441,7 @@ impl Threadbear {
         if self.bots.busy || self.bots.editor.is_some() {
             return;
         }
+        self.dismiss_conversation_memory(cx);
         self.bots.show_teams = false;
         self.bots.show_schedules = false;
         self.bots.groups.visible = false;
@@ -792,6 +799,7 @@ impl Threadbear {
                 bot_button("new-bot", tr!("New Bot"), disabled)
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.dismiss_conversation_memory(cx);
                         this.bots.show_teams = false;
                         this.bots.show_schedules = false;
                         this.bots.groups.visible = false;
@@ -2251,6 +2259,10 @@ impl Threadbear {
         } else {
             tr!("Show the Bot’s notes and settings")
         };
+        let memory = self
+            .can_open_current_bot_memory(&thread.id, cx)
+            .then(|| self.recent_memory_update(None, std::slice::from_ref(&bot_id)))
+            .flatten();
         let chip = div()
             .id("thread-bot-chip")
             .flex_none()
@@ -2275,6 +2287,16 @@ impl Threadbear {
             h_flex()
                 .gap(px(4.))
                 .child(chip)
+                .children(memory.map(|target| {
+                    bot_button(
+                        "thread-bot-memory-updated",
+                        tr!("Memory updated"),
+                        self.bots.busy,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_conversation_memory(target.clone(), window, cx);
+                    }))
+                }))
                 .children(task_action)
                 .when(self.bots.requests_available && !task, |row| {
                     row.child(

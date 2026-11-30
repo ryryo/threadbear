@@ -416,6 +416,7 @@ pub(crate) enum MenuAction {
     MoveToMainPanel,
     /// The header's ... menu (header.rs).
     CopyTranscript,
+    OpenBotMemory,
     OpenOnWeb,
     ThreadProject {
         thread: String,
@@ -1435,6 +1436,7 @@ impl Threadbear {
                     pane.update(cx, |p, cx| p.copy_transcript(cx));
                 }
             }
+            MenuAction::OpenBotMemory => self.open_current_bot_memory(&id, window, cx),
             MenuAction::OpenOnWeb => {
                 if let Some(link) = self.thread_web_link(&id) {
                     crate::open_gate::open_web(&link, cx);

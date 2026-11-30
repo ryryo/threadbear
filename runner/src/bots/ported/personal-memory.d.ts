@@ -35,6 +35,9 @@ export class PersonalMemory {
   constructor(root: string, options?: { scope?: 'own' | 'team' | 'project' | 'group'; base?: string; redact?: (text: string) => string });
   list(today: string): MemoryNote[];
   search(query: string, today: string): MemoryNote[];
+  panelEntries(today: string): { size: number; entries: (MemoryNote & {
+    added?: string; by?: string; source?: string; expired: boolean;
+  })[] };
   files(): (ReturnType<typeof import('./memory-entries.js').parseMemory> & { file: string; content: string })[];
   refuseSecret(text: string): void;
   history(): MemoryChange[];
@@ -49,7 +52,7 @@ export class PersonalMemory {
   restoreBackupNote(source: BackupMemoryNote, operationId: string, expectedRevision: string, time: string,
     protect: () => void): { revision: string };
   erase(id: string, operationId: string, expectedRevision: string, time: string, protect: () => void, allowMissing?: boolean): { revision: string };
-  change(mutation: ScopeChange, operationId: string, expectedRevision: string, time: string, source?: BotNoteSource): { revision: string; note?: MemoryNote };
+  change(mutation: ScopeChange, operationId: string, expectedRevision: string, time: string, source?: BotNoteSource, committed?: () => void): { revision: string; note?: MemoryNote };
   tidyInput(today: string): TidyInput | undefined;
   tidy(input: TidyInput, reply: string, operationId: string, time: string): { revision: string; counts: TidyCounts };
   tidyResult(operationId: string): { revision: string; counts: TidyCounts } | undefined;

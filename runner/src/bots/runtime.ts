@@ -19,7 +19,8 @@ import { modelRow } from '../runner/models.ts';
 import { BotReviews, type BotReviewOptions } from './reviews.ts';
 import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
-import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ProfileCreationNotice, type ProfileMemoryRequest } from './profile-panel.ts';
+import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ConversationMemoryConnection, type ProfileCreationNotice, type ProfileMemoryRequest } from './profile-panel.ts';
+import { MemoryPanel, type MemoryPanelLanguage } from './memory-panel.ts';
 import { install as installAvatarLibrary } from './ported/avatar-library.js';
 import { BotRequests } from './request-service.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
@@ -163,14 +164,14 @@ export class BotRuntime {
     const reason = this.unavailable();
     return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
-      groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined,
+      groups: this.groupsAvailable(), schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: reason === undefined && this.groupsAvailable(),
       createPanel: this.creationAvailable(), reason };
   }
 
   profilePanelControl() {
     return {
       open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-        notify?: (notice: ProfileCreationNotice) => void) => {
+        notify?: (notice: ProfileCreationNotice) => void, connection?: ConversationMemoryConnection) => {
         const input = openProfilePanelInput.safeParse(params);
         if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose the Bot whose profile to open.');
         const isCreation = 'create' in input.data;
@@ -185,6 +186,7 @@ export class BotRuntime {
           },
           countMemory: id => this.getWorkspace().conversations.scopedMemory.open({ kind: 'bot', id }, { kind: 'owner' }, 'read')
             .list(this.options.runner().isoNow().slice(0, 10)).length,
+          memoryPanel: (id, language) => this.originalMemoryPanel(id, language),
           update: (id, revision, changes) => this.getWorkspace().repo.update(id, revision, changes),
           updateAppearance: (id, revision, changes) => this.getWorkspace().repo.updateAppearance(id, revision, changes),
           avatarLibrary: installAvatarLibrary({ home: this.options.home }),
@@ -233,10 +235,118 @@ export class BotRuntime {
             },
           });
         }
+        if ('botMemory' in input.data || 'groupMemory' in input.data) {
+          if (!connection) throw new RpcError(ErrorCode.notAllowed, 'Open conversation memory from the local Threadbear app.');
+          if ('botMemory' in input.data) {
+            const { botId, conversationId, threadId } = input.data.botMemory;
+            const privacyOperation = this.repo().get(botId).privacy?.operationId;
+            const describe = () => {
+              if (!authorized() || this.options.peerOwns?.(threadId) || this.options.threadUnavailableForAttachment?.(threadId)) return undefined;
+              const runner = this.options.runner();
+              const state = runner.threads.get(threadId);
+              const link = state?.rec.botLink;
+              if (runner.stopping || runner.draining || !state || state.rt.deleted || state.rt.moving ||
+                  state.rec.archivedAt || state.rec.copied || state.rec.moved || state.rec.botWorker ||
+                  link?.botId !== botId || link?.conversationId !== conversationId || link?.groupId || link?.taskId) return undefined;
+              const repo = this.repo();
+              if (!repo.matchesConversation(botId, conversationId, threadId)) return undefined;
+              const bot = repo.get(botId);
+              return !bot.archivedAt && !bot.privacy?.moving && bot.privacy?.operationId === privacyOperation &&
+                state.rec.privateBotId === (bot.privacy ? botId : undefined)
+                ? { id: botId, name: bot.name } : undefined;
+            };
+            return this.profilePanel.openConversationMemory('/bot-memory', connection, authorized, describe,
+              language => this.originalMemoryPanel(botId, language));
+          }
+          const { groupId, memberBotId } = input.data.groupMemory;
+          const initial = this.groups().store.get(groupId).group;
+          const memberGeneration = memberBotId && this.repo().teamMembershipGeneration(memberBotId);
+          const current = () => {
+            if (!authorized() || !this.groupsAvailable()) return undefined;
+            const store = this.groups().store;
+            const { group } = store.get(groupId);
+            if (group.archivedAt || group.revision !== initial.revision || group.teamId !== initial.teamId) return undefined;
+            return { group, store };
+          };
+          const describe = () => {
+            const selection = current();
+            if (!selection) return undefined;
+            if (!memberBotId) return { id: groupId, name: selection.group.title, group: true as const };
+            const bot = selection.store.member(selection.group, memberBotId);
+            return bot && this.repo().teamMembershipGeneration(memberBotId) === memberGeneration
+              ? { id: bot.id, name: bot.name } : undefined;
+          };
+          return this.profilePanel.openConversationMemory('/group-memory', connection, authorized, describe,
+            language => memberBotId ? this.originalMemoryPanel(memberBotId, language) : this.originalGroupMemoryPanel(initial, language));
+        }
         return this.profilePanel.open(input.data.botId, authorized, openMemory);
       },
-      close: method(closeProfilePanelInput, ({ id, acknowledgedCreation }) => { this.profilePanel?.close(id, acknowledgedCreation); return {}; }),
+      close: (params: Record<string, unknown>, owner?: symbol) => {
+        const close = method(closeProfilePanelInput, ({ id, acknowledgedCreation }) => {
+          this.profilePanel?.close(id, acknowledgedCreation, owner);
+          return {};
+        });
+        return close(params);
+      },
+      disconnect: (owner: symbol) => this.profilePanel?.closeConversationMemoryFor(owner),
     };
+  }
+
+  private originalMemoryPanel(id: string, language: MemoryPanelLanguage): MemoryPanel {
+    const { repo } = this.getWorkspace();
+    const bot = repo.get(id);
+    const own = { kind: 'bot', id } as const;
+    const teamId = repo.teamIdForBot(id);
+    const team = bot.privacy ? undefined : { kind: 'team' as const, id: teamId };
+    const membershipGeneration = team && repo.teamMembershipGeneration(id);
+    const reviewDeps = this.reviewDeps;
+    const open = (access: 'read' | 'write') => {
+      const current = this.getWorkspace();
+      const row = current.repo.get(id);
+      if (current.repo !== repo || this.reviewDeps !== reviewDeps || row.archivedAt || row.revision !== bot.revision ||
+        (team && (current.repo.teamIdForBot(id) !== team.id || current.repo.teamMembershipGeneration(id) !== membershipGeneration))) {
+        throw new Error('The Bot changed. Reopen its memory.');
+      }
+      const actor = { kind: 'owner' as const };
+      return {
+        own: current.conversations.scopedMemory.open(own, actor, access),
+        ...(team && { team: current.conversations.scopedMemory.open(team, actor, access) }),
+      };
+    };
+    return new MemoryPanel({ name: bot.name, language, open, now: () => this.options.runner().isoNow(),
+      redact: text => reviewDeps?.redact(text) ?? text, canSummarize: reviewDeps !== undefined,
+      summaryAuthority: { workspace: repo.workspaceIdentity(), scopeIds: { own: own.id, team: team?.id },
+        membershipGeneration, keeperIdentity: `${bot.id}:${bot.revision}` },
+      ask: (system, prompt, authorize) => this.reviews().memoryPanelReply(id, system, prompt, authorize),
+    });
+  }
+
+  private originalGroupMemoryPanel(group: import('./group-store.ts').Group, language: MemoryPanelLanguage): MemoryPanel {
+    const { repo } = this.getWorkspace();
+    const store = this.groups().store;
+    const keeper = [group.adminId, ...group.memberIds].map(id => store.member(group, id)).find(bot => bot !== undefined);
+    const membershipGeneration = keeper && repo.teamMembershipGeneration(keeper.id);
+    const reviewDeps = this.reviewDeps;
+    const target = { kind: 'group', id: group.id } as const;
+    const open = (access: 'read' | 'write') => {
+      const current = this.getWorkspace();
+      const latest = store.get(group.id).group;
+      if (current.repo !== repo || latest.archivedAt || latest.revision !== group.revision || latest.teamId !== group.teamId ||
+          this.reviewDeps !== reviewDeps || (keeper && (store.member(latest, keeper.id)?.revision !== keeper.revision ||
+          repo.teamMembershipGeneration(keeper.id) !== membershipGeneration))) {
+        throw new Error('The Group changed. Reopen its memory.');
+      }
+      return { group: current.conversations.scopedMemory.open(target, { kind: 'owner' }, access) };
+    };
+    return new MemoryPanel({ name: group.title, language, group: true, open, now: () => this.options.runner().isoNow(),
+      redact: text => reviewDeps?.redact(text) ?? text, canSummarize: keeper !== undefined && reviewDeps !== undefined,
+      summaryAuthority: { workspace: repo.workspaceIdentity(), scopeIds: { group: group.id }, membershipGeneration,
+        keeperIdentity: keeper ? `${keeper.id}:${keeper.revision}` : 'none' },
+      ask: (system, prompt, authorize) => {
+        if (!keeper) throw new Error('No active Bot can answer for this Group.');
+        return this.reviews().memoryPanelReply(keeper.id, system, prompt, authorize);
+      },
+    });
   }
 
   requestsAvailable(): boolean {
@@ -280,7 +390,7 @@ export class BotRuntime {
     protectBotData(this.options.home);
     return memory.change({ op: 'add', text: input.text, until: input.until }, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
       actor: bot.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: input.pin,
-    });
+    }, () => runner.notify({ method: 'bots.memory.updated', params: { target: scope, at: Date.parse(runner.isoNow()) } }));
   }
 
   requests(): BotRequests {

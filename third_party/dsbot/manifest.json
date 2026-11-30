@@ -469,7 +469,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/profile-cards.css",
-      "changes": "Copy the light and dark theme variables and the unchanged shared card rules. Further rules come from BOT_SETTINGS_CSS at the pinned bot-settings.js. Copy the memory action row icon and label layout. Copy the original avatar CSS and evaluate its original inks and spring values in the asset build."
+      "changes": "Copy the light and dark theme variables and the unchanged shared card rules. Further rules come from BOT_SETTINGS_CSS at the pinned bot-settings.js. Copy the memory action row icon and label layout. Copy the original avatar CSS and evaluate its original inks and spring values in the asset build. Copy memory-dialog.css with the original spring values."
     },
     {
       "upstreamPath": "ds-bot/src/client/locales/ja.js",
@@ -479,7 +479,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/profile-ja.json",
-      "changes": "Copy the original Japanese translations of the profile controls and their hints. Copy the original memory card labels. Reuse available Japanese translations of avatar controls and colors. Copy the labels and available host errors for the Avatar Library."
+      "changes": "Copy the original Japanese translations of the profile controls and their hints. Copy the original memory card labels. Reuse available Japanese translations of avatar controls and colors. Copy the labels and available host errors for the Avatar Library. Reuse the original Japanese memory summary, response and question labels."
     },
     {
       "upstreamPath": "ds-bot/src/client/memory-panel.js",
@@ -489,7 +489,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/memory-count.mjs",
-      "changes": "Copy the count cache, subscription and React useMemoryCount hook. The Threadbear adapter exposes only the selected Bot count."
+      "changes": "Copy the count cache, subscription and React useMemoryCount hook. The Threadbear adapter exposes only the selected Bot count. Copy the original summary, reply, loading and polling to memory-dialog.mjs. Connect entry management to the native scope editor."
     },
     {
       "upstreamPath": "ds-bot/src/client/icons.js",
@@ -499,7 +499,7 @@
       "phase": 10,
       "portMode": "B",
       "portPath": "runner/src/bots/profile-panel/profile-cards.mjs",
-      "changes": "Copy the original ChevronRightIcon used by the Memory card. Use the original pencil icon and its lineIcon helper in the Avatar editor. Copy the original TrashIcon for the Library."
+      "changes": "Copy the original ChevronRightIcon used by the Memory card. Use the original pencil icon and its lineIcon helper in the Avatar editor. Copy the original TrashIcon for the Library. Reuse the original Memory, Close, Send and Check icons."
     },
     {
       "upstreamPath": "ds-bot/src/host/avatar.js",
@@ -587,8 +587,9 @@
       "sha256": "8e329b3b864614f17914a98ee4b6473a15fc98166717d850058ebc4977ca0166",
       "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/text.js",
       "phase": 1,
-      "portMode": "A",
-      "changes": "Keep the original creation form dependency byte-for-byte."
+      "portMode": "B",
+      "changes": "Keep the original creation form dependency byte-for-byte. Copy summaryBlocks unchanged.",
+      "portPath": "runner/src/bots/profile-panel/memory-summary-text.mjs"
     },
     {
       "upstreamPath": "ds-bot/src/client/overlay-hooks.js",
@@ -596,8 +597,9 @@
       "sha256": "3c09c889cb07503bf6f1560b76ab8216eb4db6bebdbeabaab6e36450610face5",
       "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/overlay-hooks.js",
       "phase": 1,
-      "portMode": "A",
-      "changes": "Keep the original creation form dependency byte-for-byte."
+      "portMode": "B",
+      "changes": "Keep the original creation form dependency byte-for-byte. Copy useEscape and its priority stack unchanged.",
+      "portPath": "runner/src/bots/profile-panel/memory-escape.mjs"
     },
     {
       "upstreamPath": "app/ui/src/primitives.js",

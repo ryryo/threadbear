@@ -44,8 +44,35 @@ panel reads only the selected profile and sends one of `name`, `role` or
 same profile revision check as `bots.update`. Switching Bots or closing
 the view sends `bots.profilePanel.close` with that `id`. Disconnecting or
 opening another profile also invalidates the old capability. Its memory
-card can read only the selected Bot's note count. Clicking **Manage**
-sends `bots.profilePanel.memory` with the capability `id` and `botId`
+card reads the selected Bot's own note count. **Manage** opens the original
+memory summary and composer in the same view. The Runner uses the Bot's saved
+login and model through the existing review queue. It reads only that Bot's
+own memory and its team, and only its own memory for a Private Bot. It checks
+ownership, the selected Bot and memory revisions again before delivering a
+reply or applying an update. The local request ID deduplicates retries for the
+open view. A refresh keeps the last successful summary and its timestamp while
+its original notes still match the authorized sources. Changes to its model,
+permission to read its sources or the scope's permanent-erasure record invalidate
+that result. A late model reply must still match the exact input and the open view.
+An unsuccessful refresh leaves a retry action. Polling does not retry the same
+failed input. Neither the generated summary nor the answer is saved to disk.
+The summary dialog reads the visible entries with `entries: true` on
+`/api/memory-view` and the latest history on `/api/memory-history`. The
+Runner resolves the scopes from the same open profile. History requires
+the page context from the memory view to check the Bot and Team selection.
+The browser may supply a history cursor and its read revision to request
+another page.
+That revision belongs to this panel and accounts for each visible scope's
+journal head and most recent erasure. A changed revision requires a fresh
+read. The panel distinguishes undo records from the changes they undo.
+History omits erasure receipts and their removed content.
+`/api/memory-change` accepts the selected scope label, an entry or change
+identifier, the displayed scope revision, the page context and an
+operation ID for Remove or Undo. The Runner resolves the scope from the
+current panel. The same accepted request returns its saved receipt
+without another write. A different use of the ID or an outdated scope
+revision is refused. An undo record cannot itself be undone here.
+The native memory editor sends `bots.profilePanel.memory` with the capability `id` and `botId`
 only to the desktop connection that opened it. The desktop matches both
 against the open view before switching to that Bot's Memory tab. The panel
 can also update that Bot's avatar or color using the same profile revision.
@@ -64,6 +91,46 @@ For the native roster, `bots.list` and `bots.get` accept `includeRosterMarks`.
 When true, each returned Bot includes a static `rosterMark` with a `light`
 SVG and, when the color changes with the theme, a `dark` SVG. The Bot's
 existing `avatar.image` takes priority when it is a drawable raster image.
+
+### Memory in a Bot or Group conversation
+
+The owner desktop uses the same Memory dialog from the current conversation
+and from a Bot profile. Runners that offer conversation Memory advertise
+`memoryPanel` in `bots.status` for Bot conversations and `groupMemoryPanel`
+for Groups. The desktop keeps the existing details entry
+when the capability is absent.
+
+The local owner desktop can open conversation Memory with
+`bots.profilePanel.open` and one of these targets:
+
+- `{ botMemory: { botId, conversationId, threadId } }` opens the memory of the
+  Bot in that saved conversation. The Runner matches the three IDs against
+  its current Bot roster and owned Thread before allowing the view.
+- `{ groupMemory: { groupId } }` opens the selected Group’s own memory.
+- `{ groupMemory: { groupId, memberBotId } }` opens a current member’s memory
+  from that Group. The Runner checks the member against the same live Group
+  and its Team. The member’s scope is the same as in that Bot’s Memory view.
+  The Group remains the active conversation.
+
+Each response contains an `id` and a local URL with a capability in its
+fragment. The view stays inside the desktop and the URL is kept out of
+threads, browser tabs, and activity logs. A conversation view has its own
+lease, separate from profile editing and Bot creation. The same connection
+closes it with `bots.profilePanel.close { id }`. Requests check the target
+and original connection again before reading or saving. Leaving the
+conversation, closing the view, or disconnecting invalidates the lease.
+The desktop keeps the original composer and returns its focus when closing
+the view from the same conversation.
+
+### Bot memory update notifications
+
+A new `bot_remember` add to the Bot's own memory or its active Group sends
+`bots.memory.updated` after the new note is saved. Its parameters are
+`{ target: { kind: "bot" | "group", id }, at }`, where `at` is the
+Runner's current time in Unix milliseconds. It is delivered only to
+authenticated local owner desktop connections. It contains no note text,
+Thread ID, or file path. A manual owner edit, rejected write, or replay of
+the same already saved operation does not emit another update.
 
 ### Creation with an initial conversation
 

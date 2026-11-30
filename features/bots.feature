@@ -15,6 +15,44 @@ Feature: Bot workspace
     When I open memory from the current Bot conversation
     Then the Bot's notes show "見出しは短くする"
 
+  @bots.conversation_memory @bots @web-runtime @swift-pending
+  Scenario: The second Bot conversation keeps its draft and keyboard after Memory closes
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "編集者" from the Bots page
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    And I save a note from that conversation saying "見出しは短くする"
+    And I open the Bot's Conversations tab
+    And I open another Bot conversation
+    Then the two Bot conversations have separate threads
+    When I start a draft in the second Bot conversation
+    And I open conversation Memory from the thread menu
+    Then the private Memory page shows "見出しは短くする"
+    When I open Open Anything over conversation Memory
+    Then the Open Anything box is up
+    When I press Escape
+    Then the Open Anything box is down
+    And the same conversation Memory dialog has the keyboard again
+    When I close the conversation Memory dialog
+    Then the same Bot conversation receives my next keystrokes in its draft
+
+  @bots.conversation_memory @bots @web-runtime @swift-pending
+  Scenario: Group Memory closes back to the same saved reply and message draft
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Group called "Editorial" with "Writer"
+    And I post "見出し案をください" to the Group
+    Then the Group has the full saved reply
+    When I approve the Group's reply as a note
+    And I start a draft in the Group conversation
+    And I open conversation Memory from the Group details
+    Then the private Memory page shows "日本語の見出し案。"
+    When I close the conversation Memory dialog
+    Then the Group has the full saved reply
+    And the Group composer can post its original draft and my next keystrokes
+
   @bots.roster_operations @bots @swift-pending
   Scenario: A Bot copy starts with a separate profile and memory
     Given the app is connected to an isolated Bot Runner
@@ -154,10 +192,17 @@ Feature: Bot workspace
     Then the old profile view cannot read the Bot
     When I give the Bot "別のBot" the note "別の覚書"
     And I give the Bot "編集者" the note "編集担当の覚書"
+    And I select a model for the Bot "編集者" to use for memory
     And I open the original Bot profile editor
     Then the original memory card shows "1 entry"
     When I manage the memory from the original profile
+    Then the original memory summary opens with its question field
+    And the original memory summary includes "編集担当の覚書"
+    When I ask the original memory dialog to remember "黄色い付箋も覚えて"
+    Then the original memory reply includes "覚書に追加しました。"
+    When I open all entries from the original memory summary
     Then the Bot's notes show "編集担当の覚書"
+    And the Bot's notes show "黄色い付箋を使う。"
     And the Bot's notes do not show "別の覚書"
     And the old profile view cannot read the Bot
     When I open the original Bot profile editor

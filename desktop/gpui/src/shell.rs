@@ -1324,6 +1324,7 @@ impl Threadbear {
         // A page of the activity bar's takes a project's page's place
         // (`showProjects`); the Inbox leaves it where it is.
         let closes_project = home && self.projects.open.is_some();
+        self.dismiss_conversation_memory(cx);
         if self.mode != mode || self.shows_home != home || closes_project {
             if self.mode != mode {
                 self.view_switched = Some(std::time::Instant::now());
@@ -1455,6 +1456,7 @@ impl Threadbear {
     /// Puts the window back at `place`; the history already moved, so the step
     /// this records is where it is now and adds nothing.
     fn show_place(&mut self, place: NavPlace, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_conversation_memory(cx);
         self.restoring_place = true;
         self.mode = place.mode;
         // A page's thread behind it may have gone since.
@@ -2297,7 +2299,10 @@ impl Threadbear {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
                 }
             }))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.close_conversation_memory_on_escape(ev, window, cx) {
+                    return;
+                }
                 if !crate::thread::is_looking() && !crate::thread::input_is_scripted() {
                     this.looking_changed(crate::thread::window_key(window), true, cx);
                 }
@@ -2481,33 +2486,38 @@ impl Threadbear {
         {
             self.opening.page_shown = None;
         }
-        let main: AnyElement = match (&self.pane, page) {
-            // A project's page takes the thread's place until a thread is
-            // picked again (project_page.rs).
-            _ if self.open_project().is_some() => self.render_project_page(window, cx),
-            (Some(pane), None) => match self.subagent_pane.clone() {
-                // One of its sub-agents, under a bar back to the thread (`SubagentHeader`).
-                Some(sub) => v_flex()
-                    .size_full()
-                    .child(self.render_subagent_header(cx))
-                    .child(div().flex_1().min_h_0().child(sub))
-                    .into_any_element(),
-                None => div().size_full().child(pane.clone()).into_any_element(),
-            },
-            (_, Some(SidebarMode::Scheduled)) => self.render_scheduled_home(cx),
-            (_, Some(SidebarMode::Librarian)) => self.render_librarian_home(cx),
-            (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
-            (_, Some(SidebarMode::Bots)) => self.render_bots_page(window, cx),
-            (_, Some(_)) => self.render_projects_home(window, cx),
-            // An archived session read-only in the thread's place (archive_search.rs).
-            (None, None) if self.archive_page_showing() => self.render_archive_page(cx),
-            // Its thread is open in a panel of its own (thread_panels.rs).
-            (None, None) if self.open_elsewhere(cx).is_some() => {
-                let id = self.open_elsewhere(cx).unwrap_or_default();
-                self.render_open_elsewhere(id, cx)
+        let conversation_memory = self.render_conversation_memory(window, cx);
+        let main: AnyElement = if let Some(memory) = conversation_memory {
+            memory
+        } else {
+            match (&self.pane, page) {
+                // A project's page takes the thread's place until a thread is
+                // picked again (project_page.rs).
+                _ if self.open_project().is_some() => self.render_project_page(window, cx),
+                (Some(pane), None) => match self.subagent_pane.clone() {
+                    // One of its sub-agents, under a bar back to the thread (`SubagentHeader`).
+                    Some(sub) => v_flex()
+                        .size_full()
+                        .child(self.render_subagent_header(cx))
+                        .child(div().flex_1().min_h_0().child(sub))
+                        .into_any_element(),
+                    None => div().size_full().child(pane.clone()).into_any_element(),
+                },
+                (_, Some(SidebarMode::Scheduled)) => self.render_scheduled_home(cx),
+                (_, Some(SidebarMode::Librarian)) => self.render_librarian_home(cx),
+                (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
+                (_, Some(SidebarMode::Bots)) => self.render_bots_page(window, cx),
+                (_, Some(_)) => self.render_projects_home(window, cx),
+                // An archived session read-only in the thread's place (archive_search.rs).
+                (None, None) if self.archive_page_showing() => self.render_archive_page(cx),
+                // Its thread is open in a panel of its own (thread_panels.rs).
+                (None, None) if self.open_elsewhere(cx).is_some() => {
+                    let id = self.open_elsewhere(cx).unwrap_or_default();
+                    self.render_open_elsewhere(id, cx)
+                }
+                // No thread open is the new-thread page, as in the Swift app.
+                (None, None) => self.render_new_page(window, cx),
             }
-            // No thread open is the new-thread page, as in the Swift app.
-            (None, None) => self.render_new_page(window, cx),
         };
         let toasts = self.render_toasts(window, cx);
         div()

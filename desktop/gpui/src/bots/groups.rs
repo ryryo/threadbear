@@ -120,6 +120,32 @@ pub(super) struct GroupsState {
 }
 
 impl Threadbear {
+    pub(super) fn active_group_memory_origin(&self) -> Option<(String, u64)> {
+        let groups = &self.bots.groups;
+        let group = &groups.detail.as_ref()?.group;
+        (groups.visible
+            && groups.draft.is_none()
+            && groups.selected.as_deref() == Some(group.id.as_str())
+            && group.archived_at.is_none()
+            && !self.bots.profile_panel.active())
+        .then(|| (group.id.clone(), group.revision))
+    }
+
+    pub(super) fn group_memory_composer_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.bots
+            .groups
+            .fields
+            .as_ref()
+            .map(|fields| fields.post.read(cx).focus_handle(cx))
+    }
+
+    pub(super) fn focus_group_memory_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fields) = &self.bots.groups.fields {
+            crate::web_panels::keyboard_to_app(window);
+            fields.post.update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
     pub(super) fn group_title(&self, id: &str) -> Option<&str> {
         self.bots
             .groups
@@ -250,10 +276,11 @@ impl Threadbear {
     }
 
     fn select_group(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let groups = &mut self.bots.groups;
-        if groups.selected.as_ref() == Some(&id) {
+        self.dismiss_conversation_memory(cx);
+        if self.bots.groups.selected.as_ref() == Some(&id) {
             return;
         }
+        let groups = &mut self.bots.groups;
         if let Some(fields) = &groups.fields {
             if let Some(previous) = &groups.selected {
                 groups
@@ -771,11 +798,28 @@ impl Threadbear {
     fn render_group_detail(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let group = &detail.group;
         let busy = self.bots.busy;
+        let has_memory = group.archived_at.is_none()
+            && self.bots.conversation_memory.group_available
+            && self.can_open_conversation_memory(cx);
+        let update = has_memory
+            .then(|| self.recent_memory_update(Some(&group.id), &group.member_ids))
+            .flatten();
         let mut page = v_flex().gap(px(10.)).child(
-            div()
-                .text_size(px(24.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(group.title.clone()),
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(group.title.clone()),
+                )
+                .children(update.map(|target| {
+                    bot_button("group-memory-updated", tr!("Memory updated"), busy).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_conversation_memory(target.clone(), window, cx);
+                        }),
+                    )
+                })),
         );
         if group.archived_at.is_none() {
             let previous = group.clone();
@@ -785,6 +829,7 @@ impl Threadbear {
                 "bots.groups.stop"
             };
             let params = json!({ "groupId": group.id });
+            let memory_group = group.id.clone();
             let scheduled = json!({"kind": "group", "groupId": group.id });
             let schedule_title = group.title.clone();
             let archive = json!({ "groupId": group.id, "expectedRevision": group.revision });
@@ -811,6 +856,21 @@ impl Threadbear {
                             },
                         )),
                     )
+                    .when(has_memory, |row| {
+                        row.child(
+                            bot_button("group-open-memory", tr!("Memory"), busy).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.open_conversation_memory(
+                                        super::conversation_memory::Target::Group(
+                                            memory_group.clone(),
+                                        ),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    })
                     .when(self.bots.schedules_available, |row| {
                         row.child(
                             bot_button("group-schedule", "Schedule a Group post", busy).on_click(

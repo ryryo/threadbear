@@ -10,6 +10,8 @@ function noteCount(id, count) {
   for (const listener of countListeners) listener()
 }
 
+export { noteCount }
+
 export function useMemoryCount(id, actions) {
   const [count, setCount] = useState(counts.get(id) ?? null)
   useEffect(() => {

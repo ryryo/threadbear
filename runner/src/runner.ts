@@ -179,6 +179,7 @@ export type Notification =
   | { method: 'schedules.updated'; params: { schedules: Schedule[] } }
   // Other runners' threads, from the backend (thread-index.ts, step 6 part 2).
   | { method: 'remoteThreads.updated'; params: import('./thread-index.ts').RemoteThreads }
+  | { method: 'bots.memory.updated'; params: { target: { kind: 'bot' | 'group'; id: string }; at: number } }
   | { method: 'clis.updated'; params: { clis: CliStatus[] } }
   | { method: 'settings.updated'; params: { settings: Settings } }
   | { method: 'instructions.updated'; params: { instructions: import('./instructions.ts').StandingInstructions } }

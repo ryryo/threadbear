@@ -52,6 +52,8 @@ pub(crate) struct OpenAnything {
     /// What had the keyboard before, given back when it closes with nothing
     /// opened (Esc, a click outside).
     before: Option<FocusHandle>,
+    input_focus: FocusHandle,
+    memory_before_search: Option<(u64, bool)>,
 }
 
 /// How long the app has to have changed before the box's list is made again
@@ -237,10 +239,17 @@ impl Threadbear {
         let (catalog, recent) = (self.anything_catalog(), self.anything_recent.clone());
         let view = cx.new(|cx| AnythingBox::new(&app, catalog, recent, window, cx));
         let before = window.focused(cx);
+        let memory_before_search = self.conversation_memory_before_search(window, cx);
         let input = view.read(cx).input.clone();
+        let input_focus = input.read(cx).focus_handle(cx);
         input.update(cx, |s, cx| s.focus(window, cx));
         crate::web_panels::keyboard_to_app(window);
-        self.anything = Some(OpenAnything { view, before });
+        self.anything = Some(OpenAnything {
+            view,
+            before,
+            input_focus,
+            memory_before_search,
+        });
         cx.notify();
     }
 
@@ -253,10 +262,21 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Option<FocusHandle> {
         let open = self.anything.take()?;
+        // With Memory behind the search, check who owns the keys before
+        // restoring either AppKit’s responder or the GPUI focus handle.
+        let give_back = give_back
+            && open.memory_before_search.is_none_or(|(request, _)| {
+                open.input_focus.is_focused(window)
+                    && crate::text_services::app_has_keyboard(window)
+                    && self.can_return_from_memory_search(request, window, cx)
+            });
         if give_back {
             if let Some(before) = &open.before {
                 window.focus(before, cx);
                 crate::web_panels::keyboard_to_app(window);
+            }
+            if let Some((request, true)) = open.memory_before_search {
+                self.restore_conversation_memory_keyboard(request, window, cx);
             }
         }
         cx.notify();

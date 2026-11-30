@@ -197,6 +197,7 @@ export class BotRepository {
   private readonly file: string;
   private readonly beforeSave?: () => void;
   private current: State;
+  private readonly membershipGenerations = new Map<string, number>();
 
   constructor(root: string, ownerRunnerId: string, beforeSave?: () => void) {
     this.file = join(root, 'state.json');
@@ -206,8 +207,20 @@ export class BotRepository {
 
   private save(next: State): void {
     this.beforeSave?.();
+    let changedMembers: string[] = [];
+    if (next.teams !== this.current.teams) {
+      // A new Bot could not have been in any previously visible Group.
+      // Reordering a Team or changing its title does not change eligibility.
+      const existing = new Set(this.current.bots.map(bot => bot.id));
+      const membership = (teams: State['teams']) => new Map(teams?.flatMap(team =>
+        team.memberIds.filter(id => existing.has(id)).map(id => [id, team.id] as const)));
+      const before = membership(this.current.teams);
+      const after = membership(next.teams);
+      changedMembers = [...new Set([...before.keys(), ...after.keys()])].filter(id => before.get(id) !== after.get(id));
+    }
     atomicWriteFileSync(this.file, JSON.stringify(next) + '\n', 0o600);
     this.current = next;
+    for (const id of changedMembers) this.membershipGenerations.set(id, this.teamMembershipGeneration(id) + 1);
   }
 
   list(): Bot[] {
@@ -239,6 +252,11 @@ export class BotRepository {
 
   teamIdForBot(botId: string): string {
     return this.current.teams?.find(team => team.memberIds.includes(botId))?.id ?? this.workspaceId();
+  }
+
+  // Leaving and rejoining the same Team invalidates the current summary.
+  teamMembershipGeneration(botId: string): number {
+    return this.membershipGenerations.get(botId) ?? 0;
   }
 
   private checkMembership(teamId: string, memberIds: string[]): string[] {

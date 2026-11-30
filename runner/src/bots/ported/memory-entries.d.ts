@@ -4,6 +4,7 @@ export function cleanEntry(raw: unknown): string;
 export function cleanDay(raw: unknown): string | undefined;
 export function cleanTopic(raw: unknown): string | undefined;
 export function looksSecret(raw: string): boolean;
+export function parseAsk(text: string): { reply: string; changes: unknown[] };
 export function parseReview(text: string): {
   changes: { op: 'add' | 'edit' | 'remove'; entry?: number; text?: string; until?: unknown; team?: unknown; topic?: unknown; for?: unknown; group?: unknown }[];
   leftOut: unknown[];
