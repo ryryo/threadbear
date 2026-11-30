@@ -13,6 +13,7 @@
 use gpui_kit::AsyncApp;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use threadbear_core::private_file;
 use threadbear_web::PanelPage;
@@ -23,11 +24,12 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 struct Staged {
     folder: PathBuf,
     path: PathBuf,
+    stamp: private_file::FileStamp,
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = private_file::remove_if_same(&self.path, self.stamp);
         let _ = std::fs::remove_dir(&self.folder);
     }
 }
@@ -67,7 +69,8 @@ pub(super) async fn dispatch(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, St
             return Ok(None);
         }
         let address = page.address();
-        if !address.starts_with(fixture.origin.as_str())
+        if !threadbear_web::Origin::from_url(&address)
+            .is_ok_and(|origin| origin.as_str() == fixture.origin)
             || !threadbear_web::is_local_fixture_origin_url(&address)
         {
             return Ok(None);
@@ -132,6 +135,15 @@ pub(super) async fn dispatch(cmd: &Value, cx: &mut AsyncApp) -> Result<Value, St
             return Ok(failed("scratch"));
         }
     };
+    let still_selected = cx.update(|cx| {
+        super::browser_selected(thread, cx).as_deref() == Some(tab)
+            && super::browser_tab_page(thread, tab, cx)
+                .is_some_and(|current| Rc::ptr_eq(&current, &page))
+    });
+    if !still_selected || page.hidden() || page.file_document_id() != Some(document) {
+        release(&page, &object, cx).await;
+        return Ok(refused("not_selected"));
+    }
     if set(&page, &object, &staged.path, cx).await.is_err() {
         release(&page, &object, cx).await;
         return Ok(failed("assignment"));
@@ -339,15 +351,24 @@ async fn probe(
 }
 
 fn stage(cx: &mut AsyncApp) -> Result<Staged, String> {
-    let root = cx.update(|cx| -> Result<PathBuf, String> {
+    let scratch = std::env::var_os("WORKSPACE_SCRATCH")
+        .and_then(|path| PathBuf::from(path).canonicalize().ok())
+        .ok_or("file-probe needs a guarded scratch directory")?;
+    let runtime_root = cx.update(|cx| -> Result<PathBuf, String> {
         let runtime = crate::web_runtime::runtime(cx).ok_or("the web runtime is unavailable")?;
         runtime
             .read(cx)
             .layout
             .as_ref()
-            .map(|layout| layout.root.join("file-probe-fixture"))
+            .map(|layout| layout.root.clone())
             .ok_or_else(|| "the web runtime has no temporary root".to_owned())
     })?;
+    let root = runtime_root
+        .canonicalize()
+        .ok()
+        .filter(|root| root.starts_with(&scratch))
+        .ok_or("the web runtime is outside the guarded scratch")?
+        .join("file-probe-fixture");
     private_file::dir(&root).map_err(|_| "the probe scratch is unavailable".to_owned())?;
     private_file::private_dir(&root).map_err(|_| "the probe scratch is not private".to_owned())?;
     let nanos = SystemTime::now()
@@ -361,7 +382,13 @@ fn stage(cx: &mut AsyncApp) -> Result<Staged, String> {
         let _ = std::fs::remove_dir(&folder);
         return Err("the probe file is unavailable".to_owned());
     }
-    Ok(Staged { folder, path })
+    let stamp = private_file::FileStamp::of_path(&path)
+        .map_err(|_| "the probe file could not be identified".to_owned())?;
+    Ok(Staged {
+        folder,
+        path,
+        stamp,
+    })
 }
 
 fn refused(reason: &str) -> Value {
