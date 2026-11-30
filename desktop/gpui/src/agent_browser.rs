@@ -17,6 +17,7 @@ use crate::highlights::{icon, palette, tipped_as, with_scroll_bar, SidePane};
 use crate::push_button::PushButton;
 use crate::spinner::Spinner;
 use crate::style::{self, px};
+use crate::tips::Tip as _;
 use crate::web_panels::tab_lifetime::{self, SavedTab};
 use futures::channel::oneshot;
 use futures::StreamExt as _;
@@ -3234,14 +3235,18 @@ impl SidePane {
             crate::web_panels::keyboard_to_app(window);
             this.browser_site_data_dialog(&reset_thread, &reset_id, window, cx);
         });
-        Button::new("browser-reset-site-data")
-            .icon(crate::icons::symbol("trash"))
-            .small()
-            .outline()
-            .tooltip(tip)
-            .accessibility_label(label)
-            .disabled(state.is_err())
-            .on_click(reset)
+        div()
+            .id("browser-site-data-action")
+            .tip(tip)
+            .child(
+                Button::new("browser-reset-site-data")
+                    .icon(crate::icons::symbol("trash"))
+                    .small()
+                    .outline()
+                    .accessibility_label(label)
+                    .disabled(state.is_err())
+                    .on_click(reset),
+            )
             .into_any_element()
     }
 
@@ -3542,6 +3547,8 @@ impl SidePane {
         });
         let bar = h_flex().gap(px(5.)).p(px(6.)).flex_none().child(
             div()
+                .id("browser-address-field")
+                .tip(tr!("Enter a URL or search"))
                 .flex_1()
                 .min_w_0()
                 .bg(p.hover)

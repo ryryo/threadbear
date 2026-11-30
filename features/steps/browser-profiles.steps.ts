@@ -426,6 +426,7 @@ async function selectedSiteDataWorkers(world: ProfileWorld): Promise<WorkerView[
 }
 
 async function loadAddress(world: ProfileWorld, url: string, title: string): Promise<void> {
+  await world.app.do({ cmd: 'click', tip: 'Enter a URL or search' });
   await world.app.do({ cmd: 'type', text: url, here: true });
   await world.app.do({ cmd: 'return' });
   await world.until(`the selected Browser tab at ${title}`, d => {

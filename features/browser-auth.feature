@@ -28,7 +28,7 @@ Feature: Browser HTTP authentication
   Scenario: Switching tabs cancels a held Basic challenge
     Given the Browser has an isolated temporary page open in this thread
     When the selected Browser page asks the synthetic auth fixture
-    And I choose the Browser tab "Panel home"
+    And I open an empty Browser tab
     Then the Browser authentication decision reason is "selection"
     And the Browser has no pending authentication
     When I try to answer the stale auth request

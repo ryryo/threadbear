@@ -131,9 +131,9 @@ Then('the Browser authentication bar asks for the loopback Basic credential', as
 });
 
 When('I give the synthetic fixture credentials from the auth bar', async function (this: AuthWorld) {
-  await this.app.do({ cmd: 'click', title: 'Username' });
+  await this.app.do({ cmd: 'click', tip: 'Username' });
   await this.app.do({ cmd: 'type', text: sites().authUser, here: true });
-  await this.app.do({ cmd: 'click', title: 'Password' });
+  await this.app.do({ cmd: 'click', tip: 'Password' });
   await this.app.do({ cmd: 'type', text: sites().authPassword, here: true });
   await this.app.do({ cmd: 'click', title: 'Sign in' });
 });
@@ -270,8 +270,8 @@ Then('the auth automation seam refuses non-fixture credentials', async function 
 Then('the Browser authentication decision reason is {string}', async function (this: AuthWorld, reason: string) {
   const key = this.authKey;
   assert.ok(key);
-  const shown = page(await this.app.dump(), key);
-  assert.equal(shown?.lastAuthentication?.reason, reason);
+  await this.until(`the Browser authentication decision ${reason}`, (d) =>
+    page(d, key)?.lastAuthentication?.reason === reason);
 });
 
 Then('the Browser has no pending authentication', async function (this: AuthWorld) {
@@ -288,7 +288,9 @@ Then('the Browser has a pending authentication', async function (this: AuthWorld
 When('I navigate the pending auth Browser page to its second page', async function (this: AuthWorld) {
   const key = this.authKey;
   assert.ok(key);
-  await evalAt(this, key, `location.href = '/auth/second'; true`);
+  await this.app.do({ cmd: 'click', tip: 'Enter a URL or search' });
+  await this.app.do({ cmd: 'type', text: sites().authSecond, here: true });
+  await this.app.do({ cmd: 'return' });
   await this.until('the second auth page', (d) => {
     const shown = page(d, key);
     return shown?.title === 'Second auth page' && shown.loading === false ? d : undefined;

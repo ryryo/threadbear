@@ -127,6 +127,7 @@ When('the isolated Browser page asks for notification permission', async functio
   assert.ok(tab, 'the Browser has no selected tab');
   const key = keyOf(this, tab);
   this.permissionKey = key;
+  const before = await evalAt(this, key, 'Notification.permission');
   // A synthetic button click gives Chromium the user activation a
   // Notification.requestPermission() prompt needs. It is DevTools' input,
   // not a real pointer or key.
@@ -137,7 +138,8 @@ When('the isolated Browser page asks for notification permission', async functio
        const button = document.createElement('button');
        button.id = 'tb-permission-request';
        button.textContent = 'Ask for notifications';
-       button.onclick = () => {
+       button.onclick = (event) => {
+         window.__tbPermissionGesture = { active: navigator.userActivation.isActive, trusted: event.isTrusted };
          window.__tbPermissionResult = 'pending';
          Notification.requestPermission().then((value) => { window.__tbPermissionResult = String(value); });
        };
@@ -160,9 +162,12 @@ When('the isolated Browser page asks for notification permission', async functio
     const state = await evalAt(this, key, `({
       secure: window.isSecureContext,
       default: Notification.permission,
+      gesture: window.__tbPermissionGesture,
       result: window.__tbPermissionResult
     })`).catch(() => null);
-    throw new Error(`The Browser did not expose the callback. Synthetic page state: ${JSON.stringify(state)}`, {
+    const shown = page(await this.app.dump(), key);
+    const diagnostic = { before, state, lastDecision: shown?.lastPermission?.reason, loading: shown?.loading };
+    throw new Error(`The Browser did not expose the callback. Synthetic page state: ${JSON.stringify(diagnostic)}`, {
       cause: error,
     });
   }
