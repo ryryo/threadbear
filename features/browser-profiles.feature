@@ -61,13 +61,14 @@ Feature: Named Browser profiles in the Browser pane
   @browser.profiles @panel.web @web-runtime @swift-pending @gpui-pending
   Scenario: Clone a tab into a different named profile without moving its page or storage
     Given the Browser has two live tabs in this thread
+    And I load the video page of the other fixture in the selected Browser tab
     And I remember the open Browser tabs
     And tab B is visible with an unfinished chat draft
     And I remember the Browser thread draft
     And the visible Browser page has synthetic site data
     When I create a named Browser profile "Work notes"
-    And I choose the Browser tab "Video"
-    And I open the profile menu
+    Then the Browser tab strip shows "Video" selected
+    When I open the profile menu
     Then the profile menu offers "Clone this tab to…"
     When I clone this tab into "Work notes"
     Then a clone of "Video" is selected in a different profile
@@ -86,13 +87,11 @@ Feature: Named Browser profiles in the Browser pane
   Scenario: Reset exactly one origin's site data in one exclusive profile
     Given the Browser has two live tabs in this thread
     When I create a named Browser profile "Work notes"
-    And I open a named Browser tab in "Work notes"
     And I load the second page of the home fixture in the selected Browser tab
     And I seed synthetic site data in the selected Browser tab as "work-home"
     And the selected Browser tab has an inert service worker registration
     And I remember the selected Browser tab as "work"
     When I create a named Browser profile "Personal notes"
-    And I open a named Browser tab in "Personal notes"
     And I load the docs page of the other fixture in the selected Browser tab
     And I seed synthetic site data in the selected Browser tab as "personal-other"
     And the selected Browser tab has an inert service worker registration

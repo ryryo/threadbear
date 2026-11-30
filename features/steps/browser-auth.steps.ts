@@ -101,10 +101,16 @@ When('the selected Browser page asks the synthetic auth fixture', async function
   // 401 page. DevTools' click gives it the page gesture a person's click does,
   // not a real pointer.
   okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key, selector: '#auth' }));
-  await this.until('the Browser auth callback', (d) => {
-    const shown = page(d, this.authKey ?? '');
-    return shown?.authentication ? d : undefined;
-  }, 25_000);
+  try {
+    await this.until('the Browser auth callback', (d) => {
+      const shown = page(d, key);
+      return shown?.authentication ? d : undefined;
+    }, 25_000);
+  } catch (error) {
+    throw new Error(`The Browser did not expose the callback. Synthetic HTTP counts: ${JSON.stringify(sites().authCounts())}`, {
+      cause: error,
+    });
+  }
   const pending = await currentAuth(this);
   this.authId = pending.id;
   this.authOrigin = pending.origin;

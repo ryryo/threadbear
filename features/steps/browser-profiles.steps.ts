@@ -461,6 +461,10 @@ When('I load the docs page of the other fixture in the selected Browser tab', as
   await loadAddress(this, `${sites().other}/docs`, 'Docs');
 });
 
+When('I load the video page of the other fixture in the selected Browser tab', async function (this: ProfileWorld) {
+  await loadAddress(this, `${sites().other}/video`, 'Video');
+});
+
 When('I remember the selected Browser tab as {string}', async function (this: ProfileWorld, name: string) {
   const tab = selectedTab(await this.app.dump() as BrowserDump);
   assert.ok(tab, 'the Browser has a selected tab');
@@ -574,6 +578,10 @@ Then('the site-data route for the selected Browser tab is not busy', async funct
 });
 
 When('I open the Browser site-data confirmation', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has a selected tab');
+  const route = await siteDataRoute(this, tab.id);
+  assert.equal(route.available, true, `site-data route refused: ${route.reason ?? 'unknown'}`);
   await this.app.do({ cmd: 'click', tip: "Reset this page's Browser site data" });
   await waitForButton(this, 'Reset site data');
 });

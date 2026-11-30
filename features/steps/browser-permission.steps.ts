@@ -151,11 +151,21 @@ When('the isolated Browser page asks for notification permission', async functio
     key,
     selector: '#tb-permission-request',
   }));
-  await this.until('the Browser permission callback', (d) => {
-    const shown = page(d, this.permissionKey ?? '');
-    const permission = shown?.permission;
-    return permission !== undefined && permission !== null ? d : undefined;
-  });
+  try {
+    await this.until('the Browser permission callback', (d) => {
+      const permission = page(d, key)?.permission;
+      return permission !== undefined && permission !== null ? d : undefined;
+    });
+  } catch (error) {
+    const state = await evalAt(this, key, `({
+      secure: window.isSecureContext,
+      default: Notification.permission,
+      result: window.__tbPermissionResult
+    })`).catch(() => null);
+    throw new Error(`The Browser did not expose the callback. Synthetic page state: ${JSON.stringify(state)}`, {
+      cause: error,
+    });
+  }
   const pending = await currentPermission(this);
   this.permissionId = pending.id;
 });
