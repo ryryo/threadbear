@@ -81,8 +81,6 @@ type DevToolsReply = oneshot::Sender<Result<Json, String>>;
 
 /// Unique for the life of the app, never reused across a restarted page.
 static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
-/// Fixture-only staging names; never shared with a production download.
-static NEXT_FIXTURE_DOWNLOAD: AtomicU64 = AtomicU64::new(1);
 /// Unique for one app-owned Browser transfer. It is opaque and never encodes
 /// a URL, path, page, document or CEF handle.
 static NEXT_OWNED_DOWNLOAD: AtomicU64 = AtomicU64::new(1);
@@ -507,18 +505,6 @@ impl PanelPage {
         kind: Kind,
     ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
         Self::open_inner(parent, url, kind, None, None)
-    }
-
-    /// Opens a page with a selected named or isolated Browser profile. Only
-    /// `Kind::Browser` may receive one; every other kind keeps its existing
-    /// context selection.
-    pub(crate) fn open_with_profile(
-        parent: *mut c_void,
-        url: &str,
-        kind: Kind,
-        profile: Option<ProfileContext>,
-    ) -> Result<(PanelPage, mpsc::UnboundedReceiver<Event>), String> {
-        Self::open_with_profile_and_file_host(parent, url, kind, profile, None)
     }
 
     /// A Browser page with the parent's existing private media host. The
@@ -1779,7 +1765,7 @@ impl PanelPage {
             let state = state.as_mut()?;
             match state.answer(id, answer, selected, std::time::Instant::now()) {
                 browser_auth::AnswerOutcome::Settled(settled) => Some(settled),
-                browser_auth::AnswerOutcome::Refused(_) => None,
+                browser_auth::AnswerOutcome::Refused => None,
             }
         });
         if let Some(settled) = settled {

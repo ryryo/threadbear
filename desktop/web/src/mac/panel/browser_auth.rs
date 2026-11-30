@@ -191,14 +191,16 @@ pub struct Challenge<'a> {
 }
 
 /// What the parent can prove about the request. `TopDocument` means the
-/// browser's committed main-frame document is at this exact origin;
-/// `BrowserOnly` is the honest CEF-only value and is always refused.
+/// browser's committed main-frame document is at this exact origin. The
+/// CEF-only `BrowserOnly` value is test support for the refusal path; no
+/// production caller supplies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {
     TopDocument {
         document: DocumentId,
         origin: Origin,
     },
+    #[cfg(test)]
     BrowserOnly,
 }
 
@@ -220,6 +222,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    #[cfg(test)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Proxy => "the challenge is from a proxy",
@@ -276,16 +279,17 @@ pub struct SelectedAuthContext {
 }
 
 /// The result of opening one native callback. `Refused` returns the handle so
-/// the caller can cancel it exactly once.
+/// the caller can cancel it exactly once. The opened view is in page state;
+/// the checked helper below returns it with an exact refusal reason for tests.
 pub enum OpenOutcome<H> {
-    Opened(AuthView),
-    Refused(Refusal, H),
+    Opened,
+    Refused(H),
 }
 
-/// One callback to settle, or why an answer touched nothing.
+/// One callback to settle, or an answer that touched nothing.
 pub enum AnswerOutcome<H> {
     Settled(Settlement<H>),
-    Refused(AnswerRefusal),
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +300,7 @@ pub enum AnswerRefusal {
 }
 
 impl AnswerRefusal {
+    #[cfg(test)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NoRequest => "there is no matching authentication challenge",
@@ -415,32 +420,50 @@ impl<H: AuthHandle> LiveAuth<H> {
         handle: H,
         now: Instant,
     ) -> OpenOutcome<H> {
+        match self.open_checked(challenge, evidence, transport, handle, now) {
+            Ok(_) => OpenOutcome::Opened,
+            Err((_, handle)) => OpenOutcome::Refused(handle),
+        }
+    }
+
+    /// The checked form used by the production wrapper and the policy tests.
+    /// Production only needs the handle and the opened view through page
+    /// state; the refusal reason is not logged or exposed.
+    fn open_checked(
+        &mut self,
+        challenge: &Challenge<'_>,
+        evidence: Evidence,
+        transport: Transport<'_>,
+        handle: H,
+        now: Instant,
+    ) -> Result<AuthView, (Refusal, H)> {
         if self.closed {
-            return OpenOutcome::Refused(Refusal::Closed, handle);
+            return Err((Refusal::Closed, handle));
         }
         if self.pending.is_some() {
-            return OpenOutcome::Refused(Refusal::Pending, handle);
+            return Err((Refusal::Pending, handle));
         }
         let valid = match validate(challenge, transport) {
             Ok(valid) => valid,
-            Err(refusal) => return OpenOutcome::Refused(refusal, handle),
+            Err(refusal) => return Err((refusal, handle)),
         };
         let origin = match evidence {
             Evidence::TopDocument { document, origin } => {
                 if document != self.document {
-                    return OpenOutcome::Refused(Refusal::StaleDocument, handle);
+                    return Err((Refusal::StaleDocument, handle));
                 }
                 if origin != valid.origin {
-                    return OpenOutcome::Refused(Refusal::FrameAuthority, handle);
+                    return Err((Refusal::FrameAuthority, handle));
                 }
                 origin
             }
+            #[cfg(test)]
             Evidence::BrowserOnly => {
-                return OpenOutcome::Refused(Refusal::FrameAuthority, handle);
+                return Err((Refusal::FrameAuthority, handle));
             }
         };
         let Some(expires_at) = now.checked_add(AUTH_TIMEOUT) else {
-            return OpenOutcome::Refused(Refusal::FrameAuthority, handle);
+            return Err((Refusal::FrameAuthority, handle));
         };
         let id = self.next;
         self.next = self.next.wrapping_add(1);
@@ -457,7 +480,7 @@ impl<H: AuthHandle> LiveAuth<H> {
         };
         let view = pending.view();
         self.pending = Some(pending);
-        OpenOutcome::Opened(view)
+        Ok(view)
     }
 
     /// Answer exactly one request. A stale, cross-tab, cross-origin or
@@ -470,47 +493,63 @@ impl<H: AuthHandle> LiveAuth<H> {
         selected: &SelectedAuthContext,
         now: Instant,
     ) -> AnswerOutcome<H> {
+        match self.answer_checked(id, answer, selected, now) {
+            Ok(settled) => AnswerOutcome::Settled(settled),
+            Err(_) => AnswerOutcome::Refused,
+        }
+    }
+
+    /// The checked form used by the production wrapper and the policy tests.
+    /// Production only needs the settlement or the fact that nothing was
+    /// touched; refusal reasons are not logged or exposed.
+    fn answer_checked(
+        &mut self,
+        id: u64,
+        answer: AuthAnswer,
+        selected: &SelectedAuthContext,
+        now: Instant,
+    ) -> Result<Settlement<H>, AnswerRefusal> {
         let Some(pending) = self.pending.as_ref() else {
-            return AnswerOutcome::Refused(AnswerRefusal::NoRequest);
+            return Err(AnswerRefusal::NoRequest);
         };
         if pending.id != id {
-            return AnswerOutcome::Refused(AnswerRefusal::NoRequest);
+            return Err(AnswerRefusal::NoRequest);
         }
         let expired = now >= pending.expires_at;
         let stale = !self.selected_matches(pending, selected);
         if expired || stale {
             let reason = if expired { "timeout" } else { "stale" };
             return match self.take_cancel(reason) {
-                Some(settled) => AnswerOutcome::Settled(settled),
-                None => AnswerOutcome::Refused(AnswerRefusal::NoRequest),
+                Some(settled) => Ok(settled),
+                None => Err(AnswerRefusal::NoRequest),
             };
         }
         if let AuthAnswer::Accept { username, password } = &answer {
             if username.trim().is_empty() || password.as_str().is_empty() {
-                return AnswerOutcome::Refused(AnswerRefusal::EmptyCredential);
+                return Err(AnswerRefusal::EmptyCredential);
             }
             if username.len() > MAX_USERNAME_BYTES
                 || password.as_str().len() > MAX_PASSWORD_BYTES
                 || username.chars().any(char::is_control)
                 || password.as_str().chars().any(char::is_control)
             {
-                return AnswerOutcome::Refused(AnswerRefusal::InvalidCredential);
+                return Err(AnswerRefusal::InvalidCredential);
             }
         }
         let Some(pending) = self.pending.take() else {
-            return AnswerOutcome::Refused(AnswerRefusal::NoRequest);
+            return Err(AnswerRefusal::NoRequest);
         };
         match answer {
             AuthAnswer::Cancel => {
                 self.record(&pending, "cancelled", false);
-                AnswerOutcome::Settled(Settlement {
+                Ok(Settlement {
                     handle: pending.handle,
                     answer: AuthAnswer::Cancel,
                 })
             }
             AuthAnswer::Accept { .. } => {
                 self.record(&pending, "accepted", true);
-                AnswerOutcome::Settled(Settlement {
+                Ok(Settlement {
                     handle: pending.handle,
                     answer,
                 })
@@ -727,7 +766,7 @@ mod tests {
             document: auth.document(),
             origin: origin(),
         };
-        match auth.open(
+        match auth.open_checked(
             &challenge(),
             evidence,
             Transport::LocalFixture {
@@ -736,8 +775,8 @@ mod tests {
             handle,
             Instant::now(),
         ) {
-            OpenOutcome::Opened(view) => view,
-            OpenOutcome::Refused(refusal, _) => panic!("refused: {}", refusal.as_str()),
+            Ok(view) => view,
+            Err((refusal, _)) => panic!("refused: {}", refusal.as_str()),
         }
     }
 
@@ -749,24 +788,24 @@ mod tests {
         assert_eq!(view.origin, "http://127.0.0.1:43119");
         assert_eq!(view.scheme, "basic");
 
-        match auth.answer(
+        match auth.answer_checked(
             view.id,
             AuthAnswer::accept("synthetic".to_owned(), "s3cret".to_owned()),
             &selected(),
             Instant::now(),
         ) {
-            AnswerOutcome::Settled(settlement) => settlement.settle(),
-            AnswerOutcome::Refused(refusal) => panic!("refused: {}", refusal.as_str()),
+            Ok(settlement) => settlement.settle(),
+            Err(refusal) => panic!("refused: {}", refusal.as_str()),
         }
         assert_eq!(handle.calls(), vec![Call::Accept]);
 
-        match auth.answer(
+        match auth.answer_checked(
             view.id,
             AuthAnswer::accept("again".to_owned(), "again".to_owned()),
             &selected(),
             Instant::now(),
         ) {
-            AnswerOutcome::Refused(AnswerRefusal::NoRequest) => {}
+            Err(AnswerRefusal::NoRequest) => {}
             _ => panic!("a second answer must not settle"),
         }
         assert_eq!(handle.calls(), vec![Call::Accept]);
@@ -781,9 +820,9 @@ mod tests {
         let mut auth = LiveAuth::new(PageId::new(11), 7);
         let handle = Fake::new();
         let view = open(&mut auth, handle.clone());
-        match auth.answer(view.id, AuthAnswer::Cancel, &selected(), Instant::now()) {
-            AnswerOutcome::Settled(settlement) => settlement.settle(),
-            AnswerOutcome::Refused(refusal) => panic!("refused: {}", refusal.as_str()),
+        match auth.answer_checked(view.id, AuthAnswer::Cancel, &selected(), Instant::now()) {
+            Ok(settlement) => settlement.settle(),
+            Err(refusal) => panic!("refused: {}", refusal.as_str()),
         }
         assert_eq!(handle.calls(), vec![Call::Cancel]);
         assert!(auth.view(Instant::now()).is_none());
@@ -796,7 +835,7 @@ mod tests {
     #[test]
     fn browser_only_evidence_and_url_userinfo_are_refused() {
         let mut auth = LiveAuth::new(PageId::new(11), 7);
-        match auth.open(
+        match auth.open_checked(
             &challenge(),
             Evidence::BrowserOnly,
             Transport::LocalFixture {
@@ -805,14 +844,14 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::FrameAuthority, handle) => handle.cancel(),
+            Err((Refusal::FrameAuthority, handle)) => handle.cancel(),
             _ => panic!("a browser-only callback has no top-document authority"),
         }
         let page_url = Challenge {
             origin_url: "http://user@127.0.0.1:43119/account",
             ..challenge()
         };
-        match auth.open(
+        match auth.open_checked(
             &page_url,
             Evidence::TopDocument {
                 document: auth.document(),
@@ -824,7 +863,7 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::InvalidOrigin, handle) => handle.cancel(),
+            Err((Refusal::InvalidOrigin, handle)) => handle.cancel(),
             _ => panic!("userinfo cannot be used as origin evidence"),
         }
         assert!(auth.view(Instant::now()).is_none());
@@ -833,14 +872,14 @@ mod tests {
     #[test]
     fn production_requires_https_and_the_fixture_is_loopback_only() {
         let mut auth = LiveAuth::new(PageId::new(11), 7);
-        match auth.open(
+        match auth.open_checked(
             &challenge(),
             evidence(),
             Transport::HttpsOnly,
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::InsecureTransport, handle) => handle.cancel(),
+            Err((Refusal::InsecureTransport, handle)) => handle.cancel(),
             _ => panic!("production must refuse an HTTP credential"),
         }
         let nonlocal = Challenge {
@@ -849,7 +888,7 @@ mod tests {
             port: 80,
             ..challenge()
         };
-        match auth.open(
+        match auth.open_checked(
             &nonlocal,
             Evidence::TopDocument {
                 document: auth.document(),
@@ -861,11 +900,11 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::NonLocalFixture, handle) => handle.cancel(),
+            Err((Refusal::NonLocalFixture, handle)) => handle.cancel(),
             _ => panic!("the fixture transport must be its exact loopback origin"),
         }
 
-        match auth.open(
+        match auth.open_checked(
             &challenge(),
             evidence(),
             Transport::LocalFixture {
@@ -874,7 +913,7 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::NonLocalFixture, handle) => handle.cancel(),
+            Err((Refusal::NonLocalFixture, handle)) => handle.cancel(),
             _ => panic!("the fixture transport must be its exact origin"),
         }
 
@@ -884,7 +923,7 @@ mod tests {
             port: 43119,
             ..challenge()
         };
-        match auth.open(
+        match auth.open_checked(
             &secure,
             Evidence::TopDocument {
                 document: auth.document(),
@@ -894,8 +933,8 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Opened(view) => assert_eq!(view.origin, "https://127.0.0.1:43119"),
-            OpenOutcome::Refused(refusal, _) => panic!("refused: {}", refusal.as_str()),
+            Ok(view) => assert_eq!(view.origin, "https://127.0.0.1:43119"),
+            Err((refusal, _)) => panic!("refused: {}", refusal.as_str()),
         }
         auth.dismiss()
             .expect("the secure challenge settles")
@@ -910,7 +949,7 @@ mod tests {
             is_proxy: true,
             ..challenge()
         };
-        match auth.open(
+        match auth.open_checked(
             &proxy,
             evidence(),
             Transport::LocalFixture {
@@ -919,7 +958,7 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::Proxy, handle) => {
+            Err((Refusal::Proxy, handle)) => {
                 let fake = handle;
                 fake.cancel();
             }
@@ -927,7 +966,7 @@ mod tests {
         }
 
         let foreign = challenge();
-        match auth.open(
+        match auth.open_checked(
             &foreign,
             Evidence::TopDocument {
                 document: auth.document(),
@@ -939,7 +978,7 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::FrameAuthority, handle) => handle.cancel(),
+            Err((Refusal::FrameAuthority, handle)) => handle.cancel(),
             _ => panic!("a foreign challenge must be refused"),
         }
 
@@ -947,7 +986,7 @@ mod tests {
             scheme: Some("ntlm"),
             ..challenge()
         };
-        match auth.open(
+        match auth.open_checked(
             &ntlm,
             evidence(),
             Transport::LocalFixture {
@@ -956,7 +995,7 @@ mod tests {
             Fake::new(),
             Instant::now(),
         ) {
-            OpenOutcome::Refused(Refusal::UnsupportedScheme, handle) => handle.cancel(),
+            Err((Refusal::UnsupportedScheme, handle)) => handle.cancel(),
             _ => panic!("an unsupported scheme must be refused"),
         }
 
@@ -990,9 +1029,9 @@ mod tests {
         let view = open(&mut auth, handle.clone());
         let mut other = selected();
         other.document = 1;
-        match auth.answer(view.id, AuthAnswer::Cancel, &other, Instant::now()) {
-            AnswerOutcome::Settled(settlement) => settlement.settle(),
-            AnswerOutcome::Refused(_) => panic!("a stale answer settles as a cancel"),
+        match auth.answer_checked(view.id, AuthAnswer::Cancel, &other, Instant::now()) {
+            Ok(settlement) => settlement.settle(),
+            Err(_) => panic!("a stale answer settles as a cancel"),
         }
         assert_eq!(handle.calls(), vec![Call::Cancel]);
         assert_eq!(auth.last().map(|last| last.reason), Some("stale"));
@@ -1003,13 +1042,13 @@ mod tests {
         let mut auth = LiveAuth::new(PageId::new(11), 7);
         let handle = Fake::new();
         let view = open(&mut auth, handle.clone());
-        match auth.answer(
+        match auth.answer_checked(
             view.id,
             AuthAnswer::accept(String::new(), "s3cret".to_owned()),
             &selected(),
             Instant::now(),
         ) {
-            AnswerOutcome::Refused(AnswerRefusal::EmptyCredential) => {}
+            Err(AnswerRefusal::EmptyCredential) => {}
             _ => panic!("an empty username must not settle"),
         }
         assert!(auth.view(Instant::now()).is_some());
@@ -1032,13 +1071,13 @@ mod tests {
             ("user\nname".to_owned(), "s3cret".to_owned()),
             ("synthetic".to_owned(), "pass\0word".to_owned()),
         ] {
-            match auth.answer(
+            match auth.answer_checked(
                 view.id,
                 AuthAnswer::accept(username, password),
                 &selected(),
                 Instant::now(),
             ) {
-                AnswerOutcome::Refused(AnswerRefusal::InvalidCredential) => {}
+                Err(AnswerRefusal::InvalidCredential) => {}
                 _ => panic!("an invalid credential must not settle"),
             }
         }
@@ -1109,7 +1148,7 @@ mod tests {
             origin: Origin::from_url(&origin_url).unwrap(),
         };
         let handle = Fake::new();
-        let view = match auth.open(
+        let view = match auth.open_checked(
             &challenge,
             evidence,
             Transport::LocalFixture {
@@ -1118,10 +1157,10 @@ mod tests {
             handle.clone(),
             Instant::now(),
         ) {
-            OpenOutcome::Opened(view) => view,
-            OpenOutcome::Refused(refusal, _) => panic!("refused: {}", refusal.as_str()),
+            Ok(view) => view,
+            Err((refusal, _)) => panic!("refused: {}", refusal.as_str()),
         };
-        match auth.answer(
+        match auth.answer_checked(
             view.id,
             AuthAnswer::accept("synthetic".to_owned(), "s3cret".to_owned()),
             &SelectedAuthContext {
@@ -1130,8 +1169,8 @@ mod tests {
             },
             Instant::now(),
         ) {
-            AnswerOutcome::Settled(settlement) => settlement.settle(),
-            AnswerOutcome::Refused(refusal) => panic!("refused: {}", refusal.as_str()),
+            Ok(settlement) => settlement.settle(),
+            Err(refusal) => panic!("refused: {}", refusal.as_str()),
         }
         assert_eq!(handle.calls(), vec![Call::Accept]);
 

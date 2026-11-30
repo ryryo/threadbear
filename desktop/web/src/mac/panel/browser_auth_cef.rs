@@ -201,8 +201,8 @@ pub(crate) fn handle(
                             None => Transport::HttpsOnly,
                         };
                         match state.open(&challenge, evidence, transport, handle, Instant::now()) {
-                            OpenOutcome::Opened(_) => true,
-                            OpenOutcome::Refused(_, returned) => {
+                            OpenOutcome::Opened => true,
+                            OpenOutcome::Refused(returned) => {
                                 refused = Some(returned);
                                 false
                             }
