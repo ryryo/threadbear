@@ -230,6 +230,22 @@ Feature: Bot workspace
     And I create "Model editor" in the original form
     Then the Bot "Model editor" and its first conversation use Sonnet and High effort
 
+  @bots.execution_settings @bots @web-runtime @swift-pending
+  Scenario: An existing Bot uses its saved model and folder in a new conversation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Bot Runner offers "Fixture Sonnet"
+    When I create a Bot called "Settings editor" from the Bots page
+    And I open the original Bot profile editor
+    And I save "Fixture Sonnet" and High effort in the original Bot settings
+    And I close the original Bot profile editor
+    And I set the Bot working folder to a new fixture folder
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    Then the new Bot conversation uses Sonnet, High effort and the chosen folder
+    When I send "Write a short headline"
+    Then the transcript shows a reply starting "日本語の見出し案。"
+
   @bots.kickoff_retry @bots.creation_models @bots @web-runtime @swift-pending
   Scenario: Retry on the first Bot conversation continues after its usage failure
     Given the app is connected to an isolated Bot Runner

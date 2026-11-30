@@ -84,6 +84,15 @@ export class BotCreationCatalog {
     return { generation, models, agents, defaultModel };
   }
 
+  executionView(binding: Bot['modelBinding']) {
+    const { choices, models, generation } = this.snapshot();
+    const selected = binding && choices.find(({ row, account, model }) => account.id === binding.accountId &&
+      account.provider === binding.provider && model.id === binding.model &&
+      Boolean(binding.local) === row.ref.startsWith('local-acp-') && row.id !== 'default');
+    return { generation, models, model: selected?.row.ref ?? null, effort: binding?.effort ?? null,
+      unavailable: Boolean(binding && !selected) };
+  }
+
   binding(generation: string, ref: string | undefined, effort: EffortLevel | null | undefined): Bot['modelBinding'] {
     const current = this.snapshot();
     if (generation !== current.generation) throw new Error('Refresh the available Bot models before choosing one.');

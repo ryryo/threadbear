@@ -2352,7 +2352,10 @@ The owning Runner keeps the Bot settings and memory. **Worker requests** shows
 the runs and opens their results from the original conversation.
 
 In a Bot's **Settings**, choose **Open profile editor** to edit its name,
-label or instructions. Name and label save on Enter or when you leave the
+label, instructions, model or thinking level. Set **Working folder** from
+Settings to choose the directory for new conversations. The saved model,
+thinking level and folder apply when you start a new conversation.
+Name and label save on Enter or when you leave the
 field. Instructions can have multiple lines and save when you leave the
 field. Escape restores the saved text. The **Memory** card shows how many
 notes this Bot has. Choose **Manage** to open the Bot's Memory tab.

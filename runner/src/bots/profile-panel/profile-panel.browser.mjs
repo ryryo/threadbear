@@ -4,6 +4,7 @@ import { ProfilePanel } from './profile-panel.mjs';
 import { MemoryDialog } from './memory-dialog.mjs';
 import { memoryChanges } from './memory-change-retry.mjs';
 import { language, t } from './avatar-i18n.mjs';
+import { DICTIONARY, installLocale } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
 
 const code = window.location.hash.slice(1);
 const { pathname, search } = window.location;
@@ -12,6 +13,11 @@ const preferences = new URLSearchParams(search);
 document.documentElement.lang = language;
 document.body.toggleAttribute('data-ds-dark-theme', preferences.get('theme') === 'dark');
 const root = createRoot(document.getElementById('root'));
+installLocale({
+  getLocale: () => ({ active: language }), register: () => {},
+  bind: () => (key, params = {}) => (DICTIONARY[language]?.[key] ?? key)
+    .replace(/\{(\w+)\}/g, (part, name) => Object.hasOwn(params, name) ? String(params[name]) : part),
+});
 
 async function request(path, method, data) {
   const response = await fetch(path, {
@@ -59,12 +65,19 @@ function ConversationMemoryDialog({ owner }) {
 }
 
 async function mountProfile() {
-  const initial = await request('/api/profile', 'GET');
+  const [initial, initialExecution] = await Promise.all([
+    request('/api/profile', 'GET'),
+    request('/api/execution', 'GET').catch(error => {
+      if (error.status !== 404) throw error;
+      return undefined;
+    }),
+  ]);
   const selected = botId => {
     if (botId !== initial.id) throw new Error('Reopen this Bot profile in Threadbear.');
   };
   root.render(h(ProfilePanel, {
-    initial, t, appearance: true,
+    initial, initialExecution, t, appearance: true,
+    saveExecution: input => request('/api/execution', 'PATCH', input),
     library: {
       avatarLibrary: ({ offset, limit }) => request('/api/avatar-library?' + new URLSearchParams({ offset, limit }), 'GET'),
       importAvatars: items => request('/api/avatar-library', 'POST', { items }),

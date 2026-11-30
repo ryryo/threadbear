@@ -3,27 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { botBrowserAdapter, botClientSource } from './bot-browser-adapter.mjs';
 
 const assets = new URL('../runner/src/bots/profile-panel/', import.meta.url);
-const original = new URL('../third_party/dsbot/baseline/', import.meta.url);
-const client = new URL('ds-bot/src/client/', original);
-const adapter = {
-  name: 'threadbear-bot-create',
-  setup(build) {
-    build.onResolve({ filter: /^\.\/dsh-primitives\.js$/ }, args => {
-      if (args.importer.startsWith(fileURLToPath(client))) return { path: fileURLToPath(new URL('app/ui/src/primitives.js', original)) };
-    });
-    build.onResolve({ filter: /^\.\/api\.js$/ }, args => {
-      if (args.importer.startsWith(fileURLToPath(client))) return { path: fileURLToPath(new URL('create-panel-api.mjs', assets)) };
-    });
-    build.onResolve({ filter: /^\.\/agent-routes\.js$/ }, args => {
-      if (args.importer.startsWith(fileURLToPath(client))) return { path: fileURLToPath(new URL('create-agent-routes.mjs', assets)) };
-    });
-  },
-};
 const settings = {
   absWorkingDir: fileURLToPath(new URL('..', import.meta.url)),
-  bundle: true, write: false, plugins: [adapter],
+  bundle: true, write: false, plugins: [botBrowserAdapter],
   define: { 'process.env.NODE_ENV': '"production"' },
 };
 const page = await build({
@@ -41,7 +26,7 @@ const style = await build({
       import { themeCss, allThemes } from './themes.js'
       process.stdout.write(botOwnCss(SHELL_CSS + MODEL_CSS + BOT_SETTINGS_CSS + AGENT_CARDS_CSS + AVATAR_LIBRARY_CSS + themeCss(allThemes().deepseek)))
     `,
-    resolveDir: fileURLToPath(client),
+    resolveDir: fileURLToPath(botClientSource),
   },
   platform: 'node', format: 'cjs', target: 'node24',
 });

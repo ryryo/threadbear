@@ -238,6 +238,21 @@ When given a linked conversation, its login, model and effort
 become the Bot's defaults for new conversations. A null `threadId` restores
 the Runner defaults. Existing conversations retain their own settings.
 
+The local owner profile lease also exposes `GET /api/execution` and
+`PATCH /api/execution`. The view contains the same opaque model choices and
+catalog generation as the create form. A save takes `expectedRevision`,
+`generation`, `model` and optional `effort`. A null model restores Runner
+defaults. A null effort uses the selected model's default. The reply includes
+the updated public profile and execution view. Login IDs stay on the Runner.
+
+The owner-only `bots.settings.workFolder` takes a Bot ID, the expected revision
+and a local `folder` or null for the default. The owning Runner checks that
+the directory exists and is available for ordinary Bot work. A Private Bot
+keeps its dedicated folder. `bots.get` advertises `capabilities.workFolder`
+for the native folder chooser. The chosen model, effort and working folder
+are defaults for new conversations. The settings save does not move a
+conversation or change an active session.
+
 The owner-only `bots.duplicate` takes `botId`, `expectedRevision` and an
 `operationId`. It creates a fresh Bot with DS-Bot’s copy naming and profile
 rules. A saved receipt makes the same operation safe to retry after a reply

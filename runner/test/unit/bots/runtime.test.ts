@@ -7,7 +7,48 @@ import { BotRuntime } from '../../../src/bots/runtime.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotWorkspaceTransfer } from '../../../src/bots/workspace-transfer.ts';
 import { neutraliseCopied } from '../../../src/real-copy.ts';
-import { makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
+import { FakeAccounts, makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
+
+test('settings use the selected model, effort and working folder on a new Bot conversation', async t => {
+  const accounts = new FakeAccounts();
+  accounts.base = accounts.base.map(account => ({ ...account, models: [
+    { id: 'settings-test', title: 'Settings Test', model: 'settings-test', effortLevels: ['low', 'high'] },
+  ] }));
+  let runtime: BotRuntime;
+  const h = makeHarness(tmpDir(), {}, { accounts, botContext: rec => runtime.context(rec) });
+  runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
+    enabled: () => true, guarded: () => true, owns: () => true });
+  const { bot } = runtime.methods['bots.create']({ name: 'Writer' }) as { bot: { id: string; revision: number } };
+  const panel = runtime.profilePanelControl();
+  const opened = await panel.open({ botId: bot.id }, () => true, () => {});
+  t.after(() => panel.close({ id: opened.id }));
+  const url = new URL('/api/execution', opened.url);
+  const headers = { 'X-Threadbear-Profile': opened.id };
+  const execution = await fetch(url, { headers });
+  assert.equal(execution.status, 200);
+  const { generation, models } = await execution.json() as { generation: string; models: { ref: string; name: string }[] };
+  const model = models.find(row => row.name === 'Settings Test' && !row.ref.startsWith('local-acp-'))?.ref;
+  assert.ok(model);
+  const saved = await fetch(url, { method: 'PATCH', headers: { ...headers, Origin: url.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: bot.revision, generation, model, effort: 'high' }) });
+  assert.equal(saved.status, 200);
+  const result = await saved.json() as { bot: { revision: number }; execution: { model: string; effort: string } };
+  assert.equal(result.execution.model, model);
+  assert.equal(result.execution.effort, 'high');
+
+  const folder = realpathSync.native(tmpDir());
+  runtime.methods['bots.settings.workFolder']({ botId: bot.id, expectedRevision: result.bot.revision, folder });
+  const { conversation } = runtime.methods['bots.conversations.create']({ botId: bot.id, operationId: 'after-settings' }) as { conversation: { threadId: string } };
+  const thread = h.store.load(conversation.threadId);
+  assert.equal(thread?.model, 'settings-test');
+  assert.equal(thread?.effort, 'high');
+  assert.equal(thread?.cwd, folder);
+  h.runner.send(conversation.threadId, 'Write a short headline.');
+  await tick();
+  assert.equal(h.adapter.last.opts.cwd, folder);
+  assert.equal(h.adapter.last.opts.model, 'settings-test');
+  assert.equal(h.adapter.last.opts.effort, 'high');
+});
 
 test('the feature defaults off, and an unguarded Runner cannot create Bot data', () => {
   const h = makeHarness(tmpDir());

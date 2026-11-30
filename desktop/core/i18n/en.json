@@ -175,6 +175,7 @@
   "Choose a conversation’s login and model in Bot settings first.": "Choose a conversation’s login and model in Bot settings first.",
   "Choose a destination": "Choose a destination",
   "Choose a destination for {project}": "Choose a destination for {project}",
+  "Choose a folder…": "Choose a folder…",
   "Choose another note": "Choose another note",
   "Choose files": "Choose files",
   "Choose files for this page": "Choose files for this page",
@@ -258,6 +259,7 @@
   "Create a team to appoint a Chief and grant specific management permissions.": "Create a team to appoint a Chief and grant specific management permissions.",
   "Create group chat": "Create group chat",
   "Create new Bot": "Create new Bot",
+  "Create new Bot “{name}”": "Create new Bot “{name}”",
   "Created": "Created",
   "Created Bot": "Created Bot",
   "Created group": "Created group",
@@ -322,6 +324,7 @@
   "End the tour (Esc). Help > Take the Tour brings it back": "End the tour (Esc). Help > Take the Tour brings it back",
   "Enter a JSON object with the permissions for this Chief.": "Enter a JSON object with the permissions for this Chief.",
   "Enter a URL or search": "Enter a URL or search",
+  "Enter a path…": "Enter a path…",
   "Enter an address to open a page beside the conversation.": "Enter an address to open a page beside the conversation.",
   "Erase": "Erase",
   "Erase note permanently": "Erase note permanently",
@@ -519,6 +522,7 @@
   "New Browser tab": "New Browser tab",
   "New Shell": "New Shell",
   "New Thread": "New Thread",
+  "New chat": "New chat",
   "New conversation": "New conversation",
   "New features still being tried out. Each starts off; turn one on to try it, and off again whenever you like. Once one has proved itself it becomes a standard part of Threadbear and its switch goes. The ⓘ beside each says what it does.": "New features still being tried out. Each starts off; turn one on to try it, and off again whenever you like. Once one has proved itself it becomes a standard part of Threadbear and its switch goes. The ⓘ beside each says what it does.",
   "New named Browser profile": "New named Browser profile",
@@ -1204,6 +1208,7 @@
   "Worker requests": "Worker requests",
   "Worker requests could not be read.": "Worker requests could not be read.",
   "Working": "Working",
+  "Working folder": "Working folder",
   "Working {elapsed}": "Working {elapsed}",
   "Workspace received": "Workspace received",
   "Workspace transferred": "Workspace transferred",
@@ -1280,7 +1285,5 @@
   "{verb} {file}": "{verb} {file}",
   "{window} {percent}": "{window} {percent}",
   "★ {label}": "★ {label}",
-  "✓ Something else": "✓ Something else",
-  "Create new Bot “{name}”": "Create new Bot “{name}”",
-  "New chat": "New chat"
+  "✓ Something else": "✓ Something else"
 }

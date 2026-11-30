@@ -75,7 +75,7 @@ export function botMethods(workspace: () => { repo: BotRepository; conversations
     'bots.get': method(identity.extend(rosterMarks.shape), ({ botId, includeRosterMarks }) => {
       const store = repo();
       const bot = store.get(botId);
-      return { bot: includeRosterMarks ? withRosterMark(bot) : bot, conversations: store.conversations(botId), capabilities: { scopedMemory: true, privacy: Boolean(makePrivate), reviews: Boolean(reviews), requests: requestsAvailable?.() === true } };
+      return { bot: includeRosterMarks ? withRosterMark(bot) : bot, conversations: store.conversations(botId), capabilities: { scopedMemory: true, workFolder: true, privacy: Boolean(makePrivate), reviews: Boolean(reviews), requests: requestsAvailable?.() === true } };
     }),
     'bots.create': method(settings, p => ({ bot: repo().create(p) })),
     'bots.duplicate': method(identity.extend({ expectedRevision: z.int().positive(), operationId: botOperationId }),
@@ -83,6 +83,7 @@ export function botMethods(workspace: () => { repo: BotRepository; conversations
     'bots.update': method(settings.partial().extend({ botId, expectedRevision: z.int().positive() }), ({ botId, expectedRevision, ...p }) => ({ bot: repo().update(botId, expectedRevision, p) })),
     'bots.archive': method(identity.extend({ expectedRevision: z.int().positive() }), p => ({ bot: conversations().archive(p.botId, p.expectedRevision) })),
     'bots.settings.conversationModel': method(identity.extend({ expectedRevision: z.int().positive(), threadId: z.uuid().nullable() }), p => ({ bot: conversations().conversationModel(p.botId, p.expectedRevision, p.threadId) })),
+    'bots.settings.workFolder': method(identity.extend({ expectedRevision: z.int().positive(), folder: z.string().min(1).max(4096).nullable() }), p => ({ bot: conversations().workFolder(p.botId, p.expectedRevision, p.folder) })),
     'bots.conversations.create': method(identity.extend({ operationId: z.string().min(1).max(128) }), p => {
       const service = conversations();
       const conversation = service.create(p.botId, p.operationId);

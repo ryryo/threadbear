@@ -188,6 +188,9 @@ export class BotRuntime {
             .list(this.options.runner().isoNow().slice(0, 10)).length,
           memoryPanel: (id, language) => this.originalMemoryPanel(id, language),
           update: (id, revision, changes) => this.getWorkspace().repo.update(id, revision, changes),
+          execution: id => this.modelCatalog().executionView(this.getWorkspace().repo.get(id).modelBinding),
+          saveExecution: (id, { expectedRevision, generation, model, effort }) =>
+            this.getWorkspace().repo.setModelBinding(id, expectedRevision, this.modelCatalog().binding(generation, model ?? undefined, effort)),
           updateAppearance: (id, revision, changes) => this.getWorkspace().repo.updateAppearance(id, revision, changes),
           avatarLibrary: installAvatarLibrary({ home: this.options.home }),
         });

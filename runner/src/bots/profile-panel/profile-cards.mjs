@@ -3,6 +3,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react';
 import { useMemoryCount } from './memory-count.mjs';
 import { AvatarHeader } from './avatar-editor.mjs';
+import { ModelMenu } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/model-menu.js';
 
 export function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, onSave, onDone }) {
   const [draft, setDraft] = useState(null)
@@ -77,13 +78,27 @@ function MemoryCard({ bot, actions, t }) {
       h('span', { className: 'bt-mem-row-go' }, t('Manage'), h(ChevronRightIcon))))
 }
 
-export function BotProfileCards({ bot, actions, appearance, t, run }) {
+function ExecutionModelCard({ bot, execution, pending, actions, t }) {
+  return h(Card, { title: t('Model') },
+    h('div', { className: 'bt-set-row bt-bs-row' },
+      h('span', { className: 'bt-set-copy' }, t('Model for new conversations')),
+      h('fieldset', { className: 'bt-bs-model-field', disabled: pending },
+        h(ModelMenu, { bot: { id: bot.id, name: bot.name, model: execution.model ?? undefined, effort: execution.effort },
+          roster: execution, actions: {}, onPick: model => actions.chooseExecution({ model }),
+          onPickEffort: effort => actions.chooseExecution({ effort: effort ?? null }) }),
+        execution.model || execution.unavailable ? h('button', {
+          type: 'button', className: 'bt-soft', onClick: () => actions.chooseExecution({ model: null }),
+        }, t('Use Runner defaults')) : null)));
+}
+
+export function BotProfileCards({ bot, execution, pending, actions, appearance, t, run }) {
   const save = patch => actions.updateBot(bot.id, patch);
   return h('div', { className: 'bt-bs' },
     appearance ? h(AvatarHeader, { bot, actions, run }) : null,
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, onSave: name => save({ name }) })),
       h(Row, { label: t('Label'), hint: t('Optional. Shown under the name.') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, onSave: role => save({ role }) }))),
+    execution ? h(ExecutionModelCard, { bot, execution, pending, actions, t }) : null,
     h(Card, { title: t('Instructions') },
       h(Row, { label: t('What this Bot does'), hint: t('Its job on the team. Part of the Bot\'s system prompt.'), stack: true },
         h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, placeholder: t('What this Bot is responsible for…'), onSave: instructions => save({ instructions }) }))),

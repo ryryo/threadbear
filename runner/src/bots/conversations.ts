@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import type { PersonalMemory, MemoryNote } from './ported/personal-memory.js';
@@ -313,6 +314,15 @@ export class BotConversations {
     const model = rec.model ?? account?.defaultModel;
     if (!model || !account || account.provider !== rec.provider) throw new Error('Choose a login and model on the conversation first');
     return this.repo.setModelBinding(botId, expectedRevision, { accountId: rec.accountId, provider: rec.provider, model, effort: rec.effort });
+  }
+
+  workFolder(botId: string, expectedRevision: number, folder: string | null) {
+    if (folder === null) return this.repo.setWorkFolder(botId, expectedRevision, undefined);
+    if (!isAbsolute(folder)) throw new Error('Choose an existing work folder for this Bot.');
+    const canonical = realpathSync.native(folder);
+    if (!statSync(canonical).isDirectory()) throw new Error('Choose an existing work folder for this Bot.');
+    this.runner.checkBotFolder(canonical);
+    return this.repo.setWorkFolder(botId, expectedRevision, canonical);
   }
 
   private memoryFor(botId: string, threadId: string, access: 'read' | 'write' = 'read'): PersonalMemory {

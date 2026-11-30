@@ -175,6 +175,7 @@
   "Choose a conversation’s login and model in Bot settings first.": "先にBotの設定で会話に使うログインとモデルを選んでください。",
   "Choose a destination": "移転先を選ぶ",
   "Choose a destination for {project}": "{project}の移転先を選ぶ",
+  "Choose a folder…": "フォルダを選択…",
   "Choose another note": "別の覚書を選ぶ",
   "Choose files": "ファイルを選択",
   "Choose files for this page": "このページ用のファイルを選択",
@@ -258,6 +259,7 @@
   "Create a team to appoint a Chief and grant specific management permissions.": "チームを作ると、Chiefを任命し、個別に管理権限を付与できます。",
   "Create group chat": "グループチャットを作成",
   "Create new Bot": "新しいBotを作成",
+  "Create new Bot “{name}”": "新しいBot「{name}」を作成",
   "Created": "作成済み",
   "Created Bot": "Botを作成",
   "Created group": "Groupを作成",
@@ -322,6 +324,7 @@
   "End the tour (Esc). Help > Take the Tour brings it back": "ツアーを終了（Esc）。「ヘルプ → ツアー」から再開できます",
   "Enter a JSON object with the permissions for this Chief.": "このChiefに付与する権限をJSONオブジェクトで入力してください。",
   "Enter a URL or search": "URLまたは検索語を入力",
+  "Enter a path…": "パスを入力…",
   "Enter an address to open a page beside the conversation.": "アドレスを入力して、会話の隣にページを開きます。",
   "Erase": "消しゴム",
   "Erase note permanently": "覚書を永久削除",
@@ -519,6 +522,7 @@
   "New Browser tab": "新しいブラウザタブ",
   "New Shell": "新しいシェル",
   "New Thread": "新しいスレッド",
+  "New chat": "新しいチャット",
   "New conversation": "新しい会話",
   "New features still being tried out. Each starts off; turn one on to try it, and off again whenever you like. Once one has proved itself it becomes a standard part of Threadbear and its switch goes. The ⓘ beside each says what it does.": "試験中の新機能です。初期状態ではオフで、いつでもオンやオフにできます。正式機能になったものは一覧から外れます。各機能の説明は横のⓘから確認できます。",
   "New named Browser profile": "新しい名前付きブラウザプロフィール",
@@ -1204,6 +1208,7 @@
   "Worker requests": "別のランナーへの依頼",
   "Worker requests could not be read.": "別のランナーへの依頼を読み込めませんでした。",
   "Working": "実行中",
+  "Working folder": "作業フォルダ",
   "Working {elapsed}": "作業中 {elapsed}",
   "Workspace received": "ワークスペースを引き継ぎました",
   "Workspace transferred": "ワークスペースを移転しました",
@@ -1280,7 +1285,5 @@
   "{verb} {file}": "{verb}：{file}",
   "{window} {percent}": "{window} {percent}",
   "★ {label}": "★ {label}",
-  "✓ Something else": "✓ 自分で回答",
-  "Create new Bot “{name}”": "新しいBot「{name}」を作成",
-  "New chat": "新しいチャット"
+  "✓ Something else": "✓ 自分で回答"
 }

@@ -15,6 +15,8 @@ type Ports = {
   countMemory: (botId: string) => number;
   memoryPanel?: (botId: string, language: MemoryPanelLanguage) => MemoryPanel;
   update: (botId: string, revision: number, patch: Patch) => Profile;
+  execution?: (botId: string) => object;
+  saveExecution?: (botId: string, input: z.infer<typeof executionEdit>) => Profile;
   updateAppearance?: (botId: string, revision: number, patch: BotAppearancePatch) => Profile;
   avatarLibrary?: AvatarLibrary;
   now?: () => number;
@@ -124,6 +126,10 @@ export const openProfilePanelInput = z.union([
 ]);
 export const closeProfilePanelInput = z.strictObject({ id: z.string().regex(/^[a-f0-9]{64}$/), acknowledgedCreation: z.uuid().optional() });
 const revision = z.int().positive();
+const executionEdit = z.strictObject({
+  expectedRevision: revision, generation: z.string().regex(/^[a-f0-9]{64}$/),
+  model: z.string().max(256).nullable(), effort: z.enum(EFFORT_LEVELS).nullable().optional(),
+});
 const edit = z.union([
   z.strictObject({ expectedRevision: revision, name: z.string().trim().min(1).max(40) }),
   z.strictObject({ expectedRevision: revision, role: z.string().max(24) }),
@@ -135,6 +141,7 @@ const appearance = z.strictObject({
 }).refine(patch => patch.color !== undefined || patch.avatar !== undefined);
 const source = new URL('./profile-panel/', import.meta.url);
 const html = '<!doctype html><meta charset="utf-8"><title>Bot profile</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/profile.css"><link rel="stylesheet" href="/avatar.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/layout.css"><div id="root"></div><script type="module" src="/profile.js"></script>';
+const settingsHtml = html.replace('<link rel="stylesheet" href="/profile.css">', '<link rel="stylesheet" href="/create.css"><link rel="stylesheet" href="/profile.css">');
 const createHtml = '<!doctype html><meta charset="utf-8"><title>New Bot</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/create.css"><div id="root"></div><script type="module" src="/create.js"></script>';
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
@@ -331,7 +338,7 @@ export class ProfilePanelServer {
         res.setHeader('Content-Encoding', 'gzip');
         return send(res, 200, 'text/javascript; charset=utf-8', readFileSync(new URL('create.js.gz', source)));
       }
-      if (req.url === '/' || /^\/\?lang=(?:en|ja)&theme=(?:light|dark)$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', html);
+      if (req.url === '/' || /^\/\?lang=(?:en|ja)&theme=(?:light|dark)$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', settingsHtml);
       if (req.url === '/profile.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('profile-cards.css', source)));
       if (req.url === '/avatar.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('avatar.css', source)));
       if (req.url === '/memory.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('memory-dialog.css', source)));
@@ -354,6 +361,7 @@ export class ProfilePanelServer {
       return this.serveConversationMemory(req, res, direct, memoryRequest);
     }
     const profileRequest = req.url === '/api/profile' && (req.method === 'GET' || req.method === 'PATCH');
+    const execution = req.url === '/api/execution' && (req.method === 'GET' || req.method === 'PATCH') ? this.ports.execution : undefined;
     const setAppearance = req.url === '/api/appearance' && req.method === 'PATCH' ? this.ports.updateAppearance : undefined;
     const library = req.url?.split('?')[0] === libraryPath ? this.ports.avatarLibrary : undefined;
     if (req.url?.startsWith('/api/creation/')) {
@@ -365,7 +373,7 @@ export class ProfilePanelServer {
       if (!active()) return json(res, 403, { error: 'Reopen Bot creation in Threadbear.' });
       return this.serveLibrary(req, res, library, active);
     }
-    if (!profileRequest && !count && !navigate && !setAppearance && !library && !memory) {
+    if (!profileRequest && !count && !navigate && !setAppearance && !library && !memory && !execution) {
       return json(res, 404, { error: 'There is no such Bot profile resource.' });
     }
     const lease = this.approved(req);
@@ -374,7 +382,7 @@ export class ProfilePanelServer {
     if (!lease || !profile) return forbidden();
     if (library) return this.serveLibrary(req, res, library, () => this.approved(req) === lease && this.read(lease.botId) !== undefined);
     if (count) return json(res, 200, { count: this.ports.countMemory(lease.botId) });
-    if (req.method === 'GET') return json(res, 200, publicProfile(profile));
+    if (req.method === 'GET') return json(res, 200, execution ? execution(lease.botId) : publicProfile(profile));
     if (req.headers.origin !== this.origin) return forbidden();
     if (memory) {
       const current = () => this.approved(req) === lease && this.read(lease.botId) !== undefined;
@@ -393,6 +401,12 @@ export class ProfilePanelServer {
     const raw = await jsonBody(req, setAppearance ? maxAppearanceBody : maxBody);
     if (this.approved(req) !== lease || !this.read(lease.botId)) return forbidden();
     try {
+      if (execution && this.ports.saveExecution) {
+        const input = executionEdit.safeParse(raw).data;
+        if (!input) return json(res, 400, { error: 'Choose a valid Bot model and effort.' });
+        const bot = this.ports.saveExecution(lease.botId, input);
+        return json(res, 200, { bot: publicProfile(bot), execution: execution(lease.botId) });
+      }
       if (setAppearance) {
         const fields = appearance.safeParse(raw).data;
         if (!fields) return json(res, 400, { error: 'Choose a valid Bot character, photo, or color.' });

@@ -11,6 +11,7 @@ import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
 
 type BotWorld = ThreadbearWorld & { firstBotThread?: string; secondBotThread?: string; requestSource?: string; attachment?: string; attachmentEvents?: unknown[]; profileUrl?: string; libraryPhoto?: string };
+type ExecutionWorld = BotWorld & { workFolder?: string };
 type CreationWorld = BotWorld & {
   createdBot?: { botId: string; threadId: string; conversationId: string };
   recordedAvatar?: { name: string; color?: string; avatar?: { shape?: string; image?: string } };
@@ -885,9 +886,42 @@ When('I open the original Bot profile editor', async function (this: BotWorld) {
 });
 
 Then('the original profile cards show the Bot {string}', async function (this: BotWorld, name: string) {
-  assert.equal(await profileValue(this, 'document.querySelectorAll(".bt-set-card").length'), 3);
+  assert.equal(await profileValue(this, 'document.querySelectorAll(".bt-set-card").length'), 4);
   assert.equal(await profileValue(this, 'getComputedStyle(document.querySelector(".bt-set-card")).borderRadius'), '12px');
   assert.equal(await profileValue(this, profileField('Name') + '.value'), name);
+});
+
+When('I save {string} and High effort in the original Bot settings', async function (this: BotWorld, model: string) {
+  const button = '.bt-bs-model-field .bt-model-trigger';
+  const slider = '.bt-effort-track';
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: button }));
+  assert.equal(await profileValue(this, `(() => {
+    const wanted = [...document.querySelectorAll('.bt-model-menu button')].find(b => b.querySelector('.bt-menu-label')?.textContent === ${JSON.stringify(model)});
+    wanted?.click();
+    return Boolean(wanted);
+  })()`), true);
+  await waitForOriginalMemory(this, '.bt-bs-model-field .bt-model-name', model);
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: button }));
+  await profileValue(this, `document.querySelector('${slider}').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))`);
+  await waitForOriginalMemory(this, '.bt-bs-model-field .bt-model-provider', 'High');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: button }));
+});
+
+When('I set the Bot working folder to a new fixture folder', async function (this: ExecutionWorld) {
+  this.workFolder = realpathSync.native(tempFolder('bot-work-folder'));
+  await click(this, 'Enter a path…');
+  await this.app.do({ cmd: 'type', here: true, text: this.workFolder });
+  await click(this, 'Save');
+});
+
+Then('the new Bot conversation uses Sonnet, High effort and the chosen folder', async function (this: ExecutionWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread && this.workFolder);
+  const { threads } = await this.app.withManagedRunner(client => client.call<{
+    threads: { model?: string; effort?: string; cwd: string }[];
+  }>('threads.list', { ids: [this.firstBotThread] }));
+  assert.equal(threads[0]?.model, 'claude-sonnet-4-6');
+  assert.equal(threads[0]?.effort, 'high');
+  assert.equal(threads[0]?.cwd, this.workFolder);
 });
 
 Then('the original memory card shows {string}', async function (this: BotWorld, label: string) {

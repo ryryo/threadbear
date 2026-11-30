@@ -644,6 +644,14 @@ export class BotRepository {
     return this.saveBot(entry);
   }
 
+  setWorkFolder(id: string, expectedRevision: number, folder: string | undefined): Bot {
+    const entry = this.editable(id, expectedRevision);
+    if (entry.privacy) throw new Error('A private Bot keeps its dedicated work folder.');
+    if (folder !== undefined) entry.workFolder = folder;
+    else delete entry.workFolder;
+    return this.saveBot(entry);
+  }
+
   setAutomation(id: string, expectedRevision: number, setting: 'reviewEnabled' | 'tidyEnabled', enabled: boolean, operationId: string, authorize: () => void = () => {}): Bot {
     const prior = this.current.reviewOperations ?? [];
     const previous = prior.find(operation => operation.id === operationId);

@@ -50,6 +50,7 @@ struct Profile {
     pictures: std::sync::OnceLock<marks::Pictures>,
     archived_at: Option<String>,
     model_binding: Option<ModelBinding>,
+    work_folder: Option<String>,
     permission_ceiling: Option<String>,
     review_enabled: Option<bool>,
     tidy_enabled: Option<bool>,
@@ -89,6 +90,8 @@ struct Details {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Capabilities {
+    #[serde(default)]
+    work_folder: bool,
     #[serde(default)]
     reviews: bool,
     #[serde(default)]
@@ -236,6 +239,7 @@ enum Edit {
     Instructions,
     Note(Option<String>),
     Privacy,
+    WorkFolder,
     Review(String, usize),
     RequestRerun(String, u64),
     NewTeam,
@@ -255,6 +259,7 @@ impl Edit {
             Self::Instructions => tr!("Instructions"),
             Self::Note(_) => tr!("Note"),
             Self::Privacy => tr!("Dedicated work folder"),
+            Self::WorkFolder => tr!("Working folder"),
             Self::Review(_, _) => tr!("Proposed note"),
             Self::RequestRerun(_, _) => tr!("Instructions for the new run"),
             Self::NewTeam | Self::RenameTeam(..) => tr!("Team name"),
@@ -1471,6 +1476,9 @@ impl Threadbear {
             );
         }
         section = section.child(self.render_bot_model(bot, disabled, cx));
+        if detail.capabilities.work_folder && bot.privacy.is_none() {
+            section = section.child(self.render_bot_work_folder(bot, disabled, cx));
+        }
         if self.bots.teams_available {
             section = section.child(self.render_bot_permission_limit(bot, disabled, cx));
         }
@@ -1535,6 +1543,114 @@ impl Threadbear {
             );
         }
         section.into_any_element()
+    }
+
+    fn render_bot_work_folder(
+        &self,
+        bot: &Profile,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reset = json!({ "botId": bot.id, "expectedRevision": bot.revision, "folder": null });
+        let shown = bot.work_folder.clone().unwrap_or_default();
+        v_flex()
+            .gap(px(4.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr!("Working folder")),
+            )
+            .child(
+                div().id("bot-work-folder").test_support().child(
+                    bot.work_folder
+                        .clone()
+                        .unwrap_or_else(|| tr!("Runner defaults").into()),
+                ),
+            )
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        bot_button("bot-pick-work-folder", tr!("Choose a folder…"), disabled)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_bot_work_folder(window, cx)
+                            })),
+                    )
+                    .child(
+                        bot_button("bot-enter-work-folder", tr!("Enter a path…"), disabled)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_bot(Edit::WorkFolder, shown.clone(), window, cx);
+                            })),
+                    )
+                    .when(bot.work_folder.is_some(), |row| {
+                        row.child(
+                            bot_button(
+                                "bot-reset-work-folder",
+                                tr!("Use Runner defaults"),
+                                disabled,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.bot_write(
+                                        "bots.settings.workFolder",
+                                        reset.clone(),
+                                        After::Profile,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn pick_bot_work_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = &self.bots.detail else {
+            return;
+        };
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        let id = detail.bot.id.clone();
+        let revision = detail.bot.revision;
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr!("Choose").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(folder) = paths.first().and_then(|path| path.to_str()) else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this.home_page() == Some(SidebarMode::Bots)
+                    && this.bots.tab == Tab::Settings
+                    && this.client.connected_session() == Some(session)
+                    && this.bots.detail.as_ref().is_some_and(|current| {
+                        current.bot.id == id
+                            && current.bot.revision == revision
+                            && current.bot.privacy.is_none()
+                    })
+                {
+                    this.bot_write(
+                        "bots.settings.workFolder",
+                        json!({ "botId": id, "expectedRevision": revision, "folder": folder }),
+                        After::Profile,
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_bot_model(
@@ -2338,6 +2454,11 @@ impl Threadbear {
             Edit::Privacy => (
                 "bots.settings.privacy",
                 json!({ "botId": id, "expectedRevision": revision, "folder": text }),
+                After::Profile,
+            ),
+            Edit::WorkFolder => (
+                "bots.settings.workFolder",
+                json!({ "botId": id, "expectedRevision": revision, "folder": editor.field.read(cx).value().to_string() }),
                 After::Profile,
             ),
             Edit::Review(report_id, index) => (
