@@ -260,14 +260,14 @@ Feature: Direct control of embedded Browser tabs
     Then that temporary Browser tab cannot read the named site data
     And another conversation cannot see or open the named Browser profile
 
-  @browser.direct @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
   Scenario: A hidden file offer is refused before native input
     Given the Browser has two live tabs in this thread
     When the agent asks for a file from the input in hidden tab A without showing it
     Then the hidden tab's file offer is refused before dispatch
     And tab B stays visible with no native chooser callback
 
-  @browser.direct @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
   Scenario: A visible file offer needs one fresh file-input reference and the person's picker
     Given the Browser has two live tabs in this thread
     When I select tab A for the file chooser
@@ -276,7 +276,7 @@ Feature: Direct control of embedded Browser tabs
     And a stale reference or tab B cannot ask again
     And the fixture's chosen descriptor is transferred once
 
-  @browser.direct @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
   Scenario: A replacement file input cannot receive a choice for the original node
     Given the Browser has two live tabs in this thread
     When I select tab A for the file chooser
