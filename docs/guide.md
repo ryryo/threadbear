@@ -2364,6 +2364,10 @@ Name and label save on Enter or when you leave the
 field. Instructions can have multiple lines and save when you leave the
 field. Escape restores the saved text. The **Memory** card shows how many
 notes this Bot has. Choose **Manage** to open the Bot's Memory tab.
+From a conversation's **Memory** dialog, open **All entries** to pin a note
+or move it to a Bot, Team or Group on the same Team. Team notes can be set to
+**Every conversation** or **Only when needed**. A Bot can use `bot_recall` to
+find its available notes and `bot_forget` to remove a note it can change.
 Select the Bot's picture to choose a character and color, upload a photo,
 or reset its appearance. The list uses the same character or photo.
 In the avatar editor, use **Library** to keep photos on this Runner and reuse

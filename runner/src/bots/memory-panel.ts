@@ -5,6 +5,8 @@ import { cleanEntry, looksSecret, MAIN, MEMORY_LIMITS, parseAsk, parseMemory } f
 import type { MemoryNote, PersonalMemory, ScopeChange } from './ported/personal-memory.js';
 
 import type { BotWorkspaceIdentity } from './repository.ts';
+import type { MemoryMoveRef } from './memory-moves.ts';
+import type { ScopedMemory } from './scoped-memory.ts';
 
 const summaryTextMax = 8_000;
 const askChangesMax = 20;
@@ -12,6 +14,7 @@ export const memoryQuestionMax = 2_000;
 export type MemoryPanelLanguage = 'en' | 'ja';
 type Scope = 'own' | 'team' | 'group';
 type OpenScopes = Partial<Record<Scope, PersonalMemory>>;
+export type MemoryMovePlace = { ref: MemoryMoveRef; name: string; revision: string };
 // These are the identities of the stores the owner is authorized to read, not
 // a list of stores chosen by the page.
 type SummaryAuthority = {
@@ -32,6 +35,7 @@ type PanelOptions = {
   language: MemoryPanelLanguage;
   group?: boolean;
   open: (access: 'read' | 'write') => OpenScopes;
+  moves?: { places: () => readonly MemoryMovePlace[]; apply: ScopedMemory['move'] };
   now: () => string;
   redact: (text: string) => string;
   ask: (system: string, prompt: string, authorize: () => void) => Promise<string>;
@@ -43,7 +47,8 @@ type PanelChange = {
   scope: Scope;
   operationId: string;
   expectedRevision: string;
-  mutation: Extract<ScopeChange, { op: 'remove' | 'restore' }>;
+  mutation: Extract<ScopeChange, { op: 'pin' | 'layer' | 'remove' | 'restore' }> |
+    { op: 'move'; entryId: string; destination: string; destinationRevision: string };
 };
 type Snapshot = { entries: Entry[]; revisions: Partial<Record<Scope, string>>; fingerprint: string; summaryVisibility?: MemorySummaryVisibility };
 const scopes = ['own', 'team', 'group'] as const;
@@ -106,6 +111,18 @@ export class MemoryPanel {
     return digest([panelId, workspace, scopeIds, membershipGeneration, keeperIdentity, this.options.language]);
   }
 
+  private movePlaces(pageContext: string) {
+    return (this.options.moves?.places() ?? []).map(place => ({ ...place, key: digest([pageContext, place.ref]) }));
+  }
+
+  moveTargets(panelId: string) {
+    const ids = this.options.summaryAuthority?.scopeIds;
+    return this.movePlaces(this.pageContext(panelId)).map(({ key, name, ref, revision }) => {
+      const scope = ref.kind === 'bot' ? 'own' : ref.kind;
+      return { key, name, kind: ref.kind, revision, ...(ids?.[scope] === ref.id && { currentScope: scope }) };
+    });
+  }
+
   entrySections() {
     const stores = this.options.open('read');
     const today = this.options.now().slice(0, 10);
@@ -139,7 +156,8 @@ export class MemoryPanel {
         const text = this.displayText(parseMemory(content).entries[0]?.text ?? '');
         if (!text) return [];
         return [{ id: `${scope}:${row.id}`, changeId: row.id, revision: history[0]?.id ?? 'empty', scope, time: row.time, op: row.restored ? 'restore' as const : row.op, text,
-          by: this.displayText(row.actor ?? 'user'), restored: restored.has(row.id) }];
+          by: this.displayText(row.actor ?? 'user'), restored: restored.has(row.id),
+          ...(row.transaction?.operationId.startsWith('memory-move:') && { moved: true }) }];
       });
     }).sort((a, b) => b.time.localeCompare(a.time));
     const heads = histories.map(({ scope, history }) => [scope, history[0]?.id, history.find(row => row.op === 'erase')?.id]);
@@ -164,6 +182,17 @@ export class MemoryPanel {
       throw new Error('The operation ID already belongs to a different memory change.');
     }
     const { mutation } = input;
+    if (mutation.op === 'move') {
+      const source = this.options.summaryAuthority?.scopeIds[input.scope];
+      const kind = input.scope === 'own' ? 'bot' : input.scope;
+      const ref = this.movePlaces(input.pageContext).find(place => place.key === mutation.destination)?.ref;
+      if (!source || !ref || !this.options.moves || (ref.kind === kind && ref.id === source)) {
+        throw new Error('Choose another available memory.');
+      }
+      const result = this.options.moves.apply({ from: { kind, id: source }, to: ref, entryId: mutation.entryId,
+        operationId: input.operationId, sourceRevision: input.expectedRevision, destinationRevision: mutation.destinationRevision }, this.options.now());
+      return { revision: result.sourceRevision };
+    }
     if (mutation.op === 'restore' && selected.history().some(row => row.id === mutation.changeId && row.restored)) {
       throw new Error('This undo record cannot be undone.');
     }

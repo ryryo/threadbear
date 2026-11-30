@@ -459,6 +459,48 @@ test('a supervised handover keeps a running Bot request and the new primary read
   }
 });
 
+test('a managed Bot conversation can call recall and forget through the CLI', { skip: process.platform === 'win32' }, async () => {
+  const home = tmpDir();
+  const id = '20261127T000000Z-abc1234';
+  makeRelease(home, id);
+  const launch = installLaunch(home, id);
+  configureBotFixture(home);
+  const gate = path.join(home, 'memory-tools');
+  const trigger = 'Find and remove the note about headlines';
+  const text = 'Keep the headline short';
+  const fake = installBotFixtureCli(home, gate, { trigger, calls: [
+    { name: 'bot_recall', arguments: { query: 'headline' } },
+    { name: 'bot_forget', arguments: { entry: text, operationId: 'remove-headline' } },
+  ] });
+  fs.writeFileSync(gate, '');
+  const run = startRunner(launch, home, { THREADBEAR_CLAUDE_PATH: fake });
+  try {
+    const { c } = await connect(home, await nthListening(run.out, 1));
+    try {
+      const { bot } = await c.call('bots.create', { name: 'Editor' });
+      const { conversation } = await c.call('bots.conversations.create', { botId: bot.id, operationId: 'editor' });
+      const scope = { kind: 'bot', id: bot.id };
+      await c.call('bots.memory.scope.add', { scope, text, operationId: randomUUID(), expectedRevision: 'empty' });
+      await c.call('threads.update', { threadId: conversation.threadId, permissionMode: 'full' });
+      await c.call('threads.send', { threadId: conversation.threadId, text: trigger });
+      const responsesPath = gate + '.tools-result';
+      await patiently(() => fs.existsSync(responsesPath));
+      const replies: { response?: { mcp_response?: { result?: { content?: { text: string }[]; isError?: boolean } } } }[] =
+        JSON.parse(fs.readFileSync(responsesPath, 'utf8'));
+      const results = replies.map(reply => reply.response?.mcp_response?.result);
+      assert.equal(results.length, 2);
+      assert.ok(results.every(result => result && !result.isError), JSON.stringify(replies));
+      assert.match(results[0]?.content?.[0]?.text ?? '', /Keep the headline short/);
+      assert.match(results[1]?.content?.[0]?.text ?? '', /Removed the note/);
+      assert.deepEqual((await c.call('bots.memory.scope.read', { scope })).notes, []);
+    } finally { c.close(); }
+    run.proc.kill('SIGTERM');
+    assert.equal(await run.exited, 0);
+  } finally {
+    if (run.proc.exitCode === null && run.proc.signalCode === null) run.proc.kill('SIGTERM');
+  }
+});
+
 test('a kept Bot uses its original tools to save a note and send a new request through the primary', { skip: process.platform === 'win32' }, async () => {
   const home = tmpDir();
   const id = '20261127T000000Z-abc1234';

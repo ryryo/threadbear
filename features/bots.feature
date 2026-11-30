@@ -159,6 +159,22 @@ Feature: Bot workspace
     When I open memory from the current Bot conversation
     Then the Bot's notes show "見出しは短くする"
 
+  @bots.memory_scope_controls @bots @web-runtime @swift-pending
+  Scenario: A Bot note can be pinned, moved to Team memory, and used every conversation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Editor" from the Bots page
+    And I give the Bot "Editor" the note "Use a short headline"
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    And I open conversation Memory from the thread menu
+    Then the private Memory page shows "Use a short headline"
+    When I set the note's pin from its Memory row
+    And I move the note to Team memory from its Memory row
+    And I make the Team note available in every conversation
+    Then Team memory shows the pinned note "Use a short headline" on every conversation
+    When I close the conversation Memory dialog
+
   @bots.conversation_memory @bots @web-runtime @swift-pending
   Scenario: The second Bot conversation keeps its draft and keyboard after Memory closes
     Given the app is connected to an isolated Bot Runner

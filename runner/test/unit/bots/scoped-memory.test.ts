@@ -12,6 +12,22 @@ import { makeHarness, tmpDir } from '../../helpers/fakes.ts';
 const time = '2026-11-27T00:00:00.000Z';
 const owner = { kind: 'owner' } as const;
 
+test('an owner moves the selected note from a Bot to its Team, preserving its identity and pin', () => {
+  const root = tmpDir();
+  const repo = new BotRepository(root, 'fixture');
+  const bot = repo.create({ name: 'Writer' });
+  const from = { kind: 'bot', id: bot.id } as const;
+  const to = { kind: 'team', id: repo.workspaceId() } as const;
+  const memory = new ScopedMemory({ root, repo, protectMove: () => {} });
+  const source = memory.open(from, owner, 'write');
+  const destination = memory.open(to, owner, 'write');
+  const note = source.add('Use the current house style.', {}, time);
+  memory.move({ from, to, entryId: note.id, operationId: randomUUID(), sourceRevision: source.revision(),
+    destinationRevision: destination.revision() }, time);
+  assert.deepEqual(source.list(time.slice(0, 10)), []);
+  assert.deepEqual(destination.list(time.slice(0, 10)), [{ ...note, topic: 'shared' }]);
+});
+
 test('a linked Bot, team, group and project use separate journals and current access', () => {
   const home = tmpDir();
   const root = join(home, 'bots');

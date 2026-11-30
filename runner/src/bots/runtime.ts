@@ -10,7 +10,7 @@ import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
 import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
@@ -20,7 +20,7 @@ import { BotReviews, type BotReviewOptions } from './reviews.ts';
 import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
 import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ConversationMemoryConnection, type ProfileCreationNotice, type ProfileMemoryRequest } from './profile-panel.ts';
-import { MemoryPanel, type MemoryPanelLanguage } from './memory-panel.ts';
+import { MemoryPanel, type MemoryMovePlace, type MemoryPanelLanguage } from './memory-panel.ts';
 import { install as installAvatarLibrary } from './ported/avatar-library.js';
 import { BotRequests } from './request-service.ts';
 import { atomicWriteFileSync } from '../fsutil.ts';
@@ -38,7 +38,10 @@ import { BotNoteErasureQueue, noteErasureInput, noteErasureStatusInput, type Con
 import { deviceAction } from './device-actions.ts';
 import type { BotScheduleScope } from './schedule-rpc.ts';
 import { BotScheduleTargets } from './schedule-target.ts';
-import type { RememberInput } from './memory-tool.ts';
+import type { ForgetInput, RecallInput, RememberInput } from './memory-tool.ts';
+import type { MemoryActor } from './memory-policy.ts';
+import { MAIN, MEMORY_LIMITS, cleanTopic } from './ported/memory-entries.js';
+import { memoryRecall, memoryRecallSource } from './ported/memory-recall.js';
 import { activeBotInput } from './turn-proof.ts';
 import { reviewGroupMemory } from './group-auto-memory.ts';
 import type { GroupBook } from './group-store.ts';
@@ -49,6 +52,8 @@ import type { PersonalMemory } from './ported/personal-memory.js';
 import type { PackEntry } from '../move-pack.ts';
 
 export const BOT_EXPERIMENT = 'nativeBots';
+
+type BotMemoryActor = Extract<MemoryActor, { kind: 'bot' }>;
 
 type BackupPreflight<T> = (files: readonly PackEntry[], identity: BotWorkspaceIdentity, apply: () => T) => Promise<T>;
 type BackupPreview = { checksum: string; revision: string; notes: { id: string; text: string }[] };
@@ -322,6 +327,7 @@ export class BotRuntime {
       };
     };
     return new MemoryPanel({ name: bot.name, language, open, now: () => this.options.runner().isoNow(),
+      moves: team ? this.memoryMoves(team.id) : undefined,
       redact: text => reviewDeps?.redact(text) ?? text, canSummarize: reviewDeps !== undefined,
       summaryAuthority: { workspace: repo.workspaceIdentity(), scopeIds: { own: own.id, team: team?.id },
         membershipGeneration, keeperIdentity: `${bot.id}:${bot.revision}` },
@@ -347,6 +353,7 @@ export class BotRuntime {
       return { group: current.conversations.scopedMemory.open(target, { kind: 'owner' }, access) };
     };
     return new MemoryPanel({ name: group.title, language, group: true, open, now: () => this.options.runner().isoNow(),
+      moves: this.memoryMoves(group.teamId),
       redact: text => reviewDeps?.redact(text) ?? text, canSummarize: keeper !== undefined && reviewDeps !== undefined,
       summaryAuthority: { workspace: repo.workspaceIdentity(), scopeIds: { group: group.id }, membershipGeneration,
         keeperIdentity: keeper ? `${keeper.id}:${keeper.revision}` : 'none' },
@@ -355,6 +362,36 @@ export class BotRuntime {
         return this.reviews().memoryPanelReply(keeper.id, system, prompt, authorize);
       },
     });
+  }
+
+  private memoryMovesAvailable(): boolean {
+    return this.unavailable() === undefined && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_MEMORY_MOVE_FORMAT);
+  }
+
+  private memoryMoves(teamId: string) {
+    const { repo, conversations: { scopedMemory } } = this.getWorkspace();
+    return {
+      places: (): MemoryMovePlace[] => {
+        if (!this.memoryMovesAvailable()) return [];
+        const teamName = teamId === repo.workspaceId() ? 'Team memory' : repo.team(teamId).title;
+        const places = [
+          { ref: { kind: 'team' as const, id: teamId }, name: teamName },
+          ...repo.list().filter(bot => !bot.archivedAt && !bot.privacy && repo.teamIdForBot(bot.id) === teamId)
+            .map(bot => ({ ref: { kind: 'bot' as const, id: bot.id }, name: bot.name })),
+          ...(this.groupsAvailable() ? this.groups().store.list() : []).filter(group => !group.archivedAt && group.teamId === teamId)
+            .map(group => ({ ref: { kind: 'group' as const, id: group.id }, name: group.title })),
+        ];
+        return places.map(place => ({ ...place, revision: scopedMemory.open(place.ref, { kind: 'owner' }, 'read').revision() }));
+      },
+      apply: (input: Parameters<typeof scopedMemory.move>[0], time: string) => scopedMemory.move(input, time),
+    };
+  }
+
+  recoverMemoryMoves(onError: (error: unknown) => void): void {
+    try {
+      if (this.memoryMovesAvailable()) this.getWorkspace().conversations.scopedMemory.recoverMoves(onError);
+    } catch (error) { onError(error); }
   }
 
   requestsAvailable(): boolean {
@@ -367,6 +404,66 @@ export class BotRuntime {
   }
 
   rememberFromTurn(threadId: string, turnId: string, input: RememberInput, kept = false) {
+    const { actor, conversations, runner, source } = this.memoryTurn(threadId, turnId, kept);
+    const scope = actor.groupId ? { kind: 'group' as const, id: actor.groupId } : { kind: 'bot' as const, id: actor.id };
+    const memory = conversations.scopedMemory.open(scope, actor, 'write');
+    protectBotData(this.options.home);
+    return memory.change({ op: 'add', text: input.text, until: input.until }, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
+      actor: actor.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: input.pin,
+    }, () => runner.notify({ method: 'bots.memory.updated', params: { target: scope, at: Date.parse(runner.isoNow()) } }));
+  }
+
+  recallFromTurn(threadId: string, turnId: string, input: RecallInput): string {
+    const { actor, conversations } = this.memoryTurn(threadId, turnId, false);
+    const names = input.scope ? [input.scope] : ['own', ...(actor.groupId ? ['group'] : []), ...(!actor.private && actor.teamId ? ['team'] : [])];
+    const snapshots = names.map(name => {
+      const scope = this.memoryScope(actor, name);
+      const memory = conversations.scopedMemory.open(scope, actor, 'read', input.scope !== undefined);
+      const files = memory.files();
+      const display = scope.kind === 'bot' ? (scope.id === actor.id ? memoryRecallSource('own') : memoryRecallSource('bot', this.repo().get(scope.id).name))
+        : memoryRecallSource(scope.kind === 'group' ? 'group' : 'team');
+      return {
+        ...display, mainLimit: MEMORY_LIMITS[scope.kind],
+        main: files.find(file => file.file === MAIN)?.content ?? '',
+        topics: files.flatMap(file => file.file === MAIN ? [] : [{ topic: file.file.slice(0, -3), content: file.content }]),
+      };
+    });
+    return memoryRecall(snapshots, input);
+  }
+
+  forgetFromTurn(threadId: string, turnId: string, input: ForgetInput): string {
+    const { actor, conversations, runner, source } = this.memoryTurn(threadId, turnId, false);
+    const scope = this.memoryScope(actor, input.scope ?? (actor.groupId ? 'group' : 'own'));
+    const memory = conversations.scopedMemory.open(scope, actor, 'write', input.scope !== undefined);
+    const now = runner.isoNow();
+    const topic = input.topic && cleanTopic(input.topic);
+    if (input.topic !== undefined && !topic) throw new RpcError(ErrorCode.badParams, 'Choose a valid memory topic.');
+    const entries = memory.panelEntries(now.slice(0, 10)).entries.filter(note => input.topic === undefined || note.topic === topic);
+    const query = input.entry.toLowerCase();
+    const exact = entries.filter(note => note.id === input.entry || note.text.toLowerCase() === query);
+    const matches = exact.length ? exact : entries.filter(note => note.text.toLowerCase().includes(query));
+    if (matches.length !== 1) throw new RpcError(ErrorCode.badParams, 'Choose one matching note using bot_recall.');
+    protectBotData(this.options.home);
+    memory.change({ op: 'remove', entryId: matches[0].id }, `bot-forget:${threadId}:${input.operationId}`, memory.revision(), now, {
+      actor: actor.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: false,
+    });
+    return 'Removed the note. It remains in the change history.';
+  }
+
+  private memoryScope(actor: BotMemoryActor, name: string): { kind: 'bot' | 'group' | 'team'; id: string } {
+    const key = name.toLowerCase();
+    if (key === 'own') return { kind: 'bot', id: actor.id };
+    if (key === 'group' && actor.groupId) return { kind: 'group', id: actor.groupId };
+    if (key === 'team' && !actor.private && actor.teamId) return { kind: 'team', id: actor.teamId };
+    if (!actor.private && key !== 'group' && key !== 'team') {
+      const repo = this.repo();
+      const matches = repo.list().filter(bot => !bot.archivedAt && !bot.privacy && repo.teamIdForBot(bot.id) === actor.teamId && bot.name.toLowerCase() === key);
+      if (matches.length === 1) return { kind: 'bot', id: matches[0].id };
+    }
+    throw new RpcError(ErrorCode.notAllowed, 'This Bot cannot use that memory scope.');
+  }
+
+  private memoryTurn(threadId: string, turnId: string, kept: boolean) {
     const { repo, conversations } = this.getWorkspace();
     const runner = this.options.runner();
     const state = runner.threads.get(threadId);
@@ -376,7 +473,7 @@ export class BotRuntime {
     if (!current) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
     const rec = kept ? runner.store.load(threadId) : state?.rec;
     const link = rec?.botLink;
-    if (!rec || rec.copied || rec.archivedAt || !link || link.taskId) throw new RpcError(ErrorCode.notAllowed, 'A linked Bot or Group conversation is required.');
+    if (!rec || rec.copied || rec.archivedAt || rec.botWorker || !link || link.taskId) throw new RpcError(ErrorCode.notAllowed, 'A linked Bot or Group conversation is required.');
     const source = activeBotInput(kept ? runner.store.peerLog(threadId) : runner.store.log(threadId), turnId);
     const bot = repo.get(link.botId);
     if (bot.archivedAt || bot.privacy?.moving || rec.privateBotId !== (bot.privacy ? bot.id : undefined)) {
@@ -391,14 +488,10 @@ export class BotRuntime {
     } else if (!repo.matchesConversation(bot.id, link.conversationId, threadId)) {
       throw new RpcError(ErrorCode.notAllowed, 'This Thread does not belong to this Bot.');
     }
-    const scope = link.groupId ? { kind: 'group' as const, id: link.groupId } : { kind: 'bot' as const, id: bot.id };
-    const memory = conversations.scopedMemory.open(scope, {
+    const actor: BotMemoryActor = {
       kind: 'bot', id: bot.id, private: Boolean(bot.privacy), groupId: link.groupId, teamId: repo.teamIdForBot(bot.id), grants: [],
-    }, 'write');
-    protectBotData(this.options.home);
-    return memory.change({ op: 'add', text: input.text, until: input.until }, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
-      actor: bot.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: input.pin,
-    }, () => runner.notify({ method: 'bots.memory.updated', params: { target: scope, at: Date.parse(runner.isoNow()) } }));
+    };
+    return { actor, conversations, runner, source };
   }
 
   requests(): BotRequests {
@@ -1149,6 +1242,10 @@ export class BotRuntime {
           protectErasure: () => {
             if (!this.canEraseNotes()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot erase Bot notes now.');
             protectBotData(home, BOT_ERASE_FORMAT);
+          },
+          protectMove: () => {
+            if (!this.memoryMovesAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot move memory notes now.');
+            protectBotData(home, BOT_MEMORY_MOVE_FORMAT);
           },
           group: id => {
             if (!this.groupsAvailable()) return undefined;

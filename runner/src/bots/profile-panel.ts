@@ -112,6 +112,10 @@ const memoryChangeInput = z.strictObject({
   scope: z.enum(['own', 'team', 'group']), operationId: z.uuid(),
   expectedRevision: z.union([z.literal('empty'), z.uuid()]),
   mutation: z.discriminatedUnion('op', [
+    z.strictObject({ op: z.literal('pin'), entryId: z.string().min(1).max(128), pinned: z.boolean() }),
+    z.strictObject({ op: z.literal('layer'), entryId: z.string().min(1).max(128), always: z.boolean() }),
+    z.strictObject({ op: z.literal('move'), entryId: z.string().min(1).max(128), destination: z.hash('sha256'),
+      destinationRevision: z.union([z.literal('empty'), z.uuid()]) }),
     z.strictObject({ op: z.literal('remove'), entryId: z.string().min(1).max(128) }),
     z.strictObject({ op: z.literal('restore'), changeId: z.uuid() }),
   ]),
@@ -515,6 +519,7 @@ export class ProfilePanelServer {
           const service = panel(input.language);
           const snapshot = summarySnapshot(service);
           const sections = input.entries ? service.entrySections() : undefined;
+          const moveTargets = input.entries ? service.moveTargets(lease.id) : undefined;
           authorize();
           const state = lease.summary ??= {};
           pruneSummary(state, snapshot);
@@ -553,7 +558,7 @@ export class ProfilePanelServer {
               if (currentSnapshot()) state.attempt = { key, pending: false };
             }).catch(() => { if (currentAttempt()) lease.summary = undefined; });
           }
-          return json(res, 200, { fingerprint, entries: entries.map(() => ({})), ...(sections && { sections }), canSummarize: canAsk,
+          return json(res, 200, { fingerprint, entries: entries.map(() => ({})), ...(sections && { sections, moveTargets }), canSummarize: canAsk,
             pageContext: service.pageContext(lease.id),
             summary: state.saved?.result ?? null,
             fresh: fresh(), summarizing: state.attempt?.pending === true,

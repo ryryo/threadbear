@@ -4,6 +4,11 @@ const japanese = {
   ...upstreamJapanese,
   'Model for new conversations': '新しい会話で使うモデル',
   'Use Runner defaults': 'ランナーのデフォルトを使う',
+  Pin: 'ピン留め',
+  Unpin: 'ピン留めを解除',
+  'Only when needed': '必要なときだけ',
+  'Every conversation': '毎回の会話で使う',
+  'Move to…': '移動先を選ぶ…',
 };
 
 export const language = new URLSearchParams(globalThis.location?.search).get('lang') === 'ja' ? 'ja' : 'en';

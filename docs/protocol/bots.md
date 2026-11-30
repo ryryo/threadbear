@@ -610,6 +610,20 @@ the scope's existing journal. It returns the stored receipt for a retry
 of that operation. If it cannot reach the primary, the old Runner does
 not write a copy.
 
+`bot_recall` lists or searches the calling Bot's accessible notes, or reads
+a named topic. The default order is own, current Group if any, then Team.
+Explicit scope names are resolved by the Runner using the active Bot and its
+current permissions. `bot_forget` removes one uniquely identified note from
+the current writable scope or an explicitly authorized scope and keeps the
+removed entry in the change history. Permanent erasure is a separate owner action.
+
+The owner's Memory dialog can pin a note or change whether a Team note is
+resident in every conversation. It lists available move destinations in the same
+Team. The Runner binds the selection to the current panel and both memory
+revisions, then publishes the destination before removing the source. A moved
+note retains its ID and history in both scopes. Permanent erasure of that note
+requires linked erasure across its scopes.
+
 With backend API 118, a Runner can submit a scoped note erasure to the mirror only while it owns
 an unfrozen workspace. The mirror remembers the workspace ID, scope kind,
 scope ID and note ID across changes of Runner and epoch. It removes that row

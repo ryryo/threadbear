@@ -4,7 +4,7 @@ export type MemoryChange = {
   time: string;
   file: string;
   scope: 'own' | 'team' | 'project' | 'group';
-  op: 'add' | 'remove' | 'replace' | 'tidy' | 'erase';
+  op: 'add' | 'remove' | 'replace' | 'tidy' | 'erase' | 'move';
   before?: string;
   after?: string;
   restored?: string;
@@ -22,6 +22,8 @@ export type ReviewSource = { reportId: string; index: number; conversationId: st
 export type ReviewReceipt = ReviewSource & { operationId: string; acceptedText?: string; erased?: true };
 export type ScopeChange = { op: 'add'; text: string; until?: string }
   | { op: 'edit'; entryId: string; text: string }
+  | { op: 'pin'; entryId: string; pinned: boolean }
+  | { op: 'layer'; entryId: string; always: boolean }
   | { op: 'remove'; entryId: string }
   | { op: 'restore'; changeId: string };
 type BotNoteSource = { actor: string; sourceThreadId: string; sourceTurnId: string; sourceSeq: number; pin: boolean };
@@ -39,12 +41,17 @@ export class PersonalMemory {
     added?: string; by?: string; source?: string; expired: boolean;
   })[] };
   files(): (ReturnType<typeof import('./memory-entries.js').parseMemory> & { file: string; content: string })[];
+  snapshotForMove(scope: import('./memory-move.js').MemoryMoveSnapshot['scope']): import('./memory-move.js').MemoryMoveSnapshot;
+  targetForMove(id: string): import('./memory-move.js').MemoryMoveTarget;
+  publishMove(part: import('./memory-move.js').MemoryMovePlan['source'] |
+    Extract<import('./memory-move.js').MemoryMovePlan['destination'], { kind: 'add' }>,
+    transaction: { operationId: string; hash: string }, time: string): string;
   refuseSecret(text: string): void;
   history(): MemoryChange[];
   historyPage(before?: string): { rows: MemoryChange[]; more: string | null };
   revision(): string;
   lastErasure(): string | undefined;
-  add(text: string, options: { until?: string; sourceThreadId?: string }, time: string): MemoryNote;
+  add(text: string, options: { until?: string; sourceThreadId?: string; pin?: boolean }, time: string): MemoryNote;
   replace(id: string, text: string, time: string): MemoryNote;
   remove(id: string, time: string): void;
   restore(id: string, time: string): void;

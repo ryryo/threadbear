@@ -9,6 +9,32 @@ import { tmpDir } from '../../helpers/fakes.ts';
 
 const now = '2026-11-28T00:00:00.000Z';
 
+test('the Memory panel pins and unpins the selected note', () => {
+  const own = new PersonalMemory(join(tmpDir(), 'own'));
+  const note = own.add('Use case labels.', { pin: false }, now);
+  const panel = new MemoryPanel({ name: 'Editor', language: 'en', open: () => ({ own }), now: () => now,
+    redact: String, ask: async () => '' });
+  const id = 'panel';
+  for (const pinned of [true, false]) {
+    panel.change({ pageContext: panel.pageContext(id), scope: 'own', expectedRevision: own.revision(),
+      operationId: randomUUID(), mutation: { op: 'pin', entryId: note.id, pinned } }, id);
+    assert.deepEqual(panel.entrySections()[0]?.notes.map(row => [row.id, row.text, row.pinned]), [[note.id, note.text, pinned]]);
+  }
+});
+
+test('the Memory panel switches a Team note between resident and available on demand', () => {
+  const team = new PersonalMemory(join(tmpDir(), 'team'), { scope: 'team' });
+  const note = team.add('Use sentence case.', { pin: false }, now);
+  const panel = new MemoryPanel({ name: 'Editor', language: 'en', open: () => ({ team }), now: () => now,
+    redact: String, ask: async () => '' });
+  const id = 'panel';
+  for (const always of [false, true]) {
+    panel.change({ pageContext: panel.pageContext(id), scope: 'team', expectedRevision: team.revision(),
+      operationId: randomUUID(), mutation: { op: 'layer', entryId: note.id, always } }, id);
+    assert.deepEqual(team.list(now.slice(0, 10)), [{ ...note, ...(!always && { topic: 'shared' }) }]);
+  }
+});
+
 test('the model parser from DS-Bot accepts JSON fences and treats ordinary replies as read-only', async () => {
   const { parseAsk } = await import('../../../src/bots/ported/memory-entries.js');
   assert.deepEqual(parseAsk('```json\n{"reply": "Done.", "changes": [{"op": "add", "text": "x"}]}\n```'), { reply: 'Done.', changes: [{ op: 'add', text: 'x' }] });

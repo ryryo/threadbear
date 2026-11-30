@@ -69,11 +69,14 @@ import type { BotRequests } from './bots/request-service.ts';
 import type { BotTaskThreads } from './bots/task-threads.ts';
 import { chiefGroupInput, type BotTeams } from './bots/teams.ts';
 import { NAME_MAX } from './bots/ported/requests.js';
-import { rememberInput, type RememberInput } from './bots/memory-tool.ts';
+import { forgetInput, recallInput, rememberInput, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import type { MemoryNote } from './bots/ported/personal-memory.js';
 
 type BotTools = Pick<BotRequests, 'sendBot'>;
-type BotMemoryTool = (input: RememberInput) => Promise<{ revision: string; note?: MemoryNote }>;
+type BotMemoryTool = ((input: RememberInput) => Promise<{ revision: string; note?: MemoryNote }>) & {
+  recall?: (input: RecallInput) => string;
+  forget?: (input: ForgetInput) => string;
+};
 type GroupDelegate = import('./bots/groups.ts').BotGroups['delegate'];
 type BotGroupTools = {
   delegate: (...args: Parameters<GroupDelegate>) => ReturnType<GroupDelegate> | Promise<ReturnType<GroupDelegate>>;
@@ -339,6 +342,8 @@ export function buildThreadbearTools(
 ) {
   const botRequests = opts.botRequests;
   const botMemory = opts.botMemory;
+  const botRecall = botMemory?.recall;
+  const botForget = botMemory?.forget;
   const botTasks = opts.botTasks;
   const botGroups = opts.botGroups;
   const groupSay = botGroups?.say;
@@ -2798,6 +2803,14 @@ export function buildThreadbearTools(
         const { note } = await botMemory(input);
         return note ? `Saved note ${note.id}.` : 'Saved the note.';
       }),
+    )] : []),
+    ...(botRecall ? [tool(
+      'bot_recall', 'Search accessible Bot notes, read a topic, or list what is saved.',
+      recallInput.shape, handle(async input => botRecall(input)),
+    )] : []),
+    ...(botForget ? [tool(
+      'bot_forget', 'Remove a saved note by ID or unique text. The change history keeps a copy.',
+      forgetInput.shape, handle(async input => botForget(input)),
     )] : []),
     ...(botRequests && control.authorizeBotSend ? [tool(
       'message_bot',

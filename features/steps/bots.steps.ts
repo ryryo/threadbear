@@ -1816,6 +1816,40 @@ Then('the private Memory page shows {string}', async function (this: BotWorld, n
   }
 });
 
+When("I set the note's pin from its Memory row", async function (this: BotWorld) {
+  const selector = '.bt-mem-entry button[aria-label="Pin"]';
+  const pinned = '.bt-mem-entry button[aria-label="Unpin"]';
+  await waitForOriginalMemory(this, pinned, '');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: pinned }));
+  await waitForOriginalMemory(this, selector, '');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
+  await waitForOriginalMemory(this, pinned, '');
+});
+
+When('I move the note to Team memory from its Memory row', async function (this: BotWorld) {
+  const selector = '.bt-mem-entry button[aria-haspopup="menu"]';
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
+  await waitForOriginalMemory(this, '.bt-mem-move', 'Team memory');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-mem-move [role="menuitem"]:first-child' }));
+});
+
+When('I make the Team note available in every conversation', async function (this: BotWorld) {
+  const selector = '.bt-mem-entry .bt-mem-place[title="Every conversation"]';
+  await waitForOriginalMemory(this, selector, 'Every conversation');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
+});
+
+Then('Team memory shows the pinned note {string} on every conversation', async function (this: BotWorld, note: string) {
+  const layer = '.bt-mem-entry .bt-mem-place[title="Only when needed"]';
+  await waitForOriginalMemory(this, layer, 'Only when needed');
+  assert.equal(await profileValue(this, `(() => {
+    const entry = document.querySelector(${JSON.stringify(layer)})?.closest('.bt-mem-entry');
+    return entry?.closest('section')?.querySelector('h3')?.textContent === 'Team memory' &&
+      entry.querySelector('.bt-mem-entry-text')?.textContent === ${JSON.stringify(note)} &&
+      entry.querySelector('[aria-label="Unpin"]')?.getAttribute('aria-pressed') === 'true';
+  })()`), true);
+});
+
 async function waitForMemoryKeyboard(world: BotWorld) {
   try {
     await world.until('the same Memory dialog has the keyboard', dump =>

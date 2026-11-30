@@ -16,6 +16,7 @@ import { record } from './memory-pending.js';
 import { rankEntries } from './memory-search.js';
 import { draftTidy, parseTidy } from './tidy-draft.js';
 import { eraseMemoryCopies } from '../memory-erasure.js';
+import { planTeamMemoryLayer, teamLayerEntryFingerprint } from './memory-layer.js';
 
 function read(root, path, empty) {
   checkPath(root, path);
@@ -107,7 +108,7 @@ export class PersonalMemory {
       if (seen.transaction.hash !== hash) throw new Error('The operation id already belongs to a different change');
       return { revision: seen.id, ...(seen.transaction.note ? { note: seen.transaction.note } : {}) };
     }
-    if ((mutation.op === 'edit' || mutation.op === 'remove') &&
+    if ('entryId' in mutation &&
         history.some(row => row.op === 'erase' && row.entryId === mutation.entryId)) {
       throw Object.assign(new Error('This memory note was permanently erased'), { code: 'memory/erased' });
     }
@@ -117,7 +118,9 @@ export class PersonalMemory {
     switch (mutation.op) {
       case 'add': result = this.add(mutation.text, { until: mutation.until, ...source }, time, transaction); break;
       case 'edit': result = this.replace(mutation.entryId, mutation.text, time, transaction); break;
-      case 'remove': this.remove(mutation.entryId, time, transaction); break;
+      case 'pin': result = this.setPinned(mutation.entryId, mutation.pinned, time, transaction); break;
+      case 'layer': this.setTeamLayer(mutation.entryId, mutation.always, time, transaction); break;
+      case 'remove': this.remove(mutation.entryId, time, transaction, source); break;
       case 'restore': this.restore(mutation.changeId, time, transaction); break;
       default: throw new Error('Unknown memory change');
     }
@@ -137,6 +140,43 @@ export class PersonalMemory {
   files() {
     const main = this.load();
     return [main, ...[...new Set(main.links)].slice(0, MEMORY_LIMITS.topics).map(topic => this.load(`${topic}.md`)).filter(file => file.content !== null)];
+  }
+
+  scopeFiles() {
+    const main = this.load();
+    let names;
+    try { names = readdirSync(this.storage.root); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return [main];
+      throw error;
+    }
+    return [main, ...names.filter(file => file !== MAIN && memoryFile(file)).sort().map(file => this.load(file))
+      .filter(file => file.content !== null)];
+  }
+
+  snapshotForMove(scope) {
+    if ((scope.kind === 'bot' ? 'own' : scope.kind) !== this.scope) throw new Error('The selected memory has a different scope');
+    const erasedIds = this.history().filter(row => row.op === 'erase').map(row => row.entryId);
+    return { scope, files: this.scopeFiles().map(({ file, content }) => ({ file, content })), erasedIds };
+  }
+
+  targetForMove(id) {
+    const entry = this.find(this.allEntries(), id);
+    return { file: entry.file.file, entryId: id, fingerprint: teamLayerEntryFingerprint(entry.file.lines[entry.line]) };
+  }
+
+  publishMove(part, transaction, time) {
+    const { moved: _moved, movedTo: _movedTo, ...row } = part.row;
+    if (row.before !== undefined) this.refuseSecret(row.before);
+    if (row.after !== undefined) this.refuseSecret(row.after);
+    for (const step of part.steps) {
+      if (!memoryFile(step.path)) throw new Error('The move targeted an invalid memory file');
+      if (step.action === 'write') this.refuseSecret(step.text);
+    }
+    const id = randomUUID();
+    const { scope } = this;
+    this.storage.publish(record({ id, time, op: row.op, scope, steps: part.steps, row: { ...row, scope, transaction } }));
+    return id;
   }
 
   allEntries(files = this.files()) { return files.flatMap(file => file.entries.map(entry => ({ ...entry, file }))); }
@@ -269,20 +309,53 @@ export class PersonalMemory {
     return result;
   }
 
+  setPinned(id, pinned, time, transaction) {
+    const old = this.find(this.allEntries(), id);
+    if (isPinned(old) === pinned) return note(old);
+    const { file, text } = old;
+    const before = file.lines[old.line];
+    this.refuseSecret(before);
+    const meta = { ...old.meta, id: entryId(old), pinned: pinned ? 'yes' : undefined };
+    const after = formatEntry(text, meta);
+    const result = note({ text, meta, file });
+    const lines = [...file.lines];
+    lines[old.line] = after;
+    this.publish('replace', lines, time, { before, after, transaction: { ...transaction, note: result } }, file.file);
+    return result;
+  }
+
+  setTeamLayer(id, always, time, transaction) {
+    if (this.scope !== 'team') throw new Error('Only Team notes can change layer');
+    const files = this.scopeFiles();
+    const entry = this.find(this.allEntries(files), id);
+    const target = { file: entry.file.file, entryId: id, fingerprint: teamLayerEntryFingerprint(entry.file.lines[entry.line]) };
+    const plan = planTeamMemoryLayer(files, { target, always, today: time.slice(0, 10) });
+    if (!plan) return;
+    const { mainChanges: _mainChanges, ...row } = plan.row;
+    this.refuseSecret(row.after);
+    for (const step of plan.steps) {
+      if (!memoryFile(step.path)) throw new Error('The layer change targeted an invalid memory file');
+      if (step.action === 'write') this.refuseSecret(step.text);
+    }
+    this.storage.publish(record({ id: randomUUID(), time, op: 'move', scope: this.scope, steps: plan.steps,
+      row: { ...row, transaction } }));
+  }
+
   find(entries, id) {
     const found = entries.filter(entry => entryId(entry) === id);
     if (found.length !== 1) throw new Error('This note no longer identifies a single memory entry');
     return found[0];
   }
 
-  remove(id, time, transaction) {
+  remove(id, time, transaction, source) {
     this.history();
     const old = this.find(this.allEntries(), id);
     const file = old.file;
     const before = file.lines[old.line];
     this.refuseSecret(before);
     const lines = file.lines.filter((_line, index) => index !== old.line);
-    this.publish('remove', lines, time, { before, transaction }, file.file);
+    const { pin: _pin, ...origin } = source ?? {};
+    this.publish('remove', lines, time, { before, transaction, ...origin }, file.file);
   }
 
   // The owning Runner authorizes its scope. A retired owner may apply a
@@ -455,6 +528,7 @@ export class PersonalMemory {
     const rows = this.history();
     const row = rows.find(change => change.id === id);
     if (!row || !['add', 'replace', 'remove', 'tidy'].includes(row.op)) throw new Error('This change is not in the memory history');
+    if (row.transaction?.operationId.startsWith('memory-move:')) throw new Error('Use Move to change where this note is stored.');
     if (row.erasedEntryId) throw new Error('This memory change was permanently erased');
     if (rows.some(change => change.restored === id)) throw new Error('This change is already restored');
     if (row.op === 'tidy') return this.undoTidy(row, time, transaction);

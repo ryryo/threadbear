@@ -128,25 +128,52 @@ function ConfirmChange({ label, armedLabel, caption, icon, disabled, onConfirm }
     'aria-label': armed ? armedLabel : label, title: armed ? armedLabel : label, onClick: click }, armed || !icon ? caption : icon)
 }
 
-function EntryRow({ entry, onRemove, writeLocked }) {
+function MoveControl({ destinations, move, disabled }) {
+  const [position, setPosition] = useState(null)
+  const trigger = useRef(null)
+  const menu = useRef(null)
+  const close = useCallback(() => setPosition(null), [])
+  useMenuDismiss(position !== null, menu, trigger, close)
+  if (destinations.length === 0) return null
+  const label = t('Move to…')
+  return h(Fragment, null,
+    h('button', { ref: trigger, type: 'button', className: 'bt-mem-remove', disabled, title: label, 'aria-label': label,
+      'aria-haspopup': 'menu', 'aria-expanded': position !== null, onClick: event => {
+        if (position) return close()
+        const box = event.currentTarget.getBoundingClientRect()
+        setPosition({ position: 'fixed', top: Math.min(box.bottom + 4, window.innerHeight - 160), right: window.innerWidth - box.right,
+          maxHeight: 'min(260px, 40vh)' })
+      } }, label),
+    position ? h('div', { ref: menu, className: 'bt-mem-menu bt-mem-move', role: 'menu', 'aria-label': label, style: position },
+      destinations.map(place => h('button', { key: place.key, type: 'button', role: 'menuitem', onClick: () => { close(); move(place) } },
+        place.kind === 'team' ? t('Team memory') : place.name))) : null)
+}
+
+function EntryRow({ entry, onRemove, onPin, onLayer, onMove, destinations, writeLocked }) {
   const by = entry.source === 'memory panel' ? t('by you') : entry.by ? t('by {name}', { name: entry.by }) : null
   const until = entry.until ? t(entry.expired ? 'ended {day}' : 'until {day}', { day: entry.until }) : null
   const meta = [entry.added, by, until].filter(Boolean).join(' · ')
-  const pinned = language === 'ja' ? 'ピン留め済み' : 'Pinned'
+  const pinLabel = t(entry.pinned ? 'Unpin' : 'Pin')
+  const layerLabel = t(entry.topic ? 'Every conversation' : 'Only when needed')
   return h('li', { className: 'bt-mem-entry' },
     h('div', { className: 'bt-mem-entry-copy' },
       h('span', { className: 'bt-mem-entry-text' }, entry.text),
       meta ? h('span', { className: 'bt-mem-entry-meta' }, meta) : null),
-    entry.pinned ? h('span', { className: 'bt-mem-pin-status', title: pinned, role: 'img', 'aria-label': pinned }, h(PinIcon)) : null,
+    h('button', { type: 'button', className: 'bt-mem-remove bt-mem-pin', title: pinLabel, 'aria-label': pinLabel,
+      'data-on': entry.pinned || undefined, 'aria-pressed': entry.pinned, disabled: writeLocked, onClick: () => onPin(entry) }, h(PinIcon)),
+    entry.scope === 'team' ? h('button', { type: 'button', className: 'bt-mem-place', title: layerLabel,
+      disabled: writeLocked, onClick: () => onLayer(entry) }, layerLabel) : null,
+    h(MoveControl, { destinations, move: place => onMove(entry, place), disabled: writeLocked }),
     h(ConfirmChange, { label: t('Remove from memory'), armedLabel: t('Click again to remove'), caption: t('Remove'),
       icon: h(TrashIcon), disabled: writeLocked, onConfirm: () => onRemove(entry) }))
 }
 
-function Entries({ owner, sections, remove, writeLocked }) {
+function Entries({ owner, sections, destinations, remove, pin, layer, move, writeLocked }) {
   return h('div', { className: 'bt-mem-entries' }, sections.map(section => {
     const title = section.scope === 'group' ? t('Group memory')
       : section.scope === 'team' ? t('Team memory') : t("{name}'s memory", { name: owner.name })
     const groups = groupEntries(section.notes.map(note => ({ ...note, scope: section.scope })))
+    const targets = destinations.filter(place => place.currentScope !== section.scope)
     return h('section', { key: section.scope, className: 'bt-mem-section' },
       h('div', { className: 'bt-mem-section-head' },
         h('h3', null, title),
@@ -155,7 +182,9 @@ function Entries({ owner, sections, remove, writeLocked }) {
       groups.length === 0 ? h('div', { className: 'bt-mem-none' }, t('Nothing saved yet'))
         : groups.map(group => h(Fragment, { key: group.key },
             group.topic ? h('div', { className: 'bt-mem-topic' }, group.topic) : null,
-            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: entry.id, entry, writeLocked, onRemove: note => remove(section, note) }))))))
+            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: entry.id, entry, writeLocked, destinations: targets,
+              onRemove: note => remove(section, note), onPin: note => pin(section, note), onLayer: note => layer(section, note),
+              onMove: (note, place) => move(section, note, place) }))))))
   }))
 }
 
@@ -168,7 +197,7 @@ function HistoryRow({ row, now, undo, writeLocked }) {
       h('span', { className: 'bt-mem-entry-text' }, row.op === 'restore' ? restored + ': ' + row.text : historyLine(row)),
       h('span', { className: 'bt-mem-entry-meta' }, [when, by].filter(Boolean).join(' · '))),
     row.restored ? h('span', { className: 'bt-mem-undone' }, t('Undone'))
-      : row.op === 'restore' ? null
+      : row.op === 'restore' || row.moved ? null
         : h(ConfirmChange, { label: t('Undo this change'), armedLabel: t('Click again to undo'), caption: t('Undo'),
           disabled: writeLocked, onConfirm: () => undo(row) }))
 }
@@ -322,6 +351,12 @@ export function MemoryDialog({ owner, actions }) {
   }
   const remove = (section, note) => void change({ pageContext, scope: section.scope, expectedRevision: section.revision,
     mutation: { op: 'remove', entryId: note.id } })
+  const pin = (section, note) => void change({ pageContext, scope: section.scope, expectedRevision: section.revision,
+    mutation: { op: 'pin', entryId: note.id, pinned: !note.pinned } })
+  const layer = (section, note) => void change({ pageContext, scope: section.scope, expectedRevision: section.revision,
+    mutation: { op: 'layer', entryId: note.id, always: Boolean(note.topic) } })
+  const move = (section, note, place) => void change({ pageContext, scope: section.scope, expectedRevision: section.revision,
+    mutation: { op: 'move', entryId: note.id, destination: place.key, destinationRevision: place.revision } })
   const undo = row => void change({ pageContext, scope: row.scope, expectedRevision: row.revision,
     mutation: { op: 'restore', changeId: row.changeId } })
   const readHistory = useCallback((id, before, revision) => actions.memoryHistory(id, pageContext, before, revision),
@@ -413,7 +448,8 @@ export function MemoryDialog({ owner, actions }) {
           h('span', null, hostText(error)),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void load({ summarize: true }) }, t('Try again'))) : null,
         view === null ? (error ? null : h(Skeleton))
-          : page === 'entries' ? (view.sections ? h(Entries, { owner, sections: view.sections, remove, writeLocked }) : h(Skeleton))
+          : page === 'entries' ? (view.sections ? h(Entries, { owner, sections: view.sections, destinations: view.moveTargets ?? [],
+              remove, pin, layer, move, writeLocked }) : h(Skeleton))
             : page === 'history' ? h(History, { key: view.pageContext + ':' + view.fingerprint, owner, readPage: readHistory,
               onReadFailure: refreshAfterDeniedRead, now, undo, writeLocked })
               : view.canSummarize === false && view.entries.length > 0 && !view.summary

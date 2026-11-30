@@ -75,6 +75,33 @@ test('the feature defaults off, and an unguarded Runner cannot create Bot data',
   assert.throws(() => runtime.methods['bots.list']({}), /owning Runner/);
 });
 
+test('an active Bot can recall its own and Team notes and remove one own note', async () => {
+  let runtime: BotRuntime;
+  const h = makeHarness(tmpDir(), {}, { botContext: rec => runtime.context(rec) });
+  runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
+    enabled: () => true, guarded: () => true, owns: () => true });
+  const { bot } = runtime.methods['bots.create']({ name: 'Writer' }) as { bot: { id: string } };
+  const { thread } = runtime.methods['bots.conversations.create']({ botId: bot.id, operationId: 'source' }) as { thread: { id: string } };
+  const { scopes } = runtime.methods['bots.memory.scopes']({}) as { scopes: { id: string; kind: string }[] };
+  const team = scopes.find(scope => scope.kind === 'team')!;
+  runtime.methods['bots.memory.scope.add']({
+    scope: team, text: 'Headlines use sentence case.', operationId: 'team-case', expectedRevision: 'empty',
+  });
+  h.runner.send(thread.id, 'Check the headline preferences.');
+  await tick();
+  h.adapter.last.init();
+  const turnId = h.runner.threads.get(thread.id)!.rt.turn!.turnId;
+  runtime.rememberFromTurn(thread.id, turnId, { text: 'Headlines stay under 60 characters.', operationId: 'own-length', pin: false });
+  const notes = runtime.recallFromTurn(thread.id, turnId, { query: 'headlines' });
+  assert.match(notes, /Headlines use sentence case/);
+  assert.match(notes, /Headlines stay under 60 characters/);
+  runtime.forgetFromTurn(thread.id, turnId, { entry: 'under 60 characters', operationId: 'remove-length' });
+  assert.doesNotMatch(runtime.recallFromTurn(thread.id, turnId, { query: 'headlines' }), /under 60 characters/);
+  const { rows } = runtime.methods['bots.memory.history']({ botId: bot.id, threadId: thread.id }) as { rows: { op: string; before?: string }[] };
+  assert.equal(rows[0]?.op, 'remove');
+  assert.match(rows[0]?.before ?? '', /under 60 characters/);
+});
+
 test('a kept turn stores one Bot note on the primary with the authenticated source', async () => {
   const home = tmpDir();
   let old: BotRuntime;

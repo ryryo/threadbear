@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { Projects } from '../projects.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
+import { assertMemoryErasureIsIndependent, BotMemoryMoves, type MemoryMoveRef } from './memory-moves.ts';
 import { canUseMemory, type MemoryActor, type MemoryScope } from './memory-policy.ts';
 import { PersonalMemory } from './ported/personal-memory.js';
 import type { BotRepository } from './repository.ts';
@@ -15,9 +16,27 @@ export class ScopedMemory {
     groups?: () => readonly (Group & { id: string })[];
     redact?: (text: string) => string;
     protectErasure?: () => void;
+    protectMove?: () => void;
   };
+  private readonly moves?: BotMemoryMoves;
 
-  constructor(options: ScopedMemory['options']) { this.options = options; }
+  constructor(options: ScopedMemory['options']) {
+    this.options = options;
+    const { root, repo, protectMove } = options;
+    if (protectMove) this.moves = new BotMemoryMoves(root, () => repo.workspaceIdentity(), ref => ({
+      scope: ref.kind === 'bot' ? { ...ref, kind: 'bot', private: Boolean(repo.get(ref.id).privacy) } : { kind: ref.kind, id: ref.id },
+      memory: this.openScope(ref, { kind: 'owner' }, 'write'),
+    }), protectMove);
+  }
+
+  move(input: { from: MemoryMoveRef; to: MemoryMoveRef; entryId: string; operationId: string;
+    sourceRevision: string; destinationRevision: string }, time: string) {
+    if (!this.moves) throw new RpcError(ErrorCode.notAllowed, 'Moving memory notes is unavailable.');
+    const { entryId, ...request } = input;
+    return this.moves.move({ ...request, target: this.moves.target(request.operationId, request.from, entryId) }, time);
+  }
+
+  recoverMoves(onError: (error: unknown) => void): void { this.moves?.recover(onError); }
 
   catalog() {
     const { repo, projects, groups } = this.options;
@@ -31,6 +50,7 @@ export class ScopedMemory {
   }
 
   open(ref: ScopeRef, actor: MemoryActor, access: 'read' | 'write', explicit = false): PersonalMemory {
+    if (access === 'write' && ref.kind !== 'project') this.moves?.assertSettled({ kind: ref.kind, id: ref.id });
     return this.openScope(ref, actor, access, explicit);
   }
 
@@ -40,6 +60,8 @@ export class ScopedMemory {
     if (actor.kind !== 'owner') throw new RpcError(ErrorCode.notAllowed, 'Only the owner can erase a memory note.');
     const protect = this.options.protectErasure;
     if (!protect) throw new RpcError(ErrorCode.notAllowed, 'Permanent memory erasure is unavailable.');
+    if (ref.kind !== 'project') assertMemoryErasureIsIndependent(this.options.root, this.options.repo.workspaceIdentity(),
+      { scope: { kind: ref.kind, id: ref.id }, entryId });
     return this.openScope(ref, actor, 'erase').erase(entryId, operationId, expectedRevision, time, () => {
       protect();
       beforeWrite?.();

@@ -89,7 +89,7 @@ import { BOT_EXPERIMENT, BotRuntime } from './bots/runtime.ts';
 import { keptGroupCall } from './bots/group-rpc.ts';
 import { acceptKeptBotRequest, BotRequestHandover } from './bots/request-handover.ts';
 import type { PublicDraft, RequestApproval } from './bots/request-service.ts';
-import { keptRemember, type RememberInput } from './bots/memory-tool.ts';
+import { keptRemember, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import { method as botMethod } from './bots/rpc.ts';
 import { BotWorkers, requestBotWorker, workerResultParams } from './bots/worker.ts';
 import { connectNativeWorkspaceRunner, workspaceMoveInput, workspaceMovePreviewInput, workspaceMoveReceipt } from './bots/workspace-wire.ts';
@@ -473,13 +473,25 @@ async function main(): Promise<void> {
     const record = runner.threads.get(threadId)?.rec;
     const link = record?.botLink;
     if (box || record?.botWorker || !link || link.taskId || !experimentOn(cfg.home, BOT_EXPERIMENT)) return undefined;
-    return async (input: RememberInput) => {
+    const activeTurn = () => {
       const turnId = runner.threads.get(threadId)?.rt.turn?.turnId;
       if (!turnId) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
+      return turnId;
+    };
+    const remember = async (input: RememberInput) => {
+      const turnId = activeTurn();
       if (!draining) return bots.rememberFromTurn(threadId, turnId, input);
       if (!primaryLink || !runner.keeping()?.includes(threadId)) throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to save Bot notes.');
       return primaryLink.call<ReturnType<BotRuntime['rememberFromTurn']>>('drain.bots.remember', { threadId, turnId, input });
     };
+    const localTurn = () => {
+      if (draining) throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to take this Bot conversation.');
+      return activeTurn();
+    };
+    return Object.assign(remember, {
+      recall: (input: RecallInput) => bots.recallFromTurn(threadId, localTurn(), input),
+      forget: (input: ForgetInput) => bots.forgetFromTurn(threadId, localTurn(), input),
+    });
   };
   const requestTools = (threadId: string) => {
     const record = runner.threads.get(threadId)?.rec;
@@ -780,6 +792,7 @@ async function main(): Promise<void> {
       publishUpdates();
       bots.reconcileGroups();
       if (!box) bots.recoverChiefCreationResults(error => log.warn('could not recover a Chief creation result', { error: String(error) }));
+      if (!box) bots.recoverMemoryMoves(error => log.warn('could not complete a memory move', { error: String(error) }));
       bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
       runner.releaseHeldBotKickoffs();
     },
@@ -802,6 +815,7 @@ async function main(): Promise<void> {
   const coordinators = new Coordinators({ home: cfg.home, host: runner, projects, clock: realClock, log, enabled: () => !box && experimentOn(cfg.home, 'coordinators'), elsewhere: (id) => peers.find(id) });
   runner.coordinators = coordinators;
   if (!box) bots.recoverCreations(error => log.warn('could not publish a reserved Bot creation', { error: String(error) }));
+  if (!box) bots.recoverMemoryMoves(error => log.warn('could not complete a memory move', { error: String(error) }));
   runner.start({ skip: kept, deferBackground: true });
   if (!box) {
     bots.recoverChiefCreationResults(error => log.warn('could not recover a Chief creation result', { error: String(error) }));

@@ -19,7 +19,7 @@ export class BotConversations {
   readonly scopedMemory: ScopedMemory;
 
   constructor(runner: Runner, repo: BotRepository, root: string, redact?: (text: string) => string,
-    options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectErasure'> & {
+    options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectErasure' | 'protectMove'> & {
       mayAttach?: (threadId: string) => boolean; canModify?: () => boolean; protectRoster?: () => void; protectCreation?: () => void;
     }) {
     this.runner = runner;
@@ -381,13 +381,18 @@ export class BotConversations {
   }
 
   botContext(bot: Bot): string {
-    const memory = this.scopedMemory.open({ kind: 'bot', id: bot.id }, { kind: 'bot', id: bot.id, private: Boolean(bot.privacy), grants: [] }, 'read');
-    const notes = memory.list(this.runner.isoNow().slice(0, 10)).filter(note => !note.topic);
+    const teamId = this.repo.teamIdForBot(bot.id);
+    const actor = { kind: 'bot' as const, id: bot.id, private: Boolean(bot.privacy), teamId, grants: [] };
+    const today = this.runner.isoNow().slice(0, 10);
+    const memory = this.scopedMemory.open({ kind: 'bot', id: bot.id }, actor, 'read');
+    const notes = memory.list(today).filter(note => !note.topic);
+    const teamNotes = bot.privacy ? [] : this.scopedMemory.open({ kind: 'team', id: teamId }, actor, 'read').list(today).filter(note => !note.topic);
     return [
       `Bot name: ${bot.name}`,
       bot.role ? `Role: ${bot.role}` : '',
       bot.instructions ? `Bot instructions:\n${bot.instructions}` : '',
       notes.length ? `Notes saved by the user for this Bot:\n${notes.map(note => `- ${note.text}`).join('\n')}` : '',
+      teamNotes.length ? `Always available Team notes:\n${teamNotes.map(note => `- ${note.text}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
   }
 }

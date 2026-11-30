@@ -13,3 +13,19 @@ export const rememberInput = z.object({
 });
 export const keptRemember = z.object({ threadId: z.uuid(), turnId: z.string().min(1).max(128), input: rememberInput });
 export type RememberInput = z.output<typeof rememberInput>;
+
+const scope = z.string().trim().min(1).max(128).optional().describe('Own, current Group, Team, or an accessible Bot name');
+const topic = z.string().trim().min(1).max(128).optional().describe('Topic name');
+export const recallInput = z.object({
+  query: z.string().trim().max(120).optional().describe('Words to look for'),
+  topic,
+  scope,
+});
+export const forgetInput = z.object({
+  entry: z.string().trim().min(1).max(MEMORY_LIMITS.entry).describe('The saved entry’s ID, text, or a unique part of its text'),
+  topic,
+  scope,
+  operationId: botOperationId,
+});
+export type RecallInput = z.output<typeof recallInput>;
+export type ForgetInput = z.output<typeof forgetInput>;
