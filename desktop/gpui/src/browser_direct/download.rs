@@ -55,7 +55,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use threadbear_core::folders::base64_encode;
 use threadbear_core::private_file::{self, FileStamp};
 use threadbear_web::{
@@ -820,7 +820,7 @@ pub(crate) fn save(request: &Request, page: &PanelPage, handle: &str, artifact: 
                 let _ = private_file::remove_if_same(path, stamp);
                 return failed(id, &session.artifact, TransferFailure::Unsupported);
             }
-            let Ok(mut file) = private_file::open_private(path) else {
+            let Ok(file) = private_file::open_private(path) else {
                 let _ = private_file::remove_if_same(path, stamp);
                 return failed(id, &session.artifact, TransferFailure::Disk);
             };
@@ -977,6 +977,7 @@ pub(crate) fn forget_tab(thread: &str, tab: &str) {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::time::Duration;
 
     fn page_id() -> PageId {
         PageId::new(7)

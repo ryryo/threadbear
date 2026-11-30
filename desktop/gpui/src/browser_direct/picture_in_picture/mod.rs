@@ -43,7 +43,7 @@ mod session;
 mod window;
 
 #[cfg(target_os = "macos")]
-pub(crate) use session::{close, open, sample, status, Sample};
+pub(crate) use session::{close, open, sample, status};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
