@@ -178,6 +178,7 @@ impl Threadbear {
             draft.waiting = false;
             if let Some(focus) = &draft.previous_focus {
                 window.focus(focus, cx);
+                crate::web_panels::keyboard_to_app(window);
             }
         }
         self.bots.new_chat.generation += 1;
@@ -213,6 +214,7 @@ impl Threadbear {
                 input.set_value("", window, cx);
                 input.set_placeholder(placeholder, window, cx);
                 input.focus(window, cx);
+                crate::web_panels::keyboard_to_app(window);
             });
         }
     }
@@ -691,14 +693,163 @@ impl Threadbear {
         let rows = self.new_chat_rows(draft, cx);
         let count = rows.len();
         let busy = draft.waiting || draft.creating_bot;
-        let members = match &draft.stage {
-            Stage::Members(members) => Some(members.as_slice()),
-            _ => None,
-        };
         let saved_group = matches!(draft.stage, Stage::Group(_));
-        let can_group = members.is_some_and(|ids| ids.len() >= 2) || saved_group;
+        let can_group =
+            matches!(&draft.stage, Stage::Members(ids) if ids.len() >= 2) || saved_group;
         let has_message = !draft.message.read(cx).value().trim().is_empty();
         let highlight = draft.cursor.min(count.saturating_sub(1));
+        let mut list = v_flex()
+            .id("new-chat-options")
+            .gap(px(2.))
+            .overflow_y_scroll()
+            .max_h(px(250.));
+        for (i, row) in rows.into_iter().enumerate() {
+            let id = SharedString::from(format!("new-chat-row-{i}"));
+            let picture = row
+                .mark
+                .as_ref()
+                .and_then(|id| self.bots.list.iter().find(|bot| &bot.id == id))
+                .and_then(|bot| {
+                    marks::picture(
+                        &bot.pictures,
+                        &bot.avatar,
+                        bot.roster_mark.as_ref(),
+                        cx.theme().mode.is_dark(),
+                        22.,
+                    )
+                });
+            let choice = row.choice;
+            let label = row.name;
+            list = list.child(
+                Button::new(id)
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .rounded(px(8.))
+                    .h(px(34.))
+                    .disabled(busy)
+                    .when(i == highlight, |button| button.bg(cx.theme().muted))
+                    .tooltip(label.clone())
+                    .accessibility_label(label.clone())
+                    .children(picture)
+                    .child(label)
+                    .children((!row.hint.is_empty()).then(|| {
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(row.hint)
+                    }))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.choose_new_chat(choice.clone(), window, cx)
+                    })),
+            );
+        }
+        let send = Button::new("new-chat-send")
+            .small()
+            .rounded_full()
+            .primary()
+            .tooltip(tr!("Send message"))
+            .accessibility_label(tr!("Send message"))
+            .child(crate::icons::symbol("arrow.up").with_size(px(13.)))
+            .disabled(!can_group || !has_message || busy)
+            .on_click(cx.listener(|app, _, window, cx| app.commit_new_chat_group(window, cx)));
+        Some(
+            v_flex()
+                .id("bots-new-chat")
+                .size_full()
+                .relative()
+                .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, window, cx| {
+                    match ev.keystroke.key.as_str() {
+                        "escape" if !busy => {
+                            app.close_new_chat(window, cx);
+                            cx.stop_propagation();
+                        }
+                        "up" | "down" if !busy && count > 0 => {
+                            if let Some(draft) = &mut app.bots.new_chat.draft {
+                                if !draft.query.read(cx).focus_handle(cx).is_focused(window) {
+                                    return;
+                                }
+                                draft.cursor = if ev.keystroke.key == "up" {
+                                    draft.cursor.saturating_sub(1)
+                                } else {
+                                    (draft.cursor + 1).min(count - 1)
+                                };
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(self.render_new_chat_header(draft, busy, can_group, cx))
+                .child(
+                    v_flex()
+                        .px(px(16.))
+                        .py(px(4.))
+                        .items_center()
+                        .children((count > 0).then(|| {
+                            div()
+                                .w_full()
+                                .max_w(px(550.))
+                                .p(px(5.))
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded(px(12.))
+                                .child(list)
+                        })),
+                )
+                .child(div().flex_1())
+                .children(
+                    draft
+                        .error
+                        .as_ref()
+                        .map(|error| div().px(px(12.)).text_sm().child(error.clone())),
+                )
+                .children(busy.then(|| div().px(px(12.)).text_sm().child(tr!("Opening…"))))
+                .child(
+                    div().px(px(12.)).pb(px(10.)).flex().justify_center().child(
+                        h_flex()
+                            .w_full()
+                            .max_w(px(748.))
+                            .min_h(px(44.))
+                            .gap(px(6.))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .items_end()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .rounded(px(22.))
+                            .child(
+                                div()
+                                    .id("new-chat-message")
+                                    .test_support()
+                                    .flex_1()
+                                    .px(px(8.))
+                                    .tip(tr!("Message Bot"))
+                                    .a11y_role(gpui_kit::Role::GenericContainer)
+                                    .aria_label(tr!("Message Bot"))
+                                    .child(
+                                        Textarea::new(&draft.message)
+                                            .appearance(false)
+                                            .disabled(busy || saved_group),
+                                    ),
+                            )
+                            .child(send),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_new_chat_header(
+        &self,
+        draft: &Draft,
+        busy: bool,
+        can_group: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let close = Button::new("new-chat-close")
             .small()
             .ghost()
@@ -725,7 +876,7 @@ impl Threadbear {
                 )
         });
         let mut recipients = h_flex().gap(px(6.)).flex_1().flex_wrap();
-        if let Some(members) = members {
+        if let Stage::Members(members) = &draft.stage {
             for (index, id) in members.iter().enumerate() {
                 if let Some(bot) = self.bots.list.iter().find(|bot| &bot.id == id) {
                     let remove = id.clone();
@@ -784,6 +935,7 @@ impl Threadbear {
                     .flex_basis(px(115.))
                     .min_w(px(100.))
                     .tip(tr!("Recipient"))
+                    .a11y_role(gpui_kit::Role::GenericContainer)
                     .aria_label(tr!("Recipient"))
                     .child(
                         Input::new(&draft.query)
@@ -793,55 +945,7 @@ impl Threadbear {
                     ),
             );
         }
-        let mut list = v_flex()
-            .id("new-chat-options")
-            .gap(px(2.))
-            .overflow_y_scroll()
-            .max_h(px(250.));
-        for (i, row) in rows.into_iter().enumerate() {
-            let id = SharedString::from(format!("new-chat-row-{i}"));
-            let picture = row
-                .mark
-                .as_ref()
-                .and_then(|id| self.bots.list.iter().find(|bot| &bot.id == id))
-                .and_then(|bot| {
-                    marks::picture(
-                        &bot.pictures,
-                        &bot.avatar,
-                        bot.roster_mark.as_ref(),
-                        cx.theme().mode.is_dark(),
-                        22.,
-                    )
-                });
-            let choice = row.choice;
-            let label = row.name;
-            list = list.child(
-                Button::new(id)
-                    .small()
-                    .ghost()
-                    .w_full()
-                    .justify_start()
-                    .rounded(px(8.))
-                    .h(px(34.))
-                    .disabled(busy)
-                    .when(i == highlight, |button| button.bg(cx.theme().muted))
-                    .tooltip(label.clone())
-                    .accessibility_label(label.clone())
-                    .children(picture)
-                    .child(label)
-                    .children((!row.hint.is_empty()).then(|| {
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(row.hint)
-                    }))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.choose_new_chat(choice.clone(), window, cx)
-                    })),
-            );
-        }
-        let submit_label = if saved_group {
+        let submit_label = if matches!(draft.stage, Stage::Group(_)) {
             tr!("Retry")
         } else {
             tr!("Create group chat")
@@ -854,118 +958,24 @@ impl Threadbear {
             .tooltip(submit_label)
             .disabled(busy)
             .on_click(cx.listener(|app, _, window, cx| app.commit_new_chat_group(window, cx)));
-        let send = Button::new("new-chat-send")
-            .small()
-            .rounded_full()
-            .primary()
-            .tooltip(tr!("Send message"))
-            .accessibility_label(tr!("Send message"))
-            .child(crate::icons::symbol("arrow.up").with_size(px(13.)))
-            .disabled(!can_group || !has_message || busy)
-            .on_click(cx.listener(|app, _, window, cx| app.commit_new_chat_group(window, cx)));
-        Some(
-            v_flex()
-                .id("bots-new-chat")
-                .size_full()
-                .relative()
-                .on_key_down(cx.listener(move |app, ev: &KeyDownEvent, window, cx| {
-                    match ev.keystroke.key.as_str() {
-                        "escape" if !busy => {
-                            app.close_new_chat(window, cx);
-                            cx.stop_propagation();
-                        }
-                        "up" | "down" if !busy && count > 0 => {
-                            if let Some(draft) = &mut app.bots.new_chat.draft {
-                                if !draft.query.read(cx).focus_handle(cx).is_focused(window) {
-                                    return;
-                                }
-                                draft.cursor = if ev.keystroke.key == "up" {
-                                    draft.cursor.saturating_sub(1)
-                                } else {
-                                    (draft.cursor + 1).min(count - 1)
-                                };
-                                cx.notify();
-                                cx.stop_propagation();
-                            }
-                        }
-                        _ => {}
-                    }
-                }))
-                .child(
-                    h_flex()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .min_h(px(48.))
-                        .gap(px(6.))
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .children(back)
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(title),
-                        )
-                        .child(recipients)
-                        .children(can_group.then_some(submit))
-                        .child(close),
-                )
-                .child(
-                    v_flex()
-                        .px(px(16.))
-                        .py(px(4.))
-                        .items_center()
-                        .children((count > 0).then(|| {
-                            div()
-                                .w_full()
-                                .max_w(px(550.))
-                                .p(px(5.))
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .rounded(px(12.))
-                                .child(list)
-                        })),
-                )
-                .child(div().flex_1())
-                .children(
-                    draft
-                        .error
-                        .as_ref()
-                        .map(|error| div().px(px(12.)).text_sm().child(error.clone())),
-                )
-                .children(busy.then(|| div().px(px(12.)).text_sm().child(tr!("Opening…"))))
-                .child(
-                    div().px(px(12.)).pb(px(10.)).flex().justify_center().child(
-                        h_flex()
-                            .w_full()
-                            .max_w(px(748.))
-                            .min_h(px(44.))
-                            .gap(px(6.))
-                            .px(px(6.))
-                            .py(px(3.))
-                            .items_end()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(px(22.))
-                            .child(
-                                div()
-                                    .id("new-chat-message")
-                                    .test_support()
-                                    .flex_1()
-                                    .px(px(8.))
-                                    .tip(tr!("Message Bot"))
-                                    .aria_label(tr!("Message Bot"))
-                                    .child(
-                                        Textarea::new(&draft.message)
-                                            .appearance(false)
-                                            .disabled(busy || saved_group),
-                                    ),
-                            )
-                            .child(send),
-                    ),
-                )
-                .into_any_element(),
-        )
+        h_flex()
+            .px(px(12.))
+            .py(px(6.))
+            .min_h(px(48.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(back)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(title),
+            )
+            .child(recipients)
+            .children(can_group.then_some(submit))
+            .child(close)
+            .into_any_element()
     }
 
     pub(crate) fn new_chat_creating(&self) -> bool {
