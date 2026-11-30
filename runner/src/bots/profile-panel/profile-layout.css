@@ -5,3 +5,15 @@ body {
   margin: 0;
   padding: 16px;
 }
+
+.bt-bs-model-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

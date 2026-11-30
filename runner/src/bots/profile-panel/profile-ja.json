@@ -104,7 +104,5 @@
   "Undo this change": "この変更を元に戻す",
   "Click again to undo": "もう一度クリックすると元に戻します",
   "Undo": "元に戻す",
-  "Model": "モデル",
-  "Model for new conversations": "新しい会話で使うモデル",
-  "Use Runner defaults": "ランナーのデフォルトを使う"
+  "Model": "モデル"
 }

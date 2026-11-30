@@ -1,4 +1,10 @@
-import japanese from './profile-ja.json' with { type: 'json' };
+import upstreamJapanese from './profile-ja.json' with { type: 'json' };
+
+const japanese = {
+  ...upstreamJapanese,
+  'Model for new conversations': '新しい会話で使うモデル',
+  'Use Runner defaults': 'ランナーのデフォルトを使う',
+};
 
 export const language = new URLSearchParams(globalThis.location?.search).get('lang') === 'ja' ? 'ja' : 'en';
 export const dateLocale = () => language === 'ja' ? 'ja-JP' : 'en-US';
