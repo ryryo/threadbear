@@ -26,6 +26,7 @@ import type {
 } from '../protocol.ts';
 
 export type StartSessionOptions = {
+  bindChiefCreation?: (tool: 'create_bot' | 'create_group', input: unknown) => void;
   threadId: string;
   cwd: string;
   account: Account;

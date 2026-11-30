@@ -179,6 +179,11 @@ impl RowDebug {
                 words
             }
             RowContent::Note(note) => note.clone(),
+            RowContent::BotCreationResult(result) => match result.kind {
+                super::event::BotCreationKind::Bot => "Created Bot",
+                super::event::BotCreationKind::Group => "Created Group",
+            }
+            .to_owned(),
             RowContent::Error { message, .. } => message.clone(),
             RowContent::Group(group) => group.summary.clone(),
             RowContent::Working(_) => "Working".to_owned(),
@@ -311,10 +316,19 @@ pub fn info(
             // The id quoted as one word: another runner's ids are what it
             // wrote to the backend, and this line is meant to be pasted
             // into a shell.
-            EventsSource::Tb(tb) => format!("see: {tb} events {} --from {first} --to {last}", shell_word(thread_id)),
+            EventsSource::Tb(tb) => format!(
+                "see: {tb} events {} --from {first} --to {last}",
+                shell_word(thread_id)
+            ),
             EventsSource::Fixture => {
-                let range = if first == last { format!("line {first}") } else { format!("lines {first}-{last}") };
-                format!("see: {range} of events.ndjson in the thread's fixture folder (line N is seq N)")
+                let range = if first == last {
+                    format!("line {first}")
+                } else {
+                    format!("lines {first}-{last}")
+                };
+                format!(
+                    "see: {range} of events.ndjson in the thread's fixture folder (line N is seq N)"
+                )
             }
         });
     }

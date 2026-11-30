@@ -913,10 +913,20 @@ export type ReplyButton = {
   failed?: { at: string; error: string };
 };
 
+type BotCreationResultEvent = {
+  type: 'bot.creation.result';
+  kind: 'bot' | 'group';
+  receiptId: string;
+  targetId: string;
+  targetRevision: number;
+  inputSeq: number;
+};
+
 // Persisted event bodies, without the envelope.
 export type EventBody =
   // eslint-disable-next-line mikecann-lint/prefer-kind-discriminant -- Persisted events use the wire type field.
   | { type: 'bot.kickoff'; stage?: 'dispatch' | 'cancelled' }
+  | BotCreationResultEvent
   | { type: 'review.updated'; review: DesignReview }
   | { type: 'button.updated'; button: ReplyButton }
   // origin is set only on messages the runner sent by itself (the resume

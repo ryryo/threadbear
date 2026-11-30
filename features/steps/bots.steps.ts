@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { Given, Then, When } from '@cucumber/cucumber';
 import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
-import { BOT_FIXTURE_REPLY } from '../../runner/test/helpers/managed-runner.ts';
+import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_FIXTURE_REPLY } from '../../runner/test/helpers/managed-runner.ts';
+import type { Team } from '../../runner/src/bots/team-state.ts';
+import type { PersistedEvent } from '../../runner/src/protocol.ts';
+import { tempFolder } from '../support/temp.ts';
 
 type BotWorld = ThreadbearWorld & { firstBotThread?: string; secondBotThread?: string; requestSource?: string; attachment?: string; attachmentEvents?: unknown[]; profileUrl?: string; libraryPhoto?: string };
 type CreationWorld = BotWorld & {
@@ -12,6 +16,130 @@ type CreationWorld = BotWorld & {
   recordedAvatar?: { name: string; color?: string; avatar?: { shape?: string; image?: string } };
 };
 type WorkspaceWorld = BotWorld & { chiefThread?: string; writerThread?: string; soloThread?: string; chiefDraft?: string };
+type ChiefWorld = WorkspaceWorld & { chiefRequestThread?: string; chiefTurn?: string };
+
+async function chiefBots(driver: GpuiDriver) {
+  const { bots } = await driver.withManagedRunner(client => client.call<{ bots: { id: string; name: string }[] }>('bots.list', {}));
+  return bots;
+}
+
+When("I save the Chief's two allowed templates from Teams", async function (this: ChiefWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const app = this.app;
+  const chief = (await chiefBots(app)).find(bot => bot.name === 'Chief');
+  assert.ok(chief);
+  const folder = realpathSync.native(tempFolder('chief-creation-work'));
+  const grant = {
+    createBot: { maxCreated: 2, templates: ['writer', 'coder'].map(role => ({
+      id: role, role, instructions: `Work as the team's ${role}.`,
+      accountId: 'claude-main', model: 'claude-haiku-5-5', folder, permissionCeiling: 'ask',
+    })) },
+    createGroup: { maxCreated: 1, memberBotIds: [chief.id], sameRequestTemplateIds: ['writer', 'coder'] },
+  };
+  await click(this, 'Edit grants for Chief');
+  await app.do({ cmd: 'menu-key', key: 'a', modifiers: ['cmd'] });
+  await app.do({ cmd: 'type', here: true, text: JSON.stringify(grant) });
+  await click(this, 'Save');
+  const deadline = Date.now() + 10_000;
+  do {
+    const { teams } = await app.withManagedRunner(client => client.call<{ teams: Team[] }>('bots.teams.list', {}));
+    if (teams[0]?.grantByChief[chief.id]?.createGroup?.sameRequestTemplateIds?.join(',') === 'writer,coder') return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('Teams did not save the two grants for Chief.');
+});
+
+When('I ask this Chief to create Writer, Coder and Draft Desk', async function (this: ChiefWorld) {
+  this.chiefRequestThread = await this.until('Chief in the ordinary workspace', dump =>
+    dump.homePage === null && dump.transcript.state === 'loaded' && dump.selection?.id);
+  assert.ok(this.app instanceof GpuiDriver && this.chiefRequestThread);
+  const { threads } = await this.app.withManagedRunner(client => client.call<{ threads: { permissionMode: string }[] }>(
+    'threads.list', { ids: [this.chiefRequestThread] }));
+  assert.equal(threads[0]?.permissionMode, 'ask');
+  await this.app.do({ cmd: 'type', here: true, text: BOT_CHIEF_FIXTURE_REQUEST });
+  await this.app.do({ cmd: 'return' });
+  this.chiefTurn = await this.until('the original Chief request', dump => dump.transcript.rows.find(row =>
+    row.kind === 'user' && row.text.includes(BOT_CHIEF_FIXTURE_REQUEST))?.turn);
+});
+
+async function chiefRequestEvents(world: ChiefWorld) {
+  assert.ok(world.app instanceof GpuiDriver && world.chiefRequestThread && world.chiefTurn);
+  const { events } = await world.app.withManagedRunner(client =>
+    client.call<{ events: PersistedEvent[] }>('threads.events', { threadId: world.chiefRequestThread }));
+  return events.filter(event => event.turnId === world.chiefTurn);
+}
+
+When('I allow each of the three Chief creations once', async function (this: ChiefWorld) {
+  for (const name of ['Writer', 'Coder', 'Draft Desk']) {
+    const deadline = Date.now() + 10_000;
+    let seen = false;
+    do {
+      const events = await chiefRequestEvents(this);
+      seen = events.some(row => row.type === 'approval.requested' && (row.input.name === name || row.input.title === name));
+      if (!seen) await new Promise(resolve => setTimeout(resolve, 100));
+    } while (!seen && Date.now() < deadline);
+    assert.ok(seen, `No native approval requested for ${name}`);
+    await click(this, 'Allow');
+  }
+});
+
+When('I decline the first Chief creation', async function (this: ChiefWorld) {
+  await click(this, 'Deny');
+});
+
+Then('the Chief shows the three saved results', async function (this: ChiefWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.until('the Chief reply and three results are visible', dump =>
+    dump.transcript.rows.some(row => row.text.includes(BOT_CHIEF_FIXTURE_REPLY)) &&
+    dump.transcript.rows.filter(row => row.kind === 'botCreationResult').length === 3);
+  const bots = await chiefBots(this.app);
+  const { groups } = await this.app.withManagedRunner(client => client.call<{ groups: { id: string; title: string; memberIds: string[] }[] }>('bots.groups.list', {}));
+  const ids = ['Chief', 'Writer', 'Coder'].map(name => bots.find(bot => bot.name === name)?.id);
+  assert.equal(bots.length, 3);
+  assert.deepEqual(groups.map(group => group.title), ['Draft Desk']);
+  assert.deepEqual(groups[0].memberIds, ids);
+  const events = await chiefRequestEvents(this);
+  assert.deepEqual(events.filter(row => row.type === 'bot.creation.result').map(row => row.targetId), [...ids.slice(1), groups[0].id]);
+  assert.equal(events.filter(row => row.type === 'approval.resolved' && row.decision === 'allow').length, 3);
+  if (process.env.TB_CHIEF_RESULT_SHOT) await this.app.shot(process.env.TB_CHIEF_RESULT_SHOT);
+});
+
+Then('there is no saved Chief creation', async function (this: ChiefWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.until('the denied Chief call finishes', dump =>
+    dump.transcript.rows.some(row => row.text.includes('Chief tool permission was refused')));
+  const events = await chiefRequestEvents(this);
+  assert.equal(events.filter(row => row.type === 'approval.resolved' && row.decision === 'deny').length, 1);
+  assert.ok(events.every(row => row.type !== 'bot.creation.result'));
+  assert.deepEqual((await chiefBots(this.app)).map(bot => bot.name), ['Chief']);
+  const { groups } = await this.app.withManagedRunner(client => client.call<{ groups: unknown[] }>('bots.groups.list', {}));
+  assert.deepEqual(groups, []);
+});
+
+When("I choose {string} in the Chief's results", async function (this: ChiefWorld, name: string) {
+  const deadline = Date.now() + 10_000;
+  do {
+    const buttons = (await workspaceButtons(this)).filter(row => row.label === name).sort((a, b) => b.x - a.x);
+    // The results button must be separate from the similarly named sidebar item.
+    if (buttons.length >= 2 && buttons[0].x > buttons[1].x) {
+      await this.app.do({ cmd: 'point', x: buttons[0].x, y: buttons[0].y });
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail(`No separate creation result button for ${name}.`);
+});
+
+Then('a first conversation for {string} is open', async function (this: ChiefWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const bot = (await chiefBots(this.app)).find(row => row.name === name);
+  assert.ok(bot);
+  const { conversations } = await this.app.withManagedRunner(client =>
+    client.call<{ conversations: { threadId: string }[] }>('bots.get', { botId: bot.id }));
+  assert.equal(conversations.length, 1);
+  await this.until(`the first ${name} conversation is open`, dump =>
+    dump.transcript.state === 'loaded' && dump.transcript.threadId === conversations[0].threadId);
+});
 
 When('I remember the Chief conversation and its draft', async function (this: WorkspaceWorld) {
   this.chiefDraft = 'ここまで草稿';

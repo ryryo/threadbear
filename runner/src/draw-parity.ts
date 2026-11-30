@@ -41,6 +41,7 @@ export const FAMILIES: Record<string, string> = {
 const NOT_YET = { no: 'Not drawn yet.' };
 const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake.' };
 const LOCAL_BOT_REPAIR = { no: 'Initial Bot greeting repair uses the local owner connection.' };
+const LOCAL_CHIEF_CREATION = { no: "Chief's creation results open from the local Bots workspace." };
 
 export const DRAWN: Record<string, DrawRow> = {
   'row.user': { what: "The user's message", ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'UserBubble' } },
@@ -55,6 +56,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'row.plan': { what: 'Plan checklist (plan.updated)', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'row.footer': { what: 'Turn footer ("Worked for 3m")', ios: NOT_YET, android: NOT_YET, web: 'yes', sign: { web: 'meta' } },
   'row.note': { what: 'System note', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'LoginNoteView', android: 'LoginNoteView', web: 'isNote' } },
+  'row.botCreationResult': { what: 'A Bot or Group created by Chief', ios: LOCAL_CHIEF_CREATION, android: LOCAL_CHIEF_CREATION, web: LOCAL_CHIEF_CREATION },
   'row.error': { what: "A failed turn's error", ios: 'yes', android: NOT_YET, web: 'yes' },
   'row.secret': { what: 'Secret request card', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'SecretCard', android: 'SecretCard' } },
   'row.asks': { what: 'Card of asks under a finished turn', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'AsksCard', android: 'AsksCard' } },

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT } from '../../../src/bots/format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT } from '../../../src/bots/format.ts';
 import { RequestStateStore } from '../../../src/bots/request-state.ts';
 import { archive, sha256, unarchive } from '../../../src/move-pack.ts';
 import { PersonalMemory } from '../../../src/bots/ported/personal-memory.js';
@@ -20,6 +20,33 @@ import { makeHarness, tmpDir } from '../../helpers/fakes.ts';
 const moveId = 'move-1';
 const source = 'source-mac';
 const target = 'target-mac';
+
+test('a saved Chief Group requires the Chief creation format before staging', () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  const repo = new BotRepository(root, source);
+  const chief = repo.create({ name: 'Chief' });
+  const writer = repo.create({ name: 'Writer' });
+  const now = '2026-11-30T07:38:00Z';
+  const team = repo.createTeam('Draft Team', [chief.id, writer.id], now);
+  const identity = repo.workspaceIdentity();
+  const store = new GroupStore(root, repo, () => {});
+  store.createChiefGroup({ title: 'Draft Desk', teamId: team.id, memberIds: [chief.id, writer.id], adminId: chief.id }, {
+    ...identity, receiptId: randomUUID(), fingerprint: 'a'.repeat(64), teamId: team.id,
+    chiefId: chief.id, conversationId: randomUUID(), threadId: randomUUID(), turnId: randomUUID(), inputSeq: 1,
+  }, 1, () => {}, now);
+  const offer = new BotWorkspaceTransfer(home, source, () => {}).freeze({ moveId, identity, target, idle: () => true, threadFiles: [] });
+  const dest = tmpDir();
+  assert.throws(() => new BotWorkspaceTransfer(dest, target, format => {
+    if (format === BOT_CHIEF_CREATION_FORMAT) throw new Error('The supervisor cannot save Chief creation history.');
+  }).stage({ moveId, ...offer }), /cannot save Chief creation history/);
+  const [first, ...files] = unarchive(offer.packed);
+  assert.equal(JSON.parse(first.data.toString()).format, 5);
+  const disguised = archive([{ ...first, data: Buffer.from(JSON.stringify({ ...JSON.parse(first.data.toString()), format: 4 })) }, ...files]);
+  const receiver = new BotWorkspaceTransfer(dest, target, () => {});
+  assert.throws(() => receiver.stage({ moveId, packed: disguised, checksum: sha256(disguised) }), /does not declare/);
+  assert.equal(receiver.stage({ moveId, ...offer }).format, 5);
+});
 
 test('the source stays frozen across restart, stages the same archive, and cannot reopen after a claim', () => {
   const home = tmpDir();

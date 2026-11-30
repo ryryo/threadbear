@@ -75,7 +75,12 @@ impl Threadbear {
         }
     }
 
-    fn open_workspace_bot(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_workspace_bot(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.bots.busy || self.bots.editor.is_some() || self.group_edit_in_progress() {
             return;
         }
@@ -338,7 +343,7 @@ impl Threadbear {
     }
 }
 
-fn personal_bot(thread: &ThreadSummary) -> Option<&str> {
+pub(super) fn personal_bot(thread: &ThreadSummary) -> Option<&str> {
     let link = thread.bot_link.as_ref()?;
     (!thread.is_remote()
         && !thread.is_archived()

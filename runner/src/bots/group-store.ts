@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { atomicWriteFileSync } from '../fsutil.ts';
 import { PERMISSION_MODES } from '../protocol.ts';
@@ -19,6 +20,20 @@ export const groupDraft = z.object({
   mode: z.enum(['admin', 'everyone']).default('admin'),
   ceiling: z.enum(PERMISSION_MODES).default('ask'),
 });
+const revision = z.int().positive();
+const chiefGroupDraft = z.strictObject({
+  ...groupDraft.shape, memberIds: z.array(id).min(2).max(12), mode: z.literal('admin'), ceiling: z.enum(['ask', 'plan']),
+});
+const chiefCreationProof = z.strictObject({
+  receiptId: id, fingerprint: z.hash('sha256'), workspaceId: id, ownerRunnerId: z.string().min(1), epoch: revision,
+  teamId: z.string().min(1), chiefId: z.string().min(1), conversationId: z.string().min(1), threadId: z.string().min(1),
+  turnId: z.string().min(1), inputSeq: revision,
+});
+export type ChiefGroupCreation = z.infer<typeof chiefCreationProof>;
+const chiefCreationReceipt = chiefCreationProof.extend({ groupId: id, groupRevision: z.literal(1), draft: chiefGroupDraft });
+export type ChiefGroupCreationReceipt = z.infer<typeof chiefCreationReceipt>;
+type ChiefGroupCreationResult = Pick<ChiefGroupCreationReceipt, 'receiptId' | 'groupId' | 'groupRevision'>;
+
 const group = groupDraft.extend({ id, revision: z.int().positive(), archivedAt: date.optional() });
 const entry = z.looseObject({ seq: z.int().positive(), id: z.string(), kind: z.string(), at: date });
 const schedule = z.object({ id, ceiling: z.enum(PERMISSION_MODES), settingsRevision: z.int().positive() });
@@ -55,6 +70,28 @@ export type GroupBatch = z.infer<typeof batch>;
 export type GroupBook = z.infer<typeof snapshot> & { events: GroupEvent[] };
 type Write = (file: string, body: string, mode: number) => void;
 
+// Runner-only historical proof, not a grant to replay or to open a Group.
+export function readChiefGroupCreation(book: GroupBook): ChiefGroupCreationReceipt | undefined {
+  const rows = book.events.filter(row => row.chiefCreation !== undefined || (row.kind === 'group-created' && row.origin === 'chief'));
+  if (!rows.length) return;
+  const [row] = rows;
+  const parsed = chiefCreationReceipt.safeParse(row.chiefCreation);
+  if (rows.length !== 1 || book.events[0] !== row || row.seq !== 1 || row.kind !== 'group-created' || row.origin !== 'chief' ||
+      book.creation || book.events.slice(1).some(event => event.kind === 'group-created') || !parsed.success) {
+    throw new Error('Invalid saved Chief creation provenance.');
+  }
+  const saved = parsed.data;
+  const { group } = book;
+  const { draft } = saved;
+  if (saved.groupId !== group.id || saved.teamId !== draft.teamId || saved.teamId !== group.teamId ||
+      saved.chiefId !== draft.adminId || !draft.memberIds.includes(draft.adminId) ||
+      new Set(draft.memberIds).size !== draft.memberIds.length ||
+      (group.revision === saved.groupRevision && !isDeepStrictEqual(groupDraft.parse(group), draft))) {
+    throw new Error('The Chief creation provenance does not match the saved Group.');
+  }
+  return saved;
+}
+
 export function readGroupBook(groupId: string, text: string): GroupBook {
   const valid = id.parse(groupId);
   const { rows, torn } = parseBook(text);
@@ -62,7 +99,9 @@ export function readGroupBook(groupId: string, text: string): GroupBook {
   if (torn || last?.kind !== 'state' || last.id !== valid) throw new Error('The Group has no complete saved state.');
   const state = snapshot.parse(last.state);
   if (state.group.id !== valid || (state.round && state.round.roomId !== valid)) throw new Error('The Group identity changed on disk.');
-  return { ...state, events: rows.map(row => entry.parse(row)) };
+  const book = { ...state, events: rows.map(row => entry.parse(row)) };
+  readChiefGroupCreation(book);
+  return book;
 }
 
 export class GroupStore {
@@ -71,6 +110,7 @@ export class GroupStore {
   private readonly protect: (keptDelegation?: true) => void;
   private readonly write: Write;
   private readonly books = new Map<string, GroupBook>();
+  private writingChiefGroup = false;
 
   constructor(root: string, repo: BotRepository, protect: (keptDelegation?: true) => void, write: Write = atomicWriteFileSync) {
     this.root = join(root, 'groups');
@@ -95,11 +135,15 @@ export class GroupStore {
     const valid = id.parse(groupId);
     const known = this.books.get(valid);
     if (known) return structuredClone(known);
-    const file = this.path(valid);
-    if (!lstatSync(file).isFile()) throw new Error('The Group book must be a regular file.');
-    const book = readGroupBook(valid, readFileSync(file, 'utf8'));
+    const book = this.loadBook(valid);
     this.books.set(valid, book);
     return structuredClone(book);
+  }
+
+  private loadBook(groupId: string): GroupBook {
+    const file = this.path(id.parse(groupId));
+    if (!lstatSync(file).isFile()) throw new Error('The Group book must be a regular file.');
+    return readGroupBook(groupId, readFileSync(file, 'utf8'));
   }
 
   list(): Group[] {
@@ -147,9 +191,96 @@ export class GroupStore {
     return structuredClone(profile);
   }
 
+  // A fresh scan includes archived Groups and saves whose acknowledgement was
+  // lost. Unlike list(), tolerate ENOENT only for the not-yet-created directory.
+  private chiefGroupCreations() {
+    const receipts = new Map<string, ChiefGroupCreationReceipt>();
+    const ownerOperations = new Set<string>();
+    let files: string[];
+    try { files = readdirSync(this.root); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { receipts, ownerOperations };
+      throw error;
+    }
+    for (const file of files) {
+      if (!file.endsWith('.jsonl')) continue;
+      const book = this.loadBook(file.slice(0, -6));
+      if (book.creation) ownerOperations.add(book.creation.id.toLowerCase());
+      const receipt = readChiefGroupCreation(book);
+      if (!receipt) continue;
+      const key = receipt.receiptId.toLowerCase();
+      if (receipts.has(key)) throw new Error('Duplicate Chief Group creation receipt.');
+      receipts.set(key, receipt);
+    }
+    return { receipts, ownerOperations };
+  }
+
+  findChiefGroupCreation(receiptId: string): ChiefGroupCreationReceipt | undefined {
+    const key = id.parse(receiptId).toLowerCase();
+    return this.chiefGroupCreations().receipts.get(key);
+  }
+
+  savedChiefCreations(): ChiefGroupCreationReceipt[] {
+    return [...this.chiefGroupCreations().receipts.values()];
+  }
+
+  // The caller owns policy, live turn admission and the format fence. Count
+  // and commit synchronously on the owning store, never across an await.
+  createChiefGroup(input: GroupDraft, proof: ChiefGroupCreation, maxCreated: number, protect: () => void,
+    createdAt = new Date().toISOString()): ChiefGroupCreationResult {
+    if (this.writingChiefGroup) throw new Error('A Chief Group creation is already in progress.');
+    this.writingChiefGroup = true;
+    try {
+      const { mode = 'admin', ceiling = 'ask', ...rest } = input;
+      const draft = chiefGroupDraft.parse({ ...rest, mode, ceiling });
+      const origin = chiefCreationProof.parse(proof);
+      const limit = revision.parse(maxCreated);
+      if (draft.teamId !== origin.teamId || draft.teamId === origin.workspaceId || draft.adminId !== origin.chiefId) {
+        throw new Error('A Chief Group must use its own team and the Chief as admin.');
+      }
+      const assertOwner = () => {
+        const { workspaceId, ownerRunnerId, epoch } = this.repo.workspaceIdentity();
+        if (workspaceId !== origin.workspaceId || ownerRunnerId !== origin.ownerRunnerId || epoch !== origin.epoch) {
+          throw new Error('The Chief Group workspace ownership changed.');
+        }
+      };
+      assertOwner();
+      const { receipts, ownerOperations } = this.chiefGroupCreations();
+      const { receiptId } = origin;
+      const key = receiptId.toLowerCase();
+      const known = receipts.get(key);
+      if (known) {
+        const { groupId, groupRevision, draft: savedDraft, ...savedOrigin } = known;
+        if (!isDeepStrictEqual(savedOrigin, origin) || !isDeepStrictEqual(savedDraft, draft)) {
+          throw new Error('That operation ID already names a different Chief Group creation.');
+        }
+        protect();
+        assertOwner();
+        return { receiptId, groupId, groupRevision };
+      }
+      if (ownerOperations.has(key)) throw new Error('That operation ID already names an owner Group creation.');
+      if ([...receipts.values()].filter(receipt => receipt.teamId === draft.teamId && receipt.chiefId === origin.chiefId).length >= limit) {
+        throw new Error('This Chief has reached its Group creation limit for the Team.');
+      }
+      const profile: Group = { ...draft, id: randomUUID(), revision: 1 };
+      const result = { receiptId, groupId: profile.id, groupRevision: 1 as const };
+      const book: GroupBook = { group: profile, frozen: false, posts: [], batches: [], idleRelays: 0, threads: {}, events: [] };
+      this.append(book, 'group-created', date.parse(createdAt), { origin: 'chief', chiefCreation: { ...origin, ...result, draft } });
+      protect();
+      assertOwner();
+      this.validate(profile);
+      this.save(book);
+      return result;
+    } finally { this.writingChiefGroup = false; }
+  }
+
   change<T>(id: string, write: (book: GroupBook) => T, keptDelegation?: true): T {
     const book = this.get(id);
+    const creation = readChiefGroupCreation(book);
     const value = write(book);
+    if (!isDeepStrictEqual(creation, readChiefGroupCreation(book))) {
+      throw new Error('The saved Chief creation cannot be changed.');
+    }
     this.save(book, keptDelegation);
     return structuredClone(value);
   }

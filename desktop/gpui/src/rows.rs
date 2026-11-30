@@ -226,6 +226,15 @@ impl ThreadPane {
         };
         let body: AnyElement = match &row.content {
             RowContent::User(message) => self.user_row(ix, &row, message, window, cx),
+            RowContent::BotCreationResult(result) => self
+                .app
+                .upgrade()
+                .and_then(|app| {
+                    app.read(cx)
+                        .chief_creation_row(&self.summary.id, result, self.app.clone(), cx)
+                })
+                .map(|result| row_wrap(&row, result))
+                .unwrap_or_else(|| div().into_any_element()),
             RowContent::Assistant(item) => self.assistant_row(ix, &row, item, cx),
             RowContent::Reasoning(item) => self.thinking_row(ix, &row, item, cx),
             RowContent::Tool(tool) => self.tool_row(ix, &row, tool, cx),

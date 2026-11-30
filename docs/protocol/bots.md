@@ -454,6 +454,20 @@ fields on specific Bots. `stopOtherBot` names the Bots it may stop. Group
 grants are saved independently for creation and updates. An empty grant
 set gives the Chief no management authority.
 
+In a regular Chief conversation started by the local owner, an approved
+`create_bot` call with an `operationId` saves a creation receipt for that
+exact request. Resumed tools may still call the original form. An approved
+`create_group` calls out the exact member IDs and includes the Chief. The
+owner's grant can include named templates from `createBot` through
+`sameRequestTemplateIds`. A Bot from one of those templates is eligible only
+if its saved creation belongs to the same Chief request. Existing explicitly
+granted member IDs keep their meaning. The Runner checks each call and only
+publishes a `bot.creation.result` after the matching save.
+The owner Runner can recover a missing result from the saved receipt and its
+original input. It finishes recovering results before freezing the workspace
+for a move. Format 13 protects the receipts and the new grant. Workspace
+bundles containing either require bundle format 5.
+
 `bots.settings.permissionCeiling` takes a Bot ID, expected revision and the
 highest native permission mode it can use. A narrower limit stops an active
 CLI with broader permissions and applies to queued input and future

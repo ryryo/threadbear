@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData } from '../../../src/bots/format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData } from '../../../src/bots/format.ts';
 import { test, type TestContext } from 'node:test';
 
 const launch = await import(pathToFileURL(join(import.meta.dirname, '../../../launch.mjs')).href);
@@ -196,6 +196,7 @@ process.disconnect();
 for (const [previous, next, feature] of [
   [BOT_ABANDON_FORMAT, BOT_ERASE_FORMAT, 'permanent erasure'],
   [BOT_ERASE_FORMAT, BOT_CREATION_FORMAT, 'Bot creation reservations'],
+  [BOT_CREATION_FORMAT, BOT_CHIEF_CREATION_FORMAT, 'Chief creation receipts'],
 ] as const) test(`the previous supervisor refuses ${feature} and cannot roll the protected data back`, async t => {
   const { home, dir, marker } = fixture(t);
   for (const [id, last] of [['previous', previous], ['current', next]] as const) {

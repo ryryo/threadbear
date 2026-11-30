@@ -53,6 +53,7 @@ import { unsupportedResetMessage } from './reset-hint.ts';
 import type { ArchivedBy, ArchiveVerdict, UnarchiveVerdict, LibrarianStatus, LooseEnd, Project, Schedule, BotInputRef, BotInputSource } from './protocol.ts';
 import { Projects } from './projects.ts';
 import type { Settings } from './settings.ts';
+import type { ChiefCreationAdmission } from './bots/teams.ts';
 import type {
   AgentAdapter,
   AgentSession,
@@ -302,6 +303,7 @@ export type PendingApproval =
   | { approvalId: string; kind: 'request'; main: boolean; start: { phase: 'waiting' } | { phase: 'authorized'; claims: ReadonlySet<string> }; expiresAt: number; check: () => Promise<RequestAnswer>; resolve: (a: RequestAnswer) => void };
 
 export type Turn = {
+  chiefCreation?: ChiefCreationAdmission;
   turnId: string;
   helperRunId?: string;
   startedAt: number;
@@ -745,6 +747,8 @@ export type RunnerDeps = {
   /** Mike's standing instructions for every session (instructions.ts); '' for none. */
   standingInstructions?: () => string;
   botContext?: (rec: ThreadRecord) => string;
+  admitChiefCreation?: (rec: ThreadRecord) => ChiefCreationAdmission | undefined;
+  bindChiefCreation?: (threadId: string, tool: 'create_bot' | 'create_group', input: unknown) => void;
   botPermissionCeiling?: (rec: ThreadRecord) => PermissionMode | undefined;
   botWorkspaceBlocked?: (rec: ThreadRecord) => boolean;
   botInitialModelPending?: (rec: ThreadRecord) => boolean;
@@ -872,6 +876,9 @@ export class Runner {
   projects?: Projects;
   standingInstructions?: () => string;
   private botContext?: (rec: ThreadRecord) => string;
+  private readonly admitChiefCreation?: RunnerDeps['admitChiefCreation'];
+  private readonly bindChiefCreation?: RunnerDeps['bindChiefCreation'];
+  private readonly chiefCreationInputs = new WeakMap<QueuedSend, ChiefCreationAdmission>();
   private readonly botPermissionCeiling?: RunnerDeps['botPermissionCeiling'];
   private readonly botWorkspaceBlocked?: RunnerDeps['botWorkspaceBlocked'];
   private readonly botInitialModelPending?: RunnerDeps['botInitialModelPending'];
@@ -1013,6 +1020,8 @@ export class Runner {
     this.projects = deps.projects;
     this.standingInstructions = deps.standingInstructions;
     this.botContext = deps.botContext;
+    this.admitChiefCreation = deps.admitChiefCreation;
+    this.bindChiefCreation = deps.bindChiefCreation;
     this.botPermissionCeiling = deps.botPermissionCeiling;
     this.botWorkspaceBlocked = deps.botWorkspaceBlocked;
     this.botInitialModelPending = deps.botInitialModelPending;
@@ -2716,6 +2725,10 @@ export class Runner {
     }
     const turnId = opts.messageId ?? crypto.randomUUID();
     const msg: QueuedSend = { turnId, text, images: refs };
+    if (opts.localChiefRequest && opts.botSource?.kind === 'owner' && !opts.origin && !botDelivery && !kickoff && !opts.editOf) {
+      const chief = this.admitChiefCreation?.(rec);
+      if (chief) this.chiefCreationInputs.set(msg, chief);
+    }
     if (rec.botLink) msg.botInput = {
       id: kickoff ?? (botDelivery ? turnId : crypto.randomUUID()),
       conversationId: rec.botLink.conversationId,
@@ -3030,6 +3043,7 @@ export class Runner {
   // than stuck on a turn that never started.
   // `live`: kickQueue's look at the folder for a turn on the live CLI.
   startTurn(st: ThreadState, msg: QueuedSend, live?: LiveLook): void {
+    const chiefCreation = this.chiefCreationInputs.get(msg);
     const { rec, rt } = st;
     // Only the thread's own pictures go to the agent: everything queued was
     // copied into its media folder when it was sent (sendTo, a review's
@@ -3060,6 +3074,7 @@ export class Runner {
     rt.idleTimer?.cancel();
     rt.idleTimer = undefined;
     rt.turn = { turnId: msg.turnId, startedAt: this.clock.now(), interruptRequested: false, messages: [msg.turnId], edited: new Set(), access: rec.permissionMode };
+    if (chiefCreation) rt.turn.chiefCreation = chiefCreation;
     rt.turn.skipIdleCompaction = /^\/(compact|clear)(?:\s|$)/i.test(msg.text.trimStart());
     if (msg.botInput?.kickoff) rt.turn.botKickoff = true;
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
@@ -3495,6 +3510,12 @@ export class Runner {
     rt.sessionAccountId = account.id;
     rt.startVersion = this.cliList()?.find((c) => c.provider === rec.provider)?.installedVersion;
     const { opts, claude, claudeSkipped, heldGrants } = this.sessionOptions(st, account, looks, resume);
+    if (rec.botLink && this.bindChiefCreation) {
+      opts.bindChiefCreation = (tool, input) => {
+        if (rt.generation !== gen || rt.closing || rt.deleted) throw new Error('This Chief session is no longer active.');
+        this.bindChiefCreation!(rec.id, tool, input);
+      };
+    }
     rt.sessionBotModel = rec.botCreation && opts.model ? { model: opts.model, effort: opts.effort } : undefined;
     rt.claudeSkipped = claudeSkipped;
     rt.claudeHeldGrants = heldGrants;
@@ -6702,7 +6723,7 @@ for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, c
 // starts ("14 h later · The app restarted", Mike 19 Nov).
 // `ceiling`: the most access the thread may have when these words reach its
 // agent, for words a thread with less access wrote earlier (runner/ceiling.ts).
-export type SendOptions = { ceiling?: PermissionMode; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; editOf?: number; pageComments?: import("./page-comments.ts").PageCommentRef[]; messageId?: string; scheduledSince?: number; botSource?: BotInputSource; botRequest?: NonNullable<BotInputRef['request']>; botTask?: NonNullable<BotInputRef['task']>; botGroup?: NonNullable<BotInputRef['group']>; botWorker?: string; botKickoff?: string; scheduledRevision?: number; agentSignal?: AbortSignal };
+export type SendOptions = { ceiling?: PermissionMode; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; editOf?: number; pageComments?: import("./page-comments.ts").PageCommentRef[]; messageId?: string; scheduledSince?: number; botSource?: BotInputSource; localChiefRequest?: true; botRequest?: NonNullable<BotInputRef['request']>; botTask?: NonNullable<BotInputRef['task']>; botGroup?: NonNullable<BotInputRef['group']>; botWorker?: string; botKickoff?: string; scheduledRevision?: number; agentSignal?: AbortSignal };
 
 type ScheduledDelivery = { seq: number; started: boolean; text: string; images: ImageRef[]; scheduledRevision?: number; superseded?: false } | { superseded: true; started: true };
 

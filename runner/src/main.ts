@@ -684,6 +684,8 @@ async function main(): Promise<void> {
     // are for every thread, and a change to either is news the same way.
     standingInstructions: () => [instructions.given().trim(), recipesHabits?.() ?? ''].filter(Boolean).join('\n\n'),
     botContext: (rec) => rec.botWorker ? botWorkers().context(rec) : bots.context(rec),
+    admitChiefCreation: rec => bots.admitChiefCreation(rec),
+    bindChiefCreation: (threadId, tool, input) => bots.teams().bindCreationCall(threadId, tool, input),
     botPermissionCeiling: rec => rec.botWorker?.ceiling ?? bots.permissionCeiling(rec),
     botWorkspaceBlocked: rec => bots.blocksWorkspaceThread(rec),
     botInitialModelPending: rec => bots.initialModelPending(rec),
@@ -775,6 +777,7 @@ async function main(): Promise<void> {
     onChange: () => {
       publishUpdates();
       bots.reconcileGroups();
+      if (!box) bots.recoverChiefCreationResults(error => log.warn('could not recover a Chief creation result', { error: String(error) }));
       bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
       runner.releaseHeldBotKickoffs();
     },
@@ -799,6 +802,7 @@ async function main(): Promise<void> {
   if (!box) bots.recoverCreations(error => log.warn('could not publish a reserved Bot creation', { error: String(error) }));
   runner.start({ skip: kept, deferBackground: true });
   if (!box) {
+    bots.recoverChiefCreationResults(error => log.warn('could not recover a Chief creation result', { error: String(error) }));
     const recoverBotModels = () => bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
     recoverBotModels();
     runner.onNotification(note => { if (note.method === 'accounts.updated') recoverBotModels(); });

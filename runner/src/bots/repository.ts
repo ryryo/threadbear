@@ -6,7 +6,7 @@ import { atomicWriteFileSync, readJsonSync } from '../fsutil.ts';
 import { EFFORT_LEVELS, PERMISSION_MODES, PROVIDERS } from '../protocol.ts';
 import { nameProblem } from './ported/mentions.js';
 import { setChief } from './chief-rules.ts';
-import { teamGrant, teamRecord, validateTeam, type Team, type TeamAudit, type TeamGrant } from './team-state.ts';
+import { teamGrant, teamRecord, validateTeam, type ChiefBotCreation, type Team, type TeamAudit, type TeamGrant } from './team-state.ts';
 import { avatarBytes } from './ported/avatar-image.js';
 import { copyAppearance } from './ported/roster-copy.js';
 import type { ThreadRecord } from '../store.ts';
@@ -525,13 +525,22 @@ export class BotRepository {
   createManagedBot(
     teamId: string, expectedRevision: number, actorId: string, at: string,
     settings: BotSettings & Required<Pick<Bot, 'modelBinding' | 'workFolder' | 'permissionCeiling'>>,
+    chiefCreation?: Omit<ChiefBotCreation, 'botRevision' | 'teamRevision'>,
   ): { bot: Bot; team: Team } {
     const team = this.checkedTeam(teamId, expectedRevision);
     const { modelBinding, workFolder, permissionCeiling } = settings;
     const bot = { ...this.buildBot(settings), modelBinding, workFolder, permissionCeiling };
-    const next = this.saveTeam({ ...team, memberIds: [...team.memberIds, bot.id], revision: team.revision + 1 },
-      { at, kind: 'bot-created', actorId, botId: bot.id }, [...this.current.bots, bot]);
-    return { bot: structuredClone(bot), team: next };
+    const nextRevision = team.revision + 1;
+    try {
+      const next = this.saveTeam({ ...team, memberIds: [...team.memberIds, bot.id], revision: nextRevision },
+        { at, kind: 'bot-created', actorId, botId: bot.id,
+          ...(chiefCreation && { chiefCreation: { ...chiefCreation, botRevision: bot.revision, teamRevision: nextRevision } }) },
+        [...this.current.bots, bot]);
+      return { bot: structuredClone(bot), team: next };
+    } catch (error) {
+      if (chiefCreation) this.current = load(this.file, this.current.ownerRunnerId);
+      throw error;
+    }
   }
 
   noteManagedStop(teamId: string, expectedRevision: number, actorId: string, botId: string, reason: string, at: string): Team {

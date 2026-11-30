@@ -10,7 +10,7 @@ import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
 import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
@@ -487,6 +487,12 @@ export class BotRuntime {
         if (rec.botLink && !rec.botWorker && !rec.copied && requests.pendingFrom(rec.id)) return false;
       }
     }
+    if (hasChiefCreationData(this.options.home)) {
+      if (!this.chiefCreationAvailable()) return false;
+      // Keep receipts under their original owner. Fill any missing results in
+      // the source transcript before the move freezes and packs the Threads.
+      this.teams().recoverCreationResults();
+    }
     return true;
   }
 
@@ -559,6 +565,15 @@ export class BotRuntime {
     return this.unavailable() === undefined && supervisorGuardsBotData(this.options.home, BOT_TEAM_FORMAT);
   }
 
+  chiefCreationAvailable(): boolean {
+    return this.teamsAvailable() && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_CHIEF_CREATION_FORMAT);
+  }
+
+  admitChiefCreation(rec: ThreadRecord) {
+    return this.chiefCreationAvailable() ? this.teams().admitCreation(rec) : undefined;
+  }
+
   private protectTeamData(): void {
     if (!this.teamsAvailable() || !this.options.canChangePrivacy?.()) {
       throw new RpcError(ErrorCode.busy, 'Team changes need the updated Runner supervisor to finish handing over.');
@@ -572,6 +587,11 @@ export class BotRuntime {
     const runner = this.options.runner();
     return this.teamService ??= new BotTeams({
       repo: this.getWorkspace().repo, runner, protect: () => this.protectTeamData(),
+      protectChiefCreation: () => {
+        if (!this.chiefCreationAvailable()) throw new RpcError(ErrorCode.busy, 'Chief creation needs the updated primary Runner.');
+        protectBotData(this.options.home, BOT_CHIEF_CREATION_FORMAT);
+      },
+      chiefGroups: () => this.groups(),
       redact: text => this.reviewDeps?.redact(text) ?? 'Team management request',
       tasks: async id => {
         const tasks = this.tasks();
@@ -1128,6 +1148,14 @@ export class BotRuntime {
   recoverCreations(onError: (error: unknown) => void): void {
     try {
       if (this.creationAvailable()) this.getWorkspace().conversations.recoverCreations(onError);
+    } catch (error) {
+      onError(error);
+    }
+  }
+
+  recoverChiefCreationResults(onError: (error: unknown) => void): void {
+    try {
+      if (this.chiefCreationAvailable() && hasChiefCreationData(this.options.home)) this.teams().recoverCreationResults();
     } catch (error) {
       onError(error);
     }

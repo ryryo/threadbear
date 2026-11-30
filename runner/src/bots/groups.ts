@@ -13,7 +13,7 @@ import { GroupThreads, type GroupInput } from './group-threads.ts';
 import type { KeptResult } from './handoff-result.ts';
 import { searchGroupBook } from './ported/group-search.js';
 import { BOT_WORKSPACE_CONCURRENCY, type SavedTask } from './task-journal.ts';
-import type { GroupBook, GroupDraft, GroupSchedule, GroupStore } from './group-store.ts';
+import type { GroupBook, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreation } from './group-store.ts';
 
 const ROUND_CALLS = 32;
 const IDLE_RELAY_LIMIT = 6;
@@ -50,6 +50,10 @@ export class BotGroups {
   }
 
   create(draft: GroupDraft, operationId?: string) { return this.store.create(draft, operationId); }
+
+  createChiefGroup(draft: GroupDraft, proof: ChiefGroupCreation, maxCreated: number, protect: () => void) {
+    return this.store.createChiefGroup(draft, proof, maxCreated, protect, this.runner.isoNow());
+  }
 
   async update(id: string, revision: number, draft: Partial<Omit<GroupDraft, 'teamId'>>) {
     const old = this.store.get(id);
@@ -104,12 +108,12 @@ export class BotGroups {
       tasks: book.round ? this.groupTasks(id, book.round.id).map(task => ({
         id: task.id, threadId: task.threadId, callId: task.group?.callId, title: task.title, status: task.state.status,
       })) : [],
-      events: range(book.events, from ?? Math.max(1, (book.events.at(-1)?.seq ?? 1) - 99), to),
+      events: range(book.events.filter(event => event.kind !== 'group-created'), from ?? Math.max(1, (book.events.at(-1)?.seq ?? 1) - 99), to),
     };
   }
 
   find(id: string, query: string, before?: number) {
-    const { events } = this.store.get(id);
+    const events = this.store.get(id).events.filter(event => event.kind !== 'group-created');
     const threads = this.threads;
     const bySeq = new Map(events.map(event => [event.seq, event]));
     const records = events.map(event => {

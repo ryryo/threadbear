@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::tr;
 
+mod chief_results;
 mod conversation_memory;
 mod groups;
 mod managed_restore;
@@ -331,6 +332,9 @@ pub(crate) struct BotsState {
     selected_team: Option<String>,
     reason: Option<String>,
     list: Vec<Profile>,
+    list_session: Option<u64>,
+    list_request: u64,
+    list_applied: u64,
     selected: Option<String>,
     detail: Option<Details>,
     tab: Tab,
@@ -415,31 +419,56 @@ impl Threadbear {
     }
 
     fn load_bot_list(&mut self, cx: &mut Context<Self>) {
-        if self.bots.busy {
+        self.refresh_bot_list(cx, true);
+    }
+
+    fn refresh_bot_list(&mut self, cx: &mut Context<Self>, foreground: bool) {
+        if foreground && self.bots.busy {
             return;
         }
-        self.bots.busy = true;
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        self.bots.list_request += 1;
+        let request = self.bots.list_request;
+        if foreground {
+            self.bots.busy = true;
+            cx.notify();
+        }
         let client = self.client.clone();
-        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = call(client, "bots.list", json!({ "includeRosterMarks": true })).await;
             this.update(cx, |this, cx| {
-                this.bots.busy = false;
+                if foreground {
+                    this.bots.busy = false;
+                }
+                if this.client.connected_session() != Some(session) {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(value) => {
-                        this.bots.list =
-                            serde_json::from_value(value["bots"].clone()).unwrap_or_default();
-                        this.bots.error = None;
-                        if let Some(id) = this.bots.selected.clone().filter(|_| {
-                            this.home_page() == Some(SidebarMode::Bots)
-                                && !this.bots.groups.visible
-                                && !this.bots.show_teams
-                                && !this.bots.show_schedules
-                        }) {
-                            this.load_bot(id, cx);
+                        if request > this.bots.list_applied {
+                            if let Ok(bots) = serde_json::from_value(value["bots"].clone()) {
+                                this.bots.list = bots;
+                                this.bots.list_session = Some(session);
+                                this.bots.list_applied = request;
+                            }
+                        }
+                        if foreground {
+                            this.bots.error = None;
+                            if let Some(id) = this.bots.selected.clone().filter(|_| {
+                                this.home_page() == Some(SidebarMode::Bots)
+                                    && !this.bots.groups.visible
+                                    && !this.bots.show_teams
+                                    && !this.bots.show_schedules
+                            }) {
+                                this.load_bot(id, cx);
+                            }
                         }
                     }
-                    Err(error) => this.bots.error = Some(error.message),
+                    Err(error) if foreground => this.bots.error = Some(error.message),
+                    Err(_) => {}
                 }
                 cx.notify();
             })

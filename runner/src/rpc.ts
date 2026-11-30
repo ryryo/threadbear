@@ -1212,6 +1212,7 @@ export class RpcServer {
         return r.send(reqString(p, 'threadId'), text, images, {
           ...(pageComments ? { pageComments } : {}), ...optAnswers(p), ...origin, ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}),
           botSource: conn.caller ? { kind: 'thread', threadId: conn.caller } : { kind: origin.origin ?? 'owner' },
+          ...(this.localOwnerDesktop(conn) && !this.opts.onlyOwn && !conn.drainLink && { localChiefRequest: true }),
         });
       }
       case 'threads.edit': {

@@ -138,7 +138,7 @@ pub(crate) fn message_text(row: &Row) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         // The asks card's export comes with the composer card (Decisions).
-        RowContent::Asks(_) => return None,
+        RowContent::Asks(_) | RowContent::BotCreationResult(_) => return None,
         RowContent::Footer(completion) => {
             let mut text = format!("_{}", duration(completion.duration_ms));
             if let Some(cost) = cost_text(completion.cost_usd) {

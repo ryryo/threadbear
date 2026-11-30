@@ -2219,6 +2219,58 @@ impl ThreadRewind {
 
 // ---- Events ----
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotCreationKind {
+    Bot,
+    Group,
+}
+
+/// A committed Chief creation. The receipt supplies identity, not display
+/// details or authority to open the target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotCreationResult {
+    pub receipt_id: String,
+    pub kind: BotCreationKind,
+    pub target_id: String,
+    pub target_revision: u64,
+    pub input_seq: u64,
+}
+
+impl BotCreationResult {
+    fn decode(c: &Object) -> Option<Self> {
+        fn uuid(c: &Object, key: &str) -> Option<String> {
+            let id = c.get(key)?.as_str()?;
+            (id.len() == 36
+                && id.bytes().enumerate().all(|(i, b)| match i {
+                    8 | 13 | 18 | 23 => b == b'-',
+                    _ => b.is_ascii_hexdigit(),
+                }))
+            .then(|| id.to_ascii_lowercase())
+        }
+
+        fn positive(c: &Object, key: &str) -> Option<u64> {
+            c.get(key)?.as_u64().filter(|&n| n > 0)
+        }
+
+        // Unlike most envelope turn IDs, the originating turn is required.
+        if c.get("turnId")?.as_str()?.trim().is_empty() {
+            return None;
+        }
+        let kind = match c.get("kind")?.as_str()? {
+            "bot" => BotCreationKind::Bot,
+            "group" => BotCreationKind::Group,
+            _ => return None,
+        };
+        Some(Self {
+            receipt_id: uuid(c, "receiptId")?,
+            kind,
+            target_id: uuid(c, "targetId")?,
+            target_revision: positive(c, "targetRevision")?,
+            input_seq: positive(c, "inputSeq")?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventPayload {
     /// `origin` is "runner" for a message the runner sent by itself (the
@@ -2260,6 +2312,7 @@ pub enum EventPayload {
     QuestionRequested(QuestionRequest),
     SecretRequested(SecretRequest),
     ReviewUpdated(DesignReview),
+    BotCreationResult(BotCreationResult),
     /// A reply button made, pressed or failed: no row of its own, but kept
     /// as sent for whatever draws the reply that links it.
     ButtonUpdated(Value),
@@ -2484,6 +2537,9 @@ fn decode_payload(type_: &str, c: &Object) -> Result<EventPayload, ()> {
         "review.updated" => {
             let review = c.get("review").ok_or(())?;
             EventPayload::ReviewUpdated(DesignReview::decode(review).ok_or(())?)
+        }
+        "bot.creation.result" => {
+            EventPayload::BotCreationResult(BotCreationResult::decode(c).ok_or(())?)
         }
         // Swift decodes the whole button here and throws on one it can't
         // read; either way it makes no row, so the raw JSON is kept instead

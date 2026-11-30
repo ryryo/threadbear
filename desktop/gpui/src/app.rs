@@ -1321,6 +1321,9 @@ impl Threadbear {
                     if let Some(pane) = self.kept.get(id, cx) {
                         pane.update(cx, |p, cx| p.event(&params, cx));
                     }
+                    if params["event"]["type"].as_str() == Some("bot.creation.result") {
+                        self.note_chief_creation(id, cx);
+                    }
                     // Each pane draws its own events again, a few at a time
                     // (its 33 ms flush), so the app isn't told: telling it
                     // drew the sidebar, the main panel and the side pane

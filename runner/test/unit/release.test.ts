@@ -15,7 +15,7 @@ import { NO_LINKS_ON_WINDOWS } from '../helpers/platform.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { nullLogger } from '../../src/log.ts';
 import { PATIENCE_MS, patiently } from '../helpers/patience.ts';
-import { BOT_CREATE_FIXTURE_MODELS, BOT_FIXTURE_REPLY, cleanRunnerEnv, configureBotFixture, installBotFixtureCli, installLaunch, isolatedRunnerEnv, makeRelease, RUNNER_DIR } from '../helpers/managed-runner.ts';
+import { BOT_CHIEF_FIXTURE_REQUEST, BOT_CREATE_FIXTURE_MODELS, BOT_FIXTURE_REPLY, cleanRunnerEnv, configureBotFixture, installBotFixtureCli, installLaunch, isolatedRunnerEnv, makeRelease, RUNNER_DIR } from '../helpers/managed-runner.ts';
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(RUNNER_DIR, 'package.json'), 'utf8')).version as string;
 
@@ -82,22 +82,22 @@ function startRunner(entry: string, home: string, extra: Record<string, string> 
   return { proc, out: () => out, listening, exited };
 }
 
-async function connectOnce(home: string, port: number) {
+async function connectOnce(home: string, port: number, client: string) {
   const token = fs.readFileSync(path.join(home, 'secrets', 'runner-token'), 'utf8').trim();
   // The supervised child runs at background priority during the check.
   const c = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { authTimeoutMs: PATIENCE_MS });
   const notices: string[] = [];
   c.onNotification((m, p) => m === 'runner.notice' && notices.push(p.message));
-  const hello = await c.call('hello', { client: 'test', version: '1' });
+  const hello = await c.call('hello', { client, version: '1' });
   await new Promise((r) => setTimeout(r, 50));
   return { c, hello, notices };
 }
 
-async function connect(home: string, port: number) {
+async function connect(home: string, port: number, client = 'test') {
   const until = Date.now() + PATIENCE_MS;
   for (;;) {
     try {
-      return await connectOnce(home, port);
+      return await connectOnce(home, port, client);
     } catch (error) {
       // A busy machine can time out identifying the socket's process. The
       // desktop retries that specific refusal without changing credentials.
@@ -740,6 +740,88 @@ test("on Windows tb names the current release's tb.cmd", () => {
   fs.writeFileSync(path.join(home, 'runner', 'current'), 'r2\n');
   assert.deepEqual(staleRelease(root('r1'), 'win32'), { mine: 'r1', current: 'r2', tb: path.join(root('r2'), 'bin', 'tb.cmd') });
 });
+test('a managed Chief asks before each creation and saves only the approved results', { skip: process.platform === 'win32' }, async () => {
+  const home = tmpDir();
+  const id = '20261127T000000Z-abc1234';
+  makeRelease(home, id);
+  const launch = installLaunch(home, id);
+  configureBotFixture(home);
+  const cli = installBotFixtureCli(home, undefined, undefined, BOT_CREATE_FIXTURE_MODELS);
+  const run = startRunner(launch, home, { THREADBEAR_CLAUDE_PATH: cli, THREADBEAR_RESTART_MS: '50' });
+  try {
+    const { c } = await connect(home, await run.listening, 'threadbear-desktop');
+    try {
+      const { bot } = await c.call('bots.create', { name: 'Chief' });
+      const { conversation } = await c.call('bots.conversations.create', { botId: bot.id, operationId: randomUUID() });
+      const { threadId } = conversation;
+      const { team } = await c.call('bots.teams.create', { title: 'Editorial', memberIds: [bot.id] });
+      const { team: assigned } = await c.call('bots.teams.setChief', { teamId: team.id, expectedRevision: team.revision, botId: bot.id, main: true });
+      await c.call('bots.teams.setGrants', { teamId: team.id, expectedRevision: assigned.revision, botId: bot.id, grant: {
+        createBot: { maxCreated: 2, templates: ['writer', 'coder'].map(role => ({ id: role, role, instructions: role,
+          accountId: 'claude-main', model: 'claude-haiku-5-5', folder: fs.realpathSync.native(home), permissionCeiling: 'ask' })) },
+        createGroup: { maxCreated: 1, memberBotIds: [bot.id], sameRequestTemplateIds: ['writer', 'coder'] },
+      } });
+      await c.call('threads.update', { threadId, permissionMode: 'ask' });
+
+      async function takeTurn(allowed: boolean) {
+        const { turnId } = await c.call('threads.send', { threadId, text: BOT_CHIEF_FIXTURE_REQUEST });
+        const handled = new Set<string>();
+        const deadline = Date.now() + PATIENCE_MS;
+        while (Date.now() < deadline) {
+          const { events } = await c.call<{ events: import('../../src/protocol.ts').PersistedEvent[] }>('threads.events', { threadId });
+          const turn = events.filter(event => event.turnId === turnId);
+          for (const event of turn) {
+            if (event.type !== 'approval.requested' || handled.has(event.approvalId)) continue;
+            assert.match(event.name, /^mcp__threadbear__create_(bot|group)$/);
+            handled.add(event.approvalId);
+            await c.call('approvals.respond', { threadId, approvalId: event.approvalId, decision: allowed ? 'allow' : 'deny' });
+          }
+          if (turn.some(event => event.type === 'turn.completed')) {
+            return { turn, approvals: handled.size };
+          }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('The managed Chief did not finish its request.');
+      }
+
+      const denied = await takeTurn(false);
+      assert.equal(denied.approvals, 1);
+      assert.ok(!denied.turn.some(event => event.type === 'bot.creation.result'));
+      assert.equal((await c.call('bots.list')).bots.length, 1);
+      assert.equal((await c.call('bots.groups.list')).groups.length, 0);
+
+      const allowed = await takeTurn(true);
+      assert.equal(allowed.approvals, 3);
+      const results = allowed.turn.filter(event => event.type === 'bot.creation.result');
+      const { bots } = await c.call<{ bots: { id: string; name: string }[] }>('bots.list');
+      const { groups } = await c.call<{ groups: { id: string; title: string; memberIds: string[] }[] }>('bots.groups.list');
+      assert.equal(groups.length, 1);
+      assert.deepEqual(groups.map(group => group.title), ['Draft Desk']);
+      const memberIds = ['Chief', 'Writer', 'Coder'].map(name => bots.find(bot => bot.name === name)?.id);
+      assert.equal(bots.length, 3);
+      assert.deepEqual(groups[0].memberIds, memberIds);
+      assert.deepEqual(results.map(result => result.targetId), [...memberIds.slice(1), groups[0].id]);
+      assert.equal((await c.call('threads.list', { ids: [threadId] })).threads[0].permissionMode, 'ask');
+      await c.call('runner.restart', { reason: 'Chief creation result verification' });
+      const { c: reopened } = await connect(home, await nthListening(run.out, 2), 'threadbear-desktop');
+      try {
+        const { events } = await reopened.call<{ events: import('../../src/protocol.ts').PersistedEvent[] }>('threads.events', { threadId });
+        assert.deepEqual(events.filter(event => event.type === 'bot.creation.result'), results);
+        assert.deepEqual((await reopened.call('bots.groups.list')).groups, groups);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      c.close();
+    }
+  } finally {
+    if (run.proc.exitCode === null && run.proc.signalCode === null) {
+      run.proc.kill('SIGTERM');
+      assert.equal(await run.exited, 0);
+    }
+  }
+});
+
 test('a managed Bot background task reopens its own Thread and result without replacing its origin', { skip: process.platform === 'win32' }, async () => {
   const home = tmpDir();
   const id = '20261127T000000Z-abc1234';

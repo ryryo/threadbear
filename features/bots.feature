@@ -65,6 +65,52 @@ Feature: Bot workspace
     When I choose "Solo" in the shared Bot list
     Then the shared Bot list shows neither "Draft Desk" nor "Review Desk"
 
+  @bots.chief_creation @bots.creation_models @bots @swift-pending
+  Scenario: Chief creates two Bots and a Group after the owner approves them
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Chief" from the Bots page
+    And I open a new Bot conversation
+    And I create the Bot team "Editorial"
+    And I add "Chief" to the Bot team
+    And I appoint "Chief" as the first Chief
+    And I save the Chief's two allowed templates from Teams
+    And I choose "Chief" in the shared Bot list
+    And I pick "Ask before edits" from the "permission" menu
+    And I ask this Chief to create Writer, Coder and Draft Desk
+    And I allow each of the three Chief creations once
+    Then the Chief shows the three saved results
+    When I type "ここまで草稿" in the composer
+    And I remember the Chief conversation and its draft
+    And I choose "Writer" in the Chief's results
+    And I open a new Bot conversation
+    Then a first conversation for "Writer" is open
+    When I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+    When I choose "Coder" in the Chief's results
+    And I open a new Bot conversation
+    Then a first conversation for "Coder" is open
+    When I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+    When I choose "Draft Desk" in the Chief's results
+    Then the Group's composer is open
+    When I choose "Chief" in the shared Bot list
+    Then the same Chief conversation is open with its draft
+
+  @bots.chief_creation @bots.creation_models @bots @swift-pending
+  Scenario: Denying the first Chief creation leaves the Team as it was
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Chief" from the Bots page
+    And I open a new Bot conversation
+    And I create the Bot team "Editorial"
+    And I add "Chief" to the Bot team
+    And I appoint "Chief" as the first Chief
+    And I save the Chief's two allowed templates from Teams
+    And I choose "Chief" in the shared Bot list
+    And I pick "Ask before edits" from the "permission" menu
+    And I ask this Chief to create Writer, Coder and Draft Desk
+    And I decline the first Chief creation
+    Then there is no saved Chief creation
+
   @bots.home @bots @swift-pending
   Scenario: Two conversations share a Bot's notes across a reconnect
     Given the app is connected to an isolated Bot Runner

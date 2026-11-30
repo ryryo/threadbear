@@ -41,6 +41,8 @@ export function configureBotFixture(home: string, port?: number): void {
 }
 
 export const BOT_FIXTURE_REPLY = '日本語の見出し案。'.repeat(300);
+export const BOT_CHIEF_FIXTURE_REQUEST = 'Create Writer and Coder from their templates, then create Draft Desk with you, Writer and Coder.';
+export const BOT_CHIEF_FIXTURE_REPLY = 'Writer and Coder are ready. Draft Desk is open for your first message.';
 export const BOT_CREATE_FIXTURE_MODELS = [
   { value: 'claude-haiku-5-5', displayName: 'Fixture Haiku' },
   { value: 'claude-sonnet-4-6', displayName: 'Fixture Sonnet', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
@@ -85,6 +87,35 @@ const mcp = (method, params) => {
   } });
   return done;
 };
+let chiefHooks = [];
+const chiefControl = (request) => {
+  const id = randomUUID();
+  const done = new Promise(resolve => pending.set(id, resolve));
+  next({ type: 'control_request', request_id: id, request });
+  return done;
+};
+const chiefCall = async (tool, args) => {
+  const name = 'mcp__threadbear__' + tool;
+  const toolUseId = randomUUID();
+  next({ type: 'assistant', message: { id: randomUUID(), role: 'assistant', model,
+    content: [{ type: 'tool_use', id: toolUseId, name, input: args }] } });
+  for (const callback_id of chiefHooks) {
+    const reply = await chiefControl({ subtype: 'hook_callback', callback_id, tool_use_id: toolUseId,
+      input: { hook_event_name: 'PreToolUse', tool_name: name, tool_input: args, tool_use_id: toolUseId, session_id: session, cwd: process.cwd() } });
+    if (reply.subtype === 'error' || reply.response?.hookSpecificOutput?.permissionDecision === 'deny') {
+      throw new Error(reply.response?.hookSpecificOutput?.permissionDecisionReason || 'Chief tool hook failed');
+    }
+  }
+  const checked = await chiefControl({ subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId, input: args });
+  if (checked.response?.behavior !== 'allow') throw new Error('Chief tool permission was refused');
+  const message = await mcp('tools/call', { name: tool, arguments: args });
+  const result = message.response?.mcp_response?.result;
+  const content = result?.content?.[0]?.text;
+  next({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId,
+    content: content || 'The fixture got no result', is_error: result?.isError === true }] } });
+  if (result?.isError || typeof content !== 'string') throw new Error(content || 'The Chief tool did not respond');
+  return JSON.parse(content);
+};
 let started = false;
 readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   const frame = JSON.parse(line);
@@ -94,6 +125,9 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     pending.delete(id);
   }
   if (frame.type === 'control_request') {
+    if (frame.request?.subtype === 'initialize') {
+      chiefHooks = frame.request.hooks?.PreToolUse?.find(entry => entry.matcher?.includes('create_group'))?.hookCallbackIds ?? [];
+    }
     const response = models && frame.request?.subtype === 'initialize' ? { models } : {};
     next({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } });
   }
@@ -118,6 +152,26 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     const results = [];
     for (const args of fixture.calls) results.push(await mcp('tools/call', args));
     writeFileSync(gate + '.tools-result', JSON.stringify(results));
+  }
+  const taskText = JSON.stringify(frame.message.content);
+  if (taskText.includes(${JSON.stringify(BOT_CHIEF_FIXTURE_REQUEST)})) {
+    let text;
+    try {
+      const teamReply = await mcp('tools/call', { name: 'bot_team', arguments: {} });
+      const team = JSON.parse(teamReply.response?.mcp_response?.result?.content?.[0]?.text);
+      const chief = team.members.find(bot => bot.name === 'Chief');
+      const writer = await chiefCall('create_bot', { teamRevision: team.revision, template: 'writer', name: 'Writer', operationId: randomUUID() });
+      const coder = await chiefCall('create_bot', { teamRevision: writer.teamRevision, template: 'coder', name: 'Coder', operationId: randomUUID() });
+      await chiefCall('create_group', { teamRevision: coder.teamRevision, title: 'Draft Desk',
+        memberBotIds: [chief.id, writer.botId, coder.botId], operationId: randomUUID() });
+      text = ${JSON.stringify(BOT_CHIEF_FIXTURE_REPLY)};
+    } catch (error) {
+      text = 'Chief fixture error: ' + error.message;
+    }
+    next({ type: 'assistant', message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text }] } });
+    next({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', result: text,
+      ...(typeof frame.uuid === 'string' && { user_message_uuid: frame.uuid }) });
+    return;
   }
   next({ type: 'assistant', message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text: reply }] } });
   next({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', duration_ms: 1, result: reply });

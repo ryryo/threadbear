@@ -16,7 +16,7 @@ type Grants = {
   createBot: { maxCreated: number; templates: Template[] };
   updateOtherBot: { botIds: string[]; fields: ProfileField[] };
   stopOtherBot: { botIds: string[] };
-  createGroup: { memberBotIds: string[]; maxCreated: number };
+  createGroup: { memberBotIds: string[]; maxCreated: number; sameRequestTemplateIds?: string[] };
   updateGroup: { groupIds: string[] };
 };
 

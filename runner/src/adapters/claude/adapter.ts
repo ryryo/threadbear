@@ -513,6 +513,8 @@ class ClaudeSession implements AgentSession {
         // made to ask outside Full access (onEditCall).
         PreToolUse: [
           ...(opts.coordinator ? [{ hooks: [async (input: HookInput) => this.onCoordinatorTool(input)] }] : []),
+          ...(opts.bindChiefCreation ? [{ matcher: 'mcp__threadbear__create_bot|mcp__threadbear__create_group',
+            hooks: [async (input: HookInput) => this.onChiefCreation(input)] }] : []),
           // The same hook refuses a queued call Mike denied on a card
           // (onQueuedCall), before any allow rule or Auto's classifier could
           // let it through: only tools that can queue, so the rest don't
@@ -694,6 +696,22 @@ class ClaudeSession implements AgentSession {
     if (typeof call.tool_name !== 'string' || !call.tool_input || typeof call.tool_input !== 'object') return undefined;
     const why = denyWaitLoop(call.tool_name, call.tool_input as Record<string, unknown>);
     return why ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } } : undefined;
+  }
+
+  private onChiefCreation(input: HookInput): { hookSpecificOutput?: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } {
+    const call = input as { tool_name?: string; tool_input?: unknown; agent_id?: string; tool_use_id?: string };
+    const tool = call.tool_name === 'mcp__threadbear__create_group' ? 'create_group' :
+      call.tool_name === 'mcp__threadbear__create_bot' && call.tool_input && typeof call.tool_input === 'object' &&
+      Object.hasOwn(call.tool_input, 'operationId') ? 'create_bot' : undefined;
+    if (!tool) return {};
+    try {
+      if (call.agent_id || !call.tool_use_id) throw new Error('Use this tool directly in the Chief conversation.');
+      this.opts.bindChiefCreation?.(tool, call.tool_input);
+      return {};
+    } catch (error) {
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+        permissionDecisionReason: error instanceof Error ? error.message : 'This Chief request is no longer active.' } };
+    }
   }
 
   private onQueuedCall(input: HookInput): { hookSpecificOutput: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } | undefined {

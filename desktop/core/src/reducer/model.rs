@@ -811,8 +811,14 @@ impl TranscriptModel {
         // start too. Worked out before what's still streaming is put back
         // below, as that's this turn's.
         if self.open_turn.is_none() && self.has_older_events() {
-            if let Some(first) = self.events.first().and_then(|e| e.turn_id.clone()) {
-                let last_with_turn = self.events.iter().rev().find_map(|e| e.turn_id.as_deref());
+            // A receipt may be published late for an older turn; it says
+            // nothing about which turn is running on this page.
+            let turn_events = self
+                .events
+                .iter()
+                .filter(|e| e.type_ != "bot.creation.result");
+            if let Some(first) = turn_events.clone().next().and_then(|e| e.turn_id.clone()) {
+                let last_with_turn = turn_events.rev().find_map(|e| e.turn_id.as_deref());
                 let has_user_message = self.events.iter().any(|e| {
                     matches!(e.payload, EventPayload::UserMessage { .. })
                         && e.turn_id.as_deref() == Some(first.as_str())
@@ -1067,6 +1073,20 @@ impl TranscriptModel {
                     turn_id,
                     RowContent::Note(rewind.summary()),
                 ));
+            }
+
+            EventPayload::BotCreationResult(result) => {
+                let id = format!("creation:{}", result.receipt_id);
+                // Keep the first visible occurrence, even if replay includes
+                // the same receipt at a new sequence or in another turn.
+                if !self.item_index.contains_key(&id) {
+                    self.append(Row::new(
+                        &id,
+                        seq,
+                        turn_id,
+                        RowContent::BotCreationResult(result.clone()),
+                    ));
+                }
             }
 
             EventPayload::AssistantText {
@@ -2442,6 +2462,7 @@ impl TranscriptModel {
             | RowContent::Footer(_)
             | RowContent::Asks(_)
             | RowContent::Review(_)
+            | RowContent::BotCreationResult(_)
             | RowContent::Gap(_)
             | RowContent::PlanCard(_) => true,
             RowContent::Images { generated, .. } => *generated,

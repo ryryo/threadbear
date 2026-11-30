@@ -4,11 +4,11 @@ use gpui_kit::component::{input::InputEvent, Selectable as _};
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Group {
-    id: String,
-    title: String,
+    pub(super) id: String,
+    pub(super) title: String,
     team_id: String,
-    revision: u64,
-    member_ids: Vec<String>,
+    pub(super) revision: u64,
+    pub(super) member_ids: Vec<String>,
     admin_id: String,
     mode: String,
     ceiling: String,
@@ -173,6 +173,12 @@ impl Threadbear {
             .chief_ids
             .first()
             .map(String::as_str)
+    }
+
+    pub(super) fn workspace_team_contains(&self, bot: &str) -> bool {
+        self.workspace_group_catalog()
+            .and_then(|roster| self.workspace_group_team(roster))
+            .is_some_and(|team| team.member_ids.iter().any(|id| id == bot))
     }
 
     pub(super) fn workspace_groups(&self) -> impl Iterator<Item = &Group> {
