@@ -827,12 +827,15 @@ written to a page, dump, log or file by the app.
 Before a credential reaches CEF, the app rechecks the selected tab, request
 id, page, document, profile, canonical origin and generation. A navigation, a
 tab switch, a replaced or hidden page, a close, a timeout, a stale request, a
-proxy challenge, a foreign origin, a non-origin URL or an unsupported
+proxy challenge, a foreign origin, an invalid URL or an unsupported
 authentication scheme cancels the callback. A second answer cannot settle it.
 No credential is written to a profile, artifact, settings file, transcript,
 log or dump.
 
-CEF's callback has no frame, request, method or body. The app therefore
+The embedded CEF process routes login challenges through its own client
+handlers. The app extracts the origin of the native request URL for
+comparison and discards the rest. CEF's callback has no frame, request,
+method or body. The app therefore
 proves only that the challenge's origin is the live top-level document's
 origin and that the challenger host and port are that same origin. A
 same-origin child frame or subresource is indistinguishable from the top

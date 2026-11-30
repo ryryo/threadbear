@@ -455,10 +455,13 @@ fn browser_switches(command_line: &mut CommandLine) {
     // its own (docs/on-your-mac.md).
     // No background requests of Chromium's own (updates of its components,
     // variations, and so on): it goes online for the pages it shows.
+    // The embedded runtime has no Chrome login window. Route HTTP challenges
+    // to the client so the Browser can show its own origin-bound sign-in bar.
     for switch in [
         "use-mock-keychain",
         "disable-background-networking",
         "disable-component-update",
+        "disable-chrome-login-prompt",
         "no-pings",
     ] {
         command_line.append_switch(Some(&CefString::from(switch)));

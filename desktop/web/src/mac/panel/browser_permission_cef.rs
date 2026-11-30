@@ -480,7 +480,9 @@ impl LivePermission {
         if origin.len() > 2048 {
             return false;
         }
-        let Ok(origin) = Origin::parse(origin) else {
+        // CEF serializes Chromium's requesting-origin GURL with a root slash.
+        // Strip only that slash so paths and other URL components still fail.
+        let Ok(origin) = Origin::parse(origin.strip_suffix('/').unwrap_or(origin)) else {
             return false;
         };
         let Some(expires_at) = now.checked_add(PERMISSION_TIMEOUT) else {
@@ -1056,7 +1058,7 @@ mod tests {
         assert_eq!(current.document, before.document);
         assert_ne!(current.generation, before.generation);
         assert!(state.begin(
-            "https://example.test",
+            "https://example.test/",
             Callback::Prompt(PermissionTypes::NOTIFICATIONS.bits()),
             1,
             RequestEvidence {

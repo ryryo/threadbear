@@ -17,7 +17,7 @@
 //   `Continue`/`Cancel` called from another thread is posted back to it. The
 //   app may therefore settle the callback from its main thread.
 // - The callback has no frame, request, method or body. `origin_url` is the
-//   native requesting origin; `is_proxy` marks a proxy challenger; `host` and
+//   native request URL; `is_proxy` marks a proxy challenger; `host` and
 //   `port` are the challenger; `realm` is page text and is never stored; and
 //   `scheme` is the authentication scheme (`basic`, `digest`, ...).
 //
@@ -27,7 +27,7 @@
 //   Convex and Preview keep their existing policy and return 0 here;
 // - a hidden, closed or background page is cancelled at once, so no bar and
 //   no native window can appear for it;
-// - a proxy, a non-origin URL, a foreign host/port, an unsupported scheme, an
+// - a proxy, an invalid URL, a foreign host/port, an unsupported scheme, an
 //   insecure production origin, a page with no web address or a mismatch
 //   between the main frame and the page address is cancelled at once;
 // - production accepts HTTPS only. The exact loopback HTTP fixture exists

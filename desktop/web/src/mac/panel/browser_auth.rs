@@ -3,7 +3,7 @@
 // CEF's `RequestHandler::GetAuthCredentials` is called on the IO thread with
 // only a browser, the challenge facts, and an `AuthCallback`:
 //
-// - `origin_url` is the origin making the authentication request;
+// - `origin_url` is the native URL of the authentication request;
 // - `is_proxy` says whether the challenger is a proxy;
 // - `host`, `port`, `realm` and `scheme` describe the challenge (scheme is
 //   the authentication scheme, such as `basic` or `digest`, not a URL
@@ -25,8 +25,7 @@
 // - there is no frame, request, method or body in `GetAuthCredentials`, so
 //   the app cannot tell a top-level navigation from a same-origin child
 //   frame or a same-origin subresource;
-// - `origin_url` is a native CEF value, not a page string, but it only names
-//   the origin;
+// - `origin_url` is a native CEF value. Only its canonical origin is used;
 // - Chromium may reuse an authentication answer for the origin in memory.
 //
 // The boundary therefore accepts only a challenge whose native origin is
@@ -39,8 +38,7 @@
 // same-origin child frame or subresource is indistinguishable from the top
 // document in this CEF callback, and the UI/protocol must not claim
 // top-frame-only acceptance. It cannot receive credentials for another
-// origin, and the app never reads a page URL, request body, realm text or
-// password store.
+// origin. The app keeps no URL path, request body, realm text or password.
 //
 // The one HTTP exception is a compile/automation-only exact loopback fixture;
 // production credentials require HTTPS. The module is independent of CEF so
@@ -604,9 +602,11 @@ fn validate(challenge: &Challenge<'_>, transport: Transport<'_>) -> Result<Valid
     if challenge.is_proxy {
         return Err(Refusal::Proxy);
     }
-    if challenge.origin_url.len() > MAX_ORIGIN_BYTES || !is_origin_form(challenge.origin_url) {
+    if challenge.origin_url.len() > MAX_ORIGIN_BYTES {
         return Err(Refusal::InvalidOrigin);
     }
+    // ChromeContentBrowserClientCef::CreateLoginDelegate forwards the native
+    // request URL. Reduce it before matching both the document and challenger.
     let origin = Origin::from_url(challenge.origin_url).map_err(|_| Refusal::InvalidOrigin)?;
     match transport {
         Transport::HttpsOnly if origin.scheme().as_str() != "https" => {
@@ -631,18 +631,6 @@ fn validate(challenge: &Challenge<'_>, transport: Transport<'_>) -> Result<Valid
         return Err(Refusal::TargetMismatch);
     }
     Ok(Valid { origin, scheme })
-}
-
-/// CEF's `origin_url` is a native origin. A page URL, query or fragment is
-/// not accepted as one, even though `Origin::from_url` could reduce it.
-fn is_origin_form(raw: &str) -> bool {
-    if raw.is_empty() || raw.trim() != raw || raw.contains('?') || raw.contains('#') {
-        return false;
-    }
-    let Some((_, rest)) = raw.split_once("://") else {
-        return false;
-    };
-    rest.split_once('/').is_none_or(|(_, path)| path.is_empty())
 }
 
 fn target_matches(origin: &Origin, host: &str, port: i32) -> bool {
@@ -708,7 +696,7 @@ mod tests {
 
     fn challenge() -> Challenge<'static> {
         Challenge {
-            origin_url: "http://127.0.0.1:43119/",
+            origin_url: "http://127.0.0.1:43119/account?view=sign-in",
             is_proxy: false,
             host: "127.0.0.1",
             port: 43119,
@@ -806,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_only_evidence_and_page_urls_are_refused() {
+    fn browser_only_evidence_and_url_userinfo_are_refused() {
         let mut auth = LiveAuth::new(PageId::new(11), 7);
         match auth.open(
             &challenge(),
@@ -821,7 +809,7 @@ mod tests {
             _ => panic!("a browser-only callback has no top-document authority"),
         }
         let page_url = Challenge {
-            origin_url: "http://127.0.0.1:43119/account",
+            origin_url: "http://user@127.0.0.1:43119/account",
             ..challenge()
         };
         match auth.open(
@@ -837,7 +825,7 @@ mod tests {
             Instant::now(),
         ) {
             OpenOutcome::Refused(Refusal::InvalidOrigin, handle) => handle.cancel(),
-            _ => panic!("a page URL is not an origin"),
+            _ => panic!("userinfo cannot be used as origin evidence"),
         }
         assert!(auth.view(Instant::now()).is_none());
     }
