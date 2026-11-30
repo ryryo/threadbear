@@ -23,6 +23,11 @@ Feature: Browser permission callback decisions
     Then the Browser permission bar asks to send notifications
     When I allow the Browser permission from its bar
     Then the Browser permission callback resolved "granted"
+    When I navigate the Browser page to the second page
+    Then the selected Browser site's notification setting is "granted"
+    When I create a named Browser profile "Other permission profile"
+    And I load the home fixture site in the selected Browser tab
+    Then the selected Browser site's notification setting is "default"
 
   @browser.permission @panel.web @web-runtime @swift-pending @gpui-pending
   Scenario: Navigation denies a pending permission before the new document
@@ -34,6 +39,7 @@ Feature: Browser permission callback decisions
     Then the Browser permission was denied by navigation or prompt dismissal
     When I try to answer the stale Browser permission
     Then the Browser has no pending permission
+    And the selected Browser site's notification setting is "default"
 
   @browser.permission @panel.web @web-runtime @swift-pending @gpui-pending
   Scenario: Choosing another tab denies a pending permission
@@ -48,6 +54,21 @@ Feature: Browser permission callback decisions
     And the Browser permission was denied
     When I try to answer the stale Browser permission
     Then the Browser has no pending permission
+    When I choose the Browser tab "Video"
+    Then the selected Browser site's notification setting is "default"
+
+  @browser.permission @panel.web @web-runtime @swift-pending @gpui-pending
+  Scenario: Explicitly blocking notification permission is kept only for the site
+    When I open the conversation "Morning brief" in its Browser
+    And I create a named Browser profile "Permission test block"
+    And I load the home fixture site in the selected Browser tab
+    And the Browser page asks for notification permission
+    And I block the Browser permission from its bar
+    Then the Browser permission callback resolved "denied"
+    When I navigate the Browser page to the second page
+    Then the selected Browser site's notification setting is "denied"
+    When I load the video page of the other fixture in the selected Browser tab
+    Then the selected Browser site's notification setting is "default"
 
   @browser.permission @panel.web @web-runtime @swift-pending @gpui-pending
   Scenario: A temporary Browser profile denies page notifications

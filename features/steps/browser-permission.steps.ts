@@ -217,7 +217,18 @@ Then('the Browser permission bar asks to send notifications', async function (th
 });
 
 When('I allow the Browser permission from its bar', async function (this: PermissionWorld) {
-  await this.app.do({ cmd: 'click', title: 'Allow' });
+  await this.app.do({ cmd: 'click', tip: 'Remember permission for this site in this Browser profile' });
+});
+
+When('I block the Browser permission from its bar', async function (this: PermissionWorld) {
+  await this.app.do({ cmd: 'click', tip: 'Remember to block this site in this Browser profile' });
+});
+
+Then("the selected Browser site's notification setting is {string}", async function (this: PermissionWorld, expected: string) {
+  const tab = selectedTab(await this.app.dump());
+  assert.ok(tab);
+  const state = await evalAt(this, keyOf(this, tab), 'Notification.permission');
+  assert.equal(state, expected);
 });
 
 Then('the Browser permission callback resolved {string}', async function (this: PermissionWorld, expected: string) {
@@ -274,15 +285,14 @@ When('I try to answer the stale Browser permission', async function (this: Permi
   const id = this.permissionId;
   assert.ok(key);
   assert.ok(id);
-  const out = await this.app.do({
+  await assert.rejects(this.app.do({
     cmd: 'webPanel',
     do: 'permission-answer',
     key,
     id,
     choice: 'allow',
     os: { camera: 'not-required', microphone: 'not-required' },
-  });
-  assert.doesNotMatch(out, /"answered":true/);
+  }), /permission-answer (has no pending request|is not the selected Browser tab)/);
 });
 
 Then('the Browser has no pending permission', async function (this: PermissionWorld) {

@@ -768,9 +768,13 @@ permission. Before any grant the app rechecks the selected tab, request id,
 page, document, profile, canonical origin and generation. A handoff,
 navigation, close, timeout, stale answer or different profile/origin denies;
 a second answer cannot settle the callback. Leaving the selected tab revokes
-the page's short-lived leases, so returning asks again. There is no
-persistent site grant, no automatic prompt, and no grant exposed to the agent
-protocol.
+the page's short-lived media leases. For other CEF prompts the visible Allow
+and Block choices apply to the displayed origin in the current Chromium
+profile. Chromium may remember that choice in a named profile. Automatic
+cancellation dismisses the prompt without saving an Allow or Block setting.
+An agent cannot answer the prompt or change a site permission. Chromium
+denies notification requests in off-the-record profiles before any Browser
+prompt can appear.
 
 For camera and microphone, the app reads AV authorization status per device.
 Only `Authorized` grants immediately. After the person explicitly chooses

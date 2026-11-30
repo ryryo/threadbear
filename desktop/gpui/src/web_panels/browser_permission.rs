@@ -164,7 +164,28 @@ fn render_bar(
             tr!("macOS will ask for access when you choose Allow.")
         )
         .into(),
+        None if request.prompt.is_some() => format!(
+            "{} {}",
+            request.origin,
+            tr!("This Browser profile remembers your choice for this site.")
+        )
+        .into(),
         _ => request.origin.clone().into(),
+    };
+    let (allow_label, allow_tip, block_label, block_tip) = if request.prompt.is_some() {
+        (
+            tr!("Allow for this site"),
+            tr!("Remember permission for this site in this Browser profile"),
+            tr!("Block for this site"),
+            tr!("Remember to block this site in this Browser profile"),
+        )
+    } else {
+        (
+            tr!("Allow"),
+            tr!("Allow this page to use the requested permission"),
+            tr!("Block"),
+            tr!("Block this page's permission request"),
+        )
     };
     let allow_thread = thread.to_owned();
     let allow_tab = tab.to_owned();
@@ -173,6 +194,7 @@ fn render_bar(
     let mut bar = h_flex()
         .id("browser-permission-offer")
         .flex_none()
+        .flex_wrap()
         .items_center()
         .gap(px(8.))
         .px(px(8.))
@@ -183,7 +205,7 @@ fn render_bar(
         .bg(p.card)
         .child(
             v_flex()
-                .flex_1()
+                .w_full()
                 .gap(px(2.))
                 .child(
                     div()
@@ -200,42 +222,34 @@ fn render_bar(
         );
     if allow {
         bar = bar.child(
-            PushButton::new(
-                "browser-permission-allow",
-                tr!("Allow"),
-                tr!("Allow this page to use the requested permission"),
-            )
+            PushButton::new("browser-permission-allow", allow_label, allow_tip)
+                .small()
+                .disabled(request.requesting_os)
+                .render(cx, move |_, _, cx| {
+                    answer(
+                        &allow_thread,
+                        &allow_tab,
+                        id,
+                        PermissionChoice::Allow,
+                        window_key,
+                        cx,
+                    );
+                }),
+        );
+    }
+    bar.child(
+        PushButton::new("browser-permission-block", block_label, block_tip)
             .small()
-            .disabled(request.requesting_os)
             .render(cx, move |_, _, cx| {
                 answer(
-                    &allow_thread,
-                    &allow_tab,
+                    &block_thread,
+                    &block_tab,
                     id,
-                    PermissionChoice::Allow,
+                    PermissionChoice::Block,
                     window_key,
                     cx,
                 );
             }),
-        );
-    }
-    bar.child(
-        PushButton::new(
-            "browser-permission-block",
-            tr!("Block"),
-            tr!("Block this page's permission request"),
-        )
-        .small()
-        .render(cx, move |_, _, cx| {
-            answer(
-                &block_thread,
-                &block_tab,
-                id,
-                PermissionChoice::Block,
-                window_key,
-                cx,
-            );
-        }),
     )
     .into_any_element()
 }

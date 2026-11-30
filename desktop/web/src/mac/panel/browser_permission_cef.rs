@@ -241,10 +241,10 @@ struct RequestEvidence {
 }
 
 impl PermissionCallback {
-    fn deny(self) {
+    fn dismiss(self) {
         match self {
             Self::Media(callback) => callback.cancel(),
-            Self::Prompt(callback) => callback.cont(PermissionRequestResult::DENY),
+            Self::Prompt(callback) => callback.cont(PermissionRequestResult::DISMISS),
             #[cfg(test)]
             Self::Test => {}
         }
@@ -281,7 +281,8 @@ pub(crate) struct PermissionSettlement {
 enum Settle {
     AllowMedia(u32),
     AllowPrompt,
-    Deny,
+    Block,
+    Dismiss,
 }
 
 impl PermissionSettlement {
@@ -302,7 +303,14 @@ impl PermissionSettlement {
     fn deny(callback: PermissionCallback) -> Self {
         Self {
             callback,
-            outcome: Settle::Deny,
+            outcome: Settle::Dismiss,
+        }
+    }
+
+    fn block(callback: PermissionCallback) -> Self {
+        Self {
+            callback,
+            outcome: Settle::Block,
         }
     }
 
@@ -312,7 +320,10 @@ impl PermissionSettlement {
             (PermissionCallback::Prompt(callback), Settle::AllowPrompt) => {
                 callback.cont(PermissionRequestResult::ACCEPT);
             }
-            (callback, _) => callback.deny(),
+            (PermissionCallback::Prompt(callback), Settle::Block) => {
+                callback.cont(PermissionRequestResult::DENY);
+            }
+            (callback, _) => callback.dismiss(),
         }
     }
 }
@@ -541,7 +552,9 @@ impl LivePermission {
             return self.take_deny("stale");
         }
         if choice == PermissionChoice::Block {
-            return self.take_deny("blocked");
+            let pending = self.pending.take()?;
+            self.record(&pending, "blocked", false);
+            return Some(PermissionSettlement::block(pending.handle));
         }
         if let Some(bits) = media_bits {
             let Ok(media) = MediaPermissions::from_cef(bits) else {
@@ -603,8 +616,8 @@ impl LivePermission {
         Some(self.decide(pending, selected, now))
     }
 
-    /// Consume an existing lease for this exact request without a new person
-    /// action. None leaves the request pending for the bar.
+    /// Consume an existing media lease without a new person action. A generic
+    /// CEF prompt gets a visible decision because ACCEPT can persist it.
     pub(crate) fn auto(
         &mut self,
         id: u64,
@@ -622,13 +635,14 @@ impl LivePermission {
         if !self.selected_matches(&pending, selected) {
             return None;
         }
-        if let Callback::Media(bits) = pending.callback {
-            let Ok(media) = MediaPermissions::from_cef(bits) else {
-                return None;
-            };
-            if !os_media.authorized_for(media) {
-                return None;
-            }
+        let Callback::Media(bits) = pending.callback else {
+            return None;
+        };
+        let Ok(media) = MediaPermissions::from_cef(bits) else {
+            return None;
+        };
+        if !os_media.authorized_for(media) {
+            return None;
         }
         scope_for(pending.callback)?;
         let origin = Origin::parse(&pending.origin).ok()?;

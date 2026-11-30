@@ -114,6 +114,7 @@ Feature: Named Browser profiles in the Browser pane
     And the site-data route for the selected Browser tab is not busy
     And the selected Browser tab cleared synthetic site data "work-home" but keeps its cookie
     And the selected Browser tab has no service worker registration
+    When I load the second page of the home fixture in the selected Browser tab
     When I choose the Browser tab "Docs"
     Then the selected Browser tab has synthetic site data "personal-other"
     And the selected Browser tab has an inert service worker registration

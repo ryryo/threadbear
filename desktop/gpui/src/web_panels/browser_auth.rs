@@ -167,6 +167,7 @@ fn render_bar(
     h_flex()
         .id("browser-auth-offer")
         .flex_none()
+        .flex_wrap()
         .items_center()
         .gap(px(8.))
         .px(px(8.))
@@ -177,7 +178,7 @@ fn render_bar(
         .bg(p.card)
         .child(
             v_flex()
-                .flex_1()
+                .w_full()
                 .gap(px(2.))
                 .child(
                     div()

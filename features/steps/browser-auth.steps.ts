@@ -135,7 +135,7 @@ When('I give the synthetic fixture credentials from the auth bar', async functio
   await this.app.do({ cmd: 'type', text: sites().authUser, here: true });
   await this.app.do({ cmd: 'click', tip: 'Password' });
   await this.app.do({ cmd: 'type', text: sites().authPassword, here: true });
-  await this.app.do({ cmd: 'click', title: 'Sign in' });
+  await this.app.do({ cmd: 'click', tip: 'Sign in to this page' });
 });
 
 Then('the Browser authentication callback resolved {string}', async function (this: AuthWorld, expected: string) {
