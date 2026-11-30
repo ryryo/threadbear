@@ -46,6 +46,7 @@ type Browser = { tabs?: Tab[] };
 
 type PermissionWorld = ThreadbearWorld & {
   controlThread?: string;
+  directThread?: string;
   permissionKey?: string;
   permissionId?: number;
 };
@@ -67,8 +68,9 @@ function sameUrl(one: string, other: string): boolean {
 }
 
 function keyOf(world: PermissionWorld, tab: Tab): string {
-  assert.ok(world.controlThread, 'the Browser was not opened for a thread');
-  return `browser:${world.controlThread}:${tab.id}`;
+  const thread = world.controlThread ?? world.directThread;
+  assert.ok(thread, 'the Browser was not opened for a thread');
+  return `browser:${thread}:${tab.id}`;
 }
 
 async function evalAt(world: PermissionWorld, key: string, js: string): Promise<unknown> {
@@ -124,18 +126,18 @@ async function currentPermission(world: PermissionWorld): Promise<Permission> {
   return permission;
 }
 
-When('the isolated Browser page asks for notification permission', async function (this: PermissionWorld) {
-  const tab = selectedTab(await this.app.dump());
+async function requestNotifications(world: PermissionWorld): Promise<{ key: string; before: unknown }> {
+  const tab = selectedTab(await world.app.dump());
   assert.ok(tab, 'the Browser has no selected tab');
-  const key = keyOf(this, tab);
-  this.permissionKey = key;
-  await this.until('the permission fixture page on show', (d) => page(d, key)?.hidden === false);
-  const before = await evalAt(this, key, 'Notification.permission');
+  const key = keyOf(world, tab);
+  world.permissionKey = key;
+  await world.until('the permission fixture page on show', (d) => page(d, key)?.hidden === false);
+  const before = await evalAt(world, key, 'Notification.permission');
   // A synthetic button click gives Chromium the user activation a
   // Notification.requestPermission() prompt needs. It is DevTools' input,
   // not a real pointer or key.
   const point = await evalAt(
-    this,
+    world,
     key,
     `(() => {
        const button = document.createElement('button');
@@ -152,12 +154,17 @@ When('the isolated Browser page asks for notification permission', async functio
      })()`,
   ) as { x: number; y: number };
   assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), 'the fixture button has a point');
-  okValue(await this.app.do({
+  okValue(await world.app.do({
     cmd: 'webPanel',
     do: 'pointer',
     key,
     ...point,
   }));
+  return { key, before };
+}
+
+When('the Browser page asks for notification permission', async function (this: PermissionWorld) {
+  const { key, before } = await requestNotifications(this);
   try {
     await this.until('the Browser permission callback', (d) => {
       const permission = page(d, key)?.permission;
@@ -181,6 +188,25 @@ When('the isolated Browser page asks for notification permission', async functio
   }
   const pending = await currentPermission(this);
   this.permissionId = pending.id;
+});
+
+When('the temporary Browser page requests notification permission', async function (this: PermissionWorld) {
+  await requestNotifications(this);
+});
+
+Then('Chromium denies the request without a Browser prompt', async function (this: PermissionWorld) {
+  const key = this.permissionKey;
+  assert.ok(key);
+  for (let tries = 0; tries < 100; tries += 1) {
+    if (await evalAt(this, key, 'window.__tbPermissionResult') === 'denied') {
+      const shown = page(await this.app.dump(), key);
+      assert.equal(shown?.permissionPromptSeen, false);
+      assert.equal(shown?.permission ?? null, null);
+      return;
+    }
+    await sleep(50);
+  }
+  assert.fail('Chromium did not deny notification permission for the temporary profile');
 });
 
 Then('the Browser permission bar asks to send notifications', async function (this: PermissionWorld) {
