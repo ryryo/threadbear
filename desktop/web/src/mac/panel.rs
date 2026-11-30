@@ -46,7 +46,9 @@ use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+#[cfg(feature = "automation")]
+use std::time::Duration;
+use std::time::Instant;
 use threadbear_core::browser_data::ProfileLease;
 use threadbear_core::private_file;
 
@@ -295,6 +297,73 @@ fn context_for(
         return Err("the web runtime couldn't keep a page with scripts off the network here, so it isn't run".into());
     }
     Ok(context)
+}
+
+fn panel_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, Client) {
+    match kind {
+        // A local page: the sealed rules, its scripts off unless Mike
+        // chose Run them (mac/preview.rs, preview_rules.rs).
+        Kind::Preview(preview) => {
+            let scripts = if preview.scripts {
+                State::ENABLED
+            } else {
+                State::DISABLED
+            };
+            let settings = BrowserSettings {
+                javascript: scripts,
+                javascript_access_clipboard: State::DISABLED,
+                javascript_dom_paste: State::DISABLED,
+                javascript_close_windows: State::DISABLED,
+                local_storage: State::DISABLED,
+                databases_deprecated: State::DISABLED,
+                ..Default::default()
+            };
+            let client = PreviewClient::new(
+                super::preview::PreviewRequests::new(preview.clone()),
+                super::preview::PreviewLife::new({
+                    let shared = shared.clone();
+                    std::sync::Arc::new(move |why: &str| shared.fail_calls(why))
+                }),
+                PanelLoads::new(shared.clone()),
+                PanelDisplay::new(shared.clone()),
+                super::sealed::NoMenu::new(),
+                super::sealed::NoDownloads::new(),
+                super::preview::NoDrops::new(),
+                super::sealed::NoDialogs::new(),
+                super::sealed::NoFilePicker::new(),
+                PanelFind::new(shared.clone()),
+            );
+            (settings, client)
+        }
+        _ => {
+            // A page reads the clipboard only when Mike pastes, as in a browser.
+            let settings = BrowserSettings {
+                javascript_access_clipboard: State::DISABLED,
+                ..Default::default()
+            };
+            let (downloads, file_picker) = match shared.files.get() {
+                Some(files) => (files.download_handler(), files.dialog_handler()),
+                None => (
+                    super::sealed::NoDownloads::new(),
+                    PanelFilePicker::new(shared.clone()),
+                ),
+            };
+            let client = PanelClient::new(
+                PanelRequests::new(shared.clone()),
+                PanelLife::new(shared.clone()),
+                PanelLoads::new(shared.clone()),
+                PanelDisplay::new(shared.clone()),
+                PanelMenu::new(),
+                downloads,
+                PanelDialogs::new(shared.clone()),
+                file_picker,
+                PanelFocus::new(shared.clone()),
+                PanelFind::new(shared.clone()),
+                browser_permission_cef::handler(shared.clone()),
+            );
+            (settings, client)
+        }
+    }
 }
 
 pub(crate) fn release_contexts() {
@@ -619,70 +688,7 @@ impl PanelPage {
                 height: 1,
             },
         );
-        let (settings, mut client) = match &kind {
-            // A local page: the sealed rules, its scripts off unless Mike
-            // chose Run them (mac/preview.rs, preview_rules.rs).
-            Kind::Preview(preview) => {
-                let scripts = if preview.scripts {
-                    State::ENABLED
-                } else {
-                    State::DISABLED
-                };
-                let settings = BrowserSettings {
-                    javascript: scripts,
-                    javascript_access_clipboard: State::DISABLED,
-                    javascript_dom_paste: State::DISABLED,
-                    javascript_close_windows: State::DISABLED,
-                    local_storage: State::DISABLED,
-                    databases_deprecated: State::DISABLED,
-                    ..Default::default()
-                };
-                let client = PreviewClient::new(
-                    super::preview::PreviewRequests::new(preview.clone()),
-                    super::preview::PreviewLife::new({
-                        let shared = shared.clone();
-                        std::sync::Arc::new(move |why: &str| shared.fail_calls(why))
-                    }),
-                    PanelLoads::new(shared.clone()),
-                    PanelDisplay::new(shared.clone()),
-                    super::sealed::NoMenu::new(),
-                    super::sealed::NoDownloads::new(),
-                    super::preview::NoDrops::new(),
-                    super::sealed::NoDialogs::new(),
-                    super::sealed::NoFilePicker::new(),
-                    PanelFind::new(shared.clone()),
-                );
-                (settings, client)
-            }
-            _ => {
-                // A page reads the clipboard only when Mike pastes, as in a browser.
-                let settings = BrowserSettings {
-                    javascript_access_clipboard: State::DISABLED,
-                    ..Default::default()
-                };
-                let (downloads, file_picker) = match shared.files.get() {
-                    Some(files) => (files.download_handler(), files.dialog_handler()),
-                    None => (
-                        super::sealed::NoDownloads::new(),
-                        PanelFilePicker::new(shared.clone()),
-                    ),
-                };
-                let client = PanelClient::new(
-                    PanelRequests::new(shared.clone()),
-                    PanelLife::new(shared.clone()),
-                    PanelLoads::new(shared.clone()),
-                    PanelDisplay::new(shared.clone()),
-                    PanelMenu::new(),
-                    downloads,
-                    PanelDialogs::new(shared.clone()),
-                    file_picker,
-                    PanelFocus::new(shared.clone()),
-                    PanelFind::new(shared.clone()),
-                    browser_permission_cef::handler(shared.clone()),
-                );
-                (settings, client)
-            }
-        };
+        let (settings, mut client) = panel_client(&kind, &shared);
         // The Convex dashboard starts blank, so its credentials answer is in
         // place before its page's first script runs; so does a local page
         // whose scripts run, so its guards are in before them.
@@ -1972,7 +1978,7 @@ impl PanelPage {
     pub fn print_to_pdf(
         &self,
         path: &std::path::Path,
-        done: impl FnOnce(Option<String>, bool) + 'static,
+        done: impl FnOnce(Option<String>, bool) + Send + 'static,
     ) -> Result<(), String> {
         let Some(host) = self.browser.host() else {
             return Err("The page has no browser host".to_owned());

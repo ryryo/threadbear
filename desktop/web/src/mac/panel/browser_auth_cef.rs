@@ -88,9 +88,12 @@ pub(crate) fn fixture_mode() -> bool {
 /// it, and only when the launcher set every value. It is never logged and
 /// never used by a product Browser operation.
 pub struct FixtureIdentity {
+    #[cfg(feature = "automation")]
     pub token: String,
     pub origin: String,
+    #[cfg(feature = "automation")]
     pub user: String,
+    #[cfg(feature = "automation")]
     pub password: String,
 }
 

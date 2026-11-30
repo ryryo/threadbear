@@ -30,7 +30,7 @@ use std::os::raw::c_int;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-type Done = Box<dyn FnOnce(Option<String>, bool)>;
+type Done = Box<dyn FnOnce(Option<String>, bool) + Send>;
 
 wrap_pdf_print_callback! {
     struct Callback {
@@ -72,7 +72,7 @@ pub(super) fn settings() -> PdfPrintSettings {
 pub(super) fn print(
     host: &BrowserHost,
     path: &Path,
-    done: impl FnOnce(Option<String>, bool) + 'static,
+    done: impl FnOnce(Option<String>, bool) + Send + 'static,
 ) -> Result<(), String> {
     let path = path
         .to_str()

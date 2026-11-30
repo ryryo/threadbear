@@ -1180,7 +1180,7 @@ mod tests {
     fn the_observation_reports_arrival_decision_and_slot_only() {
         let host = Arc::new(FakeHost::default());
         host.arm(DocumentId::new(1), NativeChooserMode::OpenMultiple);
-        let files = test_files(host.clone());
+        let files = test_files(host);
         arm_probe(&files);
         files.note_file_chooser_callback(ChooserOwner::Agent, true, true);
         assert_eq!(

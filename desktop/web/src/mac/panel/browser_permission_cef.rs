@@ -582,9 +582,7 @@ impl LivePermission {
         now: Instant,
     ) -> Option<PermissionSettlement> {
         let (expired, matches, bits) = {
-            let Some(pending) = self.pending.as_ref() else {
-                return None;
-            };
+            let pending = self.pending.as_ref()?;
             if pending.id != id || !pending.requesting_os || pending.os_request != Some(token) {
                 return None;
             }
