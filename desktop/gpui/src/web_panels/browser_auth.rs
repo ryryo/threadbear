@@ -95,9 +95,7 @@ pub(crate) fn offer_bar(
     }
     let selected_tab = super::browser_selected(thread, cx).as_deref() == Some(tab);
     let window_key = window.window_handle().window_id().as_u64();
-    let Some(selected) = selected_context(page.as_ref(), window_key) else {
-        return None;
-    };
+    let selected = selected_context(page.as_ref(), window_key)?;
     match route(&request, &selected, selected_tab) {
         Bar::None => {
             forget_form(&key, cx);
@@ -160,8 +158,7 @@ fn render_bar(
     let detail = format!("{}  {}", request.origin, request.scheme);
     let sign_thread = thread.to_owned();
     let sign_tab = tab.to_owned();
-    let sign_user = form.username.clone();
-    let sign_pass = form.password.clone();
+    let sign_form = form.clone();
     let cancel_thread = thread.to_owned();
     let cancel_tab = tab.to_owned();
     h_flex()
@@ -232,8 +229,7 @@ fn render_bar(
                     &sign_thread,
                     &sign_tab,
                     id,
-                    &sign_user,
-                    &sign_pass,
+                    &sign_form,
                     window_key,
                     window,
                     cx,
@@ -258,8 +254,7 @@ fn sign_in(
     thread: &str,
     tab: &str,
     id: u64,
-    username: &Entity<InputState>,
-    password: &Entity<InputState>,
+    form: &Form,
     window_key: u64,
     window: &mut Window,
     cx: &mut App,
@@ -281,6 +276,8 @@ fn sign_in(
         forget_form(&key, cx);
         return;
     }
+    let username = &form.username;
+    let password = &form.password;
     let user = username.read(cx).value().trim().to_owned();
     let pass = password.read(cx).value().to_string();
     if user.is_empty() || pass.is_empty() {

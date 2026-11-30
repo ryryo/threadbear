@@ -360,6 +360,8 @@ mod tests {
             Some("one".to_owned())
         );
         assert_eq!(life.owner().map(|owner| owner.page), Some(2));
+        assert_eq!(life.close().map(|owner| owner.page), Some(2));
+        assert!(life.owner().is_none());
     }
 
     #[test]

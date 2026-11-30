@@ -373,8 +373,7 @@ mod tests {
 
     #[test]
     fn same_profile_is_not_a_clone() {
-        let witness = source_witness("https://example.com/");
-        let mut same = witness.clone();
+        let mut same = source_witness("https://example.com/");
         same.profile = Some("work".to_owned());
         assert_eq!(
             plan(&same, live(&same), target("work"), "thread-a", false),

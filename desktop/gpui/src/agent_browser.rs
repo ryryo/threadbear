@@ -1852,8 +1852,8 @@ impl SidePane {
         let origin = plan.origin().as_str();
         let profile = plan.profile_label().to_owned();
         let side = cx.entity().downgrade();
-        let cancel_thread = thread.clone();
-        let cancel_tab = tab.clone();
+        let cancel_thread = thread;
+        let cancel_tab = tab;
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let plan = plan.clone();
             let ok_side = side.clone();
@@ -2103,7 +2103,7 @@ impl SidePane {
         match crate::web_panels::clone_browser_tab_to_profile(thread, source, profile, cx) {
             Ok(tab) => self.browser_after_new_tab(thread, &tab.id, window, cx),
             Err(reason) => {
-                self.browser.notice = Some(reason.into());
+                self.browser.notice = Some(reason);
                 cx.notify();
             }
         }
@@ -2167,7 +2167,7 @@ impl SidePane {
                 }
                 Ok(None) => {}
                 Err(reason) => {
-                    self.browser.notice = Some(reason.into());
+                    self.browser.notice = Some(reason);
                     cx.notify();
                     return;
                 }

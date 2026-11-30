@@ -1075,12 +1075,7 @@ mod tests {
         controller
             .host()
             .unwrap()
-            .add_isolated(
-                profile("temporary"),
-                label("Temporary"),
-                a.clone(),
-                tab("tab-a"),
-            )
+            .add_isolated(profile("temporary"), label("Temporary"), a, tab("tab-a"))
             .unwrap();
         assert!(controller
             .host()

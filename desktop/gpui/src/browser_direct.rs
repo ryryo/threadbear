@@ -1222,7 +1222,10 @@ async fn open_named_browser(
         Ok(Err(reason)) => return denied(&reason),
         Err(_) => return denied("The Browser's window is unavailable."),
     };
-    let ready = pending.take_ready();
+    let Some(ready) = pending.take_ready() else {
+        cx.update(|cx| web_panels::abandon_named_browser(pending, cx));
+        return denied("The named Browser profile is unavailable.");
+    };
     let deadline = std::time::Instant::now()
         .checked_add(Duration::from_millis(
             request

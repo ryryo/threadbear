@@ -169,10 +169,8 @@ impl PendingNamedBrowser {
         self.tab.control.generation.get() != self.control_generation
     }
 
-    pub(crate) fn take_ready(&mut self) -> NamedReadyFuture {
-        self.ready
-            .take()
-            .expect("a pending named Browser open has one readiness future")
+    pub(crate) fn take_ready(&mut self) -> Option<NamedReadyFuture> {
+        self.ready.take()
     }
 }
 
@@ -1239,7 +1237,7 @@ impl WebPanels {
         // Put the page in the pool only after its first navigation has been
         // asked for: a frame-driven caller (the selected restored tab) then
         // sees the requested address as soon as the page is available.
-        self.keep_page(key.clone(), page, events, cx);
+        self.keep_page(key, page, events, cx);
         Ok(current)
     }
 

@@ -119,6 +119,8 @@ fn authorization(video: bool) -> OsAuthorization {
     // class method accepts exactly these constants. Reading status never
     // prompts and has no device side effect.
     let media_type = unsafe { &*(pointer as *const NSString) };
+    // SAFETY: AVCaptureDevice declares this class method with an NSString
+    // argument and an NSInteger return value. media_type is a live constant.
     let raw: isize =
         unsafe { objc2::msg_send![class, authorizationStatusForMediaType: media_type] };
     status(raw)
