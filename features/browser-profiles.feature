@@ -80,10 +80,9 @@ Feature: Named Browser profiles in the Browser pane
 
   # Signed fixture only: two named profiles, two loopback origins, synthetic
   # local/session storage, IndexedDB, Cache Storage, a cookie and an inert
-  # scoped service worker on each origin. The scenario
-  # exercises the person's normal button and confirmation. It stays pending
-  # until the parent runs the signed CEF build.
-  @browser.profiles @browser.site_data @panel.web @web-runtime @gpui-pending @swift-pending
+  # scoped service worker on each origin. The scenario exercises the person's
+  # normal button and confirmation.
+  @browser.profiles @browser.site_data @panel.web @web-runtime @swift-pending
   Scenario: Reset exactly one origin's site data in one exclusive profile
     Given the Browser has two live tabs in this thread
     When I create a named Browser profile "Work notes"

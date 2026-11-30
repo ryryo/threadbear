@@ -8,8 +8,8 @@ Feature: Browser permission callback decisions
     And the web runtime is installed
 
   # The notification request is CEF's ordinary permission-prompt callback. It
-  # needs no camera, microphone or OS prompt. Pending until the signed CEF
-  # fixture verifies the bar against the installed app.
+  # needs no camera, microphone or OS prompt. The signed CEF fixture uses the
+  # ordinary Browser permission bar.
   #
   # CEF's temporary and normal Browser contexts are off-the-record; Chromium
   # denies notifications there before the CEF callback (incognito policy).
