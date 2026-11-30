@@ -904,6 +904,8 @@ wrap_permission_handler! {
             requested_permissions: u32,
             callback: Option<&mut PermissionPromptCallback>,
         ) -> c_int {
+            #[cfg(feature = "automation")]
+            self.shared.permission_prompt_seen.store(true, Ordering::Release);
             if !self.shared.browsing || self.shared.gone.load(Ordering::Acquire) {
                 return 0;
             }
@@ -1081,6 +1083,26 @@ mod tests {
                 now,
             )
             .is_some());
+    }
+
+    #[test]
+    fn root_slash_normalization_still_refuses_paths() {
+        let now = Instant::now();
+        for origin in ["https://example.test/path/", "https://example.test//"] {
+            let mut state = LivePermission::new(PageId::new(8), 11);
+            assert!(!state.begin(
+                origin,
+                Callback::Prompt(PermissionTypes::NOTIFICATIONS.bits()),
+                1,
+                RequestEvidence {
+                    frame: FrameEvidence::BrowserOnly,
+                    prompt_id: Some(8),
+                    handle: PermissionCallback::Test,
+                },
+                now,
+            ));
+            assert!(state.pending.is_none());
+        }
     }
 
     #[test]

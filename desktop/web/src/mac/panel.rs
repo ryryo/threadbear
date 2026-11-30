@@ -134,6 +134,8 @@ pub(crate) struct Shared {
     prompts: Mutex<Option<live_prompts::LivePrompts>>,
     /// Browser pages only: SEC-04's one pending permission and its leases.
     permission: Mutex<Option<browser_permission_cef::LivePermission>>,
+    #[cfg(feature = "automation")]
+    permission_prompt_seen: AtomicBool,
     /// Browser pages only: SEC-02's one held authentication callback.
     auth: Mutex<Option<browser_auth_cef::Live>>,
     /// Browser pages only: native file callbacks and the host bound at open.
@@ -575,6 +577,8 @@ impl PanelPage {
             ),
             prompts: Mutex::new(matches!(kind, Kind::Browser).then(live_prompts::LivePrompts::new)),
             permission: Mutex::new(None),
+            #[cfg(feature = "automation")]
+            permission_prompt_seen: AtomicBool::new(false),
             auth: Mutex::new(None),
             files: OnceLock::new(),
             load_after: Mutex::new(None),
@@ -1563,6 +1567,11 @@ impl PanelPage {
             .ok()?
             .as_ref()?
             .view(std::time::Instant::now())
+    }
+
+    #[cfg(feature = "automation")]
+    pub fn permission_prompt_seen(&self) -> bool {
+        self.shared.permission_prompt_seen.load(Ordering::Acquire)
     }
 
     /// The last settlement this page observed, for the automation fixture's

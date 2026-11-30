@@ -17,7 +17,6 @@ use crate::highlights::{icon, palette, tipped_as, with_scroll_bar, SidePane};
 use crate::push_button::PushButton;
 use crate::spinner::Spinner;
 use crate::style::{self, px};
-use crate::tips::Tip as _;
 use crate::web_panels::tab_lifetime::{self, SavedTab};
 use futures::channel::oneshot;
 use futures::StreamExt as _;
@@ -3235,19 +3234,21 @@ impl SidePane {
             crate::web_panels::keyboard_to_app(window);
             this.browser_site_data_dialog(&reset_thread, &reset_id, window, cx);
         });
-        div()
-            .id("browser-site-data-action")
-            .tip(tip)
-            .child(
-                Button::new("browser-reset-site-data")
-                    .icon(crate::icons::symbol("trash"))
-                    .small()
-                    .outline()
-                    .accessibility_label(label)
-                    .disabled(state.is_err())
-                    .on_click(reset),
-            )
-            .into_any_element()
+        crate::highlights::tipped_as(
+            div().id("browser-site-data-action"),
+            tip,
+            Role::GenericContainer,
+        )
+        .child(
+            Button::new("browser-reset-site-data")
+                .icon(crate::icons::symbol("trash"))
+                .small()
+                .outline()
+                .accessibility_label(label)
+                .disabled(state.is_err())
+                .on_click(reset),
+        )
+        .into_any_element()
     }
 
     fn render_embedded_tab(
@@ -3546,20 +3547,22 @@ impl SidePane {
             }
         });
         let bar = h_flex().gap(px(5.)).p(px(6.)).flex_none().child(
-            div()
-                .id("browser-address-field")
-                .tip(tr!("Enter a URL or search"))
-                .flex_1()
-                .min_w_0()
-                .bg(p.hover)
-                .rounded(px(6.))
-                .on_key_down(address_keys)
-                .child(
-                    Input::new(&input)
-                        .appearance(false)
-                        .small()
-                        .text_size(px(style::size::LABEL)),
-                ),
+            crate::highlights::tipped_as(
+                div().id("browser-address-field"),
+                tr!("Enter a URL or search"),
+                Role::GenericContainer,
+            )
+            .flex_1()
+            .min_w_0()
+            .bg(p.hover)
+            .rounded(px(6.))
+            .on_key_down(address_keys)
+            .child(
+                Input::new(&input)
+                    .appearance(false)
+                    .small()
+                    .text_size(px(style::size::LABEL)),
+            ),
         );
         let buttons = self.render_browser_controls(
             thread,

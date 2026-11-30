@@ -26,7 +26,6 @@
 use crate::highlights::palette;
 use crate::push_button::PushButton;
 use crate::style::{self, px};
-use crate::tips::Tip as _;
 use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::*;
@@ -194,29 +193,31 @@ fn render_bar(
                 ),
         )
         .child(
-            div()
-                .id("browser-auth-username")
-                .w(px(150.))
-                .tip(tr!("Username"))
-                .child(
-                    Input::new(&form.username)
-                        .small()
-                        .role(Role::TextInput)
-                        .aria_label(tr!("Username")),
-                ),
+            crate::highlights::tipped_as(
+                div().id("browser-auth-username").w(px(150.)),
+                tr!("Username"),
+                Role::GenericContainer,
+            )
+            .child(
+                Input::new(&form.username)
+                    .small()
+                    .role(Role::TextInput)
+                    .aria_label(tr!("Username")),
+            ),
         )
         .child(
-            div()
-                .id("browser-auth-password")
-                .w(px(150.))
-                .tip(tr!("Password"))
-                .child(
-                    Input::new(&form.password)
-                        .small()
-                        .content_type(InputContentType::Password)
-                        .role(Role::PasswordInput)
-                        .aria_label(tr!("Password")),
-                ),
+            crate::highlights::tipped_as(
+                div().id("browser-auth-password").w(px(150.)),
+                tr!("Password"),
+                Role::GenericContainer,
+            )
+            .child(
+                Input::new(&form.password)
+                    .small()
+                    .content_type(InputContentType::Password)
+                    .role(Role::PasswordInput)
+                    .aria_label(tr!("Password")),
+            ),
         )
         .child(
             PushButton::new(

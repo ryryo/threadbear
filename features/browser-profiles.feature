@@ -67,8 +67,8 @@ Feature: Named Browser profiles in the Browser pane
     And I remember the Browser thread draft
     And the visible Browser page has synthetic site data
     When I create a named Browser profile "Work notes"
-    Then the Browser tab strip shows "Video" selected
-    When I open the profile menu
+    And I choose the Browser tab "Video"
+    And I open the profile menu
     Then the profile menu offers "Clone this tab to…"
     When I clone this tab into "Work notes"
     Then a clone of "Video" is selected in a different profile

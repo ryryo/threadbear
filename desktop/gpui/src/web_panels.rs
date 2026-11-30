@@ -4605,6 +4605,10 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
             #[cfg(not(all(feature = "automation", target_os = "macos")))]
             let last_permission: Option<Value> = None;
             #[cfg(all(feature = "automation", target_os = "macos"))]
+            let permission_prompt_seen = k.page.permission_prompt_seen();
+            #[cfg(not(all(feature = "automation", target_os = "macos")))]
+            let permission_prompt_seen = false;
+            #[cfg(all(feature = "automation", target_os = "macos"))]
             let authentication = k.page.auth_request().map(|a| {
                 json!({
                     "id": a.id,
@@ -4646,6 +4650,7 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "inputBlocked": k.page.browser_input_blocked(),
                 "fileChooser": file_chooser,
                 "permission": permission,
+                "permissionPromptSeen": permission_prompt_seen,
                 "lastPermission": last_permission,
                 "authentication": authentication,
                 "lastAuthentication": last_authentication,

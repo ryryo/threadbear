@@ -37,7 +37,9 @@ type Page = {
   address?: string;
   title?: string;
   loading?: boolean;
+  hidden?: boolean;
   permission?: Permission | null;
+  permissionPromptSeen?: boolean;
   lastPermission?: LastPermission | null;
 };
 type Browser = { tabs?: Tab[] };
@@ -127,11 +129,12 @@ When('the isolated Browser page asks for notification permission', async functio
   assert.ok(tab, 'the Browser has no selected tab');
   const key = keyOf(this, tab);
   this.permissionKey = key;
+  await this.until('the permission fixture page on show', (d) => page(d, key)?.hidden === false);
   const before = await evalAt(this, key, 'Notification.permission');
   // A synthetic button click gives Chromium the user activation a
   // Notification.requestPermission() prompt needs. It is DevTools' input,
   // not a real pointer or key.
-  await evalAt(
+  const point = await evalAt(
     this,
     key,
     `(() => {
@@ -143,15 +146,17 @@ When('the isolated Browser page asks for notification permission', async functio
          window.__tbPermissionResult = 'pending';
          Notification.requestPermission().then((value) => { window.__tbPermissionResult = String(value); });
        };
-       document.body.append(button);
-       return true;
+       document.body.prepend(button);
+       const bounds = button.getBoundingClientRect();
+       return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
      })()`,
-  );
+  ) as { x: number; y: number };
+  assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), 'the fixture button has a point');
   okValue(await this.app.do({
     cmd: 'webPanel',
-    do: 'click',
+    do: 'pointer',
     key,
-    selector: '#tb-permission-request',
+    ...point,
   }));
   try {
     await this.until('the Browser permission callback', (d) => {
@@ -166,7 +171,10 @@ When('the isolated Browser page asks for notification permission', async functio
       result: window.__tbPermissionResult
     })`).catch(() => null);
     const shown = page(await this.app.dump(), key);
-    const diagnostic = { before, state, lastDecision: shown?.lastPermission?.reason, loading: shown?.loading };
+    const diagnostic = {
+      before, state, callbackSeen: shown?.permissionPromptSeen,
+      lastDecision: shown?.lastPermission?.reason, loading: shown?.loading, hidden: shown?.hidden,
+    };
     throw new Error(`The Browser did not expose the callback. Synthetic page state: ${JSON.stringify(diagnostic)}`, {
       cause: error,
     });
