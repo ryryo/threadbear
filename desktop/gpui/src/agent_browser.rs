@@ -2771,9 +2771,9 @@ impl SidePane {
         }
         match (key, m.shift) {
             ("l", false) => {
-                crate::web_panels::keyboard_to_app(window);
                 let input = self.browser_address(window, cx);
                 window.focus(&input.read(cx).focus_handle(cx), cx);
+                crate::web_panels::keyboard_to_app(window);
                 window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
             }
             ("r", false) => self.browser_navigate(header::Navigation::Reload, cx),
