@@ -230,7 +230,7 @@ Feature: Bot workspace
     And I create "Model editor" in the original form
     Then the Bot "Model editor" and its first conversation use Sonnet and High effort
 
-  @bots.execution_settings @bots @web-runtime @swift-pending
+  @bots.execution_settings @bots.creation_models @bots @web-runtime @swift-pending
   Scenario: An existing Bot uses its saved model and folder in a new conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
