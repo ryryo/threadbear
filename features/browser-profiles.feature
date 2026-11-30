@@ -58,7 +58,7 @@ Feature: Named Browser profiles in the Browser pane
     And I open the profile menu
     Then the profile menu does not list "Work notes"
 
-  @browser.profiles @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.profiles @panel.web @web-runtime @swift-pending
   Scenario: Clone a tab into a different named profile without moving its page or storage
     Given the Browser has two live tabs in this thread
     And I load the video page of the other fixture in the selected Browser tab

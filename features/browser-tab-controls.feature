@@ -95,7 +95,7 @@ Feature: Browser tab controls and page navigation
   # floating native window is checked separately on a visible isolated Mac.
   # The CEF/GPUI PiP window is macOS-only. These sample/route checks are held
   # for the signed actual run, not the background suite.
-  @gpui-pending @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
+  @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
   Scenario: Picture in picture samples the selected page without a window
     Given the Browser has two pages open in this thread
     Then the picture-in-picture route accepts the selected Browser page
@@ -106,7 +106,7 @@ Feature: Browser tab controls and page navigation
     Then the picture-in-picture route accepts the selected Browser page
     Then the picture-in-picture route refuses the background Browser tab
 
-  @gpui-pending @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
+  @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
   Scenario: Picture in picture refuses an uncommitted page
     Given the Browser has one page open in this thread
     When I open an empty Browser tab
@@ -115,7 +115,7 @@ Feature: Browser tab controls and page navigation
   # The route and button are structural (selection, committed page, control and
   # keyboard gates). The asynchronous screenshot gate runs in `sample` and in
   # the window's capture path, so they answer different questions.
-  @gpui-pending @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
+  @browser.pages @panel.web @web-runtime @swift-pending @linux-pending @windows-pending
   Scenario: Picture in picture uses the existing screenshot privacy check
     Given the Browser has one page open in this thread
     Then the picture-in-picture route accepts the selected Browser page
