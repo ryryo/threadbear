@@ -1510,9 +1510,19 @@ When('the agent inserts committed text into a ref in hidden tab A while focus mo
   await done(this, { action: 'fill', tab, ref: refs.fill, text: 'filled by fill' });
   assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-fill").value'), 'filled by fill');
 
-  await contents(this, tab, `document.querySelector('#insert-text-input').focus(); true`);
-  await done(this, { action: 'insert_text', tab, ref: refs.input, text: 'aé' });
+  await contents(this, tab, `(() => {
+    const field = document.querySelector('#insert-text-input');
+    field.value = 'abc';
+    field.focus();
+    field.setSelectionRange(1, 3);
+    return true;
+  })()`);
+  await done(this, { action: 'insert_text', tab, ref: refs.input, text: 'é' });
   assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-input").value'), 'aé');
+  assert.deepEqual(await contents(this, tab, `(() => {
+    const field = document.querySelector('#insert-text-input');
+    return [field.selectionStart, field.selectionEnd];
+  })()`), [2, 2]);
   assert.equal(await contents(this, tab, 'document.activeElement?.id'), 'insert-text-input');
   assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-input-key")'), false);
   assert.equal(await contents(this, tab, 'document.body.dataset.inputBeforeTrusted'), 'false');
@@ -1522,17 +1532,17 @@ When('the agent inserts committed text into a ref in hidden tab A while focus mo
 
   await contents(this, tab, `(() => {
     const editor = document.querySelector('#insert-text-editor');
-    editor.textContent = '';
+    editor.textContent = 'cX';
     editor.focus();
     const selection = window.getSelection();
     const range = document.createRange();
-    range.selectNodeContents(editor);
-    range.collapse(false);
+    range.setStart(editor.firstChild, 1);
+    range.setEnd(editor.firstChild, 2);
     selection.removeAllRanges();
     selection.addRange(range);
     return true;
   })()`);
-  await done(this, { action: 'insert_text', tab, ref: refs.editor, text: 'cd' });
+  await done(this, { action: 'insert_text', tab, ref: refs.editor, text: 'd' });
   assert.equal(await contents(this, tab, 'document.querySelector("#insert-text-editor").textContent'), 'cd');
   assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-editor-key")'), false);
   assert.equal(await contents(this, tab, 'document.body.dataset.editorBeforeTrusted'), 'false');
