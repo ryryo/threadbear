@@ -766,6 +766,7 @@ impl PanelPage {
             fixture_download: RefCell::new(None),
             #[cfg(feature = "automation")]
             fixture_staging: RefCell::new(None),
+            owned_downloads: RefCell::new(Vec::new()),
             profile,
         };
         if matches!(kind, Kind::Browser) {
