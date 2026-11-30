@@ -938,6 +938,7 @@ impl Threadbear {
                         .test_support()
                         .tip(tr!("Shared instructions"))
                         .aria_label(tr!("Shared instructions"))
+                        .a11y_role(gpui_kit::Role::GenericContainer)
                         .child(Textarea::new(&draft.notice)),
                 )
                 .child(div().child(tr!("Working folder")))
@@ -947,6 +948,7 @@ impl Threadbear {
                         .test_support()
                         .tip(tr!("Working folder"))
                         .aria_label(tr!("Working folder"))
+                        .a11y_role(gpui_kit::Role::GenericContainer)
                         .child(Textarea::new(&draft.work_folder)),
                 )
                 .child(
