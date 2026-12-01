@@ -13,7 +13,7 @@ pub(super) struct Group {
     #[serde(default)]
     pub(super) hidden: bool,
     pub(super) member_ids: Vec<String>,
-    admin_id: String,
+    admin_id: Option<String>,
     mode: String,
     ceiling: String,
     archived_at: Option<String>,
@@ -34,9 +34,12 @@ struct Team {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Roster {
     groups: Vec<Group>,
     teams: Vec<Team>,
+    #[serde(default)]
+    can_clear_admin: bool,
 }
 
 #[derive(Deserialize)]
@@ -398,7 +401,7 @@ impl Threadbear {
         let request = self.bots.groups.roster_load;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "bots.groups.list", json!({})).await;
+            let result = call(client, "bots.groups.list", json!({"optionalAdmin": true})).await;
             this.update(cx, |this, cx| {
                 if this.client.connected_session() != Some(session)
                     || this.bots.groups.roster_load != request
@@ -461,7 +464,12 @@ impl Threadbear {
         groups.dirty = false;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "bots.groups.read", json!({ "groupId": id })).await;
+            let result = call(
+                client,
+                "bots.groups.read",
+                json!({ "groupId": id, "optionalAdmin": true }),
+            )
+            .await;
             this.update(cx, |this, cx| {
                 let groups = &mut this.bots.groups;
                 groups.loading = false;
@@ -565,7 +573,7 @@ impl Threadbear {
                 .as_ref()
                 .map(|g| g.member_ids.clone())
                 .unwrap_or_default(),
-            admin: old.as_ref().map(|g| g.admin_id.clone()),
+            admin: old.as_ref().and_then(|g| g.admin_id.clone()),
             mode: old
                 .as_ref()
                 .map(|g| g.mode.clone())
@@ -601,7 +609,7 @@ impl Threadbear {
         if let Some(old) = &draft.old {
             self.group_action(
                 "bots.groups.update",
-                json!({ "groupId": old.id, "expectedRevision": old.revision, "changes": changes }),
+                json!({ "groupId": old.id, "expectedRevision": old.revision, "changes": changes, "optionalAdmin": true }),
                 window,
                 cx,
             );
@@ -1067,13 +1075,22 @@ impl Threadbear {
             }
             page = page.child(row);
         }
-        page.child(
+        let optional_admin = self.can_clear_group_admin(draft);
+        page.when(optional_admin && draft.admin.is_none(), |page| {
+            page.child(div().child(tr!("With no admin, members reply in order.")))
+        })
+        .child(
             h_flex()
                 .gap(px(6.))
                 .child(
-                    bot_button("group-save", "Save group", busy || draft.admin.is_none())
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| this.save_group(window, cx))),
+                    bot_button(
+                        "group-save",
+                        "Save group",
+                        busy || draft.members.is_empty()
+                            || (draft.admin.is_none() && !optional_admin),
+                    )
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.save_group(window, cx))),
                 )
                 .child(
                     bot_button("group-cancel", "Cancel", busy).on_click(cx.listener(
@@ -1087,6 +1104,16 @@ impl Threadbear {
         .into_any_element()
     }
 
+    fn can_clear_group_admin(&self, draft: &Draft) -> bool {
+        draft.old.is_some()
+            && self
+                .bots
+                .groups
+                .roster
+                .as_ref()
+                .is_some_and(|roster| roster.can_clear_admin)
+    }
+
     fn render_group_member(
         &self,
         draft: &Draft,
@@ -1098,6 +1125,7 @@ impl Threadbear {
         let present = draft.members.contains(&id);
         let is_admin = draft.admin.as_ref() == Some(&id);
         let busy = self.bots.busy;
+        let optional_admin = self.can_clear_group_admin(draft);
         h_flex()
             .gap(px(6.))
             .flex_wrap()
@@ -1113,11 +1141,15 @@ impl Threadbear {
                         if present {
                             draft.members.retain(|member| member != &id);
                             if draft.admin.as_ref() == Some(&id) {
-                                draft.admin = draft.members.first().cloned();
+                                draft.admin = if optional_admin {
+                                    None
+                                } else {
+                                    draft.members.first().cloned()
+                                };
                             }
                         } else {
                             draft.members.push(id.clone());
-                            if draft.admin.is_none() {
+                            if draft.admin.is_none() && !optional_admin {
                                 draft.admin = Some(id.clone());
                             }
                         }
@@ -1129,12 +1161,18 @@ impl Threadbear {
                 row.child(
                     bot_button(
                         SharedString::from(format!("group-admin-{admin}")),
-                        if is_admin { "Admin" } else { "Make admin" },
-                        busy || is_admin,
+                        if is_admin && optional_admin {
+                            tr!("Clear admin")
+                        } else if is_admin {
+                            tr!("Admin")
+                        } else {
+                            tr!("Make admin")
+                        },
+                        busy || (is_admin && !optional_admin),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = &mut this.bots.groups.draft {
-                            draft.admin = Some(admin.clone());
+                            draft.admin = (!is_admin).then(|| admin.clone());
                         }
                         cx.notify();
                     })),
@@ -1297,11 +1335,11 @@ impl Threadbear {
         } else {
             "bots.groups.stop"
         };
-        let params = json!({ "groupId": group.id });
+        let params = json!({ "groupId": group.id, "optionalAdmin": true });
         let memory_group = group.id.clone();
         let scheduled = json!({"kind": "group", "groupId": group.id });
         let schedule_title = group.title.clone();
-        let archive = json!({ "groupId": group.id, "expectedRevision": group.revision });
+        let archive = json!({ "groupId": group.id, "expectedRevision": group.revision, "optionalAdmin": true });
         h_flex()
             .gap(px(6.))
             .flex_wrap()

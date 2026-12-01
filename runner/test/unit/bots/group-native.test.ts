@@ -73,6 +73,32 @@ test('Bot and Group roster flags are saved on the selected rows and preserve set
   assert.equal(repo.setRosterFlags(writer.id, bot.revision, { hidden: false }).pinned, true);
 });
 
+test('the desktop owner clears a Group admin and ordinary posts reach the remaining roster in order', async () => {
+  const { h, group, chief, writer, tester, service, restore } = fixture();
+  const original = service().store.update(group.id, group.revision, { ceiling: 'plan' });
+  const rpc = groupMethods(service, () => {}, () => true);
+  const cleared = await rpc['bots.groups.update']({
+    groupId: group.id, expectedRevision: original.revision, optionalAdmin: true, changes: { adminId: null },
+  }) as { group: { adminId: string | null; memberIds: string[]; revision: number; ceiling: string } };
+  assert.equal(cleared.group.adminId, null);
+  assert.equal(cleared.group.ceiling, 'plan');
+  assert.deepEqual(cleared.group.memberIds, [chief.id, writer.id, tester.id]);
+  const groups = restore();
+  assert.equal(groups.store.get(group.id).group.adminId, null);
+  assert.equal((rpc['bots.groups.list']({ optionalAdmin: true }) as { canClearAdmin: boolean }).canClearAdmin, true);
+  assert.deepEqual((rpc['bots.groups.list']({}) as { groups: unknown[] }).groups, []);
+  assert.equal((rpc['bots.groups.read']({ groupId: group.id, optionalAdmin: true }) as typeof cleared).group.adminId, null);
+  const post = groups.post(group.id, 'without-admin', 'What do you think?');
+  assert.deepEqual(post.calleeIds, [chief.id, writer.id, tester.id]);
+  assert.equal(post.ordered, true);
+  await tick();
+  assert.equal(h.adapter.sessions.length, 1);
+  const assigned = await rpc['bots.groups.update']({
+    groupId: group.id, expectedRevision: cleared.group.revision, optionalAdmin: true, changes: { adminId: tester.id },
+  }) as typeof cleared;
+  assert.equal(assigned.group.adminId, tester.id);
+});
+
 test('Group settings apply to the next call, with a member update before delegation', async () => {
   const { h, chief, writer, group, service } = fixture();
   const groups = service();

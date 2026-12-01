@@ -389,6 +389,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `bots.tasks` | Background Bot tasks | Reopen the original conversation and a separate task with its saved result after the Runner restarts. From Bots, keep the list and the original draft while opening a personal task and returning. | Bot background tasks, result and task thread. | build | L | (GPUI only) |
 | `bots.teams` | Bot team and Chief | Create a team and replace its Chief from the Bots workspace. | Teams, members and management grants. | build | L | (GPUI only) |
 | `bots.groups` | Bot Groups | Post to a Group, approve a reply as a note and read both after reconnecting. | Groups, saved history and memory approval. | build | L | (GPUI only) |
+| `bots.group_optional_admin` | Optional Group admin | Clear the administrator, post and read a reply, and appoint a new administrator. | Group settings and a Group conversation with no admin. | kit | M | (GPUI only) |
 | `bots.group_search` | Group history search | Search posts in a Group and continue to older matches. | Groups, Search history and Older results. | build | M | (GPUI only) |
 | `bots.group_settings` | Group settings and notes | Save shared instructions and the working folder, see a member's update, and keep a note with automatic memory on. | Group settings and the next Group call. | kit | M | (GPUI only) |
 | `bots.schedules` | Bot schedules | Save a schedule and run it in a new conversation with the same Bot. | Bot schedules and the schedule editor. | build | M | (GPUI only) |

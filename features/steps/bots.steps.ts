@@ -1590,6 +1590,33 @@ When('I create a Group called {string} on team {string} with {string}', async fu
   await click(this, 'Save group');
 });
 
+When('I change the Group administrator using {string}', async function (this: GroupWorld, action: string) {
+  await click(this, 'Group settings');
+  await click(this, action);
+  await click(this, 'Save group');
+});
+
+Then('the Group has no administrator', async function (this: GroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { groups } = await client.call<{ groups: { adminId: string | null }[] }>('bots.groups.list', { optionalAdmin: true });
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].adminId, null);
+  });
+});
+
+Then('{string} is the Group administrator again', async function (this: GroupWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { groups } = await client.call<{ groups: { adminId: string | null }[] }>('bots.groups.list', { optionalAdmin: true });
+    const { bots } = await client.call<{ bots: { id: string; name: string }[] }>('bots.list', {});
+    const botId = bots.find(row => row.name === name)?.id;
+    assert.ok(botId);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].adminId, botId);
+  });
+});
+
 When('I enable automatic memory and save Group instructions {string} with a working folder', async function (this: GroupWorld, notice: string) {
   this.workFolder = realpathSync.native(tempFolder('group-work-folder'));
   this.groupNotice = notice;
@@ -1686,7 +1713,7 @@ When('I post {string} to the Group', async function (this: GroupWorld, body: str
   await this.app.do({ cmd: 'type', here: true, text: body });
   await click(this, 'Post to group');
   this.groupId = await this.app.withManagedRunner(async client => {
-    const { groups } = await client.call<{ groups: { id: string }[] }>('bots.groups.list', {});
+    const { groups } = await client.call<{ groups: { id: string }[] }>('bots.groups.list', { optionalAdmin: true });
     assert.equal(groups.length, 1);
     return groups[0].id;
   });
@@ -1698,7 +1725,7 @@ Then('the Group has the full saved reply', async function (this: GroupWorld) {
   await this.app.withManagedRunner(async client => {
     const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
-      const { events } = await client.call<{ events: { kind: string; seq: number }[] }>('bots.groups.read', { groupId: this.groupId });
+      const { events } = await client.call<{ events: { kind: string; seq: number }[] }>('bots.groups.read', { groupId: this.groupId, optionalAdmin: true });
       const result = events.find(event => event.kind === 'result');
       if (result) {
         const reply = await client.call<{ text: string; whole: boolean }>('bots.groups.result', { groupId: this.groupId, seq: result.seq });

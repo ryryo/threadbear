@@ -2346,6 +2346,9 @@ Open **Groups** to choose Bots on the same team and name the admin. A message go
 to the admin by default. Type `@Name` to call a member by name, or choose
 **Notify everyone in order** in Group settings. The Group keeps partial replies
 as they arrive, and you can open a member’s Thread to answer its approval.
+Use **Clear admin** in Group settings to leave the role vacant. Messages
+without a mention then go to the members in order. Use **Make admin** to
+assign the role again.
 In **Group settings**, set **Shared instructions** for every member and
 set a **Working folder** for the Group's next calls. Members can post a
 working update while they continue a call or delegate work within the Group.

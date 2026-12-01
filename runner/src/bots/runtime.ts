@@ -10,7 +10,7 @@ import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_OPTIONAL_GROUP_ADMIN_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
 import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
@@ -107,7 +107,8 @@ export class BotRuntime {
     teamMethods(() => ({
       repo: this.getWorkspace().repo, teams: this.teams(), now: () => this.options.runner().isoNow(),
       protect: () => this.protectTeamData(), setCeiling: (bot, rev, cap) => this.setBotCeiling(bot, rev, cap),
-    })), groupMethods(() => this.groups(), (groupId, seq, operationId, text) => this.approveGroupNote(groupId, seq, operationId, text)), {
+    })), groupMethods(() => this.groups(), (groupId, seq, operationId, text) => this.approveGroupNote(groupId, seq, operationId, text),
+      () => this.optionalGroupAdminAvailable()), {
     'bots.status': (_params: Record<string, unknown>) => this.status(),
     'bots.roster.flags': method(z.strictObject({
       target: z.strictObject({ kind: z.enum(['bot', 'group']), id: z.uuid() }),
@@ -355,7 +356,7 @@ export class BotRuntime {
   private originalGroupMemoryPanel(group: import('./group-store.ts').Group, language: MemoryPanelLanguage): MemoryPanel {
     const { repo } = this.getWorkspace();
     const store = this.groups().store;
-    const keeper = [group.adminId, ...group.memberIds].map(id => store.member(group, id)).find(bot => bot !== undefined);
+    const keeper = store.keeper(group);
     const membershipGeneration = keeper && repo.teamMembershipGeneration(keeper.id);
     const reviewDeps = this.reviewDeps;
     const target = { kind: 'group', id: group.id } as const;
@@ -1005,15 +1006,19 @@ export class BotRuntime {
     return this.unavailable() === undefined && supervisorGuardsBotData(this.options.home, BOT_GROUP_FORMAT);
   }
 
+  private optionalGroupAdminAvailable(): boolean {
+    return this.groupsAvailable() && supervisorGuardsBotData(this.options.home, BOT_OPTIONAL_GROUP_ADMIN_FORMAT);
+  }
+
   groups(): BotGroups {
     if (!this.groupsAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Bot Groups need an updated Runner supervisor.');
     if (this.groupService) return this.groupService;
     const { home, runner, owns } = this.options;
-    const store = new GroupStore(join(home, 'bots'), this.repo(), keptDelegation => {
+    const store = new GroupStore(join(home, 'bots'), this.repo(), (keptDelegation, requiresOptionalAdmin) => {
       if (!owns() || (!keptDelegation && !this.options.canChangePrivacy?.())) {
         throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
       }
-      protectBotData(home, BOT_GROUP_FORMAT);
+      protectBotData(home, requiresOptionalAdmin ? BOT_OPTIONAL_GROUP_ADMIN_FORMAT : BOT_GROUP_FORMAT);
     });
     return this.groupService = new BotGroups({
       runner: runner(), store, owns,
@@ -1032,7 +1037,7 @@ export class BotRuntime {
     const deps = this.reviewDeps;
     const { group } = book;
     if (!deps || !this.options.canChangePrivacy?.()) return;
-    const keeper = store.member(group, group.adminId);
+    const keeper = store.keeper(group);
     if (!keeper || this.reviews().unavailable(keeper)) return;
     const { repo, conversations } = this.getWorkspace();
     const current = () => {

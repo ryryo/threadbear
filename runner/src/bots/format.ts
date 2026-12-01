@@ -19,6 +19,7 @@ export const BOT_CREATION_FORMAT = 12;
 export const BOT_CHIEF_CREATION_FORMAT = 13;
 export const BOT_MEMORY_MOVE_FORMAT = 14;
 export const BOT_ROSTER_FLAGS_FORMAT = 15;
+export const BOT_OPTIONAL_GROUP_ADMIN_FORMAT = 16;
 
 export function hasChiefCreationData(home: string): boolean {
   return (readFormatRequirement(home) ?? 0) >= BOT_CHIEF_CREATION_FORMAT;

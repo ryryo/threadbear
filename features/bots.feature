@@ -562,6 +562,18 @@ Feature: Bot workspace
     When I stop the Group's work
     Then the Group can be resumed
 
+  @bots.group_optional_admin @bots @swift-pending
+  Scenario: Clear and restore the administrator from Group settings
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Group called "Editorial" with "Writer"
+    And I change the Group administrator using "Clear admin"
+    Then the Group has no administrator
+    When I post "見出し案をください" to the Group
+    Then the Group has the full saved reply
+    When I change the Group administrator using "Make admin"
+    Then "Writer" is the Group administrator again
+
   @bots.group_settings @bots.creation_models @bots @web-runtime @swift-pending
   Scenario: Group settings apply to its next conversation
     Given the app is connected to an isolated Bot Runner

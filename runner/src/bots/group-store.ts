@@ -39,7 +39,7 @@ const chiefCreationReceipt = chiefCreationProof.extend({ groupId: id, groupRevis
 export type ChiefGroupCreationReceipt = z.infer<typeof chiefCreationReceipt>;
 type ChiefGroupCreationResult = Pick<ChiefGroupCreationReceipt, 'receiptId' | 'groupId' | 'groupRevision'>;
 
-const group = groupDraft.extend({ id, revision, archivedAt: date.optional(), pinned: z.boolean().optional(), hidden: z.boolean().optional() });
+const group = groupDraft.extend({ id, revision, adminId: id.nullable(), archivedAt: date.optional(), pinned: z.boolean().optional(), hidden: z.boolean().optional() });
 const entry = z.looseObject({ seq: z.int().positive(), id: z.string(), kind: z.string(), at: date });
 const schedule = z.object({ id, ceiling: z.enum(PERMISSION_MODES), settingsRevision: z.int().positive() });
 export type GroupSchedule = z.infer<typeof schedule>;
@@ -69,6 +69,7 @@ const snapshot = z.object({
 });
 export type Group = z.infer<typeof group>;
 export type GroupDraft = z.input<typeof groupDraft>;
+export type GroupChanges = Partial<Omit<GroupDraft, 'teamId' | 'adminId'> & { adminId: string | null }>;
 export type GroupPost = z.infer<typeof post>;
 export type GroupEvent = z.infer<typeof entry>;
 export type GroupBatch = z.infer<typeof batch>;
@@ -112,12 +113,12 @@ export function readGroupBook(groupId: string, text: string): GroupBook {
 export class GroupStore {
   private readonly root: string;
   private readonly repo: BotRepository;
-  private readonly protect: (keptDelegation?: true) => void;
+  private readonly protect: (keptDelegation?: true, requiresOptionalAdmin?: true) => void;
   private readonly write: Write;
   private readonly books = new Map<string, GroupBook>();
   private writingChiefGroup = false;
 
-  constructor(root: string, repo: BotRepository, protect: (keptDelegation?: true) => void, write: Write = atomicWriteFileSync) {
+  constructor(root: string, repo: BotRepository, protect: GroupStore['protect'], write: Write = atomicWriteFileSync) {
     this.root = join(root, 'groups');
     this.repo = repo;
     this.protect = protect;
@@ -131,7 +132,7 @@ export class GroupStore {
   private save(book: GroupBook, keptDelegation?: true): void {
     const { events, ...state } = book;
     const record = { seq: (events.at(-1)?.seq ?? 0) + 1, id: book.group.id, kind: 'state', state };
-    this.protect(keptDelegation);
+    this.protect(keptDelegation, book.group.adminId === null ? true : undefined);
     this.write(this.path(book.group.id), [...events, record].map(row => JSON.stringify(row)).join('\n') + '\n', 0o600);
     this.books.set(book.group.id, book);
   }
@@ -167,9 +168,20 @@ export class GroupStore {
     return bot.archivedAt || bot.privacy ? undefined : bot;
   }
 
+  keeper(group: Group): Bot | undefined {
+    const admin = group.adminId === null ? undefined : this.member(group, group.adminId);
+    if (admin) return admin;
+    for (const id of group.memberIds) {
+      const member = this.member(group, id);
+      if (member) return member;
+    }
+    return undefined;
+  }
+
   private validate(group: Group): void {
     if (group.teamId !== this.repo.workspaceId()) this.repo.team(group.teamId);
-    if (new Set(group.memberIds).size !== group.memberIds.length || !group.memberIds.includes(group.adminId)) {
+    if (new Set(group.memberIds).size !== group.memberIds.length ||
+        (group.adminId !== null && !group.memberIds.includes(group.adminId))) {
       throw new Error('Choose distinct Group members and an admin from those members.');
     }
     for (const id of group.memberIds) {
@@ -290,10 +302,15 @@ export class GroupStore {
     return structuredClone(value);
   }
 
-  update(id: string, expectedRevision: number, changes: Partial<Omit<GroupDraft, 'teamId'>>): Group {
+  update(id: string, expectedRevision: number, changes: GroupChanges): Group {
     return this.change(id, book => {
       if (book.group.revision !== expectedRevision || book.group.archivedAt) throw new Error('The Group changed.');
-      const next = group.parse({ ...book.group, ...changes, revision: book.group.revision + 1 });
+      const members = changes.memberIds ?? book.group.memberIds;
+      const previousAdmin = book.group.adminId;
+      const adminId = changes.adminId === undefined
+        ? (previousAdmin !== null && members.includes(previousAdmin) ? previousAdmin : null)
+        : changes.adminId;
+      const next = group.parse({ ...book.group, ...changes, adminId, revision: book.group.revision + 1 });
       this.validate(next);
       book.group = next;
       for (const slot of book.round?.slots ?? []) {
@@ -332,7 +349,7 @@ export class GroupStore {
       start: span.start, end: span.end, botIds: 'bot' in span ? [span.bot.id] : members.map(bot => bot.id),
     }));
     const calleeIds = [...new Set(mentions.flatMap(span => span.botIds))];
-    const ordered = !calleeIds.length && book.group.mode === 'everyone';
+    const ordered = !calleeIds.length && (book.group.mode === 'everyone' || book.group.adminId === null);
     const admin = members.find(bot => bot.id === book.group.adminId);
     const fallback = [
       ...(admin ? [admin.id] : []),

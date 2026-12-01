@@ -502,10 +502,23 @@ the last saved limit and restore the affected Thread settings when safe.
 
 ## Groups and rounds
 
-A Group belongs to one Bot team. Its saved roster includes an admin, mode,
+A Group belongs to one Bot team. Its saved roster includes an optional admin, mode,
 permission ceiling and configuration revision. A Bot has its own Thread
 in each Group. Creating the Group starts no model. A Group message is
 recorded with its resolved member IDs before the first model call.
+
+Creating a Group requires an admin. An owner using a desktop that sends
+`optionalAdmin: true` may clear it by sending `changes.adminId: null`
+in `bots.groups.update`. Removing the current admin from the roster
+also clears the role unless the owner names a replacement. While there is
+no admin, ordinary posts call active members in roster order. Explicit
+mentions keep their usual behavior. The saved reply preference applies
+again when the owner selects an admin.
+
+`bots.groups.list` reports `canClearAdmin` for clients that request
+`optionalAdmin`. Group records without an admin are returned only to
+clients that request it. Saving such a Group requires Bot data format 16.
+A workspace bundle containing such a Group declares bundle format 8.
 
 The owner can use Group settings to save shared instructions (`notice`)
 and select an existing working folder (`workFolder`). These are optional

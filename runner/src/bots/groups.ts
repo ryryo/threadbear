@@ -15,7 +15,7 @@ import { GroupThreads, type GroupInput } from './group-threads.ts';
 import type { KeptResult } from './handoff-result.ts';
 import { searchGroupBook } from './ported/group-search.js';
 import { BOT_WORKSPACE_CONCURRENCY, type SavedTask } from './task-journal.ts';
-import type { GroupBatch, GroupBook, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreation } from './group-store.ts';
+import type { GroupBatch, GroupBook, GroupChanges, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreation } from './group-store.ts';
 
 const ROUND_CALLS = 32;
 const IDLE_RELAY_LIMIT = 6;
@@ -72,7 +72,7 @@ export class BotGroups {
     return this.store.createChiefGroup(draft, proof, maxCreated, protect, this.runner.isoNow());
   }
 
-  async update(id: string, revision: number, { workFolder, ...draft }: Partial<Omit<GroupSettings, 'teamId'>>) {
+  async update(id: string, revision: number, { workFolder, ...draft }: Omit<GroupChanges, 'workFolder'> & { workFolder?: string | null }) {
     const old = this.store.get(id);
     const changes = { ...draft, ...(workFolder !== undefined && { workFolder: this.canonicalFolder(workFolder) }) };
     const profile = this.store.update(id, revision, changes);
