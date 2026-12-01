@@ -42,7 +42,7 @@ export function botScheduleMethods(scheduler: Scheduler, available: () => boolea
     }), async ({ expectedUpdatedAt, ...input }) => ({
       schedule: await get().update({ ...input, botEdit: { expectedUpdatedAt } }),
     })),
-    'bots.schedules.delete': method(identity, ({ scheduleId }) => get().delete(ownerRow(scheduleId).id, undefined, true)),
+    'bots.schedules.delete': method(identity, ({ scheduleId }) => get().delete(ownerRow(scheduleId).id, undefined, {})),
     'bots.schedules.run': method(identity, ({ scheduleId }) => get().runNow(ownerRow(scheduleId).id, 'full', true)),
   };
 }
@@ -93,7 +93,7 @@ export function botConversationSchedules(scheduler: Scheduler, scope: () => BotS
     },
     delete: async (scheduleId, expectedAuthority) => {
       const { target } = scope();
-      return scheduler.delete(find(scheduleId, target).id, expectedAuthority, true);
+      return scheduler.delete(find(scheduleId, target).id, expectedAuthority, {});
     },
   };
 }

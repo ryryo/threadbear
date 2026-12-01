@@ -111,7 +111,7 @@ test('a Group pause withdraws only that schedule’s pending post, using the sav
   await scheduler.update({ scheduleId: first.id, paused: true, botEdit: { expectedUpdatedAt: revision } });
   assert.equal(groups.read(group.id).queued, 1);
   await assert.rejects(scheduler.update({ scheduleId: first.id, paused: false, botEdit: { expectedUpdatedAt: revision } }), /changed/);
-  await scheduler.delete(second.id, undefined, true);
+  await scheduler.delete(second.id, undefined, {});
   assert.equal(groups.read(group.id).queued, 0);
   const last = await scheduler.create({ ...input, cron: undefined, at: future, paused: true });
   assert.equal(last.paused, true);

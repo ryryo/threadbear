@@ -72,7 +72,7 @@ export function conversationSchedulePanel(scheduler: ScheduleStore, target: Targ
           if (row.updatedAt !== input.expectedUpdatedAt) {
             throw new RpcError(ErrorCode.badParams, 'This Bot schedule changed. Reload it before saving.');
           }
-          return scheduler.delete(row.id, true);
+          return scheduler.delete(row.id, undefined, { expectedUpdatedAt: input.expectedUpdatedAt });
         }
         case 'run': {
           const row = find(input.scheduleId);

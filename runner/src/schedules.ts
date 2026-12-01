@@ -1273,11 +1273,12 @@ export class Scheduler {
     return this.view(rec);
   }
 
-  delete(scheduleId: string, expectedAuthority?: string, botEdit = false): Promise<Record<string, never>> {
+  delete(scheduleId: string, expectedAuthority?: string, botEdit?: { expectedUpdatedAt?: string }): Promise<Record<string, never>> {
     return this.serialize(async () => {
       this.refused();
       const rec = this.mustGet(scheduleId);
-      if (Boolean(rec.botTarget) !== botEdit || (botEdit && !this.mine(rec))) throw bad('Open the Bot schedule to make this change.');
+      if (Boolean(rec.botTarget) !== Boolean(botEdit) || (botEdit && !this.mine(rec))) throw bad('Open the Bot schedule to make this change.');
+      if (botEdit?.expectedUpdatedAt !== undefined && rec.updatedAt !== botEdit.expectedUpdatedAt) throw bad('This Bot schedule changed. Reload it before deleting.');
       this.checkAuthority(rec, expectedAuthority);
       if (rec.threadId && this.mine(rec)) this.refusePacked(rec.threadId);
       return this.deleteRecord(rec, expectedAuthority);
