@@ -2725,7 +2725,7 @@ export function buildThreadbearTools(
     ),
     ...(botGroups ? [tool(
       'call_group_members',
-      'Ask members of this Group to work on the current call. Pass their IDs together so the recorded results can be summarized once.',
+      'Ask members of this Group to work on one batch in the current call. Give each additional batch a distinct operationId. The Group delivers the recorded results to the caller.',
       { members: z.array(z.uuid()).min(1).max(12), note: z.string().trim().min(1).max(30_000),
         operationId: z.string().min(1).max(128) },
       handle(async ({ members, note, operationId }) => {

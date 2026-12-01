@@ -1434,7 +1434,7 @@ export class BotRuntime {
       return [conversations.botContext(bot), `Group: ${group.title}`,
         `Group members:
 ${names.join('\n')}`,
-        'Use call_group_members once, naming all the member IDs needed for this piece of work. If this turn is the summary, use the recorded results and reply.',
+        'Use call_group_members with the member IDs needed for each piece of work. Use a distinct operation ID for additional work. If this turn is the summary, use the recorded results and reply.',
         'Use say if the Group needs a short update while you are still working.',
         notes.length ? `Notes approved for this Group:
 ${notes.map(note => `- ${note.text}`).join('\n')}` : '',

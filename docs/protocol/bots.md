@@ -547,8 +547,15 @@ Group creation and posting use caller-provided operation IDs to recover the
 same receipt when a connection drops.
 
 A member can use `call_group_members` within its own current native Group
-call. The group, member, parent call and permissions are resolved from that
-Thread. The same live Group call can use `say` with a short text update.
+call, including additional batches when the work calls for more members.
+The group, member, parent call and permissions are resolved from that Thread.
+Each batch has its own operation receipt. When a batch takes over a waiting
+member of an earlier batch from the same caller, completed results from an
+emptied batch follow that work. When several batches are ready before the
+caller's summary starts, it receives their results together. The Group
+book tracks the result references, and the summary reads the full replies
+from their original Thread events.
+The same live Group call can use `say` with a short text update.
 It appears in the Group history as a `say` event attributed to that member
 and leaves the call running. A background Task started in a Group is linked to that call,
 retains its own Thread and approvals, and records its result in the Group.

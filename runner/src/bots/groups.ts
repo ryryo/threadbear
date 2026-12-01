@@ -15,7 +15,7 @@ import { GroupThreads, type GroupInput } from './group-threads.ts';
 import type { KeptResult } from './handoff-result.ts';
 import { searchGroupBook } from './ported/group-search.js';
 import { BOT_WORKSPACE_CONCURRENCY, type SavedTask } from './task-journal.ts';
-import type { GroupBook, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreation } from './group-store.ts';
+import type { GroupBatch, GroupBook, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreation } from './group-store.ts';
 
 const ROUND_CALLS = 32;
 const IDLE_RELAY_LIMIT = 6;
@@ -299,9 +299,6 @@ export class BotGroups {
       if (known.note !== note || JSON.stringify(prior?.memberIds) !== JSON.stringify(targets)) throw new Error('That operation already names different Group work.');
       return { key: known.key, count: targets.length };
     }
-    if (book.batches.some(batch => batch.origin === origin.callId)) {
-      throw new Error('Call all the members for this work together.');
-    }
     const ancestors = new Set([origin.id]);
     let parent = origin.batchKey;
     while (parent && ancestors.size < 4) {
@@ -311,21 +308,39 @@ export class BotGroups {
       ancestors.add(caller.id);
       parent = caller.batchKey;
     }
-    const owed = book.batches.filter(item => !item.summary).length;
-    if (ancestors.size >= 4 || targets.some(id => ancestors.has(id)) ||
-        current.slots.length + targets.length + owed + 1 > ROUND_CALLS) {
+    if (ancestors.size >= 4 || targets.some(id => ancestors.has(id)) || book.batches.length >= ROUND_CALLS) {
       throw new Error('This Group call exceeds its delegation limit.');
     }
     const peers = targets.flatMap(id => this.store.member(book.group, id) ?? []);
     if (!targets.length || peers.length !== targets.length) throw new Error('Choose active members of this Group.');
     const key = randomUUID();
-    callIn(current, peers, note, origin.id, { batchKey: key });
-    // The source counts by member ID in DS-Bot; a separate call ID here
-    // distinguishes repeated work by one member and stays stable at recovery.
-    const pending = current.slots.filter(slot => slot.batchKey === key).map(slot => slot.callId);
-    book.batches.push({ key, by: origin.id, origin: origin.callId, operationId, note, pending, doneIds: [], results: [] });
+    const round = structuredClone(current);
+    const batches = structuredClone(book.batches);
+    const calls = callIn(round, peers, note, origin.id, { batchKey: key, replaceDelegation: true });
+    const next: GroupBatch = {
+      key, by: origin.id, origin: origin.callId, operationId, note,
+      pending: calls.map(call => call.callId), doneIds: [], results: [],
+    };
+    // DS-Bot registerBatch carries completed work from a batch emptied by
+    // an overlapping call. Keep the earlier receipt for the caller.
+    for (const peer of peers) {
+      const previous = batches.find(batch => !batch.summary && batch.by === origin.id &&
+        batch.pending.some(id => current.slots.some(slot => slot.callId === id && slot.id === peer.id && live(slot))));
+      if (!previous) continue;
+      previous.pending = previous.pending.filter(id => current.slots.some(slot => slot.callId === id && slot.id !== peer.id && live(slot)));
+      if (previous.pending.length) continue;
+      next.doneIds.push(...previous.doneIds);
+      next.results.push(...previous.results);
+      previous.doneIds = [];
+      previous.results = [];
+    }
+    const owed = batches.filter(batch => !batch.summary && (batch.pending.length || batch.results.length)).length;
+    if (round.slots.length + owed + 1 > ROUND_CALLS) throw new Error('This Group call exceeds its delegation limit.');
+    batches.push(next);
+    book.round = round;
+    book.batches = batches;
     this.store.append(book, 'batch', this.runner.isoNow(), { roundId: current.id, batchId: key, memberIds: targets });
-    return { key, count: pending.length };
+    return { key, count: calls.length };
   }
 
   activeCount(): number {
@@ -427,19 +442,33 @@ export class BotGroups {
       for (const batch of ready) {
         const asker = this.store.member(next.group, batch.by);
         const slot = next.batches.find(row => row.key === batch.key);
-        if (!asker || !slot || saved.slots.length >= ROUND_CALLS) continue;
-        const lines = batch.results.map(seq => {
-          const result = next.events.find(event => event.seq === seq);
-          return `${String(result?.memberId ?? '')}: ${String(result?.text ?? '')}`;
-        });
-        callIn(saved, [asker], `Summarize the finished Group work.\n\n${lines.join('\n')}`, undefined, { summary: true });
-        slot.summary = saved.slots.at(-1)!.callId;
+        if (!asker || !slot) continue;
+        const existing = next.batches.find(other => other.origin === batch.origin && other.summary &&
+          saved.slots.some(call => call.callId === other.summary && call.status === 'waiting'));
+        if (existing) {
+          slot.summary = existing.summary;
+        } else if (saved.slots.length < ROUND_CALLS) {
+          const [summary] = callIn(saved, [asker], 'Summarize the finished Group work.', undefined, { summary: true });
+          slot.summary = summary.callId;
+        }
       }
       saved.status = status;
       return status === 'done' && next.group.autoMemory ? next : undefined;
     });
     if (completed) this.reviewRound?.(completed);
     return true;
+  }
+
+  private summaryInput(book: GroupBook, slot: GroupCall): string {
+    const sequences = new Set(book.batches.filter(batch => batch.summary === slot.callId).flatMap(batch => batch.results));
+    const lines = book.events.filter(row => sequences.has(row.seq)).map(row => {
+      const member = typeof row.memberId === 'string' && this.store.member(book.group, row.memberId);
+      const saved = row.result ? this.threads.result(row.result as KeptResult) : undefined;
+      const body = saved?.text ?? row.text ?? '';
+      const available = saved?.whole === false ? ` [The full reply for Group message #${row.seq} is unavailable.]` : '';
+      return `${member ? member.name : 'Former member'}: ${String(body)}${available}`;
+    });
+    return lines.length ? `Summarize the finished Group work.\n\n${lines.join('\n')}` : slot.note ?? '';
   }
 
   private dispatch(id: string): boolean {
@@ -474,7 +503,7 @@ export class BotGroups {
     const slot = round.slots.find(call => call.callId === callId);
     if (!slot || slot.status !== 'speaking' || this.threads.read(slot).kind !== 'new') return;
     try {
-      this.threads.take(book, slot, round.id, slot.note ?? '');
+      this.threads.take(book, slot, round.id, slot.summary ? this.summaryInput(book, slot) : slot.note ?? '');
     } catch {
       if (this.threads.read(slot).kind === 'new') this.complete(id, slot, { kind: 'failed', reason: 'The Runner could not start this Group call.' });
     }

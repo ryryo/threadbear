@@ -219,6 +219,83 @@ test('Chief delegates in parallel, preserves approval and output through recover
   assert.match(editor.sent.at(-1)?.text ?? '', /Use the title/);
 });
 
+test('the same speaking Chief adds another batch and gets the earlier full reply in the summary', async () => {
+  const { h, group, chief, writer, tester, service } = fixture();
+  const groups = service();
+  groups.post(group.id, 'first', 'Draft and check the title');
+  await tick();
+  const editor = h.adapter.last;
+  editor.init();
+  const first = groups.delegate(editor.opts.threadId, 'draft-title', [writer.id], 'Draft a title.');
+  await tick();
+  const writing = h.adapter.last;
+  writing.init();
+  const long = 'The writer’s draft and rationale. '.repeat(300) + 'The original closing recommendation.';
+  finish(writing, long);
+  await tick();
+  groups.recover();
+  const earlier = groups.read(group.id).events.find(row => row.kind === 'result' && row.memberId === writer.id);
+  assert.ok(earlier);
+  assert.deepEqual(groups.result(group.id, earlier.seq), { text: long, whole: true });
+  assert.equal(editor.sent.length, 1);
+
+  const second = groups.delegate(editor.opts.threadId, 'check-title', [tester.id], 'Check the title.');
+  assert.notEqual(first.key, second.key);
+  await tick();
+  const checking = h.adapter.last;
+  checking.init();
+  finish(checking, 'The editor can use this title.');
+  finish(editor, 'The two assignments are ready for review.');
+  await tick();
+  groups.recover();
+  await tick();
+
+  const saved = groups.store.get(group.id);
+  assert.equal(saved.batches.length, 2);
+  assert.equal(saved.round?.slots.filter(slot => slot.id === chief.id && slot.summary).length, 1);
+  assert.equal(saved.batches[0].summary, saved.batches[1].summary);
+  assert.match(editor.sent.at(-1)?.text ?? '', /Writer: .*The original closing recommendation\./);
+  assert.match(editor.sent.at(-1)?.text ?? '', /Tester: The editor can use this title\./);
+});
+
+test('a follow-up batch for the same member carries the completed work of the previous batch', async () => {
+  const { h, group, writer, tester, service } = fixture();
+  const groups = service();
+  groups.post(group.id, 'first', 'Draft and check the title');
+  await tick();
+  const editor = h.adapter.last;
+  editor.init();
+  const first = groups.delegate(editor.opts.threadId, 'first-check', [writer.id, tester.id], 'Write and check a title.');
+  await tick();
+  const threads = groups.read(group.id).threads;
+  const writing = h.adapter.sessions.find(s => s.opts.threadId === threads[writer.id].threadId)!;
+  const checking = h.adapter.sessions.find(s => s.opts.threadId === threads[tester.id].threadId)!;
+  writing.init();
+  checking.init();
+  finish(writing, 'The draft is Mercury.');
+  await tick();
+  groups.recover();
+  const oldResult = groups.store.get(group.id).batches[0].results[0];
+  assert.ok(oldResult);
+
+  const second = groups.delegate(editor.opts.threadId, 'follow-up', [tester.id], 'Check the capitalization too.');
+  const batches = groups.store.get(group.id).batches;
+  assert.deepEqual(batches.map(batch => [batch.key, batch.results]), [[first.key, []], [second.key, [oldResult]]]);
+  assert.equal(checking.sent.length, 1);
+  finish(checking, 'First check complete.');
+  await tick();
+  groups.recover();
+  await tick();
+  assert.match(checking.sent.at(-1)?.text ?? '', /Check the capitalization too/);
+  finish(checking, 'The capitalization is correct.');
+  finish(editor, 'The assignments are ready.');
+  await tick();
+  groups.recover();
+  await tick();
+  assert.match(editor.sent.at(-1)?.text ?? '', /Writer: The draft is Mercury\./);
+  assert.match(editor.sent.at(-1)?.text ?? '', /Tester: The capitalization is correct\./);
+});
+
 test('stopping one Group freezes later posts and leaves another Group session alone', async () => {
   const f = fixture();
   const { h, group, draft } = f;

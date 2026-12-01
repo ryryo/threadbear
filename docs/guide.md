@@ -2349,6 +2349,8 @@ as they arrive, and you can open a member’s Thread to answer its approval.
 In **Group settings**, set **Shared instructions** for every member and
 set a **Working folder** for the Group's next calls. Members can post a
 working update while they continue a call or delegate work within the Group.
+A member can delegate more work in the same turn and use earlier results
+when the Group sends back the completed work.
 Turn on **Automatic memory** to let the Group keeper use completed rounds
 to update the Group's shared notes.
 **Search history** looks through full replies. Use **Older results** to see
