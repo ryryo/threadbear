@@ -477,6 +477,13 @@ impl WebRuntime {
                 true,
             )
         } else {
+            if crate::installed::launch()
+                .build
+                .as_ref()
+                .is_some_and(|build| !build.checkout.is_empty())
+            {
+                return Err("This installed copy is missing its bundled Chromium runtime.".into());
+            }
             let bundle_id = threadbear_web::bundle_identifier()
                 .unwrap_or_else(|| "threadbear.desktop.dev".into());
             let helper = core::make_helpers(layout, &helper_binary()?, &bundle_id)?;

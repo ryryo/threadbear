@@ -11,8 +11,7 @@ mod mac {
     use super::*;
     use crate::text_services::{self, SelectionSource};
     use futures::{channel::mpsc, StreamExt};
-    use gpui_kit::component::WindowExt as _;
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
     use std::{
         cell::RefCell,
         collections::HashMap,

@@ -2912,7 +2912,6 @@ impl Render for Composer {
         let send_button = self.render_send_button(running, creating, cx);
         // Right-click it to send the message later (composer_send.rs).
         let send_button = self.with_send_menu(send_button, cx);
-        let controls = self.render_controls(send_button, window, cx);
         // The box: the limit box, paused coordinator banner and open card, each
         // over a line, then the message.
         let paused_banner = self.render_paused_coordinator_box(cx);

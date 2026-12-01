@@ -24,7 +24,7 @@ use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use threadbear_core::inbox::{Project as Membership, ThreadSummary};
+use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::projects::{self as rules, Project, TextField, Update};
 
 /// Stages the first frame of a manually chosen WebP as a small, private PNG.
