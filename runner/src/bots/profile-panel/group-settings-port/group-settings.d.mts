@@ -1,3 +1,5 @@
+import type { ReactElement } from 'react';
+
 export type GroupMode = 'admin' | 'everyone';
 export type GroupCeiling = 'plan' | 'ask' | 'auto' | 'full';
 export type GroupMember = { id: string; name: string; color?: unknown; avatar?: unknown };
@@ -36,8 +38,8 @@ export function shownMode(room: Room, roster: Roster): GroupMode;
 export function GroupSettingsPanel(props: {
   initial: GroupSettingsSnapshot; actions: GroupSettingsActions;
   language?: 'en' | 'ja'; t?: Translate; memoryRefresh?: number;
-}): any;
+}): ReactElement;
 export function GroupMemoryRow(props: {
   room: Pick<Room, 'id' | 'name'>; memoryCount?: GroupSettingsActions['memoryCount'];
   open: () => Awaitable<void>; busy?: boolean; refresh?: number; t: Translate;
-}): any;
+}): ReactElement;
