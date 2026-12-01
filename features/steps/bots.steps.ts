@@ -261,6 +261,10 @@ When('I choose {string} in the shared Bot list', async function (this: BotWorld,
   await click(this, name);
 });
 
+When('I open the shared Bots list from the activity bar', async function (this: BotWorld) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+});
+
 Then('the same Chief conversation is open with its draft', async function (this: WorkspaceWorld) {
   assert.ok(this.chiefThread);
   await this.until('the original Chief conversation and draft', dump =>
@@ -278,7 +282,7 @@ Then('the same Writer conversation is open', async function (this: WorkspaceWorl
       && dump.transcript.state === 'loaded');
 });
 
-type WorkspaceButton = { label: string; x: number; y: number; role: string };
+type WorkspaceButton = { label: string; x: number; y: number; role: string | null };
 
 async function workspaceButtons(world: BotWorld): Promise<WorkspaceButton[]> {
   const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as WorkspaceButton[];
@@ -318,6 +322,10 @@ Then('the Bots list does not show {string}', async function (this: BotWorld, nam
   await waitForRoster(this, name, false);
 });
 
+When('I show hidden Bots and Groups', async function (this: BotWorld) {
+  await click(this, 'Show hidden Bots and Groups');
+});
+
 When('I search the Bots list for {string}', async function (this: BotWorld, term: string) {
   await click(this, 'Search Bots and Groups');
   await this.app.do({ cmd: 'type', here: true, text: term });
@@ -326,6 +334,9 @@ When('I search the Bots list for {string}', async function (this: BotWorld, term
 When('I open {string} from the roster search and close search', async function (this: BotWorld, name: string) {
   await click(this, name);
   await click(this, 'Close Bot search');
+});
+
+Then('the Runner has saved {string} as visible', async function (this: BotWorld, name: string) {
   assert.ok(this.app instanceof GpuiDriver);
   const driver = this.app;
   const deadline = Date.now() + 10_000;
@@ -335,6 +346,18 @@ When('I open {string} from the roster search and close search', async function (
     await new Promise(resolve => setTimeout(resolve, 100));
   } while (Date.now() < deadline);
   assert.fail(`The Runner did not show ${name} again`);
+});
+
+Then('the Runner has saved Group {string} as visible', async function (this: BotWorld, title: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const driver = this.app;
+  const deadline = Date.now() + 10_000;
+  do {
+    const { groups } = await driver.withManagedRunner(client => client.call<{ groups: { title: string; hidden?: boolean }[] }>('bots.groups.list', {}));
+    if (groups.some(group => group.title === title && group.hidden === false)) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail(`The Runner did not show the Group ${title} again`);
 });
 
 Then('the Bots list shows {string} and {string} again', async function (this: BotWorld, first: string, second: string) {
@@ -1722,6 +1745,44 @@ When('I open a Bot conversation ready for a background task', async function (th
   await this.until('the originating conversation appears', d => d.sidebar.sections.some(
     section => section.threads.some(thread => thread.id === ready.origin)));
   await this.app.do({ cmd: 'open', id: ready.origin });
+});
+
+Then('the Bots list counts a running task for {string} until it finishes', async function (this: TaskWorld, bot: string) {
+  assert.ok(this.app instanceof GpuiDriver && this.taskOrigin);
+  const fixture = await this.app.holdManagedBotReply();
+  const taskOrigin = this.taskOrigin;
+  const driver = this.app;
+  let taskThread: string | undefined;
+  const waitForCount = async (shown: boolean) => {
+    const deadline = Date.now() + 10_000;
+    let labels: WorkspaceButton[] = [];
+    do {
+      labels = JSON.parse(await driver.do({ cmd: 'labels' })) as WorkspaceButton[];
+      const row = labels.find(entry => entry.label === bot && entry.role === 'Button');
+      const count = row && labels.some(entry =>
+        entry.role === null && entry.label === '1 active background task' && Math.abs(entry.y - row.y) < 20);
+      if (row && Boolean(count) === shown) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    const { threads } = await driver.withManagedRunner(client => client.call<{ threads: {
+      title: string; id: string; status: string; startedBy?: unknown; botLink?: unknown;
+    }[] }>('threads.list', { ids: [taskOrigin, taskThread], include: ['inbox', 'snoozed', 'archived'] }));
+    const taskLabels = labels.filter(entry => entry.label === bot || /task/i.test(entry.label));
+    assert.fail(`The Bots list should ${shown ? 'show' : 'clear'} the active task count for ${bot}. ${JSON.stringify({
+      labels: taskLabels, threads: threads.map(({ title, id, status, startedBy, botLink }) => ({ title, id, status, startedBy, botLink })),
+    })}`);
+  };
+  try {
+    const { task } = await driver.withManagedRunner(client => client.call<{ task: { threadId: string } }>('bots.tasks.start', {
+      threadId: taskOrigin, title: 'Roster check', brief: 'Suggest a heading', operationId: 'roster-running-task',
+    }));
+    taskThread = task.threadId;
+    await fixture.wait();
+    await waitForCount(true);
+  } finally {
+    fixture.release();
+  }
+  await waitForCount(false);
 });
 
 When('I start a background task from that conversation', async function (this: TaskWorld) {

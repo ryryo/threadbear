@@ -724,7 +724,42 @@ Feature: Bot workspace
     When I search the Bots list for "wri"
     Then the Bots list does not show "Editor"
     When I open "Writer" from the roster search and close search
+    Then the Runner has saved "Writer" as visible
+    And the Bots list shows "Writer" and "Editor" again
+
+  @bots.roster_controls @bots @swift-pending
+  Scenario: Find a hidden Bot without knowing its name
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Bot called "Editor" from the Bots page
+    And I choose "Hide from list" from the roster row for "Writer"
+    Then the Bots list does not show "Writer"
+    When I show hidden Bots and Groups
     Then the Bots list shows "Writer" and "Editor" again
+    When I choose "Show in list" from the roster row for "Writer"
+    Then the Runner has saved "Writer" as visible
+
+  @bots.roster_controls @bots @swift-pending
+  Scenario: Find a hidden Group from a member's shared Bots list
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Writer" from the Bots page
+    And I open a new Bot conversation
+    And I create a Group called "Editorial" with "Writer"
+    And I choose "Writer" in the shared Bot list
+    And I choose "Hide from list" from the roster row for "Editorial"
+    Then the Bots list does not show "Editorial"
+    When I show hidden Bots and Groups
+    Then the Bots list shows "Writer" and "Editorial" again
+    When I choose "Show in list" from the roster row for "Editorial"
+    Then the Runner has saved Group "Editorial" as visible
+
+  @bots.roster_controls @bots @swift-pending
+  Scenario: The Bots list shows a task while it runs and clears the count when it ends
+    Given the app is connected to an isolated Bot Runner
+    When I open a Bot conversation ready for a background task
+    And I open the shared Bots list from the activity bar
+    And I choose "編集者" in the shared Bot list
+    Then the Bots list counts a running task for "編集者" until it finishes
 
   @bots.schedules @bots @swift-pending
   Scenario: Open the schedule editor from the conversation and return to the same draft

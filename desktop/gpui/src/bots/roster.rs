@@ -1,11 +1,13 @@
 use super::*;
 use crate::sidebar::{MenuAction, MenuRow};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::Selectable as _;
 
 #[derive(Default)]
 pub(super) struct RosterOperations {
     pub(super) available: bool,
     pub(super) flags_available: bool,
+    pub(super) show_hidden: bool,
     search: Option<Entity<InputState>>,
     choosing_thread: bool,
     thread: Option<String>,
@@ -19,6 +21,27 @@ impl RosterOperations {
 }
 
 impl Threadbear {
+    pub(super) fn render_roster_hidden(&self, cx: &mut Context<Self>) -> Button {
+        let open = self.bots.roster.show_hidden;
+        let label = if open {
+            tr!("Hide hidden Bots and Groups")
+        } else {
+            tr!("Show hidden Bots and Groups")
+        };
+        Button::new("show-hidden-bots")
+            .small()
+            .ghost()
+            .rounded_full()
+            .selected(open)
+            .tooltip(label)
+            .accessibility_label(label)
+            .child(crate::icons::symbol(if open { "eye.slash" } else { "eye" }).with_size(px(14.)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.bots.roster.show_hidden = !this.bots.roster.show_hidden;
+                cx.notify();
+            }))
+    }
+
     pub(super) fn render_roster_search(&self, cx: &mut Context<Self>) -> Button {
         let open = self.bots.roster.search.is_some();
         let label = if open {
