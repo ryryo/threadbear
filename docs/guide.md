@@ -2649,9 +2649,12 @@ earlier matches or **Open full result** to read a reply.
 **Stop work** freezes queued messages until you select **Resume**. Use **Review
 as note** on a reply to edit and approve it for the Group’s shared memory.
 
-Create a Bot schedule from a specific conversation, a Bot’s **Schedule a new
-conversation** action, or **Schedule a Group post**. Use **Bot schedules**
-to edit, pause or run these schedules on the owning Runner.
+Open **Scheduled tasks** in a Bot or Group conversation to see the schedules
+for that conversation. Create, edit, pause or run a schedule there, then
+close the panel to return to the same conversation and draft. To schedule
+a new conversation for a Bot, use its **Schedule a new conversation**
+action. **Bot schedules** shows schedules across conversations on the
+owning Runner.
 
 From a Bot conversation, choose **Run on another Runner** and give it a brief.
 The owning Runner keeps the Bot settings and memory. **Worker requests** shows

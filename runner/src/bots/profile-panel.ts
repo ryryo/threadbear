@@ -12,6 +12,7 @@ import { memoryQuestionMax, type MemoryPanel, type MemoryPanelLanguage } from '.
 import { groupPanelTarget, groupPanelEdit, groupPanelRevision, groupPanelDestination,
   type GroupPanelConnection, type GroupPanelPorts } from './group-settings-panel.ts';
 import { taskPanelTarget, taskPanelAction, type TaskPanel } from './task-conversation-panel.ts';
+import { schedulePanelTarget, schedulePanelAction, type conversationSchedulePanel } from './conversation-schedule-panel.ts';
 
 type Profile = { id: string; name: string; role: string; instructions: string; revision: number; color?: unknown; avatar?: unknown };
 type Patch = Pick<Profile, 'name'> | Pick<Profile, 'role'> | Pick<Profile, 'instructions'>;
@@ -97,6 +98,25 @@ type ConversationMemory = MemorySession & ConversationLease & {
   proposals?: ReviewDecisions;
 };
 type ConversationTasks = ConversationLease & { tasks: TaskPanel };
+type SchedulePanel = ReturnType<typeof conversationSchedulePanel>;
+type ConversationSchedules = ConversationLease & { schedules: SchedulePanel };
+type PanelEndpoint<Input> = {
+  path: string;
+  schema: z.ZodType<Input>;
+  unavailable: string;
+  invalid: string;
+  failure: string;
+};
+const taskEndpoint = {
+  path: '/api/conversation-tasks', schema: taskPanelAction,
+  unavailable: 'Reopen this conversation’s tasks in Threadbear.',
+  invalid: 'Choose an action on a task in this conversation.', failure: 'Could not open this task.',
+};
+const scheduleEndpoint = {
+  path: '/api/conversation-schedules', schema: schedulePanelAction,
+  unavailable: 'Reopen this conversation’s scheduled tasks in Threadbear.',
+  invalid: 'Choose an action on a scheduled task in this conversation.', failure: 'Could not change this scheduled task.',
+};
 const draftAppearance = {
   color: z.string().max(32).nullable().optional(),
   avatar: z.strictObject({
@@ -162,6 +182,7 @@ export const openProfilePanelInput = z.union([
   z.strictObject({ groupMemory: z.strictObject({ groupId: z.uuid(), memberBotId: z.uuid().optional() }) }),
   z.strictObject({ groupSettings: groupPanelTarget }),
   z.strictObject({ conversationTasks: taskPanelTarget }),
+  z.strictObject({ conversationSchedules: schedulePanelTarget }),
 ]);
 export const closeProfilePanelInput = z.strictObject({ id: z.string().regex(/^[a-f0-9]{64}$/), acknowledgedCreation: z.uuid().optional() });
 const revision = z.int().positive();
@@ -195,6 +216,8 @@ const html = '<!doctype html><meta charset="utf-8"><title>Bot profile</title><me
 const settingsHtml = html.replace('<link rel="stylesheet" href="/profile.css">', '<link rel="stylesheet" href="/create.css"><link rel="stylesheet" href="/profile.css">');
 const groupSettingsHtml = settingsHtml.replace('<title>Bot profile</title>', '<title>Group</title>')
   .replace('<div id="root">', '<link rel="stylesheet" href="/group-settings.css"><div id="root">');
+const scheduleHtml = settingsHtml.replace('<title>Bot profile</title>', '<title>Scheduled tasks</title>')
+  .replace('<div id="root">', '<link rel="stylesheet" href="/schedule.css"><div id="root">');
 const taskHtml = html.replace('<title>Bot profile</title>', '<title>Tasks</title>')
   .replace('<div id="root">', '<link rel="stylesheet" href="/task-island.css"><div id="root">');
 const createHtml = '<!doctype html><meta charset="utf-8"><title>New Bot</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/create.css"><div id="root"></div><script type="module" src="/create.js"></script>';
@@ -241,7 +264,7 @@ export class ProfilePanelServer {
   private groupLease?: GroupLease;
   private createLease?: CreateLease;
   private readonly conversationRequests = new Map<symbol, symbol>();
-  private readonly conversations = new Map<string, ConversationMemory | ConversationTasks>();
+  private readonly conversations = new Map<string, ConversationMemory | ConversationTasks | ConversationSchedules>();
   private readonly ports: Ports;
   private readonly now: () => number;
 
@@ -300,9 +323,13 @@ export class ProfilePanelServer {
     return this.openConversation('/conversation-tasks', connection, connected, tasks.subject, { tasks });
   }
 
+  openConversationSchedules(connection: ConversationMemoryConnection, connected: () => boolean, schedules: SchedulePanel) {
+    return this.openConversation('/conversation-schedules', connection, connected, schedules.subject, { schedules });
+  }
+
   private async openConversation(
     path: string, connection: ConversationMemoryConnection, connected: () => boolean, describe: () => object | undefined,
-    contents: Pick<ConversationMemory, 'describe' | 'panel' | 'proposals'> | Pick<ConversationTasks, 'tasks'>,
+    contents: Pick<ConversationMemory, 'describe' | 'panel' | 'proposals'> | Pick<ConversationTasks, 'tasks'> | Pick<ConversationSchedules, 'schedules'>,
   ): Promise<{ id: string; url: string }> {
     const unavailable = () => new Error('This conversation panel cannot be opened now.');
     if (!connected() || !describe()) throw unavailable();
@@ -531,6 +558,10 @@ export class ProfilePanelServer {
       return json(res, 403, { error: 'Open the Bot profile from Threadbear.' });
     }
     if (req.method === 'GET') {
+      if (/^\/conversation-schedules(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) {
+        return send(res, 200, 'text/html; charset=utf-8', scheduleHtml);
+      }
+      if (req.url === '/schedule.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('schedule-port/schedule.css', source)));
       if (/^\/(?:bot|group)-memory(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) {
         return send(res, 200, 'text/html; charset=utf-8', html);
       }
@@ -564,8 +595,13 @@ export class ProfilePanelServer {
     const memory = memoryRequest ? this.ports.memoryPanel : undefined;
     const code = req.headers['x-threadbear-profile'];
     const direct = typeof code === 'string' ? this.conversations.get(code) : undefined;
-    if ((direct && 'tasks' in direct) || req.url === '/api/conversation-tasks') {
-      return this.serveConversationTasks(req, res, direct && 'tasks' in direct ? direct : undefined);
+    if ((direct && 'tasks' in direct) || req.url === taskEndpoint.path) {
+      const view = direct && 'tasks' in direct ? direct : undefined;
+      return this.serveConversationActions(req, res, view, view?.tasks, taskEndpoint);
+    }
+    if ((direct && 'schedules' in direct) || req.url === scheduleEndpoint.path) {
+      const view = direct && 'schedules' in direct ? direct : undefined;
+      return this.serveConversationActions(req, res, view, view?.schedules, scheduleEndpoint);
     }
     if (direct || req.url === '/api/conversation-memory' || req.url === '/api/conversation-memory/close' || req.url === '/api/memory-proposals') {
       return this.serveConversationMemory(req, res, direct && 'panel' in direct ? direct : undefined, memoryRequest);
@@ -707,26 +743,27 @@ export class ProfilePanelServer {
     json(res, 200, result);
     lease.notify?.({ id: lease.id, operationId, result });
   }
-  private async serveConversationTasks(req: IncomingMessage, res: ServerResponse, view: ConversationTasks | undefined) {
-    const forbidden = () => json(res, 403, { error: 'Reopen this conversation’s tasks in Threadbear.' });
-    if (!view || req.method !== 'POST' || req.headers.origin !== this.origin || req.url !== '/api/conversation-tasks') return forbidden();
+  private async serveConversationActions<Input>(req: IncomingMessage, res: ServerResponse, view: ConversationLease | undefined,
+    panel: { subject: () => object | undefined; run: (input: Input) => Promise<object> } | undefined, endpoint: PanelEndpoint<Input>) {
+    const forbidden = () => json(res, 403, { error: endpoint.unavailable });
+    if (!view || !panel || req.method !== 'POST' || req.headers.origin !== this.origin || req.url !== endpoint.path) return forbidden();
     const current = () => {
       if (this.conversations.get(view.id) !== view) return false;
       try {
-        if (view.connected() && view.expires > this.now() && view.tasks.subject()) return true;
+        if (view.connected() && view.expires > this.now() && panel.subject()) return true;
       } catch { /* A conversation that moved or closed no longer offers tasks. */ }
       if (this.conversations.delete(view.id)) view.closed({ id: view.id });
       return false;
     };
     if (!current()) return forbidden();
-    const input = taskPanelAction.safeParse(await jsonBody(req, maxBody)).data;
+    const input = endpoint.schema.safeParse(await jsonBody(req, maxBody));
     if (!current()) return forbidden();
-    if (!input) return json(res, 400, { error: 'Choose an action on a task in this conversation.' });
+    if (!input.success) return json(res, 400, { error: endpoint.invalid });
     try {
-      const result = await view.tasks.run(input);
+      const result = await panel.run(input.data);
       return current() ? json(res, 200, result) : forbidden();
     } catch (error) {
-      return current() ? json(res, 409, { error: error instanceof Error ? error.message : 'Could not open this task.' }) : forbidden();
+      return current() ? json(res, 409, { error: error instanceof Error ? error.message : endpoint.failure }) : forbidden();
     }
   }
 

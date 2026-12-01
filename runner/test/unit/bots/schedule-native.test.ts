@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BotConversations } from '../../../src/bots/conversations.ts';
+import { conversationSchedulePanel } from '../../../src/bots/conversation-schedule-panel.ts';
+import { ProfilePanelServer } from '../../../src/bots/profile-panel.ts';
 import { GroupStore } from '../../../src/bots/group-store.ts';
 import { BotGroups } from '../../../src/bots/groups.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
@@ -155,4 +157,53 @@ test('a Bot sees and edits only schedules for its own chat when the same Bot has
   await assert.rejects(control.delete(own.id, authority), /changed/);
   await assert.rejects(control.update({ scheduleId: own.id, paused: false, botEdit: { expectedUpdatedAt: own.updatedAt } }), /changed/);
   assert.equal(scheduler.find(external.id).paused, false);
+});
+
+test('the owner conversation panel can create, edit and pause a schedule for only the chosen Bot chat or Group', async t => {
+  const { h, chief, repo, conversations, groups, scheduler, targets, future } = setup();
+  const current = conversations.create(chief.id, 'current');
+  const other = conversations.create(chief.id, 'other');
+  const group = groups.create({ title: 'Editorial', teamId: repo.workspaceId(), adminId: chief.id, memberIds: [chief.id] });
+  const server = new ProfilePanelServer({
+    read: () => undefined, countMemory: () => 0, update: () => { throw new Error('Not used'); },
+  });
+  t.after(() => server.dispose());
+  const open = async (target: Parameters<typeof conversationSchedulePanel>[1]) => {
+    const panel = conversationSchedulePanel(scheduler, target, () => {
+      targets.verify(target);
+      return { name: targets.label(target) };
+    });
+    const view = await server.openConversationSchedules({ owner: Symbol(), closed: () => {} }, () => true, panel);
+    const page = new URL(view.url);
+    assert.match(await (await fetch(page)).text(), /schedule\.css/);
+    return async (body: unknown) => {
+      const answer = await fetch(new URL('/api/conversation-schedules', page), {
+        method: 'POST', headers: { Origin: page.origin, 'X-Threadbear-Profile': view.id, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: answer.status, body: await answer.json() as {
+        schedule?: { id: string; title: string; paused: boolean; updatedAt: string; botTarget: object };
+        schedules?: { id: string }[];
+      } };
+    };
+  };
+  const currentTarget = { kind: 'conversation' as const, botId: chief.id, conversationId: current.id, threadId: current.threadId };
+  const currentCall = await open(currentTarget);
+  const otherCall = await open({ ...currentTarget, conversationId: other.id, threadId: other.threadId });
+  const groupCall = await open({ kind: 'group', groupId: group.id });
+  const created = await currentCall({ action: 'create', title: 'Check headlines', text: 'Read the draft', cron: '30 11 * * *', timezone: 'Asia/Tokyo' });
+  assert.equal(created.status, 200);
+  const row = created.body.schedule!;
+  assert.deepEqual(row.botTarget, currentTarget);
+  const inGroup = await groupCall({ action: 'create', title: 'Group check', text: 'Review the Group draft', at: future });
+  assert.equal(inGroup.status, 200);
+  assert.deepEqual((await otherCall({ action: 'list' })).body.schedules, []);
+  assert.deepEqual((await groupCall({ action: 'list' })).body.schedules?.map(item => item.id), [inGroup.body.schedule?.id]);
+  assert.equal((await otherCall({ action: 'update', scheduleId: row.id, expectedUpdatedAt: row.updatedAt, paused: true })).status, 409);
+  h.clock.advance(10);
+  const edited = await currentCall({ action: 'update', scheduleId: row.id, expectedUpdatedAt: row.updatedAt, title: 'Revised', paused: true });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.schedule?.title, 'Revised');
+  assert.equal(edited.body.schedule?.paused, true);
+  assert.equal(scheduler.find(inGroup.body.schedule!.id).paused, false);
 });

@@ -2075,6 +2075,73 @@ Then('the schedule belongs to the same Bot conversation and the draft is still o
   assert.fail('The schedule or the original conversation draft was not found.');
 });
 
+
+When('I open the original conversation schedule panel', async function (this: BotWorld) {
+  await click(this, 'Scheduled tasks');
+  this.profileUrl = await this.until('the conversation schedule panel to load', dump =>
+    profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key,
+  75_000);
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(".tb-conversation-schedules"))');
+});
+
+async function setScheduleField(world: BotWorld, label: string, text: string) {
+  await waitForProfileSetting(world, `(() => {
+    const field = document.querySelector('[aria-label="' + ${JSON.stringify(label)} + '"]');
+    if (!field || field.disabled) return false;
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")?.set;
+    if (!setter) return false;
+    setter.call(field, ${JSON.stringify(text)});
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  })()`);
+}
+
+When('I create, rename and pause a schedule in the conversation panel', async function (this: BotWorld) {
+  await clickProfileSetting(this, 'New task');
+  await setScheduleField(this, 'Name', 'Read the daily draft');
+  await setScheduleField(this, 'What to do', 'Prepare a short summary');
+  await clickProfileSetting(this, 'Create task');
+  await waitForProfileSetting(this, 'document.querySelector(".bt-task-title")?.textContent === "Read the daily draft"');
+  await clickProfileSetting(this, 'Edit task');
+  await setScheduleField(this, 'Name', 'Read the revised draft');
+  await clickProfileSetting(this, 'Save task');
+  await waitForProfileSetting(this, 'document.querySelector(".bt-task-title")?.textContent === "Read the revised draft"');
+  await clickProfileSetting(this, 'Pause task');
+  await waitForProfileSetting(this, 'Array.from(document.querySelectorAll("button")).some(button => button.getAttribute("aria-label") === "Resume task")');
+  await click(this, 'Close schedules');
+  await this.until('the conversation schedule panel to close', dump =>
+    !profilePages(dump).some(page => page.key === this.profileUrl && !page.hidden));
+});
+
+type SavedScopedSchedule = { title: string; paused: boolean; botTarget?: { kind: string; threadId?: string; groupId?: string } };
+
+Then('the paused schedule and the draft still belong to this Bot conversation', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread);
+  const { schedules } = await this.app.withManagedRunner(client => client.call<{ schedules: SavedScopedSchedule[] }>('bots.schedules.list', {}));
+  assert.equal(schedules.length, 1);
+  assert.equal(schedules[0].title, 'Read the revised draft');
+  assert.equal(schedules[0].paused, true);
+  assert.equal(schedules[0].botTarget?.kind, 'conversation');
+  assert.equal(schedules[0].botTarget?.threadId, this.firstBotThread);
+  await this.until('the original Bot draft remains after closing scheduled tasks', dump =>
+    dump.selection?.id === this.firstBotThread && dump.composer.text === dailyBotDraft);
+});
+
+Then('the paused schedule belongs to the Group {string}', async function (this: GroupWorld, title: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { groups } = await client.call<{ groups: { id: string; title: string }[] }>('bots.groups.list', {});
+    const group = groups.find(group => group.title === title);
+    assert.ok(group);
+    this.groupId = group.id;
+    const { schedules } = await client.call<{ schedules: SavedScopedSchedule[] }>('bots.schedules.list', {});
+    assert.equal(schedules.length, 1);
+    assert.equal(schedules[0].title, 'Read the revised draft');
+    assert.equal(schedules[0].paused, true);
+    assert.deepEqual(schedules[0].botTarget, { kind: 'group', groupId: group.id });
+  });
+});
+
 When('I run the saved Bot schedule now', async function (this: BotWorld) {
   assert.ok(this.app instanceof GpuiDriver);
   const deadline = Date.now() + 10_000;

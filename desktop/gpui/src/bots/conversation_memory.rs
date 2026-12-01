@@ -86,11 +86,18 @@ struct Page {
     address: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelKind {
+    Memory,
+    Tasks,
+    Schedules,
+}
+
 struct View {
     request: u64,
     session: u64,
     origin: Origin,
-    tasks: bool,
+    kind: PanelKind,
     page: Option<Page>,
     error: bool,
     focused: bool,
@@ -123,6 +130,7 @@ pub(super) struct ConversationMemory {
     pub(super) available: bool,
     pub(super) group_available: bool,
     pub(super) tasks_available: bool,
+    pub(super) schedules_available: bool,
     next_request: u64,
     view: Option<View>,
     news: HashMap<Target, Update>,
@@ -253,7 +261,7 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_conversation_panel(target, false, window, cx);
+        self.open_conversation_panel(target, PanelKind::Memory, window, cx);
     }
 
     pub(super) fn can_open_conversation_tasks(&self, cx: &App) -> bool {
@@ -267,14 +275,29 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         if self.can_open_conversation_tasks(cx) {
-            self.open_conversation_panel(target, true, window, cx);
+            self.open_conversation_panel(target, PanelKind::Tasks, window, cx);
+        }
+    }
+
+    pub(super) fn can_open_conversation_schedules(&self, cx: &App) -> bool {
+        self.bots.conversation_memory.schedules_available && self.can_open_conversation_memory(cx)
+    }
+
+    pub(super) fn open_conversation_schedules(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_open_conversation_schedules(cx) {
+            self.open_conversation_panel(target, PanelKind::Schedules, window, cx);
         }
     }
 
     fn open_conversation_panel(
         &mut self,
         target: Target,
-        tasks: bool,
+        kind: PanelKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -298,14 +321,18 @@ impl Threadbear {
                     conversation,
                 },
                 Target::Bot(id),
-            ) if *bot == id && tasks => (
-                json!({ "conversationTasks": { "botId": bot, "conversationId": conversation, "threadId": thread } }),
-                "/conversation-tasks",
+            ) if *bot == id && kind == PanelKind::Schedules => (
+                json!({ "conversationSchedules": { "kind": "conversation", "botId": bot, "conversationId": conversation, "threadId": thread } }),
+                "/conversation-schedules",
             ),
-            (Origin::Group { group, .. }, Target::Group(id)) if *group == id && tasks => (
-                json!({ "conversationTasks": { "groupId": group } }),
-                "/conversation-tasks",
-            ),
+            (Origin::Group { group, .. }, Target::Group(id))
+                if *group == id && kind == PanelKind::Schedules =>
+            {
+                (
+                    json!({ "conversationSchedules": { "kind": "group", "groupId": group } }),
+                    "/conversation-schedules",
+                )
+            }
             (
                 Origin::Bot {
                     thread,
@@ -313,15 +340,38 @@ impl Threadbear {
                     conversation,
                 },
                 Target::Bot(id),
-            ) if *bot == id => (
+            ) if *bot == id && kind == PanelKind::Tasks => (
+                json!({ "conversationTasks": { "botId": bot, "conversationId": conversation, "threadId": thread } }),
+                "/conversation-tasks",
+            ),
+            (Origin::Group { group, .. }, Target::Group(id))
+                if *group == id && kind == PanelKind::Tasks =>
+            {
+                (
+                    json!({ "conversationTasks": { "groupId": group } }),
+                    "/conversation-tasks",
+                )
+            }
+            (
+                Origin::Bot {
+                    thread,
+                    bot,
+                    conversation,
+                },
+                Target::Bot(id),
+            ) if *bot == id && kind == PanelKind::Memory => (
                 json!({ "botMemory": { "botId": bot, "conversationId": conversation, "threadId": thread } }),
                 "/bot-memory",
             ),
-            (Origin::Group { group, .. }, Target::Group(id)) if *group == id => (
-                json!({ "groupMemory": { "groupId": group } }),
-                "/group-memory",
-            ),
-            (Origin::Group { group, .. }, Target::Bot(id)) => (
+            (Origin::Group { group, .. }, Target::Group(id))
+                if *group == id && kind == PanelKind::Memory =>
+            {
+                (
+                    json!({ "groupMemory": { "groupId": group } }),
+                    "/group-memory",
+                )
+            }
+            (Origin::Group { group, .. }, Target::Bot(id)) if kind == PanelKind::Memory => (
                 json!({ "groupMemory": { "groupId": group, "memberBotId": id } }),
                 "/group-memory",
             ),
@@ -334,7 +384,7 @@ impl Threadbear {
             request,
             session,
             origin: origin.clone(),
-            tasks,
+            kind,
             page: None,
             error: false,
             focused: false,
@@ -627,7 +677,7 @@ impl Threadbear {
         }
         let slot = view.page.as_ref().map(|page| {
             let key = view.key();
-            if !view.focused && !view.tasks {
+            if !view.focused && view.kind == PanelKind::Memory {
                 let entity = cx.entity();
                 let focus_key = key.clone();
                 let request = view.request;
@@ -671,35 +721,42 @@ impl Threadbear {
             }
             crate::web_panels::owner_memory(&key, &page.address, window, cx)
         });
+        let (view_id, close_id, close, loading, error) = match view.kind {
+            PanelKind::Tasks => (
+                "bot-conversation-tasks",
+                "bot-task-close",
+                tr!("Close tasks"),
+                tr!("Opening tasks…"),
+                tr!("Could not open this conversation’s tasks."),
+            ),
+            PanelKind::Schedules => (
+                "bot-conversation-schedules",
+                "bot-schedule-close",
+                tr!("Close schedules"),
+                tr!("Opening scheduled tasks…"),
+                tr!("Could not open scheduled tasks."),
+            ),
+            PanelKind::Memory => (
+                "bot-conversation-memory",
+                "bot-memory-return",
+                tr!("Back to conversation"),
+                tr!("Opening memory…"),
+                tr!("Could not open this conversation’s memory."),
+            ),
+        };
         Some((
-            view.tasks,
+            view.kind != PanelKind::Memory,
             v_flex()
-                .id(if view.tasks {
-                    "bot-conversation-tasks"
-                } else {
-                    "bot-conversation-memory"
-                })
+                .id(view_id)
                 .size_full()
                 .bg(cx.theme().background)
                 .child(
                     h_flex().p(px(8.)).child(
-                        bot_button(
-                            if view.tasks {
-                                "bot-task-close"
-                            } else {
-                                "bot-memory-return"
-                            },
-                            if view.tasks {
-                                tr!("Close tasks")
-                            } else {
-                                tr!("Back to conversation")
-                            },
-                            false,
-                        )
-                        .track_focus(&view.back)
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.close_conversation_memory(true, window, cx)
-                        })),
+                        bot_button(close_id, close, false)
+                            .track_focus(&view.back)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.close_conversation_memory(true, window, cx)
+                            })),
                     ),
                 )
                 .child(
@@ -710,15 +767,7 @@ impl Threadbear {
                         .child(slot.unwrap_or_else(|| {
                             div()
                                 .p(px(12.))
-                                .child(if view.tasks && view.error {
-                                    tr!("Could not open this conversation’s tasks.")
-                                } else if view.tasks {
-                                    tr!("Opening tasks…")
-                                } else if view.error {
-                                    tr!("Could not open this conversation’s memory.")
-                                } else {
-                                    tr!("Opening memory…")
-                                })
+                                .child(if view.error { error } else { loading })
                                 .into_any_element()
                         })),
                 )
@@ -767,7 +816,7 @@ mod tests {
     fn returning_to_the_same_group_does_not_accept_a_previous_request(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use super::{Origin, View};
+        use super::{Origin, PanelKind, View};
 
         cx.update(|cx| {
             let origin = Origin::Group {
@@ -778,7 +827,7 @@ mod tests {
                 request: 3,
                 session: 1,
                 origin: origin.clone(),
-                tasks: false,
+                kind: PanelKind::Memory,
                 page: None,
                 error: false,
                 focused: false,

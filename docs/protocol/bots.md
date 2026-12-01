@@ -707,6 +707,14 @@ It keeps the Schedule's run ID as the conversation reservation or Group
 post receipt. This lets a Runner retry without generating another input or
 a second conversation for the same fire.
 
+The Mac opens the scheduled tasks panel through `bots.profilePanel.open`
+with `conversationSchedules: {botId, conversationId, threadId}` or
+`conversationSchedules: {groupId}`. A local owner lease ties the panel to
+that exact conversation. The Runner checks the target again for each action
+and limits the list and changes to schedules owned by that target. The
+panel can create, edit, pause, resume, delete and run those schedules. The
+existing native controls remain available with older Runners.
+
 A scheduled delivery uses the lower of the recorded permission ceiling
 and the current Bot or Group limit. A schedule still points to the same
 conversation if the user opens another one. When the configured Bot or
