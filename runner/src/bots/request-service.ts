@@ -7,7 +7,7 @@ import { RequestReceipts } from './request-receipts.ts';
 import { BotRequestReturn } from './request-return.ts';
 import { RequestStateStore, type RequestRow } from './request-state.ts';
 import { RequestThreadEvidence } from './request-thread-evidence.ts';
-import { resultText } from './handoff-result.ts';
+import { keepResult, resultText } from './handoff-result.ts';
 import type { SavedTask } from './task-journal.ts';
 import { activeBotInput } from './turn-proof.ts';
 
@@ -296,13 +296,20 @@ export class BotRequests {
 
   ownerList(threadId: string) {
     this.link(threadId, false);
-    return this.requests.list().filter(row => row.sourceThreadId === threadId);
+    return this.requests.list().filter(row => row.sourceThreadId === threadId).map(row =>
+      row.state.status === 'cancelled' && this.cancelledResult(row) ? { ...row, lateResultAvailable: true } : row);
+  }
+
+  private cancelledResult(row: RequestRow) {
+    const evidence = this.evidence.input(row, this.requests.children(row.id), this.options.childTasks?.(row.id));
+    return evidence.kind === 'complete' ? keepResult({ threadId: row.targetThreadId, seq: evidence.seq }, evidence.text) : undefined;
   }
 
   ownerRead(threadId: string, id: string) {
     const row = this.ownerGet(threadId, id);
     const state = row.state;
     const saved = state.status === 'abandoned' ? state.late?.result
+      : state.status === 'cancelled' ? this.cancelledResult(row)
       : state.status === 'uncertain' ? state.reply?.result : 'result' in state ? state.result : undefined;
     const result = saved ? resultText(saved, source => this.evidence.readResult(source)) : undefined;
     return { row, result };

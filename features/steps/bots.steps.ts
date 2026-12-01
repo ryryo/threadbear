@@ -1615,6 +1615,64 @@ When('I open a Bot conversation with a completed request', async function (this:
   await this.app.do({ cmd: 'open', id: this.requestSource });
 });
 
+type CancelledRequestWorld = BotWorld & { heldReply?: () => void; delegatedRequest?: string };
+
+When('I open a Bot conversation with a delegated request still running', async function (this: CancelledRequestWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const fixture = await this.app.holdManagedBotReply();
+  this.heldReply = fixture.release;
+  this.requestSource = await this.app.withManagedRunner(async client => {
+    type Bot = { bot: { id: string } };
+    type Linked = { conversation: { threadId: string } };
+    const { bot: editor } = await client.call<Bot>('bots.create', { name: 'Editor' });
+    const { bot: writer } = await client.call<Bot>('bots.create', { name: 'Writer' });
+    const { conversation } = await client.call<Linked>('bots.conversations.create', { botId: editor.id, operationId: 'origin' });
+    await client.call('bots.conversations.create', { botId: writer.id, operationId: 'recipient' });
+    const { requestId } = await client.call<{ requestId: string }>('bots.requests.send', {
+      threadId: conversation.threadId, botId: writer.id, name: 'late-heading', text: 'Suggest a heading', when: 'queue',
+    });
+    this.delegatedRequest = requestId;
+    return conversation.threadId;
+  });
+  await fixture.wait();
+  const source = this.requestSource;
+  await this.until('the delegated request’s source is listed', d => d.sidebar.sections.some(section =>
+    section.threads.some(thread => thread.id === source)));
+  await this.app.do({ cmd: 'open', id: source });
+});
+
+When('I cancel the running Bot request', async function (this: BotWorld) {
+  await click(this, 'Cancel request');
+});
+
+When('I refresh the Bot request list', async function (this: BotWorld) {
+  await click(this, 'Refresh requests');
+});
+
+When('I let the cancelled request finish', async function (this: CancelledRequestWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.heldReply && this.delegatedRequest && this.requestSource);
+  const params = { threadId: this.requestSource, requestId: this.delegatedRequest };
+  await this.app.withManagedRunner(async client => {
+    type Result = { row: { state: { status: string } }; result?: { whole: boolean; text: string } };
+    const deadline = Date.now() + 20_000;
+    let released = false;
+    while (Date.now() < deadline) {
+      const { row, result } = await client.call<Result>('bots.requests.get', params);
+      if (row.state.status === 'cancelled') {
+        if (!released) {
+          assert.equal(result, undefined);
+          this.heldReply?.();
+          released = true;
+        } else if (result?.whole && result.text === BOT_FIXTURE_REPLY) {
+          return;
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail(released ? 'The cancelled request did not retain its full reply' : 'The request was not cancelled');
+  });
+});
+
 When('I open requests from the original Bot conversation', async function (this: BotWorld) {
   await this.until('the original Bot conversation is loaded', d => d.selection?.id === this.requestSource && d.transcript.state === 'loaded');
   await click(this, 'Requests from this conversation');

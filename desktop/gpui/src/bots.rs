@@ -113,6 +113,8 @@ struct RequestCard {
     target_thread_id: String,
     parent_request_id: Option<String>,
     when: String,
+    #[serde(default)]
+    late_result_available: bool,
     state: RequestStatus,
 }
 
@@ -1225,7 +1227,10 @@ impl Threadbear {
                 })),
             );
         }
-        if matches!(status, "returning" | "returned") || request.state.late.is_some() {
+        if matches!(status, "returning" | "returned")
+            || request.state.late.is_some()
+            || request.late_result_available
+        {
             if let Some((_, result)) = self
                 .bots
                 .request_result
