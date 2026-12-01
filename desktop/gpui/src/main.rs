@@ -423,8 +423,9 @@ fn main() {
         composer_media::install(cx);
         // The main thread watched for freezes from here on (hang_watch.rs).
         hang_watch::start(cx);
+        let mut settings = Settings::load();
         // Whether the web runtime is installed; nothing starts until a page needs it.
-        web_runtime::init(cx);
+        web_runtime::init(settings.saved.browser_language, cx);
         // The diagrams and pages in replies, drawn through it.
         rich_boxes::init(cx);
         // And the panels' pages, the Convex dashboard's among them.
@@ -434,7 +435,6 @@ fn main() {
         media_view::init(cx);
         // Reusable floating popup window for dropdown menus over native views.
         popup_host::init(cx);
-        let mut settings = Settings::load();
         language::apply_saved(&settings.saved);
         // The Swift app's settings and drafts, brought across once, before
         // anything reads them (swift_import.rs).

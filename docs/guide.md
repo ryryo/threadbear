@@ -437,6 +437,10 @@ beside the conversation. Command-click or choose Open in Browser to open the
 external browser directly. Ordinary clicks and links shown by a pin follow
 Default in the link menu.
 
+Browser asks websites for Japanese by default. Choose Japanese or English in
+**Settings → General → Web runtime → Browser language**, then reopen Threadbear
+to apply it.
+
 The tabs you leave open come back after quitting and reopening the app, in
 the same order with the same selected tab and pins. Each is a new page, and
 only the selected one starts loading until you choose another. An address's

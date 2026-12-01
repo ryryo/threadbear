@@ -31,6 +31,7 @@ pub(crate) enum Engine {
 pub(crate) struct WebRuntime {
     pub(crate) layout: Option<Layout>,
     app_bundle: Option<std::path::PathBuf>,
+    browser_language: crate::settings::BrowserLanguage,
     pub(crate) state: State,
     /// Not now, for this run of the app: what needs the runtime shows its
     /// source or offers the browser without asking again until a relaunch.
@@ -62,7 +63,7 @@ enum Update {
     Done(Result<(), InstallError>),
 }
 
-pub(crate) fn init(cx: &mut App) {
+pub(crate) fn init(browser_language: crate::settings::BrowserLanguage, cx: &mut App) {
     let layout = Layout::default_root().map(Layout::new);
     let app_bundle = application_bundle();
     let state = match (core::this_archive(), &layout) {
@@ -75,6 +76,7 @@ pub(crate) fn init(cx: &mut App) {
     let entity = cx.new(|_| WebRuntime {
         layout,
         app_bundle,
+        browser_language,
         state,
         not_now: false,
         cancelling: false,
@@ -365,6 +367,7 @@ impl WebRuntime {
             helper,
             profile: layout.profile(),
             log_file: layout.log_file(),
+            accept_language_list: self.browser_language.accept_languages(),
             sandboxed,
         })
     }

@@ -31,6 +31,24 @@ pub struct WindowFrame {
     pub height: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum BrowserLanguage {
+    #[default]
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "en")]
+    English,
+}
+
+impl BrowserLanguage {
+    pub(crate) const fn accept_languages(self) -> &'static str {
+        match self {
+            Self::Japanese => "ja,en-US,en",
+            Self::English => "en-US,en",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Saved {
@@ -58,6 +76,8 @@ pub struct Saved {
     pub appearance: Option<String>,
     /// The app language: "system", "en" or "ja". Older files follow the system.
     pub language: Option<String>,
+    /// Websites' preferred language. Existing settings default to Japanese.
+    pub(crate) browser_language: BrowserLanguage,
     /// Appearance's accent, `style::Accent`'s name. None is the system's.
     pub accent: Option<String>,
     /// Appearance's Spacing: Some(true) is Compact. None is Roomy.

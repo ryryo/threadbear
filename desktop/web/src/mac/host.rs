@@ -272,6 +272,7 @@ pub struct Launch {
     pub helper: PathBuf,
     pub profile: PathBuf,
     pub log_file: PathBuf,
+    pub accept_language_list: &'static str,
     pub sandboxed: bool,
 }
 
@@ -371,6 +372,7 @@ pub fn start(launch: Launch) -> Result<(), String> {
         // their own that keeps nothing (sealed.rs).
         cache_path: text(&launch.profile.join("panels")),
         persist_session_cookies: 1,
+        accept_language_list: CefString::from(launch.accept_language_list),
         log_file: text(&launch.log_file),
         log_severity: LogSeverity::WARNING,
         ..Default::default()

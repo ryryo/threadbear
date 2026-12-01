@@ -1705,6 +1705,27 @@ impl Threadbear {
         cx.notify();
     }
 
+    pub(crate) fn browser_language(&self) -> crate::settings::BrowserLanguage {
+        self.settings.saved.browser_language
+    }
+
+    pub(crate) fn set_browser_language(
+        &mut self,
+        selection: crate::settings::BrowserLanguage,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.settings.saved.browser_language;
+        if previous == selection || crate::handover::waiting() {
+            return;
+        }
+        self.settings.saved.browser_language = selection;
+        if let Err(error) = self.settings.save_checked() {
+            self.settings.saved.browser_language = previous;
+            self.show_error(error, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn language_changed(&mut self, cx: &mut Context<Self>) {
         crate::style::bump_look();
         if let Some(pane) = &self.pane {

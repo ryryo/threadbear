@@ -766,16 +766,20 @@ impl SettingsWindow {
         ];
         // The web runtime is this Mac's too (web_runtime.rs), last, so it
         // moves nothing the Swift app's General has.
+        let mut runtime_rows = vec![row(
+            tr!("Web runtime"),
+            crate::web_runtime::settings_control(cx),
+            cx,
+        )];
+        if cfg!(target_os = "macos") {
+            runtime_rows.push(self.browser_language_row(cx));
+        }
         let web_runtime = section(
             "settings-web-runtime",
             tr!("Web runtime"),
             crate::web_runtime::SETTINGS_ABOUT,
             "check whether it's installed and working, or why a diagram or panel isn't showing.",
-            vec![row(
-                tr!("Web runtime"),
-                crate::web_runtime::settings_control(cx),
-                cx,
-            )],
+            runtime_rows,
             cx,
         );
         let Some(settings) = settings else {
@@ -1061,6 +1065,53 @@ impl SettingsWindow {
         ));
         sections.push(web_runtime);
         sections
+    }
+
+    fn browser_language_row(&self, cx: &App) -> AnyElement {
+        use crate::settings::BrowserLanguage::{English, Japanese};
+
+        let selected = self
+            .app
+            .upgrade()
+            .map(|app| app.read(cx).browser_language());
+        let control = segmented(
+            [
+                (
+                    Japanese,
+                    "settings-browser-language-ja",
+                    "日本語",
+                    tr!("Prefer Japanese on websites"),
+                ),
+                (
+                    English,
+                    "settings-browser-language-en",
+                    "English",
+                    tr!("Prefer English on websites"),
+                ),
+            ]
+            .map(|(choice, id, label, tip)| {
+                let app = self.app.clone();
+                Segment {
+                    id: id.into(),
+                    label,
+                    tip,
+                    on: selected == Some(choice),
+                    click: Box::new(move |_, cx| {
+                        if let Some(app) = app.upgrade() {
+                            app.update(cx, |app, cx| app.set_browser_language(choice, cx));
+                        }
+                    }),
+                }
+            }),
+            cx,
+        );
+        let label = v_flex().child(tr!("Browser language")).child(
+            div()
+                .text_size(px(12.))
+                .text_color(style::secondary_text(cx))
+                .child(tr!("Applies after restarting Threadbear.")),
+        );
+        row_with(label.into_any_element(), control, cx)
     }
 
     fn language_row(&self, cx: &App) -> AnyElement {

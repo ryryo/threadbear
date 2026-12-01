@@ -86,7 +86,7 @@ async function openPage(world: ControlsWorld, url: string, title: string): Promi
   await world.until(`a Browser tab at ${url}`, (d) => {
     const shown = tabs(d);
     return shown.length === before + 1 &&
-      shown.some((t) => sameUrl(t.url, url) && t.title === title && t.loading === false);
+      shown.some((t) => t.selected && sameUrl(t.url, url) && t.title === title && t.loading === false);
   }, 25_000);
 }
 
@@ -109,6 +109,16 @@ async function evalPage(world: ControlsWorld, js: string): Promise<void> {
     js,
   });
 }
+
+Then('the Browser requests websites in {string}', async function (this: ControlsWorld, language: string) {
+  await ensureBrowser(this);
+  await openPage(this, new URL('browser-language', sites().home).href, 'Browser language fixture');
+  const { id } = await pageId(this);
+  const key = `browser:${this.controlThread}:${id}`;
+  const result = await this.app.do({ cmd: 'webPanel', do: 'eval', key, js: 'navigator.language' });
+  assert.equal(JSON.parse(okValue(result)).value, language, 'navigator.language');
+  assert.equal(sites().browserLanguage()?.split(',')[0], language, 'first language in Accept-Language');
+});
 
 Given('the Browser has two pages open in this thread', async function (this: ControlsWorld) {
   await ensureBrowser(this);

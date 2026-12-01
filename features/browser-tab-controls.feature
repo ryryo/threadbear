@@ -22,6 +22,14 @@ Feature: Browser tab controls and page navigation
     And the page at "Video" is showing
 
   @browser.pages @panel.web @web-runtime @swift-pending
+  Scenario: Browser asks for Japanese by default and remembers a different language
+    Then the Browser requests websites in "ja"
+    When I open Settings on "general"
+    And I press "Prefer English on websites" in Settings
+    And the app is quit and opened again
+    Then the Browser requests websites in "en-US"
+
+  @browser.pages @panel.web @web-runtime @swift-pending
   Scenario: Reopen a closed Browser tab and duplicate the selected one
     Given the Browser has one page open in this thread
     When I close the selected Browser tab

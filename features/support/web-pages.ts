@@ -35,6 +35,8 @@ export type Sites = {
   home: string;
   other: string;
   dashboard: string;
+  /** The loopback server's last document request for the language test. */
+  browserLanguage: () => string | undefined;
   /** The same-origin page that asks for the synthetic Basic credential. */
   auth: string;
   /** A second same-origin document, for the navigation-cancels fixture. */
@@ -240,7 +242,9 @@ export async function startSites(): Promise<Sites> {
   const authUser = 'fixture-user';
   const authPassword = `synthetic-${randomUUID()}`;
   const authToken = randomUUID();
+  let browserLanguage: string | undefined;
   const home = await serve((base) => ({
+    '/browser-language': '<!doctype html><title>Browser language fixture</title>',
     '/': `<!doctype html><title>Panel home</title><body style="font:14px -apple-system,system-ui;padding:16px">
 <p><a id="download" href="${base}/download/attachment">Download the fixture file</a></p>
 <p><a id="auth" href="${base}/auth/basic">Sign in to the fixture page</a></p>
@@ -302,7 +306,10 @@ document.getElementById('late-link').onclick = () => {
 window.hits = [];
 addEventListener('mousedown', (e) => hits.push({ x: e.clientX, y: e.clientY, on: e.target.id || e.target.tagName }), true);
 </script>`,
-  }), (req, res) => downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res) || serviceWorkerRoute(req, res));
+  }), (req, res) => {
+    if (req.url === '/browser-language') browserLanguage = req.headers['accept-language'];
+    return downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res) || serviceWorkerRoute(req, res);
+  });
   const dashboard = await serve(() => ({
     '/': `<!doctype html><title>Waiting for credentials</title><body style="font:14px -apple-system,system-ui;padding:16px">
 <p><a id="docs" href="${other}/docs">Convex's docs</a></p>
@@ -318,6 +325,7 @@ postMessage({ type: 'dashboard-credentials-request' }, location.origin);
   return {
     home: `${home}/`,
     other,
+    browserLanguage: () => browserLanguage,
     dashboard: `${dashboard}/`,
     auth: `${home}/auth/basic`,
     authSecond: `${home}/auth/second`,

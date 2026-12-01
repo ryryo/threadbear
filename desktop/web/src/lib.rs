@@ -140,6 +140,7 @@ mod elsewhere {
         pub helper: PathBuf,
         pub profile: PathBuf,
         pub log_file: PathBuf,
+        pub accept_language_list: &'static str,
         pub sandboxed: bool,
     }
 
