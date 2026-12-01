@@ -362,18 +362,39 @@ test('a restarted Runner cannot create or use a Bot workspace already frozen for
   assert.equal(h.adapter.sessions.length, 0);
 });
 
-test('a malformed bots-transfer.json fails closed for Bots without blocking startup or ordinary threads', () => {
+test('a malformed bots-transfer.json fails closed for Bots without blocking startup or ordinary threads', t => {
   const home = tmpDir();
+  process.connected ??= false;
+  process.send ??= () => false;
+  t.mock.property(process, 'connected', true);
+  t.mock.property(process, 'send', () => false);
+  t.mock.property(process, 'env', {
+    ...process.env,
+    THREADBEAR_SUPERVISED: '1',
+    THREADBEAR_BOT_FORMAT_GUARD: '1',
+    THREADBEAR_BOT_FORMAT_HOME: home,
+    THREADBEAR_BOT_FORMAT_GUARD_VERSION: '9',
+  });
   let runtime: BotRuntime;
   const h = makeHarness(home, {}, {
     botContext: rec => runtime.context(rec),
     botPermissionCeiling: rec => runtime.permissionCeiling(rec),
     botWorkspaceBlocked: rec => runtime.blocksWorkspaceThread(rec),
   });
-  const options = { home, runner: () => h.runner, owner: () => 'source', guarded: () => true, owns: () => true };
+  const options = {
+    home, runner: () => h.runner, owner: () => 'source',
+    guarded: () => true, owns: () => true, canChangePrivacy: () => true,
+  };
   const original = runtime = new BotRuntime(options);
   const { bot } = original.methods['bots.create']({ name: 'Editor' }) as { bot: { id: string } };
   const { thread } = original.methods['bots.conversations.create']({ botId: bot.id, operationId: 'chat' }) as { thread: { id: string } };
+  assert.equal(original.workspaceMovesAvailable(), true);
+  const state = JSON.parse(readFileSync(join(home, 'bots', 'state.json'), 'utf8'));
+  writeFileSync(join(home, 'bots-transfer.json'), JSON.stringify({
+    moveId: 'm1', target: 'other', identity: { workspaceId: state.workspaceId, ownerRunnerId: 'source', epoch: 1 },
+    checksum: '1'.repeat(64), state: 'frozen',
+  }));
+  assert.equal(new BotRuntime(options).workspaceMovesAvailable(), true);
   writeFileSync(join(home, 'bots-transfer.json'), '{"moveId":"broken"');
 
   const reopened = runtime = new BotRuntime(options);
@@ -393,6 +414,8 @@ test('a malformed bots-transfer.json fails closed for Bots without blocking star
   assert.equal(status.available, false);
   assert.match(status.reason ?? '', /transfer record/);
   assert.equal(reopened.workspaceIsMoving(), true);
+  assert.equal(reopened.workspaceMovesAvailable(), false);
+  assert.throws(() => reopened.workspaceMoveStore(), /transfer record/);
   assert.throws(() => reopened.methods['bots.create']({ name: 'Reviewer' }), /transfer record/);
   assert.throws(() => h.runner.send(thread.id, 'Do work with corrupt transfer'), /move/);
 

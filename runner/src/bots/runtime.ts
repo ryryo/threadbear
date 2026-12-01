@@ -589,10 +589,12 @@ export class BotRuntime {
 
   workspaceMovesAvailable(): boolean {
     const { home, owns, canChangePrivacy } = this.options;
-    return owns() && !!canChangePrivacy?.() && supervisorGuardsBotData(home, BOT_TRANSFER_FORMAT);
+    return owns() && !!canChangePrivacy?.() && supervisorGuardsBotData(home, BOT_TRANSFER_FORMAT)
+      && this.transferBlocked() !== 'corrupt';
   }
 
   workspaceMoveStore(): BotWorkspaceTransfer {
+    if (this.transferBlocked() === 'corrupt') throw new RpcError(ErrorCode.notAllowed, 'The Bot workspace transfer record could not be read.');
     if (!this.workspaceMovesAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Bot workspace moves need the primary Runner and its updated supervisor.');
     return this.transfer();
   }

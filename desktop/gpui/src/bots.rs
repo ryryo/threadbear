@@ -318,6 +318,7 @@ enum BotWorkerState {
 pub(crate) struct BotsState {
     offered: bool,
     discover_request: u64,
+    discover_reload: bool,
     available: bool,
     requests_available: bool,
     request_abandonment: bool,
@@ -379,9 +380,15 @@ impl Threadbear {
 
     pub(crate) fn cancel_bots_discovery(&mut self) {
         self.bots.discover_request = self.bots.discover_request.wrapping_add(1);
+        self.bots.discover_reload = false;
     }
 
     pub(crate) fn discover_bots(&mut self, cx: &mut Context<Self>) {
+        self.bots.discover_reload = true;
+        self.discover_bots_attempt(0, cx);
+    }
+
+    pub(crate) fn refresh_bots_status(&mut self, cx: &mut Context<Self>) {
         self.discover_bots_attempt(0, cx);
     }
 
@@ -428,6 +435,9 @@ impl Threadbear {
     }
 
     fn apply_bots_status(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let was_available = self.bots.available;
+        let was_groups = self.bots.groups.available;
+        let reload = std::mem::take(&mut self.bots.discover_reload);
         self.bots.offered = value["enabled"].as_bool().unwrap_or(false);
         self.bots.available = value["available"].as_bool().unwrap_or(false);
         self.bots.requests_available = value["requests"].as_bool().unwrap_or(false);
@@ -452,8 +462,10 @@ impl Threadbear {
             value["createPanelStart"].as_bool().unwrap_or(false);
         self.bots.reason = value["reason"].as_str().map(str::to_owned);
         if self.bots.available && self.mode == SidebarMode::Bots {
-            self.load_bot_list(cx);
-            if self.bots.groups.available {
+            if reload || !was_available {
+                self.load_bot_list(cx);
+            }
+            if self.bots.groups.available && (reload || !was_available || !was_groups) {
                 self.load_group_roster(cx);
             }
         }

@@ -1237,7 +1237,7 @@ impl Threadbear {
                     self.runner_settings_state
                         .on_updated(params["settings"].clone());
                     self.load_coordinators(cx);
-                    self.discover_bots(cx);
+                    self.refresh_bots_status(cx);
                 }
                 // A login appearing or going, its models once asked, its
                 // usage; and the pools after a save: both replace `hello`'s.
