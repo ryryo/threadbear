@@ -17,16 +17,26 @@ impl Threadbear {
             .find(|bot| bot.id == link.bot_id && bot.archived_at.is_none())?;
         let target = json!({ "kind": "conversation", "botId": profile.id, "conversationId": link.conversation_id, "threadId": thread.id });
         let label = thread.title.clone();
+        let bot = profile.id.clone();
+        let title = if self.can_open_conversation_schedules(cx) {
+            tr!("Scheduled tasks")
+        } else {
+            tr!("Schedule this conversation")
+        };
         Some(
-            bot_button(
-                "thread-bot-create-schedule",
-                tr!("Schedule this conversation"),
-                self.bots.busy,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.edit_bot_schedule(target.clone(), label.clone(), None, window, cx);
-            }))
-            .into_any_element(),
+            bot_button("thread-bot-create-schedule", title, self.bots.busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.can_open_conversation_schedules(cx) {
+                        this.open_conversation_schedules(
+                            conversation_memory::Target::Bot(bot.clone()),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.edit_bot_schedule(target.clone(), label.clone(), None, window, cx);
+                    }
+                }))
+                .into_any_element(),
         )
     }
 

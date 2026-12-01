@@ -706,6 +706,31 @@ Feature: Bot workspace
     And I schedule this Bot conversation saying "Send the summary"
     Then the schedule belongs to the same Bot conversation and the draft is still open
 
+
+  @bots.schedules @bots @web-runtime @swift-pending
+  Scenario: The Bot conversation keeps its draft while its original schedule is created, edited and paused
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Editor" from the Bots page
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    And I write a two-line draft for the daily Bot actions
+    And I open the original conversation schedule panel
+    And I create, rename and pause a schedule in the conversation panel
+    Then the paused schedule and the draft still belong to this Bot conversation
+
+  @bots.schedules @bots @web-runtime @swift-pending
+  Scenario: The Group has its own original schedule card and retains its composer
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Group called "Editorial" with "Writer"
+    And I start a draft in the Group conversation
+    And I open the original conversation schedule panel
+    And I create, rename and pause a schedule in the conversation panel
+    Then the paused schedule belongs to the Group "Editorial"
+    And the Group composer can post its original draft and my next keystrokes
+
   @bots.worker @remote-threads @swift-pending
   Scenario: The owner opens a completed worker's result from the Bot conversation
     Given the app is connected to an isolated Bot Runner

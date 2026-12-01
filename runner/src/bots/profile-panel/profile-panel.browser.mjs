@@ -6,6 +6,7 @@ import { memoryChanges } from './memory-change-retry.mjs';
 import { GroupSettingsPanel, groupSettingsText } from './group-settings-port/group-settings.mjs';
 import { GroupOverview } from './group-settings-port/group-overview.mjs';
 import { ConversationTaskIsland } from './task-conversation.browser.mjs';
+import { ConversationSchedules } from './schedule-port/conversation-schedules.mjs';
 import { language, t } from './avatar-i18n.mjs';
 import { DICTIONARY, installLocale } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
 
@@ -190,6 +191,9 @@ try {
   } else if (pathname === '/group-settings') {
     const { snapshot, details } = await request('/api/group-settings/view', 'GET');
     root.render(h(GroupPanel, { initial: snapshot, details }));
+  } else if (pathname === '/conversation-schedules') {
+    const schedules = input => request('/api/conversation-schedules', 'POST', input);
+    root.render(h(ConversationSchedules, { request: schedules, initial: await schedules({ action: 'list' }) }));
   } else if (pathname === '/conversation-tasks') {
     const tasks = input => request('/api/conversation-tasks', 'POST', input);
     root.render(h(ConversationTaskIsland, { request: tasks, initial: await tasks({ action: 'list' }), language }));

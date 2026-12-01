@@ -39,6 +39,8 @@ import { DeviceBotWorkspace, type BotNoteErasure, type BotNoteErasureReply } fro
 import { BotNoteErasureQueue, noteErasureInput, noteErasureStatusInput, type ConfirmedNoteErasure, type NoteErasureIntent } from './memory-erasure-queue.ts';
 import { deviceAction } from './device-actions.ts';
 import type { BotScheduleScope } from './schedule-rpc.ts';
+import { conversationSchedulePanel } from './conversation-schedule-panel.ts';
+import type { Scheduler } from '../schedules.ts';
 import { BotScheduleTargets } from './schedule-target.ts';
 import type { ForgetInput, RecallInput, RememberInput } from './memory-tool.ts';
 import type { MemoryActor } from './memory-policy.ts';
@@ -189,7 +191,7 @@ export class BotRuntime {
     return { enabled: this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks, teams: this.teamsAvailable(),
       groups, groupSettings: groups, groupSettingsPanel: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
-      conversationTasks: tasks,
+      conversationTasks: tasks, conversationSchedules: this.botSchedulesAvailable(),
       memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
@@ -199,7 +201,7 @@ export class BotRuntime {
       supervisorGuardsBotData(this.options.home, BOT_ROSTER_FLAGS_FORMAT);
   }
 
-  profilePanelControl() {
+  profilePanelControl(scheduler?: Scheduler) {
     return {
       open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
         notify?: (notice: ProfileCreationNotice) => void, connection?: ConversationMemoryConnection, folders?: ProfileFolderConnection,
@@ -278,6 +280,25 @@ export class BotRuntime {
           const read = () => this.groupPanelView(groupId, initial.teamId);
           return this.profilePanel.openGroup(groupId, details, () => authorized() && this.groupsAvailable(), groupDesktop,
             this.groupPanelPorts(groupId, read));
+        }
+        if ('conversationSchedules' in input.data) {
+          if (!connection || !scheduler) throw new RpcError(ErrorCode.notAllowed, 'Open conversation schedules from the local Threadbear app.');
+          const target = input.data.conversationSchedules;
+          const available = () => authorized() && this.botSchedulesAvailable();
+          const selected = target.kind === 'conversation' ? this.conversationBotPanelSubject(target, available) : undefined;
+          const groupTeam = target.kind === 'group' ? this.groups().store.get(target.groupId).group.teamId : undefined;
+          const subject = () => {
+            if (!available()) return undefined;
+            if (target.kind === 'group') {
+              if (!this.groupsAvailable()) return undefined;
+              const { group } = this.groups().store.get(target.groupId);
+              if (group.archivedAt || group.teamId !== groupTeam) return undefined;
+              return { name: group.title };
+            }
+            const bot = selected?.();
+            return bot ? { name: this.scheduledTargets().label(target) } : undefined;
+          };
+          return this.profilePanel.openConversationSchedules(connection, available, conversationSchedulePanel(scheduler, target, subject));
         }
         if ('conversationTasks' in input.data) {
           if (!connection) throw new RpcError(ErrorCode.notAllowed, 'Open conversation tasks from the local Threadbear app.');

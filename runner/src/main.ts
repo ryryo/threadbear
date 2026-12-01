@@ -2296,7 +2296,7 @@ async function main(): Promise<void> {
     log,
     clis: updates,
     methods,
-    botProfilePanel: bots.profilePanelControl(),
+    botProfilePanel: bots.profilePanelControl(scheduler),
     remote: peers,
     relay,
     virtualStart: (p) => virtualRunners.start(p),

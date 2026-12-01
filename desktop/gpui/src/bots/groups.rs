@@ -1420,6 +1420,12 @@ impl Threadbear {
         let memory_group = group.id.clone();
         let scheduled = json!({"kind": "group", "groupId": group.id });
         let schedule_title = group.title.clone();
+        let schedule_group = group.id.clone();
+        let schedule_action = if self.can_open_conversation_schedules(cx) {
+            tr!("Scheduled tasks")
+        } else {
+            tr!("Schedule a Group post")
+        };
         let archive = json!({ "groupId": group.id, "expectedRevision": group.revision, "optionalAdmin": true });
         h_flex()
             .gap(px(6.))
@@ -1486,17 +1492,25 @@ impl Threadbear {
             })
             .when(self.bots.schedules_available, |row| {
                 row.child(
-                    bot_button("group-schedule", tr!("Schedule a Group post"), busy).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.edit_bot_schedule(
-                                scheduled.clone(),
-                                schedule_title.clone(),
-                                None,
-                                window,
-                                cx,
-                            )
-                        }),
-                    ),
+                    bot_button("group-schedule", schedule_action, busy).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if this.can_open_conversation_schedules(cx) {
+                                this.open_conversation_schedules(
+                                    conversation_memory::Target::Group(schedule_group.clone()),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.edit_bot_schedule(
+                                    scheduled.clone(),
+                                    schedule_title.clone(),
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    )),
                 )
             })
             .when(!original, |row| {
