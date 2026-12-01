@@ -550,7 +550,7 @@ test('the second Bot conversation opens the same MemoryDialog without changing t
   assert.match(await (await fetch(lease.url)).text(), /href="\/memory\.css"/);
   const owner = await memoryRequest(lease, '/api/conversation-memory');
   assert.equal(owner.status, 200);
-  assert.deepEqual(await owner.json(), { id: f.writer.id, name: f.writer.name });
+  assert.deepEqual(await owner.json(), { id: f.writer.id, name: f.writer.name, pendingReview: true });
   assert.equal((await memoryRequest(lease, '/api/profile')).status, 403);
   const entries = await f.raw(lease, { entries: true });
   assert.equal(entries.status, 200);
