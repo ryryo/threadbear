@@ -14,7 +14,7 @@ import { pane } from '../support/pane.ts';
 import { sites } from '../support/web-runtime.ts';
 import { GpuiDriver } from '../support/gpui.ts';
 
-type PageInfo = { key: string; url?: string; title?: string; address?: string; loading?: boolean; loads?: number; canGoBack?: boolean; hidden?: boolean; muted?: boolean; placedThisFrame?: boolean; slot?: [number, number, number, number]; frame?: [number, number, number, number]; picture?: [number, number] | null };
+type PageInfo = { key: string; url?: string; title?: string; address?: string; loading?: boolean; loads?: number; canGoBack?: boolean; hidden?: boolean; muted?: boolean; placedThisFrame?: boolean; commentCovered?: boolean; slot?: [number, number, number, number]; frame?: [number, number, number, number]; picture?: [number, number] | null };
 type ConvexInfo = { project?: string | null; label?: string; deployment?: string; choices?: string[]; note?: string | null; failure?: string | null; code?: string | null; signInFailure?: string | null };
 type WebPane = { url?: string; shows: string; note?: string; buttons: string[]; page?: PageInfo; convex?: ConvexInfo };
 
@@ -174,6 +174,21 @@ Then('I remember the browser page viewport', async function (this: ThreadbearWor
   const frame = shownBrowser(await this.app.dump())?.frame;
   assert.ok(frame, 'expected a placed browser');
   browserViewport.set(this, frame);
+});
+
+Then('the browser page stays visible across shell redraws', async function (this: ThreadbearWorld) {
+  const key = await browserKey(this);
+  const hasEditor = Boolean(pick(await this.app.dump())?.editor);
+  const viewport = browserViewport.get(this);
+  assert.ok(viewport, 'expected a recorded viewport');
+  for (let frame = 0; frame < 6; frame += 1) {
+    const dump = JSON.parse(okValue(await this.app.do({ cmd: 'browser-parent-frame' }))) as Dump;
+    const page = pages(dump).find((p) => p.key === key);
+    assert.equal(page?.placedThisFrame, true, `browser placement in shell frame ${frame}`);
+    assert.equal(page?.hidden, false, `browser visibility in shell frame ${frame}`);
+    assert.equal(page?.commentCovered, hasEditor, 'only the comment editor covers part of the page');
+    assert.deepEqual(page?.frame, viewport);
+  }
 });
 
 Then('the browser page keeps its viewport', async function (this: ThreadbearWorld) {

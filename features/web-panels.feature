@@ -130,8 +130,10 @@ Feature: Web pages in a thread's panels
     Then the Browser panel shows the page "Panel home"
     And I remember the browser page viewport
     When I press the browser control "Mark an element for this thread"
-    And I select the colored button after scrolling
+    Then the browser page stays visible across shell redraws
+    When I select the colored button after scrolling
     Then the comment editor sits beside the selected element
+    And the browser page stays visible across shell redraws
     And the browser page keeps its viewport
     When I click the comment field through AppKit
     And I enter the page comment "このボタンを青に"

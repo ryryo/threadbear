@@ -1046,6 +1046,7 @@ pub(crate) struct Frame {
     pub(crate) hitboxes: Vec<Hitbox>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
+    prepaint_replay: Vec<Rc<dyn Fn()>>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) tooltip_exclusions: Vec<Bounds<Pixels>>,
@@ -1066,6 +1067,7 @@ pub(crate) struct PrepaintStateIndex {
     hitboxes_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
+    prepaint_replay_index: usize,
     dispatch_tree_index: usize,
     accessed_element_states_index: usize,
     line_layout_index: LineLayoutIndex,
@@ -1103,6 +1105,7 @@ impl Frame {
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
+            prepaint_replay: Vec::new(),
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
             tooltip_exclusions: Vec::new(),
@@ -1135,6 +1138,7 @@ impl Frame {
         self.hitboxes.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
+        self.prepaint_replay.clear();
         self.tab_stops.clear();
         self.focus = None;
 
@@ -4202,11 +4206,20 @@ impl Window {
         sorted_indices
     }
 
+    /// Reapply a prepaint marker when a cached view reuses this layout.
+    /// Use only for idempotent bookkeeping at the original bounds, such as
+    /// marking a native view as present. The caller handles the fresh layout.
+    pub fn on_prepaint_replay(&mut self, marker: impl Fn() + 'static) {
+        self.invalidator.debug_assert_prepaint();
+        self.next_frame.prepaint_replay.push(Rc::new(marker));
+    }
+
     pub(crate) fn prepaint_index(&self) -> PrepaintStateIndex {
         PrepaintStateIndex {
             hitboxes_index: self.next_frame.hitboxes.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
             deferred_draws_index: self.next_frame.deferred_draws.len(),
+            prepaint_replay_index: self.next_frame.prepaint_replay.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             line_layout_index: self.text_system.layout_index(),
@@ -4214,6 +4227,12 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        for marker in &self.rendered_frame.prepaint_replay
+            [range.start.prepaint_replay_index..range.end.prepaint_replay_index]
+        {
+            marker();
+            self.next_frame.prepaint_replay.push(Rc::clone(marker));
+        }
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -4473,6 +4492,9 @@ impl Window {
             self.next_frame
                 .deferred_draws
                 .truncate(index.deferred_draws_index);
+            self.next_frame
+                .prepaint_replay
+                .truncate(index.prepaint_replay_index);
             self.next_frame
                 .dispatch_tree
                 .truncate(index.dispatch_tree_index);

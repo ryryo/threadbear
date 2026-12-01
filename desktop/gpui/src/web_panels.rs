@@ -590,8 +590,22 @@ thread_local! {
     static NOTE_COVER: Cell<Option<(u64, *const PanelPage, Bounds<Pixels>)>> = const { Cell::new(None) };
 }
 
-pub(crate) fn place_browser_comment(page: &Rc<PanelPage>, bounds: Bounds<Pixels>) {
-    NOTE_COVER.with(|cover| cover.set(Some((frame_now(), Rc::as_ptr(page), bounds))));
+pub(crate) fn place_browser_comment(
+    page: &Rc<PanelPage>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let page = Rc::as_ptr(page);
+    let place = move || NOTE_COVER.with(|cover| cover.set(Some((frame_now(), page, bounds))));
+    place();
+    window.on_prepaint_replay(place);
+}
+
+fn browser_comment_cover(page: &PanelPage, frame: u64) -> Option<Bounds<Pixels>> {
+    NOTE_COVER
+        .with(Cell::get)
+        .filter(|(at, owner, _)| *at == frame && std::ptr::eq(*owner, page))
+        .map(|(_, _, bounds)| bounds)
 }
 
 /// Made as the main window's frame starts (Threadbear's render) and drawn
@@ -819,17 +833,15 @@ fn sweep(
                 f32::from(b.size.height),
                 height,
             );
-            let note = NOTE_COVER
-                .with(Cell::get)
-                .filter(|(at, page, _)| *at == frame && *page == Rc::as_ptr(&kept.page));
-            kept.page.set_comment_cover(note.map(|(_, _, note)| {
-                (
-                    f32::from(note.origin.x - b.origin.x),
-                    f32::from(note.origin.y - b.origin.y),
-                    f32::from(note.size.width),
-                    f32::from(note.size.height),
-                )
-            }));
+            kept.page
+                .set_comment_cover(browser_comment_cover(&kept.page, frame).map(|note| {
+                    (
+                        f32::from(note.origin.x - b.origin.x),
+                        f32::from(note.origin.y - b.origin.y),
+                        f32::from(note.size.width),
+                        f32::from(note.size.height),
+                    )
+                }));
             kept.page.set_hidden(false);
             window.add_tooltip_exclusion(b);
         } else {
@@ -1501,8 +1513,17 @@ fn slot(scope: Slot<'_>, kind: impl FnOnce() -> PanelKind, cx: &mut App) -> AnyE
         open,
     } = scope;
     if let Some(drawn) = panels.update(cx, |p, _| p.touch(key)) {
+        let cached = key.starts_with("browser:");
         return canvas(
-            move |bounds, _, _| drawn.set((frame_now(), bounds)),
+            move |bounds, window, _| {
+                drawn.set((frame_now(), bounds));
+                // The dock can replay the Browser pane from cache. Keep its
+                // native page in that layout even when no panel code runs.
+                if cached {
+                    let drawn = Rc::clone(&drawn);
+                    window.on_prepaint_replay(move || drawn.set((frame_now(), bounds)));
+                }
+            },
             |_, _, _, _| {},
         )
         .size_full()
@@ -4729,6 +4750,7 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "authentication": authentication,
                 "lastAuthentication": last_authentication,
                 "placedThisFrame": stamp == frame,
+                "commentCovered": !k.page.hidden() && browser_comment_cover(&k.page, frame).is_some(),
                 "slot": [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
                 "frame": [x, y, w, h],
                 "picture": k.page.picture_size().map(|(w, h)| json!([w, h])),

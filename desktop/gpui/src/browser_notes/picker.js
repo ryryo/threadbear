@@ -46,10 +46,14 @@
       node.style.display = "none";
       return;
     }
-    node.style.display = "block";
-    node.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
-    node.style.width = `${rect.width}px`;
-    node.style.height = `${rect.height}px`;
+    const style = node.style;
+    const transform = `translate(${rect.x}px, ${rect.y}px)`;
+    const width = `${rect.width}px`;
+    const height = `${rect.height}px`;
+    if (style.display !== "block") style.display = "block";
+    if (style.transform !== transform) style.transform = transform;
+    if (style.width !== width) style.width = width;
+    if (style.height !== height) style.height = height;
   }
 
   // Orca markup-drawing-model.ts. Shapes stay in CSS viewport coordinates so
@@ -521,9 +525,11 @@
       target.label.style.display = "none";
       return;
     }
-    target.label.textContent = describeRawElement(target.element);
-    target.label.style.display = "block";
-    target.label.style.transform = `translate(${Math.max(4, rect.x)}px, ${Math.max(4, rect.y - 22)}px)`;
+    const label = describeRawElement(target.element);
+    const transform = `translate(${Math.max(4, rect.x)}px, ${Math.max(4, rect.y - 22)}px)`;
+    if (target.label.textContent !== label) target.label.textContent = label;
+    if (target.label.style.display !== "block") target.label.style.display = "block";
+    if (target.label.style.transform !== transform) target.label.style.transform = transform;
   }
 
   function removeSelected(target) {
@@ -684,19 +690,6 @@
     };
   }
 
-  function exportElements() {
-    const view = viewport();
-    return Array.from(selected.values(), target => ({
-      tag: target.element.localName,
-      label: describeRawElement(target.element),
-      rect: visibleElementRect(target.element, view),
-    }));
-  }
-
-  function exportRegions() {
-    return regions.map(region => ({ id: region.id, rect: { ...region.rect } }));
-  }
-
   function exportShapes() {
     return shapes.map(shape => JSON.parse(JSON.stringify(shape)));
   }
@@ -705,9 +698,6 @@
     const anchor = editorAnchor(current);
     lastAnchor = JSON.stringify(anchor);
     if (!flags.moved) selectionVersion += 1;
-    // The rich fields are the handoff for a parent that wants the full model.
-    // The current GPUI Selection reads target, anchor and version, so older
-    // readers ignore these without a PageNote change.
     publish({
       target: targetName(),
       anchor,
@@ -718,11 +708,9 @@
       canUndo: past.length > 0 || activeShape !== null,
       canRedo: future.length > 0,
       textRequest: pendingText ? { id: pendingText.id, x: pendingText.x, y: pendingText.y } : null,
-      elements: exportElements(),
-      regions: exportRegions(),
-      shapes: exportShapes(),
       ...flags,
     });
+    if (selected.size > 0 || regions.length > 0) queueTracking();
   }
 
   function renderShapes() {
@@ -1084,9 +1072,24 @@
     if (!host.isConnected || !host.matches(":popover-open")) raiseOverlay();
   });
 
+  function queueTracking() {
+    if (!frame && !finished && !suspended) frame = requestAnimationFrame(drawnFrame);
+  }
+
+  function onViewportChange() {
+    if (regions.length > 0 || shapes.length > 0 || pendingText) queueTracking();
+  }
+
+  const observeViewport = { passive: true, signal: controller.signal };
+  window.addEventListener("scroll", onViewportChange, { ...observeViewport, capture: true });
+  window.addEventListener("resize", onViewportChange, observeViewport);
+  window.visualViewport?.addEventListener("scroll", onViewportChange, observeViewport);
+  window.visualViewport?.addEventListener("resize", onViewportChange, observeViewport);
+
   function drawnFrame() {
-    if (finished) return;
-    if (!suspended && !dragStart) {
+    frame = 0;
+    if (finished || suspended) return;
+    if (!dragStart) {
       const view = viewport();
       let lost = false;
       for (const target of [...selected.values()]) {
@@ -1110,7 +1113,9 @@
         publishTarget(null, { lost: true });
       }
     }
-    frame = requestAnimationFrame(drawnFrame);
+    // Selected DOM elements can move through CSS animations without a
+    // viewport event. Regions and ink only need updates on viewport changes.
+    if (selected.size > 0) queueTracking();
   }
 
   function stop() {
@@ -1159,6 +1164,5 @@
   };
   detachObserver.observe(document.documentElement, { childList: true, subtree: true });
   raiseOverlay();
-  frame = requestAnimationFrame(drawnFrame);
   return true;
 })

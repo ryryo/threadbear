@@ -952,7 +952,7 @@ impl SidePane {
                     let rect = Bounds::new(origin, measured);
                     element.prepaint_at(origin, window, cx);
                     editor.set(Some(rect));
-                    crate::web_panels::place_browser_comment(&page, rect);
+                    crate::web_panels::place_browser_comment(&page, rect, window);
                     element
                 },
                 |_, mut element, window, cx| element.paint(window, cx),

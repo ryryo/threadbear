@@ -590,6 +590,12 @@ fn step(
             window.render_frame(cx);
             Ok(json!({ "moving": window.has_exiting_dialog(cx) || app.read(cx).moving(cx) }))
         }
+        "browser-parent-frame" => {
+            // Draw the invalidated shell without refreshing its cached child views.
+            app.update(cx, |_, cx| cx.notify());
+            window.draw(cx).clear(cx);
+            Ok(app.read(cx).dump(cx))
+        }
         "dump" => {
             // A window covered by another gets no frames from the system on a
             // Mac, and a scroll only takes effect at a frame.
