@@ -149,6 +149,7 @@ impl Threadbear {
             };
             this.update(cx, |this, cx| {
                 this.bots.busy = false;
+                let refresh_status = status_error.is_some();
                 this.bots.error = error.or(status_error);
                 let transfer = &mut this.bots.workspace_move;
                 if let Some(status) = status {
@@ -169,6 +170,9 @@ impl Threadbear {
                     }
                     None => None,
                 };
+                if refresh_status {
+                    this.refresh_bots_status(cx);
+                }
                 cx.notify();
             })
             .ok();

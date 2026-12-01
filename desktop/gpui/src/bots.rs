@@ -447,6 +447,9 @@ impl Threadbear {
         self.bots.teams_available = value["teams"].as_bool().unwrap_or(false);
         self.bots.schedules_available = value["schedules"].as_bool().unwrap_or(false);
         self.bots.workspace_move.available = value["workspaceMoves"].as_bool().unwrap_or(false);
+        if !self.bots.workspace_move.available {
+            self.bots.workspace_move.visible = false;
+        }
         self.bots.groups.available = value["groups"].as_bool().unwrap_or(false);
         self.bots.groups.settings_available = value["groupSettings"].as_bool().unwrap_or(false);
         self.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);

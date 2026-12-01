@@ -2105,8 +2105,12 @@ async function main(): Promise<void> {
     });
   };
   const pollWorkspaceMoves = () => {
-    if (bots.workspaceMovesAvailable() && sync.botWorkersAvailable()) {
-      workspaceMoves().poll().catch(error => log.debug('Bot workspace move will retry', { error: String(error) }));
+    try {
+      if (bots.workspaceMovesAvailable() && sync.botWorkersAvailable()) {
+        workspaceMoves().poll().catch(error => log.debug('Bot workspace move will retry', { error: String(error) }));
+      }
+    } catch (error) {
+      log.debug('Bot workspace move will retry', { error: String(error) });
     }
   };
   Object.assign(methods, {
