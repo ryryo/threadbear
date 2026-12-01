@@ -168,7 +168,7 @@ test('the owner conversation panel can create, edit and pause a schedule for onl
     read: () => undefined, countMemory: () => 0, update: () => { throw new Error('Not used'); },
   });
   t.after(() => server.dispose());
-  const open = async (target: Parameters<typeof conversationSchedulePanel>[1]) => {
+  const open = async (target: Exclude<Parameters<typeof conversationSchedulePanel>[1], { kind: 'workspace' }>) => {
     const panel = conversationSchedulePanel(scheduler, target, () => {
       targets.verify(target);
       return { name: targets.label(target) };
@@ -206,4 +206,28 @@ test('the owner conversation panel can create, edit and pause a schedule for onl
   assert.equal(edited.body.schedule?.title, 'Revised');
   assert.equal(edited.body.schedule?.paused, true);
   assert.equal(scheduler.find(inGroup.body.schedule!.id).paused, false);
+});
+
+test('the workspace panel manages only local Bot schedules and creates from its current destinations', async () => {
+  const { h, chief, writer, conversations, scheduler, future } = setup();
+  const chat = conversations.create(chief.id, 'source');
+  const ordinary = await scheduler.create({ title: 'Ordinary', text: 'Check a normal thread', threadId: chat.threadId, at: future });
+  const destination = { kind: 'newConversation' as const, botId: chief.id };
+  const panel = conversationSchedulePanel(scheduler, { kind: 'workspace' }, () => ({ name: 'Bot schedules' }), {
+    catalog: () => ({ bots: [{ id: chief.id, name: chief.name }], rooms: [],
+      targets: [{ id: chief.id, name: chief.name, botTarget: destination }] }),
+    label: () => chief.name,
+  });
+  await assert.rejects(panel.run({ action: 'run', scheduleId: ordinary.id }), /No Bot schedule/);
+  await assert.rejects(panel.run({ action: 'create', title: 'Other Bot', text: 'Do work', at: future,
+    botTarget: { kind: 'newConversation', botId: writer.id } }), /Choose a Bot or Group/);
+  const created = await panel.run({ action: 'create', title: 'Check in', text: 'Read the draft', at: future,
+    botTarget: destination }) as { schedule: { id: string; updatedAt: string } };
+  const view = await panel.run({ action: 'list' }) as { schedules: { id: string }[] };
+  assert.deepEqual(view.schedules.map(row => row.id), [created.schedule.id]);
+  h.clock.advance(10);
+  await panel.run({ action: 'update', scheduleId: created.schedule.id, expectedUpdatedAt: created.schedule.updatedAt, paused: true });
+  assert.equal(scheduler.find(created.schedule.id).paused, true);
+  await assert.rejects(panel.run({ action: 'delete', scheduleId: ordinary.id, expectedUpdatedAt: ordinary.updatedAt }), /No Bot schedule/);
+  assert.equal(scheduler.find(ordinary.id).paused, false);
 });

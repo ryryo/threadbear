@@ -8,6 +8,7 @@ pub(super) struct ProfilePanel {
     pub(super) management: bool,
     pub(super) group_settings: bool,
     pub(super) chief_grants: bool,
+    pub(super) workspace_schedules: bool,
     pub(super) creation_available: bool,
     pub(super) creation_start: bool,
     current: Option<View>,
@@ -31,6 +32,7 @@ struct View {
     bot_id: Option<String>,
     group_id: Option<String>,
     chief_grants: Option<(String, String)>,
+    workspace_schedules: bool,
     session: Option<u64>,
     management: bool,
     panel: ThreadSummary,
@@ -43,8 +45,17 @@ impl ProfilePanel {
 
     pub(super) fn creating(&self) -> bool {
         self.current.as_ref().is_some_and(|view| {
-            view.bot_id.is_none() && view.group_id.is_none() && view.chief_grants.is_none()
+            view.bot_id.is_none()
+                && view.group_id.is_none()
+                && view.chief_grants.is_none()
+                && !view.workspace_schedules
         })
+    }
+
+    pub(super) fn showing_workspace_schedules(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|view| view.workspace_schedules)
     }
 
     pub(super) fn chief_grants(&self) -> Option<(&str, &str)> {
@@ -147,7 +158,7 @@ impl Threadbear {
                                         panels: Some(vec![json!({ "id": PANEL, "title": tr!("Group settings"), "kind": "url", "url": address })]),
                                         ..Default::default()
                                     };
-                                    this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: Some(group), chief_grants: None, session: Some(session), management: true, panel });
+                                    this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: Some(group), chief_grants: None, workspace_schedules: false, session: Some(session), management: true, panel });
                                     cx.notify();
                                     return;
                                 }
@@ -223,7 +234,7 @@ impl Threadbear {
                                         ..Default::default()
                                     };
                                     this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: None,
-                                        chief_grants: Some((team, chief)), session: Some(session), management: true, panel });
+                                        chief_grants: Some((team, chief)), workspace_schedules: false, session: Some(session), management: true, panel });
                                     cx.notify();
                                     return;
                                 }
@@ -244,14 +255,14 @@ impl Threadbear {
         }).detach();
     }
 
-    pub(super) fn close_original_chief_grants(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn close_original_owner_panel(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let matched = self
             .bots
             .profile_panel
             .current
             .as_ref()
             .is_some_and(|view| {
-                view.chief_grants.is_some()
+                (view.chief_grants.is_some() || view.workspace_schedules)
                     && view.id == id
                     && self.client.connected_session() == view.session
             });
@@ -259,6 +270,69 @@ impl Threadbear {
             self.dismiss_bot_profile(true, cx);
         }
         matched
+    }
+
+    pub(super) fn uses_original_workspace_schedules(&self, cx: &App) -> bool {
+        cfg!(target_os = "macos")
+            && self.bots.profile_panel.workspace_schedules
+            && crate::web_runtime::runtime(cx).is_some_and(|view| {
+                view.read(cx).state == threadbear_core::web_runtime::State::Ready
+            })
+    }
+
+    pub(super) fn original_workspace_schedules_is_selected(&self) -> bool {
+        self.home_page() == Some(SidebarMode::Bots)
+            && self.open_project().is_none()
+            && self.bots.show_schedules
+            && !self.bots.workspace_move.visible
+    }
+
+    pub(super) fn open_original_workspace_schedules(&mut self, cx: &mut Context<Self>) {
+        if self.bots.busy || !self.original_workspace_schedules_is_selected() {
+            return;
+        }
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        self.dismiss_bot_profile(false, cx);
+        let client = self.client.clone();
+        self.bots.busy = true;
+        self.bots.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = call(client, "bots.profilePanel.open", json!({ "conversationSchedules": { "kind": "workspace" } })).await;
+            this.update(cx, |this, cx| {
+                this.bots.busy = false;
+                let same_connection = this.client.connected_session() == Some(session);
+                let selected = same_connection && this.original_workspace_schedules_is_selected();
+                if let Ok(value) = result {
+                    if let Ok(lease) = serde_json::from_value::<Lease>(value) {
+                        if selected {
+                            let language = threadbear_core::i18n::active_locale().name();
+                            let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
+                            if let Some(address) = lease.address(language, theme, "/conversation-schedules") {
+                                let panel = ThreadSummary {
+                                    panels: Some(vec![json!({ "id": PANEL, "title": tr!("Bot schedules"), "kind": "url", "url": address })]),
+                                    ..Default::default()
+                                };
+                                this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: None, chief_grants: None,
+                                    workspace_schedules: true, session: Some(session), management: false, panel });
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        if same_connection {
+                            this.revoke_profile(lease.id, None, cx);
+                        }
+                    }
+                }
+                if selected {
+                    this.load_bot_schedules(cx);
+                    this.bots.error = Some(tr!("Could not open scheduled tasks.").into());
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 
     pub(super) fn open_original_profile(&mut self, cx: &mut Context<Self>) {
@@ -346,7 +420,7 @@ impl Threadbear {
                             panels: Some(vec![json!({ "id": PANEL, "title": if create { tr!("New Bot") } else { tr!("Profile") }, "kind": "url", "url": address })]),
                             ..Default::default()
                         };
-                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, group_id: None, chief_grants: None, session, management, panel });
+                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, group_id: None, chief_grants: None, workspace_schedules: false, session, management, panel });
                         cx.notify();
                         return;
                     }
@@ -608,6 +682,13 @@ impl Threadbear {
         };
         self.new_chat_creation_closed(false);
         self.revoke_profile(view.id, None, cx);
+        if view.workspace_schedules {
+            if refresh && self.bots.show_schedules {
+                self.load_bot_schedules(cx);
+            }
+            cx.notify();
+            return;
+        }
         if view.chief_grants.is_some() {
             if refresh && self.bots.show_teams {
                 self.load_bot_teams(cx);
@@ -653,7 +734,9 @@ impl Threadbear {
             .child(
                 bot_button(
                     "bot-profile-close",
-                    if self.bots.profile_panel.chief_grants().is_some() {
+                    if self.bots.profile_panel.showing_workspace_schedules() {
+                        tr!("Close schedules")
+                    } else if self.bots.profile_panel.chief_grants().is_some() {
                         tr!("Close Chief grants")
                     } else if self.bots.profile_panel.group().is_some() {
                         tr!("Close Group settings")

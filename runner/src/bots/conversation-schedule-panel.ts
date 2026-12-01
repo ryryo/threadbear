@@ -1,11 +1,16 @@
 import { z } from 'zod';
-import { ErrorCode, RpcError, type Schedule } from '../protocol.ts';
+import { ErrorCode, RpcError, type BotScheduleTarget, type Schedule } from '../protocol.ts';
 import type { Scheduler } from '../schedules.ts';
 
 const id = z.uuid();
+const newDestination = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('newConversation'), botId: id }),
+  z.strictObject({ kind: z.literal('group'), groupId: id }),
+]);
 export const schedulePanelTarget = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('conversation'), botId: id, conversationId: id, threadId: id }),
   z.strictObject({ kind: z.literal('group'), groupId: id }),
+  z.strictObject({ kind: z.literal('workspace') }),
 ]);
 const timing = {
   at: z.iso.datetime().optional(),
@@ -18,7 +23,7 @@ const scheduleId = id;
 const expectedUpdatedAt = z.iso.datetime();
 export const schedulePanelAction = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
-  z.strictObject({ action: z.literal('create'), ...timing, title, text }),
+  z.strictObject({ action: z.literal('create'), ...timing, title, text, botTarget: newDestination.optional() }),
   z.strictObject({ action: z.literal('update'), scheduleId, expectedUpdatedAt, ...timing,
     title: title.optional(), text: text.optional(), paused: z.boolean().optional() }),
   z.strictObject({ action: z.literal('delete'), scheduleId, expectedUpdatedAt }),
@@ -29,7 +34,16 @@ type Target = z.infer<typeof schedulePanelTarget>;
 type Action = z.infer<typeof schedulePanelAction>;
 type ScheduleStore = Pick<Scheduler, 'botScheduleList' | 'find' | 'create' | 'update' | 'delete' | 'runNow'>;
 
-function scheduleRow(row: Schedule, target: Target, name: string) {
+type Destination = z.infer<typeof newDestination>;
+type RosterItem = { id: string; name: string };
+type WorkspaceScheduleCatalog = {
+  bots: RosterItem[];
+  rooms: RosterItem[];
+  targets: (RosterItem & { botTarget: Destination })[];
+};
+type WorkspaceSchedules = { catalog: () => WorkspaceScheduleCatalog; label: (target: BotScheduleTarget) => string };
+
+function scheduleRow(row: Schedule, target: BotScheduleTarget, name: string) {
   const { id, title, text, at, cron, timezone, paused, finishedAt, nextRunAt, updatedAt, runs, lastRun, runRequestedAt } = row;
   return {
     id, title, text, at, cron, timezone, paused, finishedAt, nextRunAt, updatedAt, runs, runRequestedAt, botTarget: target,
@@ -37,13 +51,20 @@ function scheduleRow(row: Schedule, target: Target, name: string) {
   };
 }
 
-export function conversationSchedulePanel(scheduler: ScheduleStore, target: Target, subject: () => { name: string } | undefined) {
+export function conversationSchedulePanel(scheduler: ScheduleStore, target: Target,
+  subject: () => { name: string } | undefined, workspace?: WorkspaceSchedules) {
   const belongs = ({ botTarget }: Schedule) => {
+    if (target.kind === 'workspace') return botTarget !== undefined;
     if (target.kind === 'group') return botTarget?.kind === 'group' && botTarget.groupId === target.groupId;
     return botTarget?.kind === 'conversation' && botTarget.botId === target.botId &&
       botTarget.conversationId === target.conversationId && botTarget.threadId === target.threadId;
   };
   const find = (id: string) => {
+    if (target.kind === 'workspace') {
+      const row = scheduler.botScheduleList().find(item => item.id === id);
+      if (!row?.botTarget) throw new RpcError(ErrorCode.scheduleNotFound, 'No Bot schedule on this Runner.');
+      return row;
+    }
     const row = scheduler.find(id);
     if (!belongs(row)) throw new RpcError(ErrorCode.scheduleNotFound, 'No reservation in this conversation.');
     return row;
@@ -52,15 +73,29 @@ export function conversationSchedulePanel(scheduler: ScheduleStore, target: Targ
     subject,
     async run(input: Action) {
       const owner = subject();
-      if (!owner) throw new RpcError(ErrorCode.notAllowed, 'Reopen the reservations for this conversation.');
-      const view = (row: Schedule) => scheduleRow(row, target, owner.name);
+      if (!owner || (target.kind === 'workspace' && !workspace)) {
+        throw new RpcError(ErrorCode.notAllowed, 'Reopen these Bot schedules.');
+      }
+      const view = (row: Schedule) => {
+        if (!row.botTarget) throw new RpcError(ErrorCode.scheduleNotFound, 'No Bot schedule on this Runner.');
+        return scheduleRow(row, row.botTarget, workspace ? workspace.label(row.botTarget) : owner.name);
+      };
       const { action } = input;
       switch (action) {
         case 'list':
-          return { name: owner.name, target, schedules: scheduler.botScheduleList().filter(belongs).map(view) };
+          return { name: owner.name, target, schedules: scheduler.botScheduleList().filter(belongs).map(view),
+            ...(workspace && { catalog: workspace.catalog() }) };
         case 'create': {
-          const { action: _action, ...draft } = input;
-          return { schedule: view(await scheduler.create({ ...draft, botTarget: target })) };
+          const { action: _action, botTarget, ...draft } = input;
+          if (target.kind !== 'workspace') {
+            if (botTarget) throw new RpcError(ErrorCode.badParams, 'Choose this conversation.');
+            return { schedule: view(await scheduler.create({ ...draft, botTarget: target })) };
+          }
+          const selected = workspace?.catalog().targets.find(({ botTarget: candidate }) => candidate.kind === 'group'
+            ? botTarget?.kind === 'group' && botTarget.groupId === candidate.groupId
+            : botTarget?.kind === 'newConversation' && botTarget.botId === candidate.botId);
+          if (!selected) throw new RpcError(ErrorCode.badParams, 'Choose a Bot or Group from this workspace.');
+          return { schedule: view(await scheduler.create({ ...draft, botTarget: selected.botTarget })) };
         }
         case 'update': {
           const { action: _action, expectedUpdatedAt, ...patch } = input;

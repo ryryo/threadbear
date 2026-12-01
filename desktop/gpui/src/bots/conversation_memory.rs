@@ -617,7 +617,7 @@ impl Threadbear {
         cx.defer(move |cx| {
             let _ = main_window.update(cx, |_, window, cx| {
                 entity.update(cx, |app, cx| {
-                    if app.close_original_chief_grants(&id, cx) {
+                    if app.close_original_owner_panel(&id, cx) {
                         crate::web_panels::keyboard_to_app(window);
                         return;
                     }

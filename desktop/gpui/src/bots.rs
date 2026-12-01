@@ -448,6 +448,8 @@ impl Threadbear {
         self.bots.workers_available = value["workers"].as_bool().unwrap_or(false);
         self.bots.teams_available = value["teams"].as_bool().unwrap_or(false);
         self.bots.schedules_available = value["schedules"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.workspace_schedules =
+            value["workspaceSchedulesPanel"].as_bool().unwrap_or(false);
         self.bots.conversation_memory.schedules_available =
             value["conversationSchedules"].as_bool().unwrap_or(false);
         self.bots.workspace_move.available = value["workspaceMoves"].as_bool().unwrap_or(false);
@@ -899,7 +901,14 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.bots.profile_panel.active() {
-            if let Some((team, chief)) = self.bots.profile_panel.chief_grants() {
+            if self.bots.profile_panel.showing_workspace_schedules() {
+                if self.uses_original_workspace_schedules(cx)
+                    && self.original_workspace_schedules_is_selected()
+                {
+                    return self.render_original_profile(window, cx);
+                }
+                self.dismiss_bot_profile(false, cx);
+            } else if let Some((team, chief)) = self.bots.profile_panel.chief_grants() {
                 if self.uses_original_chief_grants(cx)
                     && self.original_chief_is_selected(team, chief)
                     && !self.bots.workspace_move.visible

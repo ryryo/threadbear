@@ -192,6 +192,7 @@ export class BotRuntime {
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks, teams: this.teamsAvailable(),
       groups, groupSettings: groups, groupSettingsPanel: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
       chiefGrantPanel: this.teamsAvailable(), conversationTasks: tasks, conversationSchedules: this.botSchedulesAvailable(),
+      workspaceSchedulesPanel: this.botSchedulesAvailable(),
       memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
@@ -313,6 +314,26 @@ export class BotRuntime {
           if (!connection || !scheduler) throw new RpcError(ErrorCode.notAllowed, 'Open conversation schedules from the local Threadbear app.');
           const target = input.data.conversationSchedules;
           const available = () => authorized() && this.botSchedulesAvailable();
+          if (target.kind === 'workspace') {
+            return this.profilePanel.openConversationSchedules(connection, available,
+              conversationSchedulePanel(scheduler, target, () => available() ? { name: 'Bot schedules' } : undefined, {
+                catalog: () => {
+                  const bots = this.repo().list();
+                  const groups = this.groupsAvailable() ? this.groups().store.list() : [];
+                  return {
+                    bots: bots.map(({ id, name }) => ({ id, name })),
+                    rooms: groups.map(({ id, title }) => ({ id, name: title })),
+                    targets: [
+                      ...bots.filter(bot => !bot.archivedAt && !bot.privacy?.moving).map(({ id, name }) =>
+                        ({ id, name, botTarget: { kind: 'newConversation' as const, botId: id } })),
+                      ...groups.filter(group => !group.archivedAt).map(({ id, title }) =>
+                        ({ id, name: title, botTarget: { kind: 'group' as const, groupId: id } })),
+                    ],
+                  };
+                },
+                label: destination => this.scheduledTargets().label(destination),
+              }));
+          }
           const selected = target.kind === 'conversation' ? this.conversationBotPanelSubject(target, available) : undefined;
           const groupTeam = target.kind === 'group' ? this.groups().store.get(target.groupId).group.teamId : undefined;
           const subject = () => {

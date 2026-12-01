@@ -2369,6 +2369,38 @@ async function setProfileField(world: BotWorld, label: string, text: string) {
   })()`);
 }
 
+When('I open the original workspace schedule list', async function (this: BotWorld) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await click(this, 'Bot schedules');
+  this.profileUrl = await this.until('the workspace schedule list to load', dump =>
+    profilePages(dump).find(page => page.key.includes('/conversation-schedules?lang=') && !page.hidden && page.loading === false)?.key,
+  75_000);
+  await waitForOriginalMemory(this, '.tb-conversation-schedules', 'No scheduled tasks yet.');
+});
+
+When('I create and pause a reservation for the workspace Bot', async function (this: BotWorld) {
+  await clickProfileSetting(this, 'New task');
+  await setProfileField(this, 'Name', 'Read the workspace draft');
+  await setProfileField(this, 'What to do', 'Prepare a short summary');
+  await clickProfileSetting(this, 'Create task');
+  await waitForOriginalMemory(this, '.bt-task-title', 'Read the workspace draft');
+  await clickProfileSetting(this, 'Pause task');
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(\'button[aria-label="Resume task"]\'))');
+});
+
+Then('the paused reservation starts a new conversation with {string}', async function (this: BotWorld, botName: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const { bots, schedules } = await this.app.withManagedRunner(async client => ({
+    bots: (await client.call<{ bots: { id: string; name: string }[] }>('bots.list', {})).bots,
+    schedules: (await client.call<{ schedules: { paused: boolean; title: string; botTarget?: { kind: string; botId?: string } }[] }>(
+      'bots.schedules.list', {})).schedules,
+  }));
+  const bot = bots.find(item => item.name === botName);
+  assert.ok(bot);
+  assert.deepEqual(schedules.find(row => row.title === 'Read the workspace draft')?.botTarget, { kind: 'newConversation', botId: bot.id });
+  assert.equal(schedules.find(row => row.title === 'Read the workspace draft')?.paused, true);
+});
+
 When('I create, rename and pause a schedule in the conversation panel', async function (this: BotWorld) {
   await clickProfileSetting(this, 'New task');
   await setProfileField(this, 'Name', 'Read the daily draft');

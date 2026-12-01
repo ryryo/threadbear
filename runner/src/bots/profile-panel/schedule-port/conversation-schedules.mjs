@@ -11,17 +11,23 @@ const { SchedulesPage } = createScheduleViews({
 });
 
 export function ConversationSchedules({ initial, request }) {
-  const { name, target } = initial;
+  const { name, target, catalog } = initial;
+  const workspace = target.kind === 'workspace';
   const actions = useMemo(() => createRunnerScheduleActions({
     list: () => request({ action: 'list' }),
     create: ({ botTarget, ...fields }) => {
+      if (workspace) return request({ action: 'create', botTarget, ...fields });
       if (!sameScheduleTarget(botTarget, target)) throw new Error('Choose this conversation.');
       return request({ action: 'create', ...fields });
     },
     update: fields => request({ action: 'update', ...fields }),
     remove: fields => request({ action: 'delete', ...fields }),
     run: fields => request({ action: 'run', ...fields }),
-  }), [target, request]);
+  }), [target, request, workspace]);
+  if (workspace) {
+    const { bots, rooms, targets } = catalog;
+    return h('main', { className: 'tb-conversation-schedules' }, h(SchedulesPage, { actions, roster: { bots, rooms }, targets }));
+  }
   const group = target.kind === 'group';
   const selected = { id: group ? target.groupId : target.botId, name };
   const roster = group ? { bots: [], rooms: [selected] } : { bots: [selected], rooms: [] };

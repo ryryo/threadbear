@@ -46,7 +46,11 @@ impl Threadbear {
         self.dismiss_conversation_memory(cx);
         self.bots.groups.visible = false;
         self.bots.show_teams = false;
-        self.load_bot_schedules(cx);
+        if self.uses_original_workspace_schedules(cx) {
+            self.open_original_workspace_schedules(cx);
+        } else {
+            self.load_bot_schedules(cx);
+        }
     }
 
     pub(crate) fn load_bot_schedules(&mut self, cx: &mut Context<Self>) {

@@ -796,6 +796,15 @@ Feature: Bot workspace
 
 
   @bots.schedules @bots @web-runtime @swift-pending
+  Scenario: Open and pause a Bot reservation from the original workspace schedule list
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Runner has saved Bot "Editor"
+    When I open the original workspace schedule list
+    And I create and pause a reservation for the workspace Bot
+    Then the paused reservation starts a new conversation with "Editor"
+
+  @bots.schedules @bots @web-runtime @swift-pending
   Scenario: The Bot conversation keeps its draft while its original schedule is created, edited and paused
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -811,7 +820,8 @@ Feature: Bot workspace
   Scenario: The Group has its own original schedule card and retains its composer
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
-    When I create a Bot called "Writer" from the Bots page
+    And the isolated Runner has saved Bot "Writer"
+    When I open the saved Bot "Writer" from the Bots workspace
     And I create a Group called "Editorial" with "Writer"
     And I start a draft in the Group conversation
     And I open the original conversation schedule panel

@@ -729,12 +729,19 @@ post receipt. This lets a Runner retry without generating another input or
 a second conversation for the same fire.
 
 The Mac opens the scheduled tasks panel through `bots.profilePanel.open`
-with `conversationSchedules: {botId, conversationId, threadId}` or
-`conversationSchedules: {groupId}`. A local owner lease ties the panel to
+with `conversationSchedules: {kind: 'conversation', botId, conversationId, threadId}` or
+`conversationSchedules: {kind: 'group', groupId}`. A local owner lease ties the panel to
 that exact conversation. The Runner checks the target again for each action
 and limits the list and changes to schedules owned by that target. The
 panel can create, edit, pause, resume, delete and run those schedules. The
 existing native controls remain available with older Runners.
+
+The Bots workspace can open the same panel with
+`conversationSchedules: {kind: 'workspace'}` when the Runner advertises
+`workspaceSchedulesPanel`. The local owner lease lists only Bot schedules
+owned by that Runner. Each action rechecks ownership. Creation selects one
+of the panel's current Bot or Group destinations. Ordinary schedules and
+schedules owned by other Runners stay outside this view.
 
 A scheduled delivery uses the lower of the recorded permission ceiling
 and the current Bot or Group limit. A schedule still points to the same
