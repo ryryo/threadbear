@@ -754,6 +754,18 @@ pub struct InApp {
 /// What `put_in_app` leaves in the bundle to say which build it put there.
 pub const IN_APP_MARKER: &str = "threadbear-web-runtime";
 
+/// Mark the signed bundle's public runtime version, readable by anyone who can run it.
+pub fn mark_bundled_runtime(bundle: &Path) -> Result<(), String> {
+    let marker = InApp {
+        bundle: bundle.to_owned(),
+    }
+    .marker();
+    std::fs::create_dir_all(marker.parent().ok_or("Resources")?)
+        .map_err(|e| format!("couldn't make the bundle's Resources: {e}"))?;
+    std::fs::write(marker, CEF_VERSION)
+        .map_err(|e| format!("couldn't mark the bundle's runtime: {e}"))
+}
+
 /// The runtime build an app bundle has inside it: its marker's, if the
 /// framework, its sandbox library and every helper are there too. Any build,
 /// not only this binary's: an update's bundle can have a newer one. The
@@ -897,10 +909,7 @@ pub fn put_in_app(
         )
         .map_err(|e| format!("couldn't write {name}'s Info.plist: {e}"))?;
     }
-    std::fs::create_dir_all(in_app.marker().parent().ok_or("Resources")?)
-        .map_err(|e| format!("couldn't make the bundle's Resources: {e}"))?;
-    std::fs::write(in_app.marker(), CEF_VERSION)
-        .map_err(|e| format!("couldn't mark the bundle's runtime: {e}"))?;
+    mark_bundled_runtime(app)?;
     Ok(true)
 }
 
