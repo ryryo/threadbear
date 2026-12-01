@@ -448,7 +448,7 @@ if [ -n "$PASSES" ]; then
   if mkdir -p "$PASSES/steps" "$PASSES/tests" && "$NODE" "$ROOT/scripts/check-cache.mjs" tree "$ROOT" "$LOGS/tree" 2>/dev/null; then
     # When and on which branch, for the line a skip prints. A check host's
     # copy is always on main, so there it's when alone.
-    PASSES_BY="$(date '+%d %b %H:%M')"
+    PASSES_BY="$(LC_ALL=C date '+%d %b %H:%M')"
     if [ -z "${THREADBEAR_CHECK_CHANGED_FILE:-}" ]; then
       PASSES_BY="$PASSES_BY on $(source_git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "a copy")"
     fi
