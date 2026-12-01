@@ -106,7 +106,7 @@ test('bot_remember creates a linked topic and replaces a saved fact without chan
   let runtime: BotRuntime;
   const h = makeHarness(tmpDir(), {}, { botContext: rec => runtime.context(rec) });
   runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
-    enabled: () => true, guarded: () => true, owns: () => true });
+    guarded: () => true, owns: () => true });
   const { bot } = runtime.methods['bots.create']({ name: 'Writer' }) as { bot: { id: string } };
   const { thread } = runtime.methods['bots.conversations.create']({ botId: bot.id, operationId: 'test-writer' }) as { thread: { id: string } };
   h.runner.send(thread.id, 'Remember where the travel documents are.');
@@ -140,7 +140,7 @@ test('a Team Chief remembers shared and resident notes while an ordinary Team me
   const team = repo.createTeam('Editorial', [chief.id, member.id], h.runner.isoNow());
   repo.setChief(team.id, team.revision, chief.id, { main: true }, h.runner.isoNow());
   runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
-    enabled: () => true, guarded: () => true, owns: () => true });
+    guarded: () => true, owns: () => true });
   const active = async (id: string) => {
     const { thread } = runtime.methods['bots.conversations.create']({ botId: id, operationId: id }) as { thread: { id: string } };
     h.runner.send(thread.id, 'Remember the editorial guidance.');
