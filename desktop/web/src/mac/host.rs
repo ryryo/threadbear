@@ -15,6 +15,7 @@ pub use super::status::{status, Status};
 use cef::{args::Args, *};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -458,7 +459,7 @@ extern "C" fn tb_cef_finish_shutdown() {
     super::panel::release_contexts();
     sealed::release_context();
     shutdown();
-    eprintln!("threadbear-web: Chromium shut down");
+    let _ = writeln!(std::io::stderr(), "threadbear-web: Chromium shut down");
     for action in AFTER_SHUTDOWN.take() {
         action();
     }
