@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="add_a_card">カードを追加</string>
+    <string name="add_photo_or_video">写真や動画を追加</string>
     <string name="add_a_photo">写真を追加</string>
     <string name="allow">許可</string>
     <string name="allow_always">常に許可</string>
@@ -79,6 +80,7 @@
     <string name="read_the_plan">計画を読む</string>
     <string name="recommended">おすすめ</string>
     <string name="remove">取り除く</string>
+    <string name="remove_video">動画を取り除く</string>
     <string name="remove_photo">写真を取り除く</string>
     <string name="removed_title">%1$sを取り除きました</string>
     <string name="rename">名前を変更</string>

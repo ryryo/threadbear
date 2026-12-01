@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="add_a_card">Add a card</string>
+    <string name="add_photo_or_video">Add photo or video</string>
     <string name="add_a_photo">Add a photo</string>
     <string name="allow">Allow</string>
     <string name="allow_always">Always</string>
@@ -79,6 +80,7 @@
     <string name="read_the_plan">Read the plan</string>
     <string name="recommended">Recommended</string>
     <string name="remove">Remove</string>
+    <string name="remove_video">Remove video</string>
     <string name="remove_photo">Remove photo</string>
     <string name="removed_title">Removed %1$s</string>
     <string name="rename">Rename</string>

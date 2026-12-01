@@ -1,4 +1,4 @@
-import { msg, useMessages } from 'gt-react';
+import { msg, T, useMessages } from 'gt-react';
 // Another lab's review as a quiet row over its turn's reply, as the Mac draws
 // it (desktop/gpui/src/rows/lab_review.rs): who reviewed and how it came out,
 // folded to that one line until clicked, then each finding with what was done

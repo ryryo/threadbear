@@ -29,5 +29,10 @@ fn stage_runtime() -> Result<(), String> {
             core::InstallError::Cancelled => "runtime unpacking was cancelled".into(),
         },
     )?;
-    core::make_application_helpers(&bundle, &bin, id)
+    core::make_application_helpers(&bundle, &bin, id)?;
+    std::fs::write(
+        bundle.join("Contents/Resources").join(core::IN_APP_MARKER),
+        core::CEF_VERSION,
+    )
+    .map_err(|e| e.to_string())
 }

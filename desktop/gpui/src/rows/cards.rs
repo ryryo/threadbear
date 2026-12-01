@@ -1777,9 +1777,15 @@ impl ThreadPane {
             tr!("Open review").to_owned()
         };
         let open_tip = if review.is_pending() {
-            threadbear_core::trf!("Open the {plural} side by side to pick and reply", plural = plural)
+            threadbear_core::trf!(
+                "Open the {plural} side by side to pick and reply",
+                plural = plural
+            )
         } else {
-            threadbear_core::trf!("Open the review to look at the {plural} and what was sent", plural = plural)
+            threadbear_core::trf!(
+                "Open the review to look at the {plural} and what was sent",
+                plural = plural
+            )
         };
         let opened = review.clone();
         let head = v_flex().child(

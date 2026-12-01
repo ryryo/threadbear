@@ -1383,6 +1383,7 @@ export function toThreadDoc(t: ThreadSummary, runnerId: string, now: number, pen
 // Every top-level and nested field of ThreadDoc, enforced by TypeScript so
 // adding a field anywhere in ThreadDoc requires declaring its shape here too.
 export const THREAD_DOC_SHAPE = {
+  botLink: { botId: 1, conversationId: 1, taskId: 1, groupId: 1 },
   threadId: 1,
   runnerId: 1,
   title: 1,
@@ -1468,6 +1469,7 @@ export function threadSchemaFor(v: number, archived: boolean): { sid: string; sh
   const cached = threadSchemaMemo.get(key);
   if (cached) return cached;
   const out: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE };
+  if (v < BOT_WORKSPACE_API_VERSION) delete out.botLink;
   if (archived) {
     delete out.earliestSeq;
     delete out.links;

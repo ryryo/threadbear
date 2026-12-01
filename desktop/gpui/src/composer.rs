@@ -2881,7 +2881,9 @@ impl Render for Composer {
         let placeholder: SharedString = match &moving {
             Some(line) => line.clone().into(),
             None if self.editing.is_some() => tr!("Your message…").into(),
-            None if paused_coordinator => tr!("Coordinator is paused. Resume above to send…").into(),
+            None if paused_coordinator => {
+                tr!("Coordinator is paused. Resume above to send…").into()
+            }
             None if self.open_card(cx).is_none() && bot_name.is_some() => threadbear_core::trf!(
                 "Message {name}",
                 name = bot_name.as_deref().unwrap_or_default()

@@ -766,7 +766,7 @@ export class CodexSession implements AgentSession {
       runsAsCode: (file) => runsAsCodeByName(file) || (opts.runsAsCode?.(file) ?? false),
       callTool: async (params, o) => {
         const r = await this.tools.call(params, o);
-        const text = r.contentItems.map((c) => c.text).join('');
+        const text = r.contentItems.map((c) => c.type === 'inputText' ? c.text : '').join('');
         if (!o.fromChild && params.tool === 'end_turn' && this.turn && endTurnTaken({ ok: r.success, text })) this.turn.endTurnTaken = true;
         return r;
       },

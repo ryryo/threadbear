@@ -3683,7 +3683,7 @@ test('every mutation is counted for the estimate of Convex use, and the warning 
       use: new ConvexUseTally({ home }),
       post: async (_kind, fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null),
     });
-  const sync = make(true);
+  const sync = make({ full: true });
   sync.start();
   await sync.flushNow();
   const before = sync.status().use!.sent;

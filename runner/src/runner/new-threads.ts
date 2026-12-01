@@ -342,7 +342,7 @@ export const newThreadsPart = {
       ...(params.coordinatorHelperFor ? { coordinatorHelperFor: params.coordinatorHelperFor } : {}),
     };
     const selectedModel = usesFallback ? model : model || this.defaultModelFor(account.provider);
-    const effort = params.useModelDefaultEffort ? undefined : effort;
+    const effort = params.useModelDefaultEffort ? undefined : params.effort ?? this.defaultEffortFor(account.provider);
     const checked = this.checkSettings(account, selectedModel, effort);
     if (usesFallback && fallbackModel !== null) {
       const uses = checked.model ?? account.defaultModel;

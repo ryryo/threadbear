@@ -11,7 +11,6 @@
 //   a thread wherever it is.
 import type { StartRequest } from './cross-runner.ts';
 import type { SecretAnswer, SecretRequest } from './runner/approvals.ts';
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
