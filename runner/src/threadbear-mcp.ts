@@ -2765,22 +2765,20 @@ export function buildThreadbearTools(
     )] : []),
     ...(botTeams ? [
       tool('bot_team', 'Read this Bot’s team, current revision and your granted management operations.', {}, handle(() => JSON.stringify(botTeams.read(selfId)))),
-      tool('create_bot', codex
-        ? 'Create a Bot with a template the owner granted this Chief.'
-        : 'Create a Bot with a template the owner granted this Chief. To include it in a Group in this request, give the call a unique operationId (UUID). Save the returned Bot ID and teamRevision.', {
+      tool('create_bot', 'Create a Bot with a template the owner granted this Chief. To include it in a Group in this request, give the call a unique operationId (UUID). Save the returned Bot ID and teamRevision.', {
         teamRevision: z.int().positive(), template: z.string().min(1), name: z.string().min(1),
-        ...(!codex && { operationId: z.uuid().toLowerCase().optional() }),
+        operationId: z.uuid().toLowerCase().optional(),
       }, handle(({ teamRevision, template, name, operationId }, extra) => {
         if (extra?.signal?.aborted) throw new Error('This Chief creation was cancelled.');
         if (operationId) return JSON.stringify(botTeams.createBotForRequest(selfId, teamRevision, template, name, operationId));
         const { bot } = botTeams.createBot(selfId, teamRevision, template, name);
         return `Created ${bot.name} (${bot.id}).`;
       })),
-      ...(!codex ? [tool('create_group', 'Create a Group from exact Bot IDs in this Chief’s grant, including IDs returned by permitted create_bot calls in this request. Include the Chief as an allowed member. Use the latest teamRevision from bot_team or create_bot and reuse the same operationId on retry.',
+      tool('create_group', 'Create a Group from exact Bot IDs in this Chief’s grant, including IDs returned by permitted create_bot calls in this request. Include the Chief as an allowed member. Use the latest teamRevision from bot_team or create_bot and reuse the same operationId on retry.',
         chiefGroupInput.shape, handle((input, extra) => {
           if (extra?.signal?.aborted) throw new Error('This Chief creation was cancelled.');
           return JSON.stringify(botTeams.createGroupForRequest(selfId, input));
-        }))] : []),
+        })),
       tool('update_bot', 'Update the specific Bot profile fields the owner granted this Chief.', {
         teamRevision: z.int().positive(), botId: z.uuid(), botRevision: z.int().positive(),
         name: z.string().min(1).optional(), role: z.string().optional(), instructions: z.string().optional(),

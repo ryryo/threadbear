@@ -508,7 +508,9 @@ set gives the Chief no management authority.
 
 In a regular Chief conversation started by the local owner, an approved
 `create_bot` call with an `operationId` saves a creation receipt for that
-exact request. Resumed tools may still call the original form. An approved
+exact request. New Codex sessions advertise the same Chief creation calls.
+The Codex adapter binds the arguments to its own active turn after the
+normal tool permission check. Resumed tools may still call the original form. An approved
 `create_group` calls out the exact member IDs and includes the Chief. The
 owner's grant can include named templates from `createBot` through
 `sameRequestTemplateIds`. A Bot from one of those templates is eligible only

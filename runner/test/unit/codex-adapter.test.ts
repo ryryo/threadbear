@@ -1426,3 +1426,41 @@ test('MCP tool-approval elicitations match open mcpToolCall items and respect Fu
   await genuine;
   await h.session.end();
 });
+
+test('Codex binds a Chief Group creation only for an allowed call on its current owner turn', async t => {
+  const events: string[] = [];
+  const create = tool('create_group', 'Create the permitted Group.', { operationId: z.string() }, async () => {
+    events.push('saved');
+    return { content: [{ type: 'text', text: 'Created Editorial Desk.' }] };
+  });
+  const h = await open({ permissionMode: 'ask', deps: { toolsFor: () => [create] },
+    bindChiefCreation: (name, args) => {
+      assert.equal(name, 'create_group');
+      assert.deepEqual(args, { operationId: 'receipt' });
+      events.push('bound');
+    },
+  });
+  t.after(async () => { await h.session.end(); });
+  await started(h);
+  h.session.send({ id: 'm1', text: 'Create an Editorial Desk with the selected team.', images: [] });
+  await turnStarts(h, 'u1');
+  const call = async (turnId: string) => {
+    const reply = await h.conn.serverRequest('item/tool/call', {
+      threadId: 'th-1', turnId, callId: 'chief-tool', namespace: 'threadbear', tool: 'create_group', arguments: { operationId: 'receipt' },
+    });
+    const { success, contentItems } = reply.result as { success: boolean; contentItems: { text: string }[] };
+    return { success, message: contentItems[0]?.text };
+  };
+  h.rec.state.approve = async () => ({ decision: 'deny' });
+  assert.equal((await call('u1')).success, false);
+  assert.equal(events.length, 0);
+  h.rec.state.approve = async () => {
+    events.push('allowed');
+    return { decision: 'allow' };
+  };
+  assert.equal((await call('other-turn')).success, false);
+  events.length = 0;
+  const allowed = await call('u1');
+  assert.equal(allowed.success, true, allowed.message);
+  assert.deepEqual(events, ['allowed', 'bound', 'saved']);
+});

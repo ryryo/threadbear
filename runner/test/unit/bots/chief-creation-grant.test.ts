@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { BotGroups } from '../../../src/bots/groups.ts';
 import { GroupStore } from '../../../src/bots/group-store.ts';
 import { buildThreadbearTools } from '../../../src/threadbear-mcp.ts';
+import { CodexTools, type ToolDefinition } from '../../../src/adapters/codex/tools.ts';
 import { BotConversations } from '../../../src/bots/conversations.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotTeams } from '../../../src/bots/teams.ts';
@@ -141,8 +142,23 @@ for (const [name, allowCoder, lostResult] of [
       await tick();
       h.adapter.last.init();
       await tick();
-      const tools = buildThreadbearTools(h.runner, threadId, Date.now, undefined, undefined, undefined, { botTeams: teams });
+      // The normal request also uses the real app-server tool definitions and
+      // Runner gate. The adapter's turn binding is covered in codex-adapter.test.
+      const codex = allowCoder && !lostResult;
+      const tools = buildThreadbearTools(h.runner, threadId, Date.now, undefined, undefined, undefined,
+        { botTeams: teams, ...(codex && { provider: 'codex' }) });
+      const codexGate = new CodexTools(tools as ToolDefinition[], {
+        requestApproval: async () => ({ decision: 'allow' }),
+        cwd: () => home, mode: () => 'ask', rules: () => [], addRules: () => {},
+        bindChiefCreation: (_call, name, input) => h.adapter.last.opts.bindChiefCreation!(name, input),
+      });
       async function call(name: 'create_bot' | 'create_group', input: Record<string, unknown>) {
+        if (codex) {
+          const result = await codexGate.call({ namespace: 'threadbear', threadId, turnId, tool: name,
+            callId: randomUUID(), arguments: input }, { fromChild: false, signal: new AbortController().signal });
+          return { content: result.contentItems.flatMap(item => 'text' in item ? [{ text: item.text }] : []),
+            ...(result.success ? {} : { isError: true }) };
+        }
         h.adapter.last.opts.bindChiefCreation!(name, input);
         const tool = tools.find(tool => tool.name === name);
         assert.ok(tool);

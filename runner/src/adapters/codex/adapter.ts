@@ -658,6 +658,16 @@ export class CodexSession implements AgentSession {
       mode: () => this.mode,
       rules: () => this.rules,
       addRules: (rules) => this.addRules(rules),
+      ...(opts.bindChiefCreation && {
+        bindChiefCreation: (call, tool, args) => {
+          const turn = this.turn;
+          if (!this.threadId || call.threadId !== this.threadId || !call.callId || !turn || turn.own || turn.ids.length !== 1 ||
+              !turn.codexTurnId || call.turnId !== turn.codexTurnId || turn.ending || turn.interruptRequested) {
+            throw new Error('Use this tool in the original Chief request.');
+          }
+          opts.bindChiefCreation!(tool, args);
+        },
+      }),
       ...(opts.coordinator
         ? {
             checkCoordinator: (fullName: string, args: Record<string, unknown>) =>

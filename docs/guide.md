@@ -2347,7 +2347,7 @@ from Bots and returning to its conversation keeps the Bots list in place.
 Retrying keeps the previous attempt available.
 
 Open **Teams** to group Bots, appoint a Chief and allow specific management
-actions. In a local Claude conversation, you can ask the Chief to create
+actions. In a local Claude or new Codex conversation, you can ask the Chief to create
 Bots from its allowed templates and make a Group with the allowed members.
 Approve each creation in Ask mode. Open a saved result from the conversation
 and select Chief in the Bots list to return to the same conversation.

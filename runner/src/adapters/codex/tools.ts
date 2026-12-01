@@ -97,7 +97,9 @@ function text(t: string, success: boolean): DynamicToolCallResponse {
 }
 
 // Codex never asks before a client-side tool, so the runner does (tool-gate.ts).
-export type CodexToolsDeps = ToolGateDeps;
+export type CodexToolsDeps = ToolGateDeps & {
+  bindChiefCreation?(call: DynamicToolCallParams, tool: 'create_bot' | 'create_group', args: Record<string, unknown>): void;
+};
 
 // Answers item/tool/call for one session's thread. A call from a subagent
 // acts for the parent thread, like everything else the subagent does.
@@ -127,6 +129,9 @@ export class CodexTools {
     const parsed = z.object(tool.inputSchema as any).safeParse(raw);
     if (!parsed.success) return text(`Those arguments don't fit ${name}: ${z.prettifyError(parsed.error)}`, false);
     const args = parsed.data as Record<string, unknown>;
+    const creation = name === 'create_group' || (name === 'create_bot' && args.operationId !== undefined) ? name : undefined;
+    const bind = this.deps.bindChiefCreation;
+    if (creation && (!bind || o.fromChild)) return text('Use this tool directly in the Chief conversation.', false);
     const gate = await gateThreadbearTool(this.deps, {
       fullName: `mcp__${NAMESPACE}__${name}`,
       readOnlyHint: tool.annotations?.readOnlyHint,
@@ -136,6 +141,10 @@ export class CodexTools {
     });
     if (!gate.allowed) return text(gate.message, false);
     try {
+      if (creation && bind) {
+        if (o.signal.aborted) return text('This Chief creation was cancelled.', false);
+        bind(params, creation, args);
+      }
       const result = await tool.handler(args, { signal: o.signal });
       const out = (result.content ?? [])
         .map((c) => (c && typeof c === 'object' && (c as { type?: string }).type === 'text' ? String((c as { text?: unknown }).text ?? '') : ''))
