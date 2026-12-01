@@ -1,5 +1,6 @@
 import { createElement as h, useMemo, useRef, useState } from 'react';
 import { BotProfileCards } from './profile-cards.mjs';
+import { BotManagementCards } from './profile-management-cards.mjs';
 import { profileActions } from './profile-actions.mjs';
 import { MemoryDialog } from './memory-dialog.mjs';
 
@@ -83,8 +84,14 @@ export function ProfilePanel({ initial, initialExecution, saveExecution, initial
     return { ...edits, chooseExecution, ...management, ...navigation, ...library };
   }, [appearance, callOwner, memory, library, saveExecution, initialManagement, saveManagement, pickManagementFolder]);
   if (archived) return h('main', null, h('p', { role: 'status' }, t('Bot archived. Its conversations are kept.')));
+  const run = result => result.catch(setError);
+  const management = { settings, pending: pending > 0, actions, t, run };
   return h('main', null,
-    h(BotProfileCards, { bot, execution, settings, pending: pending > 0, actions, appearance, t, run: result => result.catch(setError) }),
+    h(BotProfileCards, {
+      bot, execution, pending: pending > 0, actions, appearance, t, run,
+      beforeInstructions: h(BotManagementCards, { ...management, section: 'before-instructions' }),
+      afterMemory: h(BotManagementCards, { ...management, section: 'after-instructions' }),
+    }),
     memoryOpen ? h(MemoryDialog, { key: bot.id, owner: bot, actions: {
       memoryView: memory.dialogView, memoryAsk: memory.memoryAsk, memoryHistory: memory.memoryHistory, memoryChange: memory.memoryChange,
       openNativeMemory: () => memory.openMemory(bot.id).catch(setError), closeMemory: () => setMemoryOpen(false),
