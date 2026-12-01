@@ -284,7 +284,14 @@ export class BotRuntime {
                 ? { id: botId, name: bot.name } : undefined;
             };
             return this.profilePanel.openConversationMemory('/bot-memory', connection, authorized, describe,
-              language => this.originalMemoryPanel(botId, language));
+              language => this.originalMemoryPanel(botId, language), this.reviewDeps && {
+                list: () => this.reviews().pendingProposals(botId, threadId),
+                decide: ({ reportId, index, operationId, decision, text }) => {
+                  const service = this.reviews();
+                  if (decision === 'reject') service.reject(botId, threadId, reportId, index, operationId);
+                  else service.approve(botId, threadId, reportId, index, operationId, text);
+                },
+              });
           }
           const { groupId, memberBotId } = input.data.groupMemory;
           const initial = this.groups().store.get(groupId).group;

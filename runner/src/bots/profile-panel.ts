@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
 import type { BotAppearancePatch } from './repository.ts';
+import type { BotReviews } from './reviews.ts';
+import { MEMORY_LIMITS } from './ported/memory-entries.js';
 import { copyAppearance, MAX_AVATAR_IMAGE } from './ported/roster-copy.js';
 import type { AvatarLibrary } from './ported/avatar-library.js';
 import { EFFORT_LEVELS } from '../protocol.ts';
@@ -63,10 +65,15 @@ type Lease = MemorySession & ProfileMemoryRequest & {
 };
 type MemoryOwner = { id: string; name: string; group?: true };
 export type ConversationMemoryConnection = { owner: symbol; closed: (notice: { id: string }) => void };
+type ReviewDecisions = {
+  list: () => ReturnType<BotReviews['pendingProposals']>;
+  decide: (input: z.infer<typeof proposalDecision>) => void;
+};
 type ConversationMemory = MemorySession & ConversationMemoryConnection & {
   expires: number;
   describe: () => MemoryOwner | undefined;
   panel: (language: MemoryPanelLanguage) => MemoryPanel;
+  proposals?: ReviewDecisions;
   connected: () => boolean;
 };
 const draftAppearance = {
@@ -120,6 +127,11 @@ const memoryChangeInput = z.strictObject({
     z.strictObject({ op: z.literal('restore'), changeId: z.uuid() }),
   ]),
 });
+const proposalDecision = z.strictObject({
+  action: z.literal('decide'), reportId: z.uuid(), index: z.int().nonnegative(), operationId: z.uuid(),
+  decision: z.enum(['accept', 'reject']), text: z.string().trim().min(1).max(MEMORY_LIMITS.entry).optional(),
+}).refine(input => input.decision === 'accept' || input.text === undefined);
+const proposalInput = z.union([z.strictObject({ action: z.literal('list') }), proposalDecision]);
 const questionInput = z.strictObject({ language, text: z.string().trim().min(1).max(memoryQuestionMax), operationId: z.uuid() });
 export const openProfilePanelInput = z.union([
   z.strictObject({ botId: z.uuid() }), z.strictObject({ create: z.literal(true), start: z.strictObject({
@@ -221,6 +233,7 @@ export class ProfilePanelServer {
   async openConversationMemory(
     path: '/bot-memory' | '/group-memory', connection: ConversationMemoryConnection,
     connected: ConversationMemory['connected'], describe: ConversationMemory['describe'], panel: ConversationMemory['panel'],
+    proposals?: ReviewDecisions,
   ): Promise<{ id: string; url: string }> {
     const unavailable = () => new Error('This conversation’s memory cannot be opened now.');
     if (!connected() || !describe()) throw unavailable();
@@ -234,7 +247,7 @@ export class ProfilePanelServer {
           !connected() || !describe()) throw unavailable();
       const id = randomBytes(32).toString('hex');
       const previous = [...this.conversations.values()].find(view => view.owner === owner);
-      this.conversations.set(id, { ...connection, id, expires: this.now() + lifetime, connected, describe, panel });
+      this.conversations.set(id, { ...connection, id, expires: this.now() + lifetime, connected, describe, panel, proposals });
       if (previous) {
         this.conversations.delete(previous.id);
         previous.closed({ id: previous.id });
@@ -361,7 +374,7 @@ export class ProfilePanelServer {
     const memory = memoryRequest ? this.ports.memoryPanel : undefined;
     const code = req.headers['x-threadbear-profile'];
     const direct = typeof code === 'string' ? this.conversations.get(code) : undefined;
-    if (direct || req.url === '/api/conversation-memory' || req.url === '/api/conversation-memory/close') {
+    if (direct || req.url === '/api/conversation-memory' || req.url === '/api/conversation-memory/close' || req.url === '/api/memory-proposals') {
       return this.serveConversationMemory(req, res, direct, memoryRequest);
     }
     const profileRequest = req.url === '/api/profile' && (req.method === 'GET' || req.method === 'PATCH');
@@ -487,8 +500,23 @@ export class ProfilePanelServer {
     };
     const owner = describe();
     if (!owner) return forbidden();
-    if (req.method === 'GET' && req.url === '/api/conversation-memory') return json(res, 200, owner);
-    if (!memoryRequest || req.headers.origin !== this.origin) return forbidden();
+    if (req.method === 'GET' && req.url === '/api/conversation-memory') {
+      return json(res, 200, { ...owner, ...(view.proposals && { pendingReview: true }) });
+    }
+    if (req.headers.origin !== this.origin) return forbidden();
+    if (req.method === 'POST' && req.url === '/api/memory-proposals') {
+      if (!view.proposals) return forbidden();
+      try {
+        const input = proposalInput.safeParse(await jsonBody(req, 16 * 1024)).data;
+        if (!describe()) return forbidden();
+        if (!input) return json(res, 400, { error: 'Choose a decision on a pending memory proposal.' });
+        if (input.action === 'decide') view.proposals.decide(input);
+        return json(res, 200, { proposals: view.proposals.list() });
+      } catch (error) {
+        return json(res, 409, { error: error instanceof Error ? error.message : 'Could not read memory proposals.' });
+      }
+    }
+    if (!memoryRequest) return forbidden();
     return this.serveMemory(req, res, view, view.panel, () => describe() !== undefined);
   }
 

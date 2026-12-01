@@ -59,6 +59,12 @@ function ConversationMemoryDialog({ owner }) {
       memoryChange: (_id, input) => changeMemory(input),
       memoryHistory: (_id, context, before, revision) => memoryHistory(context, before, revision),
       memoryAsk: (_id, text) => memoryAsk(text),
+      ...(owner.pendingReview && {
+        listProposals: () => request('/api/memory-proposals', 'POST', { action: 'list' }),
+        decideProposal: (proposal, decision, text) => request('/api/memory-proposals', 'POST', {
+          action: 'decide', reportId: proposal.reportId, index: proposal.index, decision, text, operationId: crypto.randomUUID(),
+        }),
+      }),
       closeMemory,
     },
   }), error ? h('p', { role: 'alert' }, error) : null);

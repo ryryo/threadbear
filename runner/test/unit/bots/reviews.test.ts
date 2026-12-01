@@ -178,3 +178,47 @@ test('a model reply sent before memory erasure cannot produce a new review repor
   assert.deepEqual(service.reports(bot.id, link.threadId), []);
   assert.deepEqual(memory.list(h.runner.isoNow().slice(0, 10)), []);
 });
+
+test('accepting a full review batch reads the same owner messages for any missed notes', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let conversations: BotConversations;
+  const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
+  const repo = new BotRepository(root, 'runner-1');
+  conversations = new BotConversations(h.runner, repo, root);
+  const bot = repo.create({ name: 'Editor' });
+  const link = conversations.create(bot.id, 'first');
+  h.runner.update({ threadId: link.threadId, accountId: 'claude-3', model: 'claude-sonnet-4-6' });
+  const bound = conversations.conversationModel(bot.id, bot.revision, link.threadId);
+  repo.setAutomation(bot.id, bound.revision, 'reviewEnabled', true, randomUUID());
+  const first = ['the blue folder', 'short labels', 'a blank cover', 'parallel columns', 'bold labels',
+    'plain titles', 'the serif typeface', 'a compact index'].map(idea => ({ op: 'add', text: `Use ${idea}.` }));
+  const prompts: string[] = [];
+  const second = { op: 'add', text: 'Write page numbers in green.' };
+  const service = new BotReviews({ root, repo, runner: h.runner, enabled: () => true, redact: String,
+    askers: { claude: async ({ prompt }) => {
+      prompts.push(prompt);
+      return { ok: true, text: JSON.stringify({ changes: prompts.length === 1 ? first : [second] }) };
+    } },
+  });
+  h.runner.send(link.threadId, 'Remember the typography decisions for this project.', [], { botSource: { kind: 'owner' } });
+  await tick();
+  h.adapter.last.init();
+  h.adapter.last.result('completed');
+  await tick();
+  await service.review(link.threadId);
+  const [report] = service.reports(bot.id, link.threadId);
+  assert.equal(report.changes.length, 8);
+  for (let index = 0; index < 7; index++) service.approve(bot.id, link.threadId, report.id, index, randomUUID());
+  await service.review(link.threadId);
+  assert.equal(prompts.length, 1, 'wait for the whole batch to be decided');
+  service.approve(bot.id, link.threadId, report.id, 7, randomUUID());
+  await service.review(link.threadId);
+  assert.equal(prompts.length, 2, 'review the owner input again after the last accepted proposal');
+  assert.match(prompts[1], /Remember the typography decisions for this project/);
+  assert.match(prompts[1], /Use a compact index/);
+  const reread = service.reports(bot.id, link.threadId).find(row => row.changes.some(change => change.op === 'add' && change.text === second.text));
+  assert.ok(reread);
+  assert.deepEqual([reread.source.first, reread.source.through], [report.source.first, report.source.through]);
+  assert.equal(reread.changes[0].decision, 'pending');
+});

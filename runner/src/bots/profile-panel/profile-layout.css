@@ -17,3 +17,5 @@ body {
   padding: 0;
   border: 0;
 }
+
+.bt-mem-proposal-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}

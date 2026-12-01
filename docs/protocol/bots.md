@@ -66,6 +66,13 @@ That revision belongs to this panel and accounts for each visible scope's
 journal head and most recent erasure. A changed revision requires a fresh
 read. The panel distinguishes undo records from the changes they undo.
 History omits erasure receipts and their removed content.
+A personal conversation's memory can also show its pending review proposals.
+The local owner lease advertises `pendingReview` on `/api/conversation-memory`.
+On the same origin, `POST /api/memory-proposals` lists pending proposals with
+`action: "list"` or records `action: "decide"` with a report ID, proposal index,
+operation ID and accept or reject decision. Accepted text may be edited.
+The lease fixes the Bot and Thread. Decisions use the existing Runner review
+and journal rules.
 When entries are requested, `/api/memory-view` includes the latest visible tidy
 with its counts, up to 20 changed entries, scope, journal ID and current scope
 revision. The dialog uses the regular Undo mutation to restore the batch.
@@ -291,6 +298,15 @@ If one review answer yields more than eight valid proposals, the Runner
 keeps them in order across additional pending cards. The source and cursor
 are saved with all these cards in one checkpoint. One answer's usage and
 rejected count are recorded once.
+
+In the same running Runner, if the owner settles a full automatic review
+and accepts at least eight proposals that change memory, the review can
+read the same authenticated message range again using the updated memory.
+The Runner verifies the original input, erasure state and model binding
+before requesting the next review. Its proposals still need owner approval.
+The first range can be read at most six times, and subsequent ranges at
+most five times. A restart leaves any saved proposals available for
+explicit review. An unfinished automatic reread is not resumed.
 
 The Runner identifies the author of a review input from the persisted
 `botInput.source`, matched to the conversation. Only a new authenticated owner

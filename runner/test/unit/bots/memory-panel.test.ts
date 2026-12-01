@@ -150,3 +150,48 @@ test('the conversation memory view shows a committed tidy and undoes it in the s
   assert.equal(after.tidy, null);
   assert.deepEqual(new Set(after.sections[0].notes.map(row => row.id)), new Set([pinned.id, ended.id]));
 });
+
+test('the selected conversation can inspect and decide its pending memory proposals', async t => {
+  const nowPending = new Set([0, 1, 8]);
+  const reportId = randomUUID();
+  const actions: unknown[] = [];
+  const own = new PersonalMemory(join(tmpDir(), 'reviews'));
+  const server = new ProfilePanelServer({ read: () => undefined, countMemory: () => 0,
+    update: () => assert.fail('A proposal must not update the profile') });
+  t.after(() => server.dispose());
+  let connected = true;
+  const confirm = (input: { index: number; decision: 'accept' | 'reject'; text?: string }) => {
+    if (!nowPending.delete(input.index)) throw new Error('This proposal is already decided.');
+    actions.push([input.index, input.decision, input.text]);
+    if (input.decision === 'accept') own.add(input.text ?? 'An approved note.', {}, now);
+  };
+  const lease = await server.openConversationMemory('/bot-memory', { owner: Symbol(), closed: () => {} }, () => connected,
+    () => ({ id: 'editor', name: 'Editor' }),
+    () => new MemoryPanel({ name: 'Editor', language: 'en', canSummarize: false, open: () => ({ own }),
+      now: () => now, redact: String, ask: async () => '' }),
+    { list: () => [...nowPending].map(index => ({ reportId, index, op: 'add', text: `Note ${index + 1}` })),
+      decide: confirm });
+  const request = (path: string, body?: object) => {
+    const url = new URL(path, lease.url);
+    return fetch(url, { method: body ? 'POST' : 'GET', ...(body && { body: JSON.stringify(body) }),
+      headers: { 'Content-Type': 'application/json', Origin: url.origin, 'X-Threadbear-Profile': lease.id } });
+  };
+  const description = await request('/api/conversation-memory');
+  assert.deepEqual(await description.json(), { id: 'editor', name: 'Editor', pendingReview: true });
+  const list = async () => {
+    const response = await request('/api/memory-proposals', { action: 'list' });
+    assert.equal(response.status, 200);
+    return await response.json() as { proposals: { index: number; text: string }[] };
+  };
+  assert.deepEqual((await list()).proposals.map(row => row.text), ['Note 1', 'Note 2', 'Note 9']);
+  const input = { action: 'decide', reportId, index: 8, decision: 'accept', text: 'Approved ninth note.', operationId: randomUUID() };
+  assert.equal((await request('/api/memory-proposals', { ...input, threadId: randomUUID() })).status, 400);
+  assert.equal((await request('/api/memory-proposals', input)).status, 200);
+  assert.equal((await request('/api/memory-proposals', { action: 'decide', reportId, index: 1,
+    decision: 'reject', operationId: randomUUID() })).status, 200);
+  assert.deepEqual((await list()).proposals.map(row => row.index), [0]);
+  assert.deepEqual(actions, [[8, 'accept', 'Approved ninth note.'], [1, 'reject', undefined]]);
+  assert.equal(own.list(now.slice(0, 10))[0].text, 'Approved ninth note.');
+  connected = false;
+  assert.equal((await request('/api/memory-proposals', { action: 'list' })).status, 403);
+});

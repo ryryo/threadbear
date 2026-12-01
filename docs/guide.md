@@ -2315,7 +2315,9 @@ accept, edit or reject a proposed change and review the same messages again.
 When one review proposes more than eight valid changes, the remaining
 proposals appear in additional cards from the same conversation.
 **Turn on automatic tidy** queues a tidy after you accept a change to the
-Bot's memory.
+Bot's memory. In a personal Bot conversation's **Open memory** dialog,
+choose **Memory options** and **Pending proposals** to accept, edit or reject
+the suggestions for that conversation.
 
 You can also ask a Bot to remember a preference or decision during a
 conversation. A Bot saves the note in its own memory or in the current

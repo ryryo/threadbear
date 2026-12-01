@@ -197,6 +197,75 @@ function Entries({ owner, sections, destinations, remove, pin, layer, move, tidy
   }))
 }
 
+function PendingProposals({ actions, reloadMemory }) {
+  const { listProposals, decideProposal } = actions
+  const [proposals, setProposals] = useState(null)
+  const [error, setError] = useState(null)
+  const [draft, setDraft] = useState(null)
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const reading = useRef(0)
+  const refresh = useCallback(async () => {
+    if (pending.current) return
+    const read = ++reading.current
+    try {
+      const { proposals } = await listProposals()
+      if (read === reading.current) setProposals(proposals)
+    } catch (failure) {
+      if (read !== reading.current) return
+      setProposals(null)
+      setError(failure.message)
+    }
+  }, [listProposals])
+  useEffect(() => {
+    void refresh()
+    const timer = setInterval(() => void refresh(), 5000)
+    return () => { clearInterval(timer); reading.current++ }
+  }, [refresh])
+  const decide = async (proposal, decision, text) => {
+    if (pending.current) return
+    pending.current = true
+    reading.current++
+    setBusy(true)
+    setError(null)
+    try {
+      setProposals((await decideProposal(proposal, decision, text)).proposals)
+      setDraft(null)
+      if (decision === 'accept') void reloadMemory()
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+  const button = (label, handler, disabled = busy) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+    title: label, disabled, onClick: handler }, label)
+  const labels = { add: t('Add'), edit: t('Edit'), remove: t('Remove') }
+  return h('div', { className: 'bt-mem-entries' },
+    error ? h('div', { className: 'bt-mem-failed', role: 'alert' }, h('span', null, hostText(error)),
+      button(t('Refresh proposals'), () => { setError(null); void refresh() })) : null,
+    !proposals ? (error ? null : h(Skeleton)) : proposals.length === 0
+      ? h('div', { className: 'bt-mem-none' }, t('No pending memory proposals.'))
+      : h('ul', { className: 'bt-mem-list', 'aria-busy': busy }, proposals.map(proposal => {
+        const key = proposal.reportId + ':' + proposal.index
+        const editing = draft?.key === key
+        return h('li', { className: 'bt-mem-entry', key },
+          h('div', { className: 'bt-mem-entry-copy' },
+            h('span', { className: 'bt-mem-entry-meta' }, labels[proposal.op]),
+            h('span', { className: 'bt-mem-entry-text' }, proposal.text),
+            proposal.before ? h('span', { className: 'bt-mem-entry-meta' }, t('Previous note: {text}', { text: proposal.before })) : null,
+            editing ? h('textarea', { className: 'bt-mem-input', 'aria-label': t('Edit proposed note'), value: draft.text,
+              disabled: busy, onChange: event => setDraft({ key, text: event.currentTarget.value }) }) : null,
+            h('div', { className: 'bt-mem-proposal-actions' },
+              button(t('Accept'), () => void decide(proposal, 'accept', editing ? draft.text.trim() : undefined),
+                busy || (editing && !draft.text.trim())),
+              editing ? button(t('Cancel'), () => setDraft(null))
+                : proposal.op !== 'remove' ? button(t('Edit and accept'), () => setDraft({ key, text: proposal.text })) : null,
+              button(t('Reject'), () => void decide(proposal, 'reject')))))
+      })))
+}
+
 function HistoryRow({ row, now, undo, writeLocked }) {
   const when = ago(Date.parse(row.time), now) ?? t('just now')
   const by = row.by === 'user' ? t('by you') : row.by ? t('by {name}', { name: row.by }) : null
@@ -427,7 +496,8 @@ export function MemoryDialog({ owner, actions }) {
     : view?.summary && view.fresh ? (when ? t('Updated {time}', { time: when }) : t('Updated just now')) : ''
   const count = view?.sections?.reduce((total, section) => total + section.notes.length, 0) ?? view?.entries.length ?? 0
   const entryCount = count === 1 ? t('1 entry') : t('{count} entries', { count })
-  const title = page === 'entries' ? t('All entries') : page === 'history' ? t('Change history') : t('Memory summary')
+  const title = page === 'entries' ? t('All entries') : page === 'history' ? t('Change history')
+    : page === 'pending' ? t('Pending proposals') : t('Memory summary')
   const statusText = page === 'entries' ? entryCount : page === 'summary' ? [owner.name, status].filter(Boolean).join(' · ') : ''
   const nativeMemoryLabel = language === 'ja' ? 'メモリタブで開く' : 'Open in Memory tab'
   const busy = answer?.pending === true
@@ -449,6 +519,8 @@ export function MemoryDialog({ owner, actions }) {
             h('span', { className: 'bt-menu-label' }, t('All entries')), h('span', { className: 'bt-menu-hint' }, String(count))),
           h('button', { type: 'button', role: 'menuitem', title: t('Change history'), onClick: () => changePage('history') },
             h('span', { className: 'bt-menu-label' }, t('Change history'))),
+          actions.listProposals ? h('button', { type: 'button', role: 'menuitem', title: t('Pending proposals'), onClick: () => changePage('pending') },
+            h('span', { className: 'bt-menu-label' }, t('Pending proposals'))) : null,
           h('button', { type: 'button', role: 'menuitem', title: t('Regenerate summary'),
             disabled: !view?.canSummarize || !view.entries.length || view.summarizing, onClick: regenerate },
             h('span', { className: 'bt-menu-label' }, t('Regenerate summary')))) : null),
@@ -461,9 +533,10 @@ export function MemoryDialog({ owner, actions }) {
               remove, pin, layer, move, tidy: view.tidy, undo, writeLocked }) : h(Skeleton))
             : page === 'history' ? h(History, { key: view.pageContext + ':' + view.fingerprint, owner, readPage: readHistory,
               onReadFailure: refreshAfterDeniedRead, now, undo, writeLocked })
-              : view.canSummarize === false && view.entries.length > 0 && !view.summary
-                ? h('p', { role: 'status', className: 'bt-mem-empty' }, t('Questions and summary are unavailable for this memory.'))
-                : h(Summary, { owner, view, regenerate }),
+              : page === 'pending' ? h(PendingProposals, { actions, reloadMemory: load })
+                : view.canSummarize === false && view.entries.length > 0 && !view.summary
+                  ? h('p', { role: 'status', className: 'bt-mem-empty' }, t('Questions and summary are unavailable for this memory.'))
+                  : h(Summary, { owner, view, regenerate }),
         actions.openNativeMemory && page !== 'summary' && view ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-mem-native',
           title: nativeMemoryLabel, onClick: actions.openNativeMemory }, nativeMemoryLabel) : null),
       h('div', { className: 'bt-mem-foot' },

@@ -1,18 +1,28 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { CliResponse } from '../models/claude-pool.ts';
 import type { Account, Provider } from '../protocol.ts';
 import type { Runner } from '../runner.ts';
 import { cutOut } from '../store.ts';
 import { reviewBatch } from './memory-review.ts';
-import { tidyRequest, tidySystem, writtenIn } from './ported/memory-copy.js';
+import { REVIEW_CHANGES_MAX, tidyRequest, tidySystem, writtenIn } from './ported/memory-copy.js';
+import { looksSecret } from './ported/memory-entries.js';
 import { PersonalMemory } from './ported/personal-memory.js';
 import type { Bot, BotRepository } from './repository.ts';
-import { ReviewCheckpoints } from './review-checkpoints.ts';
+import { ReviewCheckpoints, type ReviewEvidence } from './review-checkpoints.ts';
 import { reviewLineOf } from './review-events.ts';
 
 const MAX_PASSES = 4;
 const PAGE_EVENTS = 256;
+
+type Reread = {
+  source: ReviewEvidence;
+  cards: ReadonlySet<string>;
+  operationId: string;
+  limit: number;
+  fingerprint: string;
+  erasure: string | undefined;
+};
 
 type Ask = (req: { account: Account; model: string; system: string; prompt: string }) => Promise<CliResponse>;
 export type BotReviewOptions = {
@@ -31,6 +41,8 @@ export class BotReviews {
   private readonly checkpoints: ReviewCheckpoints;
   private readonly options: BotReviewOptions;
   private work: Promise<void> = Promise.resolve();
+  // The proof belongs to this run. Older cards still support explicit review.
+  private readonly rereads = new Map<string, Reread>();
 
   constructor(options: BotReviewOptions) {
     this.options = options;
@@ -49,10 +61,23 @@ export class BotReviews {
     return this.checkpoints.reports(link.id);
   }
 
+  pendingProposals(botId: string, threadId: string) {
+    const { redact } = this.options;
+    const display = (text: string) => looksSecret(text) ? '' : redact(text);
+    return this.reports(botId, threadId).flatMap(report => report.changes.flatMap((item, index) => {
+      if (item.op === 'erased' || item.decision !== 'pending') return [];
+      const text = display(item.op === 'remove' ? item.before : item.text);
+      if (!text) return [];
+      const before = item.op === 'edit' ? display(item.before) : undefined;
+      return [{ reportId: report.id, index, op: item.op, text, ...(before && { before }) }];
+    }));
+  }
+
   reject(botId: string, threadId: string, reportId: string, index: number, operationId: string): void {
     const link = this.link(botId, threadId);
     this.reconcile(botId, link.id);
     this.checkpoints.reject(link.id, reportId, index, operationId);
+    this.queueReread(threadId, reportId);
   }
 
   approve(botId: string, threadId: string, reportId: string, index: number, operationId: string, acceptedText?: string): void {
@@ -73,6 +98,7 @@ export class BotReviews {
       ...(acceptedText === undefined ? {} : { acceptedText }),
     }, runner.isoNow(), redact);
     this.checkpoints.reconcile(link.id, [applied]);
+    this.queueReread(threadId, reportId);
     const protect = this.options.protectTidy;
     if (protect && repo.get(botId).tidyEnabled) {
       const revision = this.memory(botId).revision();
@@ -190,16 +216,58 @@ export class BotReviews {
     });
   }
 
+  private armReread(next: { source: ReviewEvidence; fingerprint: string; erasure: string | undefined;
+    result: { changes: unknown[] } }, limit: number) {
+    if (!limit || next.result.changes.length < REVIEW_CHANGES_MAX) return;
+    const count = Math.ceil(next.result.changes.length / REVIEW_CHANGES_MAX);
+    const cards = this.checkpoints.reports(next.source.conversationId).slice(0, count).map(row => row.id);
+    this.rereads.set(cards[0], { source: next.source, cards: new Set(cards), operationId: randomUUID(),
+      limit, fingerprint: next.fingerprint, erasure: next.erasure });
+  }
+
+  private queueReread(threadId: string, reportId: string) {
+    if (![...this.rereads.values()].some(proof => proof.cards.has(reportId))) return;
+    this.enqueue(() => this.readSettledBatches(threadId)).catch(() => this.options.onError?.(threadId));
+  }
+
+  private async readSettledBatches(threadId: string) {
+    for (const [head, proof] of [...this.rereads]) {
+      const { source } = proof;
+      if (source.threadId !== threadId) continue;
+      const rows = this.reports(source.botId, threadId).filter(row => proof.cards.has(row.id));
+      const proposals = rows.flatMap(row => row.changes);
+      if (rows.length !== proof.cards.size || proposals.some(item => item.op === 'erased')) {
+        this.rereads.delete(head);
+        continue;
+      }
+      if (proposals.some(item => item.decision === 'pending')) continue;
+      if (proposals.filter(item => item.decision === 'approved').length < REVIEW_CHANGES_MAX) {
+        this.rereads.delete(head);
+        continue;
+      }
+      const next = await this.evaluate(threadId, true, source.first - 1, source.through, proof);
+      if (!next) continue;
+      this.rereads.delete(head);
+      if (!next.source) continue;
+      this.checkpoints.retry(next.source, next.result, head, proof.operationId);
+      this.armReread({ ...next, source: next.source }, proof.limit - 1);
+    }
+  }
+
   private async reviewNew(threadId: string): Promise<void> {
+    await this.readSettledBatches(threadId);
     for (let pass = 0; pass < MAX_PASSES; pass++) {
       const next = await this.evaluate(threadId, true);
       if (!next) return;
       if (!next.source) this.checkpoints.advance(next.conversationId, next.cursor, next.result.through);
-      else this.checkpoints.record(next.source, next.cursor, next.result);
+      else {
+        this.checkpoints.record(next.source, next.cursor, next.result);
+        this.armReread({ ...next, source: next.source }, next.cursor === 0 ? 5 : 4);
+      }
     }
   }
 
-  private async evaluate(threadId: string, automatic: boolean, after?: number, before?: number) {
+  private async evaluate(threadId: string, automatic: boolean, after?: number, before?: number, proof?: Reread) {
     const { repo, runner, enabled, redact, askers, privateFolder } = this.options;
     if (!enabled()) return;
     const rec = runner.threads.get(threadId)?.rec;
@@ -226,6 +294,13 @@ export class BotReviews {
     });
     const memory = this.memory(bot.id);
     const erasure = memory.lastErasure();
+    const fingerprintThrough = (end: number) => createHash('sha256')
+      .update(JSON.stringify(lines.filter(line => line.seq <= end))).digest('hex');
+    if (proof && (erasure !== proof.erasure || proof.source.configRevision !== bot.revision ||
+        proof.source.accountId !== account.id || proof.source.model !== binding.model || proof.source.provider !== binding.provider ||
+        through !== proof.source.through || fingerprintThrough(through) !== proof.fingerprint)) return {
+      conversationId: link.id, cursor, source: undefined, fingerprint: '', erasure, result: { changes: [], rejected: 0, through },
+    };
     const notes = memory.list(runner.isoNow().slice(0, 10));
     const scopeRevision = createHash('sha256').update(JSON.stringify(notes)).digest('hex');
     let usage: { inputTokens?: number; outputTokens?: number; notionalUsd?: number } | undefined;
@@ -247,6 +322,7 @@ export class BotReviews {
       scopeRevision, provider: binding.provider, model: binding.model, accountId: account.id,
       first: outcome.first, through: outcome.through,
     };
-    return { conversationId: link.id, cursor, source, result: { ...outcome, usage } };
+    return { conversationId: link.id, cursor, source, fingerprint: fingerprintThrough(outcome.through), erasure,
+      result: { ...outcome, usage } };
   }
 }
