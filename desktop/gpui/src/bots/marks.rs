@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::Arc;
+use threadbear_core::trn;
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct RosterMark {
@@ -56,6 +57,36 @@ pub(super) fn roster_picture(bot: &Profile, dark: bool) -> Option<AnyElement> {
     )
 }
 
+fn matches_active_task(
+    thread: &ThreadSummary,
+    source: Option<&ThreadSummary>,
+    target: &RosterTarget,
+) -> bool {
+    if !thread.busy() || thread.is_remote() || thread.is_archived() || thread.moving.is_some() {
+        return false;
+    }
+    let Some(link) = thread
+        .bot_link
+        .as_ref()
+        .filter(|link| link.task_id.is_some())
+    else {
+        return false;
+    };
+    let Some(origin) = source
+        .filter(|source| !source.is_remote())
+        .and_then(|source| source.bot_link.as_ref())
+        .filter(|origin| origin.bot_id == link.bot_id && origin.task_id.is_none())
+    else {
+        return false;
+    };
+    // Group task threads are owned by the member Bot, while their source
+    // conversation carries the Group association.
+    match target {
+        RosterTarget::Bot(id) => origin.group_id.is_none() && link.bot_id == *id,
+        RosterTarget::Group(id) => origin.group_id.as_ref() == Some(id),
+    }
+}
+
 impl Threadbear {
     pub(super) fn workspace_roster_badge(
         &self,
@@ -64,7 +95,19 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut activity = 0;
+        let mut active_tasks = 0;
         for thread in self.threads.values() {
+            if self.bots.tasks_available
+                && thread
+                    .bot_link
+                    .as_ref()
+                    .is_some_and(|link| link.task_id.is_some())
+            {
+                let source = tasks::task_origin(thread)
+                    .and_then(|id| self.threads.get(id))
+                    .map(Arc::as_ref);
+                active_tasks += usize::from(matches_active_task(thread, source, target));
+            }
             let matches = match target {
                 RosterTarget::Bot(id) => workspace::personal_bot(thread) == Some(id.as_str()),
                 RosterTarget::Group(id) => {
@@ -89,9 +132,6 @@ impl Threadbear {
             } else {
                 0
             });
-            if activity == 3 {
-                break;
-            }
         }
         let state = match activity {
             3 => Some((tr!("Approval needed"), style::status_warning(cx))),
@@ -99,7 +139,7 @@ impl Threadbear {
             1 => Some((tr!("Unread"), style::secondary_text(cx))),
             _ => None,
         };
-        (pinned || state.is_some()).then(|| {
+        (pinned || state.is_some() || active_tasks > 0).then(|| {
             h_flex()
                 .flex_none()
                 .gap(px(4.))
@@ -113,6 +153,24 @@ impl Threadbear {
                         div().text_size(px(10.)).text_color(color).child(label)
                     }),
                 )
+                .children((active_tasks > 0).then(|| {
+                    let label = trn!(
+                        "1 active background task",
+                        "{count} active background tasks",
+                        active_tasks
+                    );
+                    h_flex()
+                        .id("roster-active-task-count")
+                        .test_support()
+                        .a11y_role(gpui_kit::Role::GenericContainer)
+                        .aria_label(label.clone())
+                        .tip(label)
+                        .gap(px(2.))
+                        .text_size(px(10.))
+                        .text_color(style::secondary_text(cx))
+                        .child(crate::icons::symbol("checklist").with_size(px(11.)))
+                        .child(active_tasks.to_string())
+                }))
                 .into_any_element()
         })
     }
@@ -151,4 +209,45 @@ pub(crate) fn picture(
         );
     }
     mark.map(|mark| character(mark, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{matches_active_task, RosterTarget};
+    use threadbear_core::inbox::{BotLink, ThreadSummary};
+
+    #[test]
+    fn counts_active_tasks_at_their_bot_or_group_origin() {
+        let bot = RosterTarget::Bot("writer".into());
+        let group = RosterTarget::Group("editorial".into());
+        let other_group = RosterTarget::Group("other".into());
+        let mut source = ThreadSummary {
+            bot_link: Some(BotLink {
+                bot_id: "writer".into(),
+                conversation_id: "chat".into(),
+                task_id: None,
+                group_id: None,
+            }),
+            ..Default::default()
+        };
+        let mut task = ThreadSummary {
+            status: "waiting".into(),
+            bot_link: Some(BotLink {
+                bot_id: "writer".into(),
+                conversation_id: "check".into(),
+                task_id: Some("check".into()),
+                group_id: None,
+            }),
+            ..Default::default()
+        };
+        assert!(matches_active_task(&task, Some(&source), &bot));
+        assert!(!matches_active_task(&task, Some(&source), &group));
+        assert!(!matches_active_task(&task, None, &bot));
+        source.bot_link.as_mut().unwrap().group_id = Some("editorial".into());
+        assert!(matches_active_task(&task, Some(&source), &group));
+        assert!(!matches_active_task(&task, Some(&source), &other_group));
+        assert!(!matches_active_task(&task, Some(&source), &bot));
+        task.status = "completed".into();
+        assert!(!matches_active_task(&task, Some(&source), &group));
+    }
 }

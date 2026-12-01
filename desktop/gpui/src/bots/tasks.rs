@@ -39,7 +39,7 @@ impl TaskStatus {
     }
 }
 
-fn task_origin(thread: &ThreadSummary) -> Option<&str> {
+pub(super) fn task_origin(thread: &ThreadSummary) -> Option<&str> {
     let start = thread.started_by.as_ref()?;
     (start["kind"].as_str() == Some("thread"))
         .then(|| start["threadId"].as_str())

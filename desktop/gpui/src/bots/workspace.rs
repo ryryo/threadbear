@@ -158,6 +158,15 @@ impl Threadbear {
             .child(crate::icons::symbol("plus").with_size(px(14.)))
             .disabled(disabled)
             .on_click(cx.listener(|this, _, window, cx| this.open_bots_new_chat(window, cx)));
+        let primary = self.workspace_primary_chief();
+        let can_show_hidden = self.bots.roster.flags_available;
+        let show_hidden = can_show_hidden && self.bots.roster.show_hidden;
+        let reveal_hidden = can_show_hidden
+            && (show_hidden
+                || self.workspace_groups().any(|group| group.hidden)
+                || self.bots.list.iter().any(|bot| {
+                    bot.hidden && bot.archived_at.is_none() && Some(bot.id.as_str()) != primary
+                }));
         let header = h_flex()
             .justify_between()
             .items_center()
@@ -170,10 +179,10 @@ impl Threadbear {
             .children(self.bots.available.then(|| {
                 h_flex()
                     .gap(px(4.))
+                    .children(reveal_hidden.then(|| self.render_roster_hidden(cx)))
                     .child(self.render_roster_search(cx))
                     .child(new_bot)
             }));
-        let primary = self.workspace_primary_chief();
         let query = self.roster_query(cx);
         let match_bot = |bot: &Profile| {
             query.is_empty()
@@ -199,6 +208,7 @@ impl Threadbear {
                 group.pinned == pinned
                     && if query.is_empty() {
                         !group.hidden
+                            || show_hidden
                             || (self.direct_group_is_open()
                                 && self.bots.groups.selected.as_deref() == Some(group.id.as_str()))
                     } else {
@@ -212,6 +222,7 @@ impl Threadbear {
                     && bot.pinned == pinned
                     && match_bot(bot)
                     && (!bot.hidden
+                        || (show_hidden && bot.archived_at.is_none())
                         || !query.is_empty()
                         || self.workspace_bot() == Some(bot.id.as_str()))
             }) {
@@ -239,7 +250,7 @@ impl Threadbear {
         let id = bot.id.clone();
         let target = RosterTarget::Bot(id.clone());
         let name = if bot.archived_at.is_some() {
-            format!("{} · Archived", bot.name)
+            format!("{} · {}", bot.name, tr!("Archived"))
         } else {
             bot.name.clone()
         };

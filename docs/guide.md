@@ -2271,6 +2271,10 @@ keeps their separate drafts. In a Bot conversation, **Conversation options**
 opens its model and permission controls. Open **Highlights** from the right
 rail when you want to see them beside a conversation.
 
+The Bots list shows the number of active background tasks beside their Bot
+or Group. After hiding a row, use **Show hidden Bots and Groups** beside the
+list search. Choose **Show in list** from the hidden row's menu to restore it.
+
 Use the magnifying glass in **Bots** to search by Bot name or role, or by
 Group title. The list shows unread activity, ongoing work and conversations
 waiting for your approval or answer. Right-click a Bot or Group to **Pin** it
