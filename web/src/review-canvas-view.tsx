@@ -133,7 +133,18 @@ const MARKER = 22;
 const HTML_LOGICAL_WIDTH = 1024;
 const MAX_LIVE_IFRAMES = 12;
 
+const defaultLabels = {
+  showOnBoard: 'Show it on the board',
+  recommended: 'Recommended',
+  reference: 'Reference',
+  noPreview: 'No preview here. Open it on the Mac.',
+  incomingPreview: 'The preview is on its way from the Mac.',
+  badPicture: 'Couldn’t load this picture.',
+};
+type CanvasLabels = typeof defaultLabels;
+
 export type ReviewCanvasViewProps = {
+  labels?: CanvasLabels;
   review: DesignReview;
   draft: ReviewDraft;
   pictures: Map<string, CanvasPicture>;
@@ -187,6 +198,7 @@ function formatTime(secs: number): string {
 export const ReviewCanvasView = forwardRef<ReviewCanvasHandle, ReviewCanvasViewProps>(function ReviewCanvasView(
   {
     review,
+    labels = defaultLabels,
     draft,
     pictures,
     tool,
@@ -1030,16 +1042,16 @@ export const ReviewCanvasView = forwardRef<ReviewCanvasHandle, ReviewCanvasViewP
                     className="rb-name"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => go(stopIndex(stops, laid.index, 0))}
-                    title="Show it on the board"
+                    title={labels.showOnBoard}
                   >
                     {optionLabel(option)}
                   </button>
                   {review.recommended === option.id ? (
                     <span className="rb-tag">
-                      <span className="rb-star">★</span> Recommended
+                      <span className="rb-star">★</span> {labels.recommended}
                     </span>
                   ) : null}
-                  {option.reference ? <span className="rb-tag">Reference</span> : null}
+                  {option.reference ? <span className="rb-tag">{labels.reference}</span> : null}
                 </div>
               </div>
               {laid.shots.map((sl) => {
@@ -1074,6 +1086,7 @@ export const ReviewCanvasView = forwardRef<ReviewCanvasHandle, ReviewCanvasViewP
                     >
                       {!mountIframe || !frameLoaded ? (
                         <Still
+                          labels={labels}
                           key={pic?.url ?? ''}
                           url={pic?.url}
                           preview={shot.preview !== false}
@@ -1280,6 +1293,7 @@ export const ReviewCanvasView = forwardRef<ReviewCanvasHandle, ReviewCanvasViewP
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- lit by its parts, so pans don't rebuild the world
   }, [
+    labels,
     board,
     review,
     draft,
@@ -1381,14 +1395,14 @@ export const ReviewCanvasView = forwardRef<ReviewCanvasHandle, ReviewCanvasViewP
   );
 });
 
-function Still({ url, preview, isPage, onSize }: { url?: string; preview: boolean; isPage?: boolean; onSize: (w: number, h: number) => void }) {
+function Still({ url, preview, isPage, labels, onSize }: { url?: string; preview: boolean; isPage?: boolean; labels: CanvasLabels; onSize: (w: number, h: number) => void }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  if (!preview) return <div className="rb-still-note">No preview here. Open it on the Mac.</div>;
+  if (!preview) return <div className="rb-still-note">{labels.noPreview}</div>;
   if (!url) {
-    return isPage ? <span className="spinner rb-still-spin" /> : <div className="rb-still-note">The preview is on its way from the Mac.</div>;
+    return isPage ? <span className="spinner rb-still-spin" /> : <div className="rb-still-note">{labels.incomingPreview}</div>;
   }
-  if (failed) return <div className="rb-still-note">Couldn’t load this picture.</div>;
+  if (failed) return <div className="rb-still-note">{labels.badPicture}</div>;
   // Native stills are captured and bounded by the native host before its
   // private scheme serves them. Web storage, including legacy files, is checked here.
   const Picture = url.startsWith('tb-canvas:') ? 'img' : BudgetedPicture;

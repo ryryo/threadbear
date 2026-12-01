@@ -14,11 +14,12 @@ import { findingDetail, outcomeOf, reviewHeading, type LabReviewLedger } from '.
 const MARKS = { fixed: Icon.CircleCheck, disputed: Icon.BubbleWarning, left: Icon.CircleUser, none: Icon.Circle };
 
 function ThreadLink({ path, className, children }: { path: string; className: string; children: ReactNode }) {
+  const translate = useMessages();
   return (
     <a
       className={className}
       href={path}
-      title="Open the review's thread"
+      title={translate(msg("Open the review's thread"))}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey) return;
         e.preventDefault();

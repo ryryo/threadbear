@@ -292,6 +292,14 @@ function ReviewBoard({
   onSend: () => void;
 }) {
   const translate = useMessages();
+  const labels = useMemo(() => ({
+    showOnBoard: translate(msg("Show it on the board")),
+    recommended: translate(msg("Recommended")),
+    reference: translate(msg("Reference")),
+    noPreview: translate(msg("No preview here. Open it on the Mac.")),
+    incomingPreview: translate(msg("The preview is on its way from the Mac.")),
+    badPicture: translate(msg("Couldn’t load this picture.")),
+  }), [translate]);
   const pending = isPending(review);
   const busy = sending || loading;
   const canMark = review.canMark === true;
@@ -374,6 +382,7 @@ function ReviewBoard({
     <div className="rb" role="dialog" aria-modal="true" aria-label={review.title} tabIndex={-1} ref={focusOnOpen}>
       <ReviewCanvasView
         ref={canvasRef}
+        labels={labels}
         review={review}
         draft={draft}
         pictures={pictures}
