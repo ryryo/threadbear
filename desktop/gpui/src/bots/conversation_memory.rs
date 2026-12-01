@@ -778,6 +778,7 @@ mod tests {
                 request: 3,
                 session: 1,
                 origin: origin.clone(),
+                tasks: false,
                 page: None,
                 error: false,
                 focused: false,
