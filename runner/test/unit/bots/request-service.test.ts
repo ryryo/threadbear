@@ -471,3 +471,35 @@ test('abandoning a queued child stops only that input and can recover a notice t
   assert.equal(parent.sent.length, 2);
   assert.equal(recovered.ownerRead(target.threadId, child.id).result, undefined);
 });
+
+test('the original conversation can read the late full reply after cancelling a running request', async () => {
+  const { h, source, target, writer, requests } = setup();
+  const accepted = await requests.sendOwner(source.threadId, {
+    to: writer.id, name: 'late-after-cancel', text: 'Check the heading', when: 'queue',
+  });
+  await tick();
+  const worker = h.adapter.last;
+  worker.init();
+  requests.recover(target.threadId);
+  const row = requests.ownerGet(source.threadId, accepted.requestId);
+  assert.equal(row.state.status, 'running');
+  requests.ownerCancel(source.threadId, row.id, row.revision);
+  assert.equal(requests.ownerRead(source.threadId, row.id).result, undefined);
+  assert.equal('lateResultAvailable' in requests.ownerList(source.threadId)[0], false);
+  const text = '遅れて届いた取消済みの委任結果。'.repeat(390);
+  worker.text('late-answer', text);
+  worker.result();
+  await tick();
+  requests.recover(target.threadId);
+  assert.equal(requests.ownerGet(source.threadId, row.id).state.status, 'cancelled');
+  assert.throws(() => requests.ownerRead(target.threadId, row.id), /another conversation/);
+  const log = h.store.log(source.threadId);
+  assert.equal(log.read(1, log.lastSeq).some(event => event.type === 'user.message'
+    && event.botInput?.request?.id === row.id && event.botInput.request.role === 'result'), false);
+  assert.deepEqual(requests.ownerList(source.threadId)[0], {
+    ...requests.ownerGet(source.threadId, row.id),
+    lateResultAvailable: true,
+  });
+  assert.equal(requests.ownerList(target.threadId).length, 0);
+  assert.deepEqual(requests.ownerRead(source.threadId, row.id).result, { text, whole: true });
+});

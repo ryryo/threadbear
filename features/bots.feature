@@ -486,6 +486,17 @@ Feature: Bot workspace
     And I read the saved Bot request result
     Then I see the full saved request result
 
+  @bots.requests @bots @swift-pending
+  Scenario: The original conversation reads a reply that arrived after cancellation
+    Given the app is connected to an isolated Bot Runner
+    When I open a Bot conversation with a delegated request still running
+    And I open requests from the original Bot conversation
+    And I cancel the running Bot request
+    And I let the cancelled request finish
+    And I refresh the Bot request list
+    And I read the saved Bot request result
+    Then I see the full saved request result
+
   @bots.abandon @swift-pending
   Scenario: The owner can give up one Bot request and later read its saved reply
     Given the app is connected to an isolated Bot Runner

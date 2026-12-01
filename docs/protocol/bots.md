@@ -443,6 +443,10 @@ state and revision. `bots.requests.cancel` takes these IDs and
 `expectedRevision`. The durable cancellation stops queued input and
 prevents later returns, including if the recipient is in a turn that is
 doing other work. It does not stop unrelated work in that turn.
+If the recipient subsequently completes that request, the same original
+conversation can read its reply through `bots.requests.get`.
+`bots.requests.list` may include `lateResultAvailable: true` on the request row
+so the app can offer the result. Reading it does not deliver it to the Bot.
 When `bots.status` reports `requestAbandonment`, the owner can call
 `bots.requests.abandon` with the same IDs and revision for a child of a waiting
 Bot request. It records that single child as `abandoned` and queues one
