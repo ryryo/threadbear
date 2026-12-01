@@ -1111,6 +1111,7 @@ impl Threadbear {
                 }
                 "bots.profilePanel.memory" => self.manage_profile_memory(&params, cx),
                 "bots.profilePanel.folder" => self.pick_profile_folder(&params, cx),
+                "bots.profilePanel.groupNavigate" => self.navigate_group_profile(&params, cx),
                 "bots.profilePanel.memoryClosed" => self.conversation_memory_closed(&params, cx),
                 "bots.memory.updated" => self.note_conversation_memory_update(&params, cx),
                 "bots.groups.updated" => self.note_group_settings_updated(cx),

@@ -105,7 +105,8 @@ struct Draft {
     old: Option<Group>,
     title: Entity<TextareaState>,
     notice: Entity<TextareaState>,
-    work_folder: Entity<TextareaState>,
+    work_folder: Option<String>,
+    picking_folder: bool,
     auto_memory: bool,
     team_id: String,
     members: Vec<String>,
@@ -457,7 +458,7 @@ impl Threadbear {
         }
     }
 
-    fn refresh_group(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_group(&mut self, cx: &mut Context<Self>) {
         let session = self.client.connected_session();
         let groups = &mut self.bots.groups;
         let Some(id) = groups.selected.clone().filter(|_| groups.visible) else {
@@ -555,16 +556,7 @@ impl Threadbear {
                         .unwrap_or_default(),
                 )
         });
-        let work_folder = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 2)
-                .placeholder(tr!("Working folder"))
-                .default_value(
-                    old.as_ref()
-                        .and_then(|g| g.work_folder.clone())
-                        .unwrap_or_default(),
-                )
-        });
+        let work_folder = old.as_ref().and_then(|g| g.work_folder.clone());
         let auto_memory = old.as_ref().is_some_and(|g| g.auto_memory);
         crate::unsent::watch(&title, "a Group being edited", cx);
         title.update(cx, |field, cx| field.focus(window, cx));
@@ -593,6 +585,7 @@ impl Threadbear {
             title,
             notice,
             work_folder,
+            picking_folder: false,
             auto_memory,
         });
         cx.notify();
@@ -607,10 +600,8 @@ impl Threadbear {
             "adminId": draft.admin, "mode": draft.mode, "ceiling": draft.ceiling,
         });
         if self.bots.groups.settings_available {
-            let path = draft.work_folder.read(cx).value();
-            let folder = path.trim();
             changes["notice"] = json!(draft.notice.read(cx).value().trim());
-            changes["workFolder"] = json!((!folder.is_empty()).then_some(folder));
+            changes["workFolder"] = json!(draft.work_folder);
             changes["autoMemory"] = json!(draft.auto_memory);
         }
         if let Some(old) = &draft.old {
@@ -626,6 +617,54 @@ impl Threadbear {
             params["operationId"] = json!(draft.operation);
             self.group_action("bots.groups.create", params, window, cx);
         }
+    }
+
+    fn choose_group_draft_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.bots.groups.draft.as_mut() else {
+            return;
+        };
+        if draft.picking_folder {
+            return;
+        }
+        draft.picking_folder = true;
+        let operation = draft.operation.clone();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr!("Choose").into()),
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let picked = paths
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| {
+                    paths
+                        .first()
+                        .and_then(|path| path.to_str())
+                        .map(str::to_owned)
+                });
+            this.update(cx, |this, cx| {
+                if let Some(draft) = this
+                    .bots
+                    .groups
+                    .draft
+                    .as_mut()
+                    .filter(|draft| draft.operation == operation)
+                {
+                    draft.picking_folder = false;
+                    if let Some(picked) = picked {
+                        draft.work_folder = Some(picked);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn group_action(
@@ -983,15 +1022,46 @@ impl Threadbear {
                         .a11y_role(gpui_kit::Role::GenericContainer)
                         .child(Textarea::new(&draft.notice)),
                 )
-                .child(div().child(tr!("Working folder")))
                 .child(
-                    div()
+                    h_flex()
                         .id("group-work-folder")
-                        .test_support()
-                        .tip(tr!("Working folder"))
-                        .aria_label(tr!("Working folder"))
-                        .a11y_role(gpui_kit::Role::GenericContainer)
-                        .child(Textarea::new(&draft.work_folder)),
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(
+                            div().child(
+                                draft
+                                    .work_folder
+                                    .clone()
+                                    .unwrap_or_else(|| tr!("Use each Bot's folder").into()),
+                            ),
+                        )
+                        .child(
+                            bot_button(
+                                "group-choose-folder",
+                                tr!("Choose a folder"),
+                                busy || draft.picking_folder,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.choose_group_draft_folder(cx)),
+                            ),
+                        )
+                        .when(draft.work_folder.is_some(), |row| {
+                            row.child(
+                                bot_button(
+                                    "group-clear-folder",
+                                    tr!("Use each Bot's folder"),
+                                    busy || draft.picking_folder,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(draft) = &mut this.bots.groups.draft {
+                                            draft.work_folder = None;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
                 )
                 .child(
                     bot_button(
@@ -1093,7 +1163,8 @@ impl Threadbear {
                     bot_button(
                         "group-save",
                         "Save group",
-                        busy || draft.members.is_empty()
+                        busy || draft.picking_folder
+                            || draft.members.is_empty()
                             || (draft.admin.is_none() && !optional_admin),
                     )
                     .primary()
@@ -1337,6 +1408,8 @@ impl Threadbear {
         let group = &detail.group;
         let busy = self.bots.busy;
         let previous = group.clone();
+        let original = self.uses_original_group_settings(cx);
+        let details_group = group.id.clone();
         let pause = if detail.frozen {
             "bots.groups.resume"
         } else {
@@ -1351,14 +1424,33 @@ impl Threadbear {
             .gap(px(6.))
             .flex_wrap()
             .child(
-                bot_button("group-settings", "Group settings", busy).on_click(cx.listener(
-                    move |this, _, window, cx| this.edit_group(Some(previous.clone()), window, cx),
+                bot_button("group-settings", tr!("Group settings"), busy).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        if original {
+                            this.open_original_group(previous.id.clone(), false, cx);
+                        } else {
+                            this.edit_group(Some(previous.clone()), window, cx);
+                        }
+                    },
                 )),
             )
+            .when(original, |row| {
+                row.child(
+                    bot_button("group-details", tr!("Group details"), busy).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.open_original_group(details_group.clone(), true, cx)
+                        },
+                    )),
+                )
+            })
             .child(
                 bot_button(
                     "group-stop-resume",
-                    if detail.frozen { "Resume" } else { "Stop work" },
+                    if detail.frozen {
+                        tr!("Resume")
+                    } else {
+                        tr!("Stop work")
+                    },
                     busy,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1380,7 +1472,7 @@ impl Threadbear {
             })
             .when(self.bots.schedules_available, |row| {
                 row.child(
-                    bot_button("group-schedule", "Schedule a Group post", busy).on_click(
+                    bot_button("group-schedule", tr!("Schedule a Group post"), busy).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.edit_bot_schedule(
                                 scheduled.clone(),
@@ -1393,13 +1485,15 @@ impl Threadbear {
                     ),
                 )
             })
-            .child(
-                bot_button("group-archive", "Archive group", busy).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.group_action("bots.groups.archive", archive.clone(), window, cx)
-                    },
-                )),
-            )
+            .when(!original, |row| {
+                row.child(
+                    bot_button("group-archive", tr!("Archive group"), busy).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.group_action("bots.groups.archive", archive.clone(), window, cx)
+                        },
+                    )),
+                )
+            })
             .into_any_element()
     }
 

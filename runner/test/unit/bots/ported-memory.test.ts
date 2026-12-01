@@ -50,6 +50,15 @@ test('the pinned DS-Bot baseline and direct ports match their recorded source', 
   }
 });
 
+test('the Group settings and shared checklist use the pinned stylesheet', () => {
+  const root = new URL('../../../../', import.meta.url);
+  const upstream = readFileSync(new URL('third_party/dsbot/baseline/ds-bot/src/client/group-settings.js', root), 'utf8');
+  const css = readFileSync(new URL('runner/src/bots/profile-panel/group-settings-port/group-settings.css', root), 'utf8');
+  const rules = upstream.split('\n').filter(line => line.startsWith('.bt-gs-') || line.startsWith('.bt-gt'));
+  assert.ok(rules.length > 10);
+  for (const rule of rules) assert.ok(css.includes(rule), rule);
+});
+
 test('the profile cards, CSS and Japanese labels come from the pinned client source', () => {
   const root = new URL('../../../../', import.meta.url);
   const upstream = new URL('third_party/dsbot/baseline/ds-bot/src/client/', root);

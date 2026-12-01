@@ -6,6 +6,7 @@ const PANEL: &str = "bot.original-profile";
 pub(super) struct ProfilePanel {
     pub(super) available: bool,
     pub(super) management: bool,
+    pub(super) group_settings: bool,
     pub(super) creation_available: bool,
     pub(super) creation_start: bool,
     current: Option<View>,
@@ -27,6 +28,7 @@ struct Lease {
 struct View {
     id: String,
     bot_id: Option<String>,
+    group_id: Option<String>,
     session: Option<u64>,
     management: bool,
     panel: ThreadSummary,
@@ -40,14 +42,17 @@ impl ProfilePanel {
     pub(super) fn creating(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|view| view.bot_id.is_none())
+            .is_some_and(|view| view.bot_id.is_none() && view.group_id.is_none())
+    }
+
+    pub(super) fn group(&self) -> Option<&str> {
+        self.current.as_ref()?.group_id.as_deref()
     }
 }
 
 impl Lease {
-    fn address(&self, language: &str, theme: &str, create: bool) -> Option<String> {
+    fn address(&self, language: &str, theme: &str, path: &str) -> Option<String> {
         let (url, fragment) = self.url.split_once('#')?;
-        let path = if create { "/create" } else { "/" };
         let port: u16 = url
             .strip_prefix("http://127.0.0.1:")?
             .strip_suffix(path)?
@@ -81,6 +86,76 @@ impl Threadbear {
             && crate::web_runtime::runtime(cx).is_some_and(|view| {
                 view.read(cx).state == threadbear_core::web_runtime::State::Ready
             })
+    }
+
+    pub(super) fn uses_original_group_settings(&self, cx: &App) -> bool {
+        self.bots.profile_panel.group_settings
+            && crate::web_runtime::runtime(cx).is_some_and(|view| {
+                view.read(cx).state == threadbear_core::web_runtime::State::Ready
+            })
+    }
+
+    pub(super) fn original_group_is_selected(&self, id: &str) -> bool {
+        self.home_page() == Some(SidebarMode::Bots)
+            && self.open_project().is_none()
+            && self.bots.groups.visible
+            && self.bots.groups.selected.as_deref() == Some(id)
+    }
+
+    pub(super) fn open_original_group(
+        &mut self,
+        group: String,
+        details: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bots.busy
+            || !self.original_group_is_selected(&group)
+            || !self.uses_original_group_settings(cx)
+        {
+            return;
+        }
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        self.dismiss_conversation_memory(cx);
+        let client = self.client.clone();
+        self.bots.busy = true;
+        self.bots.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = call(client, "bots.profilePanel.open", json!({ "groupSettings": { "groupId": group, "details": details } })).await;
+            this.update(cx, |this, cx| {
+                this.bots.busy = false;
+                match result {
+                    Ok(value) => {
+                        if let Ok(lease) = serde_json::from_value::<Lease>(value) {
+                            if this.client.connected_session() == Some(session) && this.original_group_is_selected(&group) {
+                                let language = threadbear_core::i18n::active_locale().name();
+                                let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
+                                if let Some(address) = lease.address(language, theme, "/group-settings") {
+                                    let panel = ThreadSummary {
+                                        panels: Some(vec![json!({ "id": PANEL, "title": tr!("Group settings"), "kind": "url", "url": address })]),
+                                        ..Default::default()
+                                    };
+                                    this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: Some(group), session: Some(session), management: true, panel });
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                            if this.client.connected_session() == Some(session) {
+                                this.revoke_profile(lease.id, None, cx);
+                            }
+                        }
+                        if this.original_group_is_selected(&group) {
+                            this.bots.error = Some(tr!("Could not open Group settings.").into());
+                        }
+                    }
+                    Err(error) if this.original_group_is_selected(&group) => this.bots.error = Some(error.message),
+                    Err(_) => {}
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 
     pub(super) fn open_original_profile(&mut self, cx: &mut Context<Self>) {
@@ -161,14 +236,14 @@ impl Threadbear {
                 {
                     let language = threadbear_core::i18n::active_locale().name();
                     let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
-                    if let Some(address) = lease.address(language, theme, create) {
+                    if let Some(address) = lease.address(language, theme, if create { "/create" } else { "/" }) {
                         // The existing patch URL panel renderer reads this local
                         // adapter. No thread actually owns this panel or its URL.
                         let panel = ThreadSummary {
                             panels: Some(vec![json!({ "id": PANEL, "title": if create { tr!("New Bot") } else { tr!("Profile") }, "kind": "url", "url": address })]),
                             ..Default::default()
                         };
-                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, session, management, panel });
+                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, group_id: None, session, management, panel });
                         cx.notify();
                         return;
                     }
@@ -192,17 +267,26 @@ impl Threadbear {
         let Some(session) = view.session else {
             return;
         };
+        let group = view.group_id.as_deref();
+        let target_matches = if let Some(group) = group {
+            purpose == "work"
+                && params["groupId"].as_str() == Some(group)
+                && self.original_group_is_selected(group)
+        } else {
+            self.bots.tab == Tab::Settings
+                && self.bots.selected.as_deref() == view.bot_id.as_deref()
+                && params["botId"].as_str() == view.bot_id.as_deref()
+        };
         if !view.management
             || self.client.connected_session() != Some(session)
             || self.home_page() != Some(SidebarMode::Bots)
-            || self.bots.tab != Tab::Settings
-            || self.bots.selected.as_deref() != view.bot_id.as_deref()
+            || !target_matches
             || params["id"].as_str() != Some(view.id.as_str())
-            || params["botId"].as_str() != view.bot_id.as_deref()
         {
             return;
         }
         let fixture = match purpose {
+            "work" if group.is_some() => "TB_GROUP_SETTINGS_WORK_FOLDER",
             "work" => "TB_BOT_SETTINGS_WORK_FOLDER",
             "private" => "TB_BOT_SETTINGS_PRIVATE_FOLDER",
             _ => return,
@@ -239,6 +323,49 @@ impl Threadbear {
             .ok();
         })
         .detach();
+    }
+
+    pub(crate) fn navigate_group_profile(&mut self, params: &Value, cx: &mut Context<Self>) {
+        let Some(view) = self.bots.profile_panel.current.as_ref() else {
+            return;
+        };
+        let Some(group) = view.group_id.as_deref() else {
+            return;
+        };
+        if self.client.connected_session() != view.session
+            || !self.original_group_is_selected(group)
+            || params["id"].as_str() != Some(view.id.as_str())
+            || params["groupId"].as_str() != Some(group)
+        {
+            return;
+        }
+        let action = params["action"].as_str().unwrap_or_default();
+        match action {
+            "archived" => self.dismiss_bot_profile(true, cx),
+            "member" => {
+                if let Some(id) = params["memberId"].as_str() {
+                    self.select_bot(id.to_owned(), None, cx);
+                }
+            }
+            "memory" => {
+                let group = group.to_owned();
+                let entity = cx.entity();
+                let window = self.main_window;
+                self.dismiss_bot_profile(false, cx);
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        entity.update(cx, |app, cx| {
+                            app.open_conversation_memory(
+                                super::conversation_memory::Target::Group(group),
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+                });
+            }
+            _ => {}
+        }
     }
 
     fn send_profile_folder_choice(
@@ -312,7 +439,9 @@ impl Threadbear {
                 .current
                 .as_ref()
                 .is_some_and(|view| {
-                    view.bot_id.is_none() && params["id"].as_str() == Some(view.id.as_str())
+                    view.bot_id.is_none()
+                        && view.group_id.is_none()
+                        && params["id"].as_str() == Some(view.id.as_str())
                 })
         {
             return;
@@ -376,6 +505,14 @@ impl Threadbear {
         };
         self.new_chat_creation_closed(false);
         self.revoke_profile(view.id, None, cx);
+        if view.group_id.is_some() {
+            if refresh {
+                self.note_group_settings_updated(cx);
+                self.refresh_group(cx);
+            }
+            cx.notify();
+            return;
+        }
         if view.management && self.bots.tab == Tab::Settings {
             self.bots.tab = Tab::Conversations;
         }
@@ -406,7 +543,9 @@ impl Threadbear {
             .child(
                 bot_button(
                     "bot-profile-close",
-                    if self.bots.profile_panel.creating() {
+                    if self.bots.profile_panel.group().is_some() {
+                        tr!("Close Group settings")
+                    } else if self.bots.profile_panel.creating() {
                         tr!("Cancel")
                     } else {
                         tr!("Close profile editor")
@@ -415,7 +554,11 @@ impl Threadbear {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     crate::web_panels::keyboard_to_app(window);
+                    let group = this.bots.profile_panel.group().is_some();
                     this.dismiss_bot_profile(true, cx);
+                    if group {
+                        this.focus_group_memory_composer(window, cx);
+                    }
                 })),
             )
             .child(div().flex_1().min_h_0().children(body))

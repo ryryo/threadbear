@@ -2368,13 +2368,15 @@ higher limit lets you choose broader access in that conversation later.
 
 Open **Groups** to choose Bots on the same team and name the admin. A message goes
 to the admin by default. Type `@Name` to call a member by name, or choose
-**Notify everyone in order** in Group settings. The Group keeps partial replies
+**Everyone** in Group settings. The Group keeps partial replies
 as they arrive, and you can open a member’s Thread to answer its approval.
-Use **Clear admin** in Group settings to leave the role vacant. Messages
+Use **Unset** beside the admin in Group settings to leave the role vacant. Messages
 without a mention then go to the members in order. Use **Make admin** to
 assign the role again.
-In **Group settings**, set **Shared instructions** for every member and
-set a **Working folder** for the Group's next calls. Members can post a
+In **Group settings**, set the **Notice** for every member and use **Choose a
+folder** under **Working folder** for the Group's next calls. Use **Group
+details** to see the shared checklist, member activity and memory. Close the
+panel to return to the same Group conversation. Members can post a
 working update while they continue a call or delegate work within the Group.
 A member can delegate more work in the same turn and use earlier results
 when the Group sends back the completed work.

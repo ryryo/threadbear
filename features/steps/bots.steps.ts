@@ -1805,15 +1805,43 @@ Then('{string} is the Group administrator again', async function (this: GroupWor
 });
 
 When('I enable automatic memory and save Group instructions {string} with a working folder', async function (this: GroupWorld, notice: string) {
-  this.workFolder = realpathSync.native(tempFolder('group-work-folder'));
+  this.workFolder = process.env.TB_GROUP_SETTINGS_WORK_FOLDER;
+  assert.ok(this.workFolder);
   this.groupNotice = notice;
   await click(this, 'Group settings');
-  await click(this, 'Shared instructions');
-  await this.app.do({ cmd: 'type', here: true, text: notice });
-  await click(this, 'Working folder');
-  await this.app.do({ cmd: 'type', here: true, text: this.workFolder });
-  await click(this, 'Automatic memory is off');
-  await click(this, 'Save group');
+  this.profileUrl = await this.until('the original Group settings panel is loaded', dump =>
+    profilePages(dump).find(page => page.key.startsWith('http://127.0.0.1:') && page.key.includes('/group-settings?lang=')
+      && !page.hidden && page.loading === false)?.key, 75_000);
+  await waitForProfileSetting(this, 'document.querySelectorAll(".bt-set-card").length >= 7');
+  const input = profileField('Group notice');
+  await profileValue(this, input + '.focus();' + input + '.select()');
+  await this.app.do({ cmd: 'webPanel', do: 'focus', key: this.profileUrl });
+  await this.until('the Group settings have the keyboard', dump => profilePages(dump).some(page => page.key === this.profileUrl && page.hasKeyboard));
+  await this.app.do({ cmd: 'native-keys', text: notice });
+  await profileValue(this, input + '.blur()');
+  await waitForProfileSetting(this, input + '.value === ' + JSON.stringify(notice) + ' && !document.querySelector("[role=status]")');
+  await clickProfileSetting(this, 'Choose a folder…');
+  await waitForProfileSetting(this, 'document.querySelector("main")?.textContent.includes(' + JSON.stringify(this.workFolder) + ')');
+  await clickProfileSetting(this, 'Automatic memory');
+  await waitForProfileSetting(this, `document.querySelector("button[aria-label='Automatic memory']")?.getAttribute("aria-checked") === "true"`);
+  await clickProfileSetting(this, 'Unset');
+  await waitForProfileSetting(this, 'document.querySelector(".bt-bs-sub")?.textContent.includes("No admin")');
+  await clickProfileSetting(this, 'Make admin');
+  await waitForProfileSetting(this, 'document.querySelector(".bt-bs-sub")?.textContent.includes("Admin Writer")');
+  for (const option of ['Pin', 'Hide from sidebar']) {
+    const toggle = `document.querySelector("button[aria-label='${option}']")?.getAttribute("aria-checked")`;
+    await clickProfileSetting(this, option);
+    await waitForProfileSetting(this, toggle + ' === "true"');
+    await clickProfileSetting(this, option);
+    await waitForProfileSetting(this, toggle + ' === "false"');
+  }
+  await click(this, 'Close Group settings');
+  await click(this, 'Group details');
+  this.profileUrl = await this.until('the original Group details panel is loaded', dump =>
+    profilePages(dump).find(page => page.key.includes('/group-settings?lang=') && !page.hidden && page.loading === false)?.key);
+  await waitForProfileSetting(this, 'document.querySelector(".bt-gs-notice")?.textContent === ' + JSON.stringify(notice));
+  await waitForProfileSetting(this, 'Array.from(document.querySelectorAll("h3")).some(node => node.textContent === "Shared to-do")');
+  await click(this, 'Close Group settings');
 });
 
 Then('the Group call used its saved settings', async function (this: GroupWorld) {

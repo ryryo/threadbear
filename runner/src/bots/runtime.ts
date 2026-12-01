@@ -33,6 +33,7 @@ import type { BotInputRef } from '../protocol.ts';
 import { GroupStore } from './group-store.ts';
 import { BotGroups } from './groups.ts';
 import { groupMethods } from './group-rpc.ts';
+import type { GroupPanelConnection, GroupPanelPorts, GroupPanelSnapshot } from './group-settings-panel.ts';
 import { DeviceBotWorkspace, type BotNoteErasure, type BotNoteErasureReply } from './device-workspace.ts';
 import { BotNoteErasureQueue, noteErasureInput, noteErasureStatusInput, type ConfirmedNoteErasure, type NoteErasureIntent } from './memory-erasure-queue.ts';
 import { deviceAction } from './device-actions.ts';
@@ -52,6 +53,9 @@ import type { PersonalMemory } from './ported/personal-memory.js';
 import type { PackEntry } from '../move-pack.ts';
 
 type BotMemoryActor = Extract<MemoryActor, { kind: 'bot' }>;
+function memberGroupName(bots: { id: string; name: string }[], members: string[]) {
+  return members.flatMap(id => bots.find(bot => bot.id === id)?.name ?? []).join(', ').slice(0, 120).trimEnd() || 'Group';
+}
 
 type BackupPreflight<T> = (files: readonly PackEntry[], identity: BotWorkspaceIdentity, apply: () => T) => Promise<T>;
 type BackupPreview = { checksum: string; revision: string; notes: { id: string; text: string }[] };
@@ -182,7 +186,7 @@ export class BotRuntime {
     const groups = this.groupsAvailable();
     return { enabled: this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
-      groups, groupSettings: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
+      groups, groupSettings: groups, groupSettingsPanel: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
       memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
@@ -195,7 +199,8 @@ export class BotRuntime {
   profilePanelControl() {
     return {
       open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-        notify?: (notice: ProfileCreationNotice) => void, connection?: ConversationMemoryConnection, folders?: ProfileFolderConnection) => {
+        notify?: (notice: ProfileCreationNotice) => void, connection?: ConversationMemoryConnection, folders?: ProfileFolderConnection,
+        groupDesktop?: GroupPanelConnection) => {
         const input = openProfilePanelInput.safeParse(params);
         if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose the Bot whose profile to open.');
         const isCreation = 'create' in input.data;
@@ -263,6 +268,14 @@ export class BotRuntime {
             return false;
           }
         };
+        if ('groupSettings' in input.data) {
+          const { groupId, details = false } = input.data.groupSettings;
+          if (!groupDesktop || !this.groupsAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Open Group settings from the local desktop.');
+          const initial = this.groups().store.get(groupId).group;
+          const read = () => this.groupPanelView(groupId, initial.teamId);
+          return this.profilePanel.openGroup(groupId, details, () => authorized() && this.groupsAvailable(), groupDesktop,
+            this.groupPanelPorts(groupId, read));
+        }
         if ('create' in input.data) {
           const start = input.data.start;
           const catalog = new BotCreationCatalog(this.options.runner());
@@ -364,6 +377,63 @@ export class BotRuntime {
       chooseFolder: (params: Record<string, unknown>, owner: symbol) => {
         if (!this.profilePanel) throw new RpcError(ErrorCode.notAllowed, 'This Bot folder dialog is closed.');
         return this.profilePanel.chooseFolder(params, owner);
+      },
+    };
+  }
+
+  private groupPanelView(groupId: string, teamId: string): GroupPanelSnapshot | undefined {
+    const groups = this.groups();
+    const detail = groups.read(groupId);
+    const { group } = detail;
+    if (group.archivedAt || group.teamId !== teamId) return undefined;
+    const repo = this.repo();
+    const team = groups.store.teams().find(candidate => candidate.id === teamId);
+    if (!team) return undefined;
+    const bots = repo.list()
+      .filter(bot => team.memberIds.includes(bot.id) && !bot.archivedAt && !bot.privacy)
+      .map(({ id, name, color, avatar }) => ({ id, name, color, avatar }));
+    return {
+      room: { id: group.id, revision: group.revision, name: group.title, named: group.title !== memberGroupName(bots, group.memberIds),
+        notice: group.notice ?? '', members: group.memberIds, admin: group.adminId, mode: group.mode, workFolder: group.workFolder ?? null,
+        pinned: group.pinned === true, hidden: group.hidden === true, ceiling: group.ceiling, autoMemory: group.autoMemory === true },
+      roster: { bots, byId: Object.fromEntries(bots.map(bot => [bot.id, bot])) },
+      adminOptional: this.optionalGroupAdminAvailable(), canSetFlags: this.rosterFlagsAvailable(),
+      detail: {
+        todos: detail.todos.map(({ id, text, done }) => ({ id, text, done })),
+        activity: detail.round?.slots.map(({ id, status }) => ({ memberId: id, state: status })) ?? [],
+        tasks: detail.tasks.map(({ id, title, status }) => ({ id, title, status })),
+      },
+    };
+  }
+
+  private groupPanelPorts(groupId: string, read: GroupPanelPorts['read']): GroupPanelPorts {
+    const update = async (expectedRevision: number, changes: Record<string, unknown>) => {
+      const result = await this.methods['bots.groups.update']({ groupId, expectedRevision, optionalAdmin: true, changes }) as
+        Awaited<ReturnType<BotGroups['update']>>;
+      if (result.stopped.failed.length || !result.tasksStopped) throw new Error('The Group settings were saved. Some previous work could not stop.');
+    };
+    return {
+      read,
+      write: async (expectedRevision, delta) => {
+        const snapshot = read();
+        if (!snapshot || snapshot.room.revision !== expectedRevision) throw new Error('The Group changed.');
+        const { room, roster } = snapshot;
+        if ('pinned' in delta || 'hidden' in delta) {
+          this.methods['bots.roster.flags']({ target: { kind: 'group', id: groupId }, expectedRevision, flags: delta });
+        } else if ('name' in delta) {
+          await update(expectedRevision, { title: delta.name || memberGroupName(roster.bots, room.members) });
+        } else if ('add' in delta || 'remove' in delta) {
+          const memberIds = 'add' in delta ? [...new Set([...room.members, ...delta.add])] : room.members.filter(id => !delta.remove.includes(id));
+          await update(expectedRevision, { memberIds, ...(!room.named && { title: memberGroupName(roster.bots, memberIds) }) });
+        } else if ('admin' in delta) {
+          await update(expectedRevision, { adminId: delta.admin });
+        } else {
+          await update(expectedRevision, delta);
+        }
+      },
+      pick: (expectedRevision, workFolder) => update(expectedRevision, { workFolder }),
+      archive: async expectedRevision => {
+        await this.methods['bots.groups.archive']({ groupId, expectedRevision, optionalAdmin: true });
       },
     };
   }

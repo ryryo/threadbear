@@ -71,6 +71,24 @@ again before calling the same settings methods as the native editor.
 Closing the panel, cancelling the dialog or disconnecting while choosing
 a folder leaves the setting unchanged.
 
+When `bots.status` advertises `groupSettingsPanel`, the local owner desktop
+can open `bots.profilePanel.open { groupSettings: { groupId, details } }`.
+The settings and overview are bound to that Group and workspace, with the
+same owner connection and short-lived loopback capability as the Bot profile.
+The panel reads the active Group and only the eligible Bots from its team.
+The overview reads the current member activity and the shared checklist.
+Saving a card requires the displayed Group revision and uses the existing
+Group update, list flags and archive rules. The selected Group does not
+change when the caller edits the request body.
+
+For a Group folder the desktop receives `bots.profilePanel.folder` with
+`groupId` and `purpose: "work"`. A folder path can come only from the same
+owner desktop's matching `folderChoice`. Clearing the folder uses null and
+returns to each member's own folder. The panel can ask its owner desktop to
+open the active Group's memory or a current member's chat using
+`bots.profilePanel.groupNavigate`. The desktop checks the active view and
+connection before opening either destination.
+
 The summary dialog reads the visible entries with `entries: true` on
 `/api/memory-view` and the latest history on `/api/memory-history`. The
 Runner resolves the scopes from the same open profile. History requires

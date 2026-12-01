@@ -906,6 +906,26 @@
       "phase": 1,
       "portMode": "A",
       "changes": "Keep the original creation form, its dependency sources and original tests byte-for-byte. The native panel supplies the Threadbear actions; no DS-Bot host is bundled."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/group-settings.js",
+      "upstreamBlob": "fce520335d06a1098bc530c0716fa1a7e3927a9d",
+      "sha256": "4f4aa19f4972f734c6fe8d71553a6c17386d9418bd84e56106ed4e48b9b7fdca",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/group-settings.js",
+      "phase": 1,
+      "portMode": "B",
+      "portPath": "runner/src/bots/profile-panel/group-settings-port/group-settings.mjs",
+      "changes": "Retain the card, reply mode, working folder, member and sidebar structures. Use Group revision checks and the local desktop chooser."
+    },
+    {
+      "upstreamPath": "ds-bot/src/client/details-drawer.js",
+      "upstreamBlob": "475299b86d375da2da49b61c1112e86c225af0c9",
+      "sha256": "6c0a8cfeda3ea667494cbcff269d1e005ff33a96d47576e167875297360df9d5",
+      "baselinePath": "third_party/dsbot/baseline/ds-bot/src/client/details-drawer.js",
+      "phase": 1,
+      "portMode": "B",
+      "portPath": "runner/src/bots/profile-panel/group-settings-port/group-overview.mjs",
+      "changes": "Adapt Group overview, member activity and the shared checklist display to the owning Runner and its Group capability."
     }
   ]
 }

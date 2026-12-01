@@ -597,7 +597,8 @@ Feature: Bot workspace
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
     And the isolated Bot Runner offers "Fixture Sonnet"
-    When I create a Bot called "Writer" from the Bots page
+    And the isolated Runner has saved Bot "Writer"
+    When I open the saved Bot "Writer" from the Bots workspace
     And I open the original Bot profile editor
     And I save "Fixture Sonnet" and High effort in the original Bot settings
     And I close the original Bot profile editor

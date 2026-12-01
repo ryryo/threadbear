@@ -196,6 +196,11 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
     delete process.env.TB_BOT_SETTINGS_WORK_FOLDER;
     delete process.env.TB_BOT_SETTINGS_PRIVATE_FOLDER;
   }
+  if (pickle.tags.some(t => t.name === '@bots.group_settings')) {
+    process.env.TB_GROUP_SETTINGS_WORK_FOLDER = fs.realpathSync.native(tempFolder('group-settings-work'));
+  } else {
+    delete process.env.TB_GROUP_SETTINGS_WORK_FOLDER;
+  }
   // Example annotations only; the review board itself is always on.
   if (pickle.tags.some((t) => t.name === '@review.canvas')) process.env.TB_MOCK_REVIEW_NOTES = '1';
   else delete process.env.TB_MOCK_REVIEW_NOTES;

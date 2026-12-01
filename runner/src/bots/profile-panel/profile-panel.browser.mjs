@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { ProfilePanel } from './profile-panel.mjs';
 import { MemoryDialog } from './memory-dialog.mjs';
 import { memoryChanges } from './memory-change-retry.mjs';
+import { GroupSettingsPanel, groupSettingsText } from './group-settings-port/group-settings.mjs';
+import { GroupOverview } from './group-settings-port/group-overview.mjs';
 import { language, t } from './avatar-i18n.mjs';
 import { DICTIONARY, installLocale } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
 
@@ -134,10 +136,59 @@ async function mountProfile() {
   }));
 }
 
+function GroupPanel({ initial, details }) {
+  const [snapshot, setSnapshot] = useState(initial);
+  const [showDetails, setShowDetails] = useState(details);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState('');
+  const text = groupSettingsText(language);
+  async function write(path, method, input) {
+    try {
+      const result = await request('/api/group-settings/' + path, method, input);
+      if (result.status === 'saved') setSnapshot(result.snapshot);
+      return result;
+    } catch (error) {
+      if (typeof error.status !== 'number' || error.status >= 500) throw error;
+      const latest = error.status === 409 ? await request('/api/group-settings/view', 'GET').catch(() => undefined) : undefined;
+      if (latest) setSnapshot(latest.snapshot);
+      return { status: 'rejected', message: error.message, snapshot: latest?.snapshot };
+    }
+  }
+  const navigate = input => request('/api/group-settings/navigate', 'POST', input);
+  const actions = {
+    save: input => write('edit', 'PATCH', input),
+    pickFolder: input => write('folder', 'POST', input),
+    archive: input => write('archive', 'POST', input),
+    openMember: memberId => navigate({ action: 'member', memberId }),
+    openMemory: () => navigate({ action: 'memory' }),
+  };
+  const open = async action => {
+    if (opening) return;
+    setOpening(true);
+    setError('');
+    try { await action(); }
+    catch (error) { setError(error.message); }
+    finally { setOpening(false); }
+  };
+  return h('div', null,
+    h('nav', { className: 'bt-gs-tabs', 'aria-label': text('Group') },
+      h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': showDetails, title: text('Details'),
+        onClick: () => setShowDetails(true) }, text('Details')),
+      h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': !showDetails, title: text('Settings'),
+        onClick: () => setShowDetails(false) }, text('Settings'))),
+    h('section', { hidden: showDetails }, h(GroupSettingsPanel, { initial, language, actions })),
+    showDetails ? h(GroupOverview, { snapshot, busy: opening, t: text, settings: () => setShowDetails(false),
+      actions: { openMember: id => open(() => actions.openMember(id)), openMemory: () => open(actions.openMemory) } }) : null,
+    error ? h('p', { role: 'alert' }, error) : null);
+}
+
 try {
   if (pathname === '/bot-memory' || pathname === '/group-memory') {
     const owner = await request('/api/conversation-memory', 'GET');
     root.render(h(ConversationMemoryDialog, { owner }));
+  } else if (pathname === '/group-settings') {
+    const { snapshot, details } = await request('/api/group-settings/view', 'GET');
+    root.render(h(GroupPanel, { initial: snapshot, details }));
   } else {
     await mountProfile();
   }

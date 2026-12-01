@@ -9,6 +9,8 @@ import { copyAppearance, MAX_AVATAR_IMAGE } from './ported/roster-copy.js';
 import type { AvatarLibrary } from './ported/avatar-library.js';
 import { EFFORT_LEVELS, PERMISSION_MODES } from '../protocol.ts';
 import { memoryQuestionMax, type MemoryPanel, type MemoryPanelLanguage } from './memory-panel.ts';
+import { groupPanelTarget, groupPanelEdit, groupPanelRevision, groupPanelDestination,
+  type GroupPanelConnection, type GroupPanelPorts } from './group-settings-panel.ts';
 
 type Profile = { id: string; name: string; role: string; instructions: string; revision: number; color?: unknown; avatar?: unknown };
 type Patch = Pick<Profile, 'name'> | Pick<Profile, 'role'> | Pick<Profile, 'instructions'>;
@@ -65,10 +67,14 @@ type MemorySession = {
   summary?: SummaryState;
   questions?: Map<string, { hash: string; result: Promise<Awaited<ReturnType<MemoryPanel['ask']>> & { fingerprint: string }> }>;
 };
-type Lease = MemorySession & ProfileMemoryRequest & {
+type PendingFolder = { pendingFolder?: { id: string; finish: (path: string | null) => void } };
+type Lease = MemorySession & ProfileMemoryRequest & PendingFolder & {
   expires: number; connected: () => boolean; openMemory: (request: ProfileMemoryRequest) => void; memoryOpened?: true;
   folders?: ProfileFolderConnection;
-  pendingFolder?: { id: string; finish: (path: string | null) => void };
+};
+type GroupLease = PendingFolder & {
+  id: string; groupId: string; details: boolean; expires: number; connected: () => boolean;
+  desktop: GroupPanelConnection; ports: GroupPanelPorts;
 };
 type FolderPurpose = 'work' | 'private';
 export type ProfileFolderRequest = ProfileMemoryRequest & { requestId: string; purpose: FolderPurpose };
@@ -149,6 +155,7 @@ export const openProfilePanelInput = z.union([
   }).optional() }),
   z.strictObject({ botMemory: z.strictObject({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid() }) }),
   z.strictObject({ groupMemory: z.strictObject({ groupId: z.uuid(), memberBotId: z.uuid().optional() }) }),
+  z.strictObject({ groupSettings: groupPanelTarget }),
 ]);
 export const closeProfilePanelInput = z.strictObject({ id: z.string().regex(/^[a-f0-9]{64}$/), acknowledgedCreation: z.uuid().optional() });
 const revision = z.int().positive();
@@ -180,6 +187,8 @@ const appearance = z.strictObject({
 const source = new URL('./profile-panel/', import.meta.url);
 const html = '<!doctype html><meta charset="utf-8"><title>Bot profile</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/profile.css"><link rel="stylesheet" href="/avatar.css"><link rel="stylesheet" href="/memory.css"><link rel="stylesheet" href="/layout.css"><div id="root"></div><script type="module" src="/profile.js"></script>';
 const settingsHtml = html.replace('<link rel="stylesheet" href="/profile.css">', '<link rel="stylesheet" href="/create.css"><link rel="stylesheet" href="/profile.css">');
+const groupSettingsHtml = settingsHtml.replace('<title>Bot profile</title>', '<title>Group</title>')
+  .replace('<div id="root">', '<link rel="stylesheet" href="/group-settings.css"><div id="root">');
 const createHtml = '<!doctype html><meta charset="utf-8"><title>New Bot</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/create.css"><div id="root"></div><script type="module" src="/create.js"></script>';
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
@@ -221,6 +230,7 @@ export class ProfilePanelServer {
   private binding?: Promise<string>;
   private origin?: string;
   private lease?: Lease;
+  private groupLease?: GroupLease;
   private createLease?: CreateLease;
   private readonly conversationRequests = new Map<symbol, symbol>();
   private readonly conversations = new Map<string, ConversationMemory>();
@@ -238,6 +248,7 @@ export class ProfilePanelServer {
     if (!connected() || !this.read(botId)) throw new Error('This Bot profile cannot be edited now.');
     const id = randomBytes(32).toString('hex');
     this.createLease = undefined;
+    this.dropGroup();
     this.dropProfile();
     this.lease = { id, botId, expires: this.now() + lifetime, connected, openMemory, folders };
     return { id, url: `${origin}/#${id}` };
@@ -248,9 +259,25 @@ export class ProfilePanelServer {
     const origin = await (this.binding ??= this.listen());
     if (!connected()) throw new Error('Open Bot creation from the local Threadbear app.');
     const id = randomBytes(32).toString('hex');
+    this.dropGroup();
     this.dropProfile();
     this.createLease = { id, expires: this.now() + lifetime, connected, ...actions };
     return { id, url: `${origin}/create#${id}` };
+  }
+
+  async openGroup(groupId: string, details: boolean, connected: () => boolean, desktop: GroupPanelConnection,
+    ports: GroupPanelPorts): Promise<{ id: string; url: string }> {
+    const available = () => connected() && ports.read()?.room.id === groupId;
+    const unavailable = () => new Error('This Group cannot be opened now.');
+    if (!available()) throw unavailable();
+    const origin = await (this.binding ??= this.listen());
+    if (!available()) throw unavailable();
+    this.dropProfile();
+    this.dropGroup();
+    this.createLease = undefined;
+    const id = randomBytes(32).toString('hex');
+    this.groupLease = { id, groupId, details, desktop, ports, connected, expires: this.now() + lifetime };
+    return { id, url: `${origin}/group-settings#${id}` };
   }
 
   async openConversationMemory(
@@ -283,6 +310,7 @@ export class ProfilePanelServer {
 
   closeConversationMemoryFor(owner: symbol) {
     if (this.lease?.folders?.owner === owner) this.dropProfile();
+    if (this.groupLease?.desktop.owner === owner) this.dropGroup();
     this.conversationRequests.delete(owner);
     for (const [id, view] of this.conversations) {
       if (owner === view.owner) this.conversations.delete(id);
@@ -293,6 +321,7 @@ export class ProfilePanelServer {
     const memory = this.conversations.get(id);
     if (memory && memory.owner === owner) this.conversations.delete(id);
     if (this.lease?.id === id && (!this.lease.folders || this.lease.folders.owner === owner)) this.dropProfile();
+    if (this.groupLease?.id === id && this.groupLease.desktop.owner === owner) this.dropGroup();
     const view = this.createLease;
     if (view?.id !== id) return;
     this.createLease = undefined;
@@ -305,6 +334,7 @@ export class ProfilePanelServer {
     this.conversationRequests.clear();
     this.conversations.clear();
     this.dropProfile();
+    this.dropGroup();
     this.createLease = undefined;
     const server = this.server;
     this.server = undefined;
@@ -320,6 +350,13 @@ export class ProfilePanelServer {
 
   chooseFolder(params: Record<string, unknown>, owner: symbol) {
     const choice = folderChoice.parse(params);
+    const group = this.groupLease;
+    if (group?.id === choice.id) {
+      if (!group.connected() || group.expires <= this.now() || group.desktop.owner !== owner ||
+          group.pendingFolder?.id !== choice.requestId) throw new Error('This Group folder dialog is closed.');
+      group.pendingFolder.finish(choice.folder);
+      return {};
+    }
     const lease = this.lease;
     if (!lease || !lease.connected() || lease.expires <= this.now() || lease.folders?.owner !== owner ||
         lease.id !== choice.id || lease.pendingFolder?.id !== choice.requestId) {
@@ -335,7 +372,13 @@ export class ProfilePanelServer {
     lease?.pendingFolder?.finish(null);
   }
 
-  private askFolder(lease: Lease, connection: ProfileFolderConnection, purpose: FolderPurpose, res: ServerResponse) {
+  private dropGroup() {
+    const lease = this.groupLease;
+    this.groupLease = undefined;
+    lease?.pendingFolder?.finish(null);
+  }
+
+  private askFolder(lease: PendingFolder, ask: (id: string) => void, res: ServerResponse) {
     return new Promise<string | null>(resolve => {
       const id = randomBytes(16).toString('hex');
       const closed = () => finish(null);
@@ -349,7 +392,7 @@ export class ProfilePanelServer {
       }
       lease.pendingFolder = { id, finish };
       res.once('close', closed);
-      try { connection.request({ id: lease.id, requestId: id, botId: lease.botId, purpose }); }
+      try { ask(id); }
       catch { finish(null); }
     });
   }
@@ -396,6 +439,69 @@ export class ProfilePanelServer {
     return undefined;
   }
 
+  private async serveGroupSettings(req: IncomingMessage, res: ServerResponse) {
+    const lease = this.groupLease;
+    const active = () => !!lease && this.groupLease === lease && lease.expires > this.now() && lease.connected();
+    const forbidden = () => json(res, 403, { error: 'Reopen this Group in Threadbear.' });
+    if (!lease || req.headers['x-threadbear-profile'] !== lease.id || !active()) return forbidden();
+    if (req.method === 'GET' && req.url === '/api/group-settings/view') {
+      const snapshot = lease.ports.read();
+      return snapshot ? json(res, 200, { snapshot, details: lease.details }) : forbidden();
+    }
+    if (req.headers.origin !== this.origin) return forbidden();
+    const input = await jsonBody(req, maxBody);
+    if (!active()) return forbidden();
+    const previous = lease.ports.read();
+    if (!previous) return forbidden();
+    const bad = () => json(res, 400, { error: 'Choose a valid setting for this Group.' });
+    const conflict = (message: string) => json(res, 409, {
+      status: 'rejected', error: message, message, snapshot: active() ? lease.ports.read() : undefined,
+    });
+    if (req.method === 'POST' && req.url === '/api/group-settings/navigate') {
+      const nav = groupPanelDestination.safeParse(input).data;
+      if (!nav) return bad();
+      if (nav.action === 'member' && (!previous.room.members.includes(nav.memberId) || !Object.hasOwn(previous.roster.byId, nav.memberId))) return forbidden();
+      this.dropGroup();
+      lease.desktop.navigate({ ...nav, id: lease.id, groupId: lease.groupId });
+      return json(res, 200, {});
+    }
+    try {
+      if (req.method === 'PATCH' && req.url === '/api/group-settings/edit') {
+        const edit = groupPanelEdit.safeParse(input).data;
+        if (!edit) return bad();
+        if (edit.expectedRevision !== previous.room.revision) return conflict('The Group changed. Check its settings and try again.');
+        await lease.ports.write(edit.expectedRevision, edit.changes);
+      } else if (req.method === 'POST' && req.url === '/api/group-settings/folder') {
+        const choice = groupPanelRevision.safeParse(input).data;
+        if (!choice) return bad();
+        if (choice.expectedRevision !== previous.room.revision || lease.pendingFolder) return conflict('The Group changed or its folder dialog is already open.');
+        const folder = await this.askFolder(lease, requestId => lease.desktop.folder({
+          id: lease.id, groupId: lease.groupId, requestId, purpose: 'work',
+        }), res);
+        if (res.destroyed) return;
+        if (!active()) return forbidden();
+        if (folder === null) return json(res, 200, { status: 'cancelled' });
+        if (lease.ports.read()?.room.revision !== choice.expectedRevision) return conflict('The Group changed. Check its settings and try again.');
+        await lease.ports.pick(choice.expectedRevision, folder);
+      } else if (req.method === 'POST' && req.url === '/api/group-settings/archive') {
+        const archive = groupPanelRevision.safeParse(input).data;
+        if (!archive) return bad();
+        if (archive.expectedRevision !== previous.room.revision) return conflict('The Group changed. Check its settings and try again.');
+        await lease.ports.archive(archive.expectedRevision);
+        if (!active()) return forbidden();
+        this.dropGroup();
+        lease.desktop.navigate({ action: 'archived', id: lease.id, groupId: lease.groupId });
+        return json(res, 200, { status: 'archived' });
+      } else {
+        return json(res, 404, { error: 'There is no such Group settings resource.' });
+      }
+      const snapshot = active() && lease.ports.read();
+      return snapshot ? json(res, 200, { status: 'saved', snapshot }) : forbidden();
+    } catch (error) {
+      return active() ? conflict(error instanceof Error ? error.message : 'Could not save Group settings.') : forbidden();
+    }
+  }
+
   private async serve(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', csp);
@@ -410,6 +516,8 @@ export class ProfilePanelServer {
         return send(res, 200, 'text/html; charset=utf-8', html);
       }
       if (/^\/create(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', createHtml);
+      if (/^\/group-settings(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', groupSettingsHtml);
+      if (req.url === '/group-settings.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('group-settings-port/group-settings.css', source)));
       if (req.url === '/create.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('create.css', source)));
       if (req.url === '/create.js') {
         res.setHeader('Content-Encoding', 'gzip');
@@ -425,6 +533,7 @@ export class ProfilePanelServer {
         return send(res, 200, 'text/javascript; charset=utf-8', readFileSync(new URL('profile.js.gz', source)));
       }
     }
+    if (req.url?.startsWith('/api/group-settings/')) return this.serveGroupSettings(req, res);
     const count = req.method === 'GET' && req.url === '/api/memory-count';
     const navigate = req.method === 'POST' && req.url === '/api/open-memory';
     const memoryRequest = req.method === 'POST' && (
@@ -496,7 +605,10 @@ export class ProfilePanelServer {
         if (lease.pendingFolder || this.read(lease.botId)?.revision !== input.expectedRevision) {
           return json(res, 409, { error: 'The Bot changed or its folder dialog is already open.' });
         }
-        const path = await this.askFolder(lease, lease.folders, input.purpose, res);
+        const folders = lease.folders;
+        const path = await this.askFolder(lease, requestId => folders.request({
+          id: lease.id, requestId, botId: lease.botId, purpose: input.purpose,
+        }), res);
         if (res.destroyed) return;
         if (this.approved(req) !== lease || !this.read(lease.botId)) return forbidden();
         if (path === null) return json(res, 200, {});

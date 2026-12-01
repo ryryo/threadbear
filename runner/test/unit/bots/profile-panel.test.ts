@@ -3,6 +3,7 @@ import { request as httpRequest } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { ProfilePanelServer } from '../../../src/bots/profile-panel.ts';
+import type { GroupPanelFolderRequest, GroupPanelSnapshot } from '../../../src/bots/group-settings-panel.ts';
 import { RunnerClient } from '../../../src/client.ts';
 import { nullLogger } from '../../../src/log.ts';
 import { threadKey } from '../../../src/rpc-auth.ts';
@@ -395,4 +396,58 @@ test('a profile folder dialog saves only the choice from the opening desktop', a
   panel.close(id, undefined, owner);
   assert.equal((await closing).status, 403);
   assert.equal(picked.length, 1);
+});
+
+test('Group settings save the displayed Group and choose its folder through the opening desktop', async t => {
+  const groupId = randomUUID();
+  const owner = Symbol();
+  const snapshot: GroupPanelSnapshot = {
+    room: { id: groupId, name: 'Editorial', named: true, revision: 1, notice: '', members: [], admin: null,
+      mode: 'everyone', workFolder: null, hidden: false, pinned: false },
+    roster: { bots: [], byId: {} },
+    adminOptional: true, canSetFlags: true, detail: { todos: [], activity: [], tasks: [] },
+  };
+  const panel = new ProfilePanelServer({
+    read: () => undefined, countMemory: () => 0, update: () => { throw new Error('wrong panel'); },
+  });
+  t.after(() => panel.dispose());
+  const prompt = Promise.withResolvers<GroupPanelFolderRequest>();
+  const { id, url } = await panel.openGroup(groupId, false, () => true, {
+    owner, folder: prompt.resolve, navigate: () => {},
+  }, {
+    read: () => snapshot,
+    write: async (rev, changes) => {
+      assert.equal(rev, snapshot.room.revision);
+      assert.deepEqual(changes, { notice: 'Use metric units.' });
+      snapshot.room.notice = 'Use metric units.';
+      snapshot.room.revision += 1;
+    },
+    pick: async (rev, folder) => {
+      assert.equal(rev, snapshot.room.revision);
+      snapshot.room.workFolder = folder;
+      snapshot.room.revision += 1;
+    },
+    archive: async () => {},
+  });
+  const origin = new URL(url).origin;
+  const call = (resource: string, method = 'GET', body?: object) => fetch(origin + '/api/group-settings/' + resource, {
+    method, headers: { 'X-Threadbear-Profile': id, Origin: origin, 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  assert.match(await (await fetch(url)).text(), /group-settings\.css/);
+  assert.equal((await call('view')).status, 200);
+  const saved = await call('edit', 'PATCH', { expectedRevision: 1, changes: { notice: 'Use metric units.' } });
+  assert.equal(saved.status, 200);
+  const view = await saved.json() as { snapshot: GroupPanelSnapshot };
+  assert.equal(view.snapshot.room.notice, 'Use metric units.');
+  assert.equal((await call('folder', 'POST', { expectedRevision: 2, folder: '/fixture/different' })).status, 400);
+  const picking = call('folder', 'POST', { expectedRevision: 2 });
+  const choice = await prompt.promise;
+  assert.equal(choice.groupId, groupId);
+  assert.throws(() => panel.chooseFolder({ id, requestId: choice.requestId, folder: '/fixture/different' }, Symbol()));
+  panel.chooseFolder({ id, requestId: choice.requestId, folder: '/fixture/editorial' }, owner);
+  const picked = await (await picking).json() as { snapshot: GroupPanelSnapshot };
+  assert.equal(picked.snapshot.room.workFolder, '/fixture/editorial');
+  panel.close(id, undefined, owner);
+  assert.equal((await call('view')).status, 403);
 });

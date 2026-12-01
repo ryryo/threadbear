@@ -21,6 +21,7 @@ import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ConversationMemoryConnection, ProfileCreationNotice, ProfileFolderConnection, ProfileMemoryRequest } from './bots/profile-panel.ts';
+import type { GroupPanelConnection } from './bots/group-settings-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
 import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserDownloadRetention, type BrowserImageRetention, type BrowserPdfRetention, type BrowserResult } from './browser-direct.ts';
 import { readBrowserImageArtifact, saveBrowserImageArtifact } from './browser-image-artifacts.ts';
@@ -187,7 +188,8 @@ export type RpcServerOptions = {
   methods?: Record<string, (params: Record<string, unknown>) => unknown>;
   botProfilePanel?: {
     open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-      creation: (notice: ProfileCreationNotice) => void, connection: ConversationMemoryConnection, folders: ProfileFolderConnection) => Promise<{ id: string; url: string }>;
+      creation: (notice: ProfileCreationNotice) => void, connection: ConversationMemoryConnection, folders: ProfileFolderConnection,
+      groupDesktop: GroupPanelConnection) => Promise<{ id: string; url: string }>;
     close: (params: Record<string, unknown>, owner: symbol) => unknown;
     chooseFolder?: (params: Record<string, unknown>, owner: symbol) => unknown;
     disconnect?: (owner: symbol) => void;
@@ -1064,6 +1066,10 @@ export class RpcServer {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memoryClosed', params });
         } }, { owner: conn.profileOwner, request: params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.folder', params });
+        } }, { owner: conn.profileOwner, folder: params => {
+          if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.folder', params });
+        }, navigate: params => {
+          if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.groupNavigate', params });
         } }) : panel.close(p, conn.profileOwner);
       }
       case 'auth':
