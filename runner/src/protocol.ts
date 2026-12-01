@@ -266,6 +266,7 @@ export type BotInputRef = {
 export type ThreadSummary = {
   id: string;
   botLink?: { botId: string; conversationId: string; taskId?: string; groupId?: string };
+  botTaskActive?: boolean;
   botInitialConversation?: true;
   privateBotId?: string;
   title: string;

@@ -214,3 +214,48 @@ test('stopTask cancels approvals, jobs and the task agent even when saving fails
   assert.equal(taskAgent.killed, true, 'agent must still be cancelled when saving fails');
   assert.equal(foreground.killed, false);
 });
+
+test('a task waiting on child work stays active after its native turn goes idle', async () => {
+  const home = tmpDir();
+  const root = join(home, 'bots');
+  let conversations: BotConversations;
+  let tasks: BotTaskThreads;
+  let waitingForChild = true;
+  const h = makeHarness(home, {}, {
+    botContext: rec => rec.botLink?.taskId ? 'Task fixture' : conversations.context(rec),
+    botTaskQueue: (id, ref) => tasks.queue(id, ref),
+    botTaskRosterActive: rec => tasks.rosterActive(rec),
+  });
+  const repo = new BotRepository(root, 'runner');
+  conversations = new BotConversations(h.runner, repo, root);
+  const origin = conversations.create(repo.create({ name: 'Editor' }).id, 'origin');
+  tasks = new BotTaskThreads({
+    runner: h.runner, repo, journal: new TaskJournal(root, atomicWriteFileSync, () => {}, () => 0, id => {
+      const row = h.runner.threads.get(id);
+      if (row) h.runner.markDirty(row);
+    }),
+    owns: () => true, parent: () => undefined, childRequests: () => waitingForChild,
+  });
+  const task = await tasks.start(origin.threadId, { operationId: 'roster-wait', title: 'Waiting test', brief: 'Wait for the writer' }, async () => 'full');
+  await tick();
+  const worker = h.adapter.last;
+  worker.init();
+  assert.equal(worker.opts.threadId, task.threadId);
+  worker.text('answer', 'The draft is ready.');
+  worker.result();
+  await tick();
+  tasks.recover(task.threadId);
+  const thread = h.runner.threads.get(task.threadId)!;
+  const status = h.runner.summary(thread).status;
+  assert.equal(tasks.get(task.id).state.status, 'waiting_work');
+  assert.ok(!['starting', 'running', 'waiting'].includes(status));
+  assert.equal(h.runner.summary(thread).botTaskActive, true);
+  waitingForChild = false;
+  tasks.recover(task.threadId);
+  assert.equal(tasks.get(task.id).state.status, 'completed');
+  assert.equal(h.runner.summary(thread).botTaskActive, false);
+  const activity = h.notes.filter(note => note.method === 'thread.updated' && note.params.thread.id === task.threadId)
+    .map(note => note.method === 'thread.updated' && note.params.thread.botTaskActive);
+  assert.ok(activity.includes(true));
+  assert.equal(activity.at(-1), false);
+});

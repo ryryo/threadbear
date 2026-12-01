@@ -706,6 +706,7 @@ async function main(): Promise<void> {
     botWorkerQueue: (threadId, requestId) => botWorkers().queue(threadId, requestId),
     botRequestQueue: (threadId, ref) => bots.requestQueue(threadId, ref),
     botTaskQueue: (threadId, ref) => bots.taskQueue(threadId, ref),
+    botTaskRosterActive: box ? undefined : rec => bots.taskRosterActive(rec),
     botGroupQueue: (threadId, ref) => bots.groupQueue(threadId, ref),
     ...(box ? {} : { botFolderRefusal: (cwd, id) => bots.folderRefusal(cwd, id), pendingBotPrivacy: id => bots.pendingPrivateThread(id) }),
     projects,

@@ -62,7 +62,8 @@ fn matches_active_task(
     source: Option<&ThreadSummary>,
     target: &RosterTarget,
 ) -> bool {
-    if !thread.busy() || thread.is_remote() || thread.is_archived() || thread.moving.is_some() {
+    let active = thread.bot_task_active.unwrap_or_else(|| thread.busy());
+    if !active || thread.is_remote() || thread.is_archived() || thread.moving.is_some() {
         return false;
     }
     let Some(link) = thread
@@ -247,7 +248,10 @@ mod tests {
         assert!(matches_active_task(&task, Some(&source), &group));
         assert!(!matches_active_task(&task, Some(&source), &other_group));
         assert!(!matches_active_task(&task, Some(&source), &bot));
-        task.status = "completed".into();
+        task.status = "idle".into();
+        task.bot_task_active = Some(true);
+        assert!(matches_active_task(&task, Some(&source), &group));
+        task.bot_task_active = Some(false);
         assert!(!matches_active_task(&task, Some(&source), &group));
     }
 }
