@@ -1128,6 +1128,16 @@ impl DockView {
         // one at the bar's end, a thread's own panel could only be closed
         // from a right-click menu (Wayne, 19 Nov 2026).
         let header_close = custom.is_some() && self.content.closable(&selected, cx);
+        // The strip of tabs scrolls sideways once there's more than one, and
+        // a swipe over it is its own (the app's page swipe leaves it alone).
+        let tabbed = custom.is_none() && !single;
+        self.model.update(cx, |m, _| {
+            if tabbed {
+                m.controller.scrolling_tab_groups.insert(group.id.clone());
+            } else {
+                m.controller.scrolling_tab_groups.remove(&group.id);
+            }
+        });
         if let Some(custom) = custom {
             let press_panel = selected.clone();
             bar = bar.child(

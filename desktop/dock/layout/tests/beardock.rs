@@ -1017,3 +1017,26 @@ fn restoring_after_a_divider_drag_keeps_the_dragged_size() {
     c.close("transcript");
     assert!(!c.restore_width(&w));
 }
+
+#[test]
+fn a_sideways_swipe_over_a_tab_strip_is_the_strips_own() {
+    let mut c = barController();
+    c.scrolling_tab_groups.insert("right".to_string());
+    // Over the right group's tabs, before the empty part of its bar.
+    assert!(c.scrolls_tabs_at(Point::new(700., 16.)));
+    // Past them, in the empty part of the bar: the window's again.
+    assert!(!c.scrolls_tabs_at(Point::new(900., 16.)));
+    // A group without a strip of tabs isn't the strip's.
+    assert!(!c.scrolls_tabs_at(Point::new(300., 16.)));
+    // Nor anything below the bar.
+    assert!(!c.scrolls_tabs_at(Point::new(700., 100.)));
+}
+
+#[test]
+fn a_swipe_over_a_tab_strip_takes_the_windows_offset() {
+    let mut c = barController();
+    c.scrolling_tab_groups.insert("right".to_string());
+    // The dock starts 100 pt into the window, so 800 is 700 in its own.
+    c.window_rect = Some(Rect::new(-100., 0., 1200., 800.));
+    assert!(c.scrolls_tabs_at(Point::new(800., 16.)));
+}

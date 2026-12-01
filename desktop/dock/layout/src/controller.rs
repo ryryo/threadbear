@@ -175,6 +175,10 @@ pub struct DockController {
     /// starts (after the title or tabs), for dropping a panel in as a tab.
     pub bars: HashMap<String, Rect>,
     pub bar_space_starts: HashMap<String, f64>,
+    /// The groups whose bar shows a scrolling strip of tabs (more than one
+    /// tab): a sideways swipe over one scrolls it instead of the window's
+    /// Back or Forward.
+    pub scrolling_tab_groups: HashSet<String>,
     pub bounds: Rect,
     /// The window's whole content area in the dock's coordinates, when the
     /// window has more than the dock in it (an app's rail beside it, say).
@@ -199,6 +203,7 @@ impl DockController {
             frames: HashMap::new(),
             bars: HashMap::new(),
             bar_space_starts: HashMap::new(),
+            scrolling_tab_groups: HashSet::new(),
             bounds: Rect::ZERO,
             window_rect: None,
             screen_origin: None,
@@ -447,6 +452,32 @@ impl DockController {
                     .map(|g| g.selected)
             }
         }
+    }
+
+    /// Whether `point` (in the window's coordinates, top-left origin) is over
+    /// a bar's scrolling strip of tabs: a sideways swipe there is the strip's
+    /// to scroll, not the window's Back or Forward.
+    pub fn scrolls_tabs_at(&self, point: Point) -> bool {
+        let offset = self.window_rect.map(|r| r.origin()).unwrap_or_default();
+        let p = Point::new(point.x + offset.x, point.y + offset.y);
+        self.scrolling_tab_groups.iter().any(|id| {
+            let Some(bar) = self.bars.get(id) else {
+                return false;
+            };
+            // A strip of tabs: the group still has more than one, with a bar.
+            let Some(group) = self.layout.group(id) else {
+                return false;
+            };
+            if group.panels.len() < 2 || !self.layout.shows_header(&group) {
+                return false;
+            }
+            let end = self
+                .bar_space_starts
+                .get(id)
+                .copied()
+                .unwrap_or(bar.max_x());
+            bar.contains(p) && p.x <= end
+        })
     }
 
     // MARK: Windows of their own

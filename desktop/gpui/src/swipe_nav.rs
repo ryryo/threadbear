@@ -144,6 +144,23 @@ impl Threadbear {
         });
         match event.touch_phase {
             TouchPhase::Started => {
+                // Over a bar's strip of tabs, which scrolls sideways once
+                // there are more than fit: the gesture is the strip's, not
+                // Back's or Forward's, so it scrolls rather than swiping the
+                // window (Mike, 1 Dec 2026).
+                if !over_row {
+                    let at = threadbear_dock::Point::new(
+                        f64::from(f32::from(event.position.x)),
+                        f64::from(f32::from(event.position.y)),
+                    );
+                    if self.dock.read(cx).controller.scrolls_tabs_at(at) {
+                        let nav = &mut self.swipe_nav;
+                        nav.swipe.reset();
+                        nav.touched = false;
+                        nav.held.clear();
+                        return false;
+                    }
+                }
                 let nav = &mut self.swipe_nav;
                 nav.eating_momentum = false;
                 nav.last_event = Some(now);
