@@ -292,7 +292,7 @@ export type CollectOwnedListenersInput = {
 
 export type CollectOwnedListenersOptions = {
   platform?: NodeJS.Platform;
-  /** Fixed lsof path; the default is handover.ts's lsofPath(). */
+  /** Fixed lsof path; the default is system-tools.ts's lsofPath(). */
   lsof?: string;
   /** Command seam; ignored when listenerRows is supplied. */
   probe?: ListenerProbe;

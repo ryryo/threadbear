@@ -908,10 +908,7 @@ export function connectDrain(port: number, token: string): Promise<RunnerClient>
   return RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { server: 'drain' });
 }
 
-// Use the system lsof for local RPC peer attribution.
-export function lsofPath(exists: (file: string) => boolean = fs.existsSync): string {
-  return ['/usr/sbin/lsof', '/usr/bin/lsof'].find(exists) ?? '/usr/sbin/lsof';
-}
+export { lsofPath } from './system-tools.ts';
 
 // ------------------------------------------------------------ PrimaryLink
 

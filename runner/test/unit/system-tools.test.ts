@@ -25,8 +25,8 @@ const KNOWN: Record<string, { everywhere: true } | { linux: string; files: strin
   '/bin/bash': { everywhere: true },
   '/usr/bin/bash': { linux: 'one of the shells loginShell looks for', files: ['system-tools.ts'] },
   '/bin/zsh': { linux: 'only on darwin; Linux gets loginShell()', files: ['system-tools.ts'] },
-  '/usr/sbin/lsof': { linux: "lsofPath's Mac place", files: ['handover.ts'] },
-  '/usr/bin/lsof': { linux: "lsofPath's Linux place", files: ['handover.ts'] },
+  '/usr/sbin/lsof': { linux: "lsofPath's Mac place", files: ['system-tools.ts'] },
+  '/usr/bin/lsof': { linux: "lsofPath's Linux place", files: ['system-tools.ts'] },
   '/usr/bin/sips': { linux: 'behind MAC; ImageMagick on Linux', files: ['images.ts'] },
   '/usr/bin/qlmanage': { linux: 'behind MAC; rsvg-convert on Linux, or ffmpeg for a review clip', files: ['images.ts', 'review-media.ts'] },
   '/usr/sbin/system_profiler': { linux: 'behind a darwin check', files: ['machine.ts'] },
@@ -64,7 +64,7 @@ test('every absolute tool path in src is known to work, or be kept off, on Linux
       const code = line.replace(/^\s*\/\/.*$/, '').replace(/\s\/\/\s.*$/, '');
       for (const m of code.matchAll(/['"`](\/(?:usr\/)?(?:local\/)?(?:s?bin|libexec)\/[\w.-]+)/g)) {
         const known = KNOWN[m[1]];
-        if (!known) unknown.push(`${rel}:${i + 1} runs ${m[1]}, which this test doesn't know. Is it on Linux? If not, look it up by platform (src/system-tools.ts, or lsofPath in handover.ts) and add it to KNOWN.`);
+        if (!known) unknown.push(`${rel}:${i + 1} runs ${m[1]}, which this test doesn't know. Is it on Linux? If not, look it up by platform (src/system-tools.ts) and add it to KNOWN.`);
         else if (!('everywhere' in known) && !known.files.includes(path.basename(rel))) {
           unknown.push(`${rel}:${i + 1} runs ${m[1]}, which isn't on Linux (${known.linux}, in ${known.files.join(', ')}). Go through src/system-tools.ts, or keep it behind a platform check and add the file to KNOWN.`);
         }

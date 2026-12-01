@@ -1,7 +1,7 @@
 // Where the system tools the runner runs by absolute path live, per
 // platform. A runner also runs on Linux (INSTALL.md, "A runner on Linux"),
 // where macOS's paths aren't there: zsh isn't installed by default, and lsof
-// is /usr/bin/lsof on Ubuntu, not /usr/sbin/lsof (handover.ts's lsofPath). A macOS-only path in
+// is /usr/bin/lsof on Ubuntu, not /usr/sbin/lsof (lsofPath below). A macOS-only path in
 // a runner that runs everywhere failed the Linux runners' pre-install tests
 // and stopped Hetzner's updating (5 Nov 2026); system-tools.test.ts checks every
 // absolute tool path in src/ against a list.
@@ -9,6 +9,11 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Use the system lsof for local RPC peer attribution.
+export function lsofPath(exists: (file: string) => boolean = fs.existsSync): string {
+  return ['/usr/sbin/lsof', '/usr/bin/lsof'].find(exists) ?? '/usr/sbin/lsof';
+}
 
 type Probe = {
   platform?: NodeJS.Platform;

@@ -16,7 +16,7 @@
 // test fixtures, while the bounds follow its lsof timeout and output budget.
 
 import { execFile } from 'node:child_process';
-import { lsofPath } from '../handover.ts';
+import { lsofPath } from '../system-tools.ts';
 import {
   devServerScopeState,
   listenerHostForUrl,

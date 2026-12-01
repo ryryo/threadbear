@@ -21,6 +21,7 @@ import { WebSocketServer } from 'ws';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
 // The tour's sample threads, the runner's own (it runs TypeScript as it is).
 import { SAMPLE_THREADS } from '../runner/src/samples.ts';
@@ -31,6 +32,29 @@ import { wellFormedJson } from '../runner/src/well-formed-json.ts';
 import { coordinatorDemo } from './coordinators.mjs';
 let directBrowser;
 const directResults = new WeakMap();
+let browserDirectModule;
+
+function loadBrowserDirect() {
+  browserDirectModule ??= (async () => {
+    // Keep the production Browser schemas in the isolated mock, even when
+    // only mock-runner/node_modules was installed. The shared source lives
+    // beside the Runner, so it can't find the mock's dependency by itself.
+    const browserSource = new URL('../runner/src/browser-direct.ts', import.meta.url).href;
+    const zod = import.meta.resolve('zod');
+    const hooks = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const resolved = specifier === 'zod' && context.parentURL === browserSource ? zod : specifier;
+        return nextResolve(resolved, context);
+      },
+    });
+    try {
+      return await import('../runner/src/browser-direct.ts');
+    } finally {
+      hooks.deregister();
+    }
+  })();
+  return browserDirectModule;
+}
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -1189,7 +1213,7 @@ async function dispatch(client, method, p) {
       return { available: true, url: null, visibility: null, changed: true };
     }
     case 'mock.browserDirect': {
-      const { browserAct, browserDirectSupports, browserRead, DesktopBrowserBroker, readBrowserDirectOperations } = await import('../runner/src/browser-direct.ts');
+      const { browserAct, browserDirectSupports, browserRead, DesktopBrowserBroker, readBrowserDirectOperations } = await loadBrowserDirect();
       const { attestDesktop } = await import('../runner/src/browser-desktop-peer.ts');
       directBrowser ??= new DesktopBrowserBroker();
       const desktop = [...clients].filter(c => c.directPid && c.ws.readyState === 1);

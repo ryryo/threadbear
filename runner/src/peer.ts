@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import { lsofPath } from './handover.ts';
+import { lsofPath } from './system-tools.ts';
 import { psTable, type ProcessRegistry } from './proc.ts';
 import type { Logger } from './log.ts';
 import { parseEnviron, parseJobs, parseProcesses, parseSnapshot, win32Helper, winAddress, type WinConnection, type WinProcess } from './win32-helper.ts';
