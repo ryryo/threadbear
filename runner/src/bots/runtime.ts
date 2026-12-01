@@ -51,8 +51,6 @@ import { captureManagedMemoryBackup, listManagedMemoryBackups, openManagedMemory
 import type { PersonalMemory } from './ported/personal-memory.js';
 import type { PackEntry } from '../move-pack.ts';
 
-export const BOT_EXPERIMENT = 'nativeBots';
-
 type BotMemoryActor = Extract<MemoryActor, { kind: 'bot' }>;
 
 type BackupPreflight<T> = (files: readonly PackEntry[], identity: BotWorkspaceIdentity, apply: () => T) => Promise<T>;
@@ -62,7 +60,6 @@ type Options = {
   home: string;
   runner: () => Runner;
   owner: () => string;
-  enabled: () => boolean;
   guarded: () => boolean;
   owns: () => boolean;
   canChangePrivacy?: () => boolean;
@@ -183,7 +180,7 @@ export class BotRuntime {
   status() {
     const reason = this.unavailable();
     const groups = this.groupsAvailable();
-    return { enabled: this.options.enabled() && this.options.owns(), available: reason === undefined,
+    return { enabled: this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
       groups, groupSettings: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
@@ -591,8 +588,8 @@ export class BotRuntime {
   }
 
   workspaceMovesAvailable(): boolean {
-    const { home, owns, enabled, canChangePrivacy } = this.options;
-    return owns() && enabled() && !!canChangePrivacy?.() && supervisorGuardsBotData(home, BOT_TRANSFER_FORMAT);
+    const { home, owns, canChangePrivacy } = this.options;
+    return owns() && !!canChangePrivacy?.() && supervisorGuardsBotData(home, BOT_TRANSFER_FORMAT);
   }
 
   workspaceMoveStore(): BotWorkspaceTransfer {
@@ -1243,9 +1240,8 @@ export class BotRuntime {
   }
 
   private unavailable(): string | undefined {
-    const { enabled, guarded, owns } = this.options;
+    const { guarded, owns } = this.options;
     if (!owns()) return 'Bot controls are available on the owning Runner.';
-    if (!enabled()) return 'The Bots experiment is turned off.';
     if (!guarded()) return 'Bots need the updated Runner supervisor to be running.';
     if (this.transfer().blocked()) return 'The Bot workspace is frozen for a move.';
     return undefined;
@@ -1427,7 +1423,6 @@ export class BotRuntime {
     if (!privateBotId && !this.repository && !hasPrivateBotData(this.options.home)) return undefined;
     const entries = this.repo().list();
     if (privateBotId !== undefined) {
-      if (!this.options.enabled()) return 'The Bots experiment is turned off.';
       if (this.options.archiveExporting?.()) return 'Private Bot conversations cannot run while Agent Archive is reading CLI transcripts.';
       const privacy = entries.find(bot => bot.id === privateBotId)?.privacy;
       if (privacy?.moving) return 'Finish moving this Bot to its private folder first.';

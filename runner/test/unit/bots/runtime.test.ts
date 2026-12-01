@@ -17,7 +17,7 @@ test('settings use the selected model, effort and working folder on a new Bot co
   let runtime: BotRuntime;
   const h = makeHarness(tmpDir(), {}, { accounts, botContext: rec => runtime.context(rec) });
   runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
-    enabled: () => true, guarded: () => true, owns: () => true });
+    guarded: () => true, owns: () => true });
   const { bot } = runtime.methods['bots.create']({ name: 'Writer' }) as { bot: { id: string; revision: number } };
   const panel = runtime.profilePanelControl();
   const opened = await panel.open({ botId: bot.id }, () => true, () => {});
@@ -50,17 +50,15 @@ test('settings use the selected model, effort and working folder on a new Bot co
   assert.equal(h.adapter.last.opts.effort, 'high');
 });
 
-test('the feature defaults off, and an unguarded Runner cannot create Bot data', () => {
+test('an unguarded Runner cannot create Bot data, and ownership gates Bot controls', () => {
   const h = makeHarness(tmpDir());
-  let enabled = false;
   let guarded = false;
   let owns = true;
-  const runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local', enabled: () => enabled, guarded: () => guarded, owns: () => owns });
+  const runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local', guarded: () => guarded, owns: () => owns });
   const marker = join(h.home, 'bots-format.json');
   const state = join(h.home, 'bots', 'state.json');
+  assert.equal(runtime.methods['bots.status']({}).enabled, true);
   assert.equal(runtime.methods['bots.status']({}).available, false);
-  assert.throws(() => runtime.methods['bots.create']({ name: 'Editor' }), /turned off/);
-  enabled = true;
   assert.throws(() => runtime.methods['bots.create']({ name: 'Editor' }), /supervisor/);
   assert.equal(existsSync(marker), false);
   assert.equal(existsSync(state), false);
@@ -72,6 +70,7 @@ test('the feature defaults off, and an unguarded Runner cannot create Bot data',
   assert.equal(readFileSync(marker, 'utf8').trim(), '1');
   assert.equal(existsSync(state), true);
   owns = false;
+  assert.equal(runtime.methods['bots.status']({}).enabled, false);
   assert.throws(() => runtime.methods['bots.list']({}), /owning Runner/);
 });
 
@@ -79,7 +78,7 @@ test('an active Bot can recall its own and Team notes and remove one own note', 
   let runtime: BotRuntime;
   const h = makeHarness(tmpDir(), {}, { botContext: rec => runtime.context(rec) });
   runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
-    enabled: () => true, guarded: () => true, owns: () => true });
+    guarded: () => true, owns: () => true });
   const { bot } = runtime.methods['bots.create']({ name: 'Writer' }) as { bot: { id: string } };
   const { thread } = runtime.methods['bots.conversations.create']({ botId: bot.id, operationId: 'source' }) as { thread: { id: string } };
   const { scopes } = runtime.methods['bots.memory.scopes']({}) as { scopes: { id: string; kind: string }[] };
@@ -170,7 +169,7 @@ test('a kept turn stores one Bot note on the primary with the authenticated sour
   let old: BotRuntime;
   let oldOwns = true;
   const h = makeHarness(home, {}, { botContext: rec => old.context(rec) });
-  old = new BotRuntime({ home, runner: () => h.runner, owner: () => 'local', enabled: () => true, guarded: () => true, owns: () => oldOwns });
+  old = new BotRuntime({ home, runner: () => h.runner, owner: () => 'local', guarded: () => true, owns: () => oldOwns });
   const { bot } = old.methods['bots.create']({ name: 'Editor' }) as { bot: { id: string } };
   const { thread } = old.methods['bots.conversations.create']({ botId: bot.id, operationId: 'source' }) as { thread: { id: string } };
   h.runner.send(thread.id, 'Keep the headline short');
@@ -180,7 +179,7 @@ test('a kept turn stores one Bot note on the primary with the authenticated sour
   const turnId = h.runner.threads.get(thread.id)!.rt.turn!.turnId;
   oldOwns = false;
   const next = makeHarness(home, {}, {}, { skip: new Set([thread.id]) });
-  const primary = new BotRuntime({ home, runner: () => next.runner, owner: () => 'local', enabled: () => true, guarded: () => true, owns: () => true, peerOwns: id => id === thread.id });
+  const primary = new BotRuntime({ home, runner: () => next.runner, owner: () => 'local', guarded: () => true, owns: () => true, peerOwns: id => id === thread.id });
   const input = { operationId: 'headlines', text: '見出しは短くする', pin: false };
   assert.throws(() => old.rememberFromTurn(thread.id, turnId, input), /owning Runner/);
   assert.throws(() => primary.rememberFromTurn(thread.id, 'old-turn', input, true), /active turn/);
@@ -205,7 +204,7 @@ test('Bot Threads cannot be packed for moving, and a copy retains its read-only 
   const home = tmpDir();
   let runtime: BotRuntime;
   const h = makeHarness(home, {}, { botContext: rec => runtime.context(rec) });
-  runtime = new BotRuntime({ home, runner: () => h.runner, owner: () => 'local', enabled: () => true, guarded: () => true, owns: () => true });
+  runtime = new BotRuntime({ home, runner: () => h.runner, owner: () => 'local', guarded: () => true, owns: () => true });
   const { bot } = runtime.methods['bots.create']({ name: 'Editor' }) as { bot: { id: string } };
   const { conversation } = runtime.methods['bots.conversations.create']({ botId: bot.id, operationId: 'a' }) as { conversation: { threadId: string } };
   const id = conversation.threadId;
@@ -225,7 +224,7 @@ test('the workspace move fence keeps owner edits and sends from changing either 
   const open = () => {
     const runtime = new BotRuntime({
       home, runner: () => h.runner, owner: () => 'local',
-      enabled: () => true, guarded: () => true, owns: () => true,
+      guarded: () => true, owns: () => true,
     });
     const h = makeHarness(home, {}, {
       botContext: rec => runtime.context(rec),
@@ -267,10 +266,9 @@ test('Private is guarded before the first conversation and children keep the ded
   const marker = join(home, 'bots-format.json');
   let runtime: BotRuntime;
   let canChangePrivacy = false;
-  let enabled = true;
   const h = makeHarness(home, {}, { botContext: rec => runtime.context(rec), botFolderRefusal: (cwd, id) => runtime.folderRefusal(cwd, id) });
   runtime = new BotRuntime({
-    home, runner: () => h.runner, owner: () => 'local', enabled: () => enabled, guarded: () => true, owns: () => true,
+    home, runner: () => h.runner, owner: () => 'local', guarded: () => true, owns: () => true,
     canChangePrivacy: () => canChangePrivacy,
     protectPrivacy: () => { writeFileSync(marker, '2\n'); },
   });
@@ -293,7 +291,6 @@ test('Private is guarded before the first conversation and children keep the ded
   assert.throws(() => h.runner.update({ threadId: child.id, cwd: h.runner.cfg.defaults.cwd }), /dedicated work folder/);
   assert.deepEqual(h.runner.threadRecords(), []);
   h.runner.update({ threadId: thread.id, archived: true });
-  enabled = false;
   assert.equal(h.store.load(thread.id)?.privateBotId, bot.id);
   assert.throws(() => h.runner.makeThread({ text: '', cwd: folder }), /overlaps a private Bot/);
 });
@@ -309,7 +306,7 @@ test('existing Bot conversations stay locally protected across failure and resum
     pendingBotPrivacy: id => runtime.pendingPrivateThread(id),
   });
   const open = (runner: ReturnType<typeof make>['runner']) => new BotRuntime({
-    home, runner: () => runner, owner: () => 'local', enabled: () => true, guarded: () => true, owns: () => true,
+    home, runner: () => runner, owner: () => 'local', guarded: () => true, owns: () => true,
     canChangePrivacy: () => true,
     protectPrivacy: () => { writeFileSync(join(home, 'bots-format.json'), '2\n'); },
     withdrawShared: async ids => {
@@ -347,7 +344,7 @@ test('a restarted Runner cannot create or use a Bot workspace already frozen for
     botContext: rec => runtime.context(rec),
     botPermissionCeiling: rec => runtime.permissionCeiling(rec),
   });
-  const options = { home, runner: () => h.runner, owner: () => 'source', enabled: () => true, guarded: () => true, owns: () => true };
+  const options = { home, runner: () => h.runner, owner: () => 'source', guarded: () => true, owns: () => true };
   const original = runtime = new BotRuntime(options);
   const { bot } = original.methods['bots.create']({ name: 'Editor' }) as { bot: { id: string } };
   const { thread } = original.methods['bots.conversations.create']({ botId: bot.id, operationId: 'chat' }) as { thread: { id: string } };

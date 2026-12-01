@@ -2256,7 +2256,7 @@ themselves so it stays true.
 
 ### Bots
 
-With `nativeBots` on, the desktop app's **Bots** page gives each Bot its own
+The desktop app's **Bots** page gives each Bot its own
 name, role, instructions and notes. Create a Bot, then start a conversation.
 Open **Notes** from that conversation or click the Bot in its header. A note
 you add is pinned and shared with the Bot's other conversations. **History**

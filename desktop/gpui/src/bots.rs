@@ -33,8 +33,6 @@ mod workspace_move;
 use tasks::TaskCard;
 use teams::TeamCard;
 
-const EXPERIMENT: &str = "nativeBots";
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
@@ -375,9 +373,7 @@ pub(crate) struct BotsState {
 
 impl Threadbear {
     pub(crate) fn bots_on(&self) -> bool {
-        self.runner_settings_state
-            .experiment_on(EXPERIMENT)
-            .unwrap_or_else(|| self.bots.offered || self.experiment_on(EXPERIMENT))
+        self.bots.offered
     }
 
     pub(crate) fn discover_bots(&mut self, cx: &mut Context<Self>) {

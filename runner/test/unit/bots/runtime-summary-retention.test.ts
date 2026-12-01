@@ -35,7 +35,7 @@ function fixture(t: TestContext) {
   let connected = true;
   let owns = true;
   const runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'fixture-owner',
-    enabled: () => true, guarded: () => true, owns: () => owns, canChangePrivacy: () => true,
+    guarded: () => true, owns: () => owns, canChangePrivacy: () => true,
     readyForNoteErasure: () => true, eraseNoteFromMirror: async () => ({ done: true }) });
   const startReviews = () => runtime.startReviews({ clock: h.clock, redact: scrubber.strict,
     onError: () => assert.fail('no automatic review should run in this fixture'), askers: { claude: ({ prompt }) => {
@@ -469,7 +469,7 @@ test('the active Bot save publishes one update without note text to the local de
   let runtime: BotRuntime;
   const f = makeHarness(tmpDir(), {}, { botContext: rec => runtime.context(rec) });
   runtime = new BotRuntime({ home: f.home, runner: () => f.runner, owner: () => 'fixture-owner',
-    enabled: () => true, guarded: () => true, owns: () => true });
+    guarded: () => true, owns: () => true });
   t.after(async () => { await f.runner.shutdown(); });
   const { bot } = runtime.methods['bots.create']({ name: 'Fixture writer' }) as { bot: { id: string } };
   const { desktop, connect } = await conversationMemoryClient(t, { runner: f.runner, runtime });

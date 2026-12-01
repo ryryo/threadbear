@@ -101,7 +101,7 @@ test('the primary returns a saved reply from a kept Bot recipient exactly once',
   });
   const runtime = new BotRuntime({
     home: old.home, runner: () => next.runner, owner: () => 'runner',
-    enabled: () => true, owns: () => true, guarded: () => true, peerOwns,
+    owns: () => true, guarded: () => true, peerOwns,
   });
   t.mock.method(runtime, 'requestsAvailable', () => true);
   t.mock.method(runtime, 'requests', () => current);

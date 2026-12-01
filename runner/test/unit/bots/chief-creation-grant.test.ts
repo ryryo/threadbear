@@ -172,7 +172,7 @@ for (const [name, allowCoder, lostResult] of [
         h.adapter.last.result();
         await tick();
         const runtime = new BotRuntime({ home, runner: () => h.runner, owner: () => 'owner',
-          enabled: () => true, guarded: () => true, owns: () => true, canChangePrivacy: () => true });
+          guarded: () => true, owns: () => true, canChangePrivacy: () => true });
         writeFileSync(join(home, 'bots-format.json'), `${BOT_CHIEF_CREATION_FORMAT}\n`);
         t.mock.method(runtime, 'chiefCreationAvailable', () => true);
         t.mock.method(runtime, 'teams', () => teams);

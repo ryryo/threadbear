@@ -586,7 +586,7 @@ test('two paired devices keep a note deletion receipt through a lost reply and a
       tasks: [], requests: [], groups: [],
     }));
     const runtime = new BotRuntime({
-      home: h.home, runner: () => h.runner, owner: () => MINI, enabled: () => true,
+      home: h.home, runner: () => h.runner, owner: () => MINI,
       guarded: () => true, owns: owner, canChangePrivacy: owner,
     });
     // The test supplies the supervisor guard; commands use the real workspace authorization and memory journal.

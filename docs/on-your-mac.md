@@ -940,7 +940,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   for a week. One arriving is unpacked in `moves/` first, and may make a
   worktree for it, write its transcript into a login's Claude folder, and
   `git clone` its repo from `origin` if this machine has no copy.
-- **Bots** (`runner/src/bots/`, `nativeBots`): the owning Runner stores the
+- **Bots** (`runner/src/bots/`): the owning Runner stores the
   roster and conversation links in `<home>/bots/state.json` and each Bot's
   notes, pending change and history under `<home>/bots/memory/`. Ordinary
   thread records and transcripts keep the conversations. The first Bot data

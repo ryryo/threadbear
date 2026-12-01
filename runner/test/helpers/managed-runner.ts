@@ -36,7 +36,7 @@ export function configureBotFixture(home: string, port?: number): void {
   // No CLI runs in the fixture and the account has no login data.
   fs.mkdirSync(path.join(home, 'no-main'), { recursive: true });
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({
-    port, defaults: { cwd: home, accountId: 'claude-main' }, experiments: { nativeBots: true },
+    port, defaults: { cwd: home, accountId: 'claude-main' },
   }));
 }
 

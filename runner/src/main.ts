@@ -85,7 +85,7 @@ import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { acquireLock } from './lock.ts';
 import { BOT_ERASE_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, protectBotData, supervisorGuardsBotData } from './bots/format.ts';
-import { BOT_EXPERIMENT, BotRuntime } from './bots/runtime.ts';
+import { BotRuntime } from './bots/runtime.ts';
 import { keptGroupCall } from './bots/group-rpc.ts';
 import { acceptKeptBotRequest, BotRequestHandover } from './bots/request-handover.ts';
 import type { PublicDraft, RequestApproval } from './bots/request-service.ts';
@@ -472,7 +472,7 @@ async function main(): Promise<void> {
   const memoryTool = (threadId: string) => {
     const record = runner.threads.get(threadId)?.rec;
     const link = record?.botLink;
-    if (box || record?.botWorker || !link || link.taskId || !experimentOn(cfg.home, BOT_EXPERIMENT)) return undefined;
+    if (box || record?.botWorker || !link || link.taskId) return undefined;
     const activeTurn = () => {
       const turnId = runner.threads.get(threadId)?.rt.turn?.turnId;
       if (!turnId) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
@@ -653,7 +653,6 @@ async function main(): Promise<void> {
   const syncRunnerId = cfg.sync.runnerId ?? ensureRunnerId(cfg.home);
   const bots = new BotRuntime({
     home: cfg.home, runner: () => runner, owner: () => syncRunnerId,
-    enabled: () => experimentOn(cfg.home, BOT_EXPERIMENT),
     guarded: () => supervisorGuardsBotData(cfg.home),
     owns: () => !box && !draining,
     canChangePrivacy: () => !draining && peers.status().length === 0,
@@ -675,7 +674,7 @@ async function main(): Promise<void> {
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
   // main thread only, and the look runs git.
   const trustWorker = box ? undefined : new TrustOffThread();
-  const canRunBotWorkers = () => !box && !draining && experimentOn(cfg.home, BOT_EXPERIMENT) && supervisorGuardsBotData(cfg.home, BOT_TRANSFER_FORMAT);
+  const canRunBotWorkers = () => !box && !draining && supervisorGuardsBotData(cfg.home, BOT_TRANSFER_FORMAT);
   let nativeWorkers: BotWorkers | undefined;
   const botWorkers = () => nativeWorkers ??= new BotWorkers({
     home: cfg.home, runner, runnerId: syncRunnerId, canWrite: canRunBotWorkers,

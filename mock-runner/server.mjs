@@ -549,7 +549,6 @@ function mockExperiments() {
     // The Recipes view, with TB_MOCK_RECIPES (addRecipesDemo).
     ...(process.env.TB_MOCK_RECIPES ? ['recipes'] : []),
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
-    ...(process.env.TB_MOCK_BOT_MOVE || process.env.TB_MOCK_BOT_WORKER || process.env.TB_MOCK_BOT_ABANDON || process.env.TB_MOCK_BOT_RESTORE ? ['nativeBots'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
   ];

@@ -115,7 +115,7 @@ test('a supervised Bot runtime resumes the saved erasure in a new process and ke
     const harness = makeHarness(home);
     const runtime = new BotRuntime({
       home, runner: () => harness.runner, owner: () => 'runner',
-      enabled: () => true, guarded: () => true, owns: () => true,
+      guarded: () => true, owns: () => true,
       canChangePrivacy: () => true,
       readyForNoteErasure: () => mode !== 'offline',
       eraseNoteFromMirror: async (sent) => {
