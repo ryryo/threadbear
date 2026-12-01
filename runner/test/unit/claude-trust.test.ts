@@ -102,14 +102,26 @@ test('the hash covers the commands and the scripts they name, not the rest of th
 test('hooks with no env hash as they did before env was asked about, so trusting them holds', () => {
   const home = tmpDir();
   const dir = path.join(home, 'app');
-  hooked(dir);
+  const hooks = { SessionStart: [{ hooks: [{ type: 'command', command: 'node .claude/hooks/session-start.mjs' }] }] };
+  const { script } = hooked(dir, { hooks });
   // The hash 651e8ca7 gave this folder: env joining what's asked about
   // mustn't make every trusted folder ask again.
-  const parts = { '.claude/settings.json': { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'bun .claude/hooks/session-start.mjs' }] }] } } };
+  const parts = { '.claude/settings.json': { hooks } };
   const stable = (v: unknown): string => Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v);
-  const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest('hex');
-  const line = `.claude/hooks/session-start.mjs ${sha(fs.readFileSync(path.join(dir, '.claude', 'hooks', 'session-start.mjs')))}`;
-  assert.equal(claudeCommands(dir, home)!.hash, sha(['threadbear-claude-1', stable(parts), line].join('\n')));
+  const line = `.claude/hooks/session-start.mjs ${sha(script)}`;
+  const expected = crypto.createHash('sha256').update(['threadbear-claude-1', stable(parts), line].join('\n')).digest('hex');
+  // Resolve the test runner's own Node. Other installations on the inherited
+  // PATH can legitimately add executable bytes to the trust hash.
+  const savedPath = process.env.PATH;
+  process.env.PATH = path.dirname(fs.realpathSync(process.execPath));
+  try {
+    const commands = claudeCommands(dir, home)!;
+    assert.equal(commands.incomplete, undefined);
+    assert.equal(commands.hash, expected);
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+  }
 });
 
 test("what's left while untrusted: project and local settings merged, without anything that runs, sets the environment or allows tools", () => {
