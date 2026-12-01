@@ -14,6 +14,7 @@ import { callIn, startable, type GroupCall } from './group-round.ts';
 import { GroupThreads, type GroupInput } from './group-threads.ts';
 import type { KeptResult } from './handoff-result.ts';
 import { searchGroupBook } from './ported/group-search.js';
+import type { Bot } from './repository.ts';
 import { BOT_WORKSPACE_CONCURRENCY, type SavedTask } from './task-journal.ts';
 import type { GroupBatch, GroupBook, GroupChanges, GroupDraft, GroupSchedule, GroupStore, ChiefGroupCreation } from './group-store.ts';
 
@@ -93,9 +94,10 @@ export class BotGroups {
     return { group: profile, stopped, tasksStopped };
   }
 
-  post(id: string, operationId: string, text: string, scheduled?: GroupSchedule) {
-    const post = this.store.post(id, operationId, text, this.runner.isoNow(), scheduled);
+  post(id: string, operationId: string, text: string, scheduled?: GroupSchedule, author?: Pick<Bot, 'id' | 'name'>) {
+    const post = this.store.post(id, operationId, text, this.runner.isoNow(), scheduled, author);
     this.recover();
+    if (author) this.runner.notify({ method: 'bots.groups.updated', params: {} });
     return post;
   }
 
@@ -127,12 +129,13 @@ export class BotGroups {
       tasks: book.round ? this.groupTasks(id, book.round.id).map(task => ({
         id: task.id, threadId: task.threadId, callId: task.group?.callId, title: task.title, status: task.state.status,
       })) : [],
-      events: range(book.events.filter(event => event.kind !== 'group-created'), from ?? Math.max(1, (book.events.at(-1)?.seq ?? 1) - 99), to),
+      todos: this.store.todos(id),
+      events: range(book.events.filter(event => !['group-created', 'group-todo'].includes(event.kind)), from ?? Math.max(1, (book.events.at(-1)?.seq ?? 1) - 99), to),
     };
   }
 
   find(id: string, query: string, before?: number) {
-    const events = this.store.get(id).events.filter(event => event.kind !== 'group-created');
+    const events = this.store.get(id).events.filter(event => !['group-created', 'group-todo'].includes(event.kind));
     const threads = this.threads;
     const bySeq = new Map(events.map(event => [event.seq, event]));
     const records = events.map(event => {
@@ -173,7 +176,17 @@ export class BotGroups {
   }
 
   archive(id: string, revision: number) {
-    return this.stopBook(this.store.freeze(id, this.runner.isoNow(), revision));
+    const book = this.store.freeze(id, this.runner.isoNow(), revision);
+    this.runner.notify({ method: 'bots.groups.updated', params: {} });
+    return this.stopBook(book);
+  }
+
+  assertIdleForArchive(id: string) {
+    const book = this.store.get(id);
+    if ((!book.frozen && (book.posts.length > 0 || book.round?.status === 'running' || book.round?.status === 'finalizing')) ||
+        this.groupTasks(id).some(task => !('outcome' in task.state))) {
+      throw new RpcError(ErrorCode.busy, 'This Group is still working. Archive it after the work ends.');
+    }
   }
 
   stop(id: string) {

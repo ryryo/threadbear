@@ -43,6 +43,13 @@ export function configureBotFixture(home: string, port?: number): void {
 export const BOT_FIXTURE_REPLY = '日本語の見出し案。'.repeat(300);
 export const BOT_CHIEF_FIXTURE_REQUEST = 'Create Writer and Coder from their templates, then create Draft Desk with you, Writer and Coder.';
 export const BOT_CHIEF_FIXTURE_REPLY = 'Writer and Coder are ready. Draft Desk is open for your first message.';
+export const BOT_CHIEF_GROUP_ACTIONS = {
+  post_to_group: { request: 'Post the heading request in Draft Desk.', reply: 'I posted in Draft Desk.' },
+  group_todo: { request: 'Add the heading checklist item to Draft Desk.', reply: 'I saved the checklist item.' },
+  delete_group: { request: 'Archive Draft Desk after the work ends.', reply: 'I archived Draft Desk and kept its history.' },
+} as const;
+export const BOT_CHIEF_GROUP_POST = 'Please check the headings for today.';
+export const BOT_CHIEF_GROUP_TODO = 'Check heading length.';
 export const BOT_CREATE_FIXTURE_MODELS = [
   { value: 'claude-haiku-5-5', displayName: 'Fixture Haiku' },
   { value: 'claude-sonnet-4-6', displayName: 'Fixture Sonnet', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
@@ -66,6 +73,7 @@ const reply = ${JSON.stringify(BOT_FIXTURE_REPLY)};
 const gate = ${JSON.stringify(replyGate ?? null)};
 const fixture = ${JSON.stringify(toolFixture ?? null)};
 const models = ${JSON.stringify(models ?? null)};
+const chiefGroupActions = ${JSON.stringify(BOT_CHIEF_GROUP_ACTIONS)};
 const limited = ${JSON.stringify(rejectFirstTurn ? path.join(home, 'fixture-first-turn-rejected') : null)};
 const modelArg = process.argv.indexOf('--model');
 const model = models && modelArg >= 0 ? process.argv[modelArg + 1] : 'claude-haiku-5-5';
@@ -160,6 +168,26 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     writeFileSync(gate + '.tools-result', JSON.stringify(results));
   }
   const taskText = JSON.stringify(frame.message.content);
+  const groupAction = Object.entries(chiefGroupActions).find(([, action]) => taskText.includes(action.request));
+  if (groupAction) {
+    const [tool, action] = groupAction;
+    let text;
+    try {
+      const lookup = await mcp('tools/call', { name: 'list_bots', arguments: { group: 'Draft Desk' } });
+      const catalog = JSON.parse(lookup.response?.mcp_response?.result?.content?.[0]?.text);
+      const [group] = catalog.groups;
+      const args = { teamRevision: catalog.team.revision, groupId: group.id, groupRevision: group.revision };
+      if (tool === 'post_to_group') Object.assign(args, { operationId: randomUUID(), text: ${JSON.stringify(BOT_CHIEF_GROUP_POST)} });
+      if (tool === 'group_todo') Object.assign(args, { action: 'add', text: ${JSON.stringify(BOT_CHIEF_GROUP_TODO)} });
+      await chiefCall(tool, args);
+      text = action.reply;
+    } catch (error) {
+      text = 'Chief fixture error: ' + error.message;
+    }
+    next({ type: 'assistant', message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text }] } });
+    next({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', result: text, user_message_uuid: frame.uuid });
+    return;
+  }
   if (taskText.includes(${JSON.stringify(BOT_GROUP_FIXTURE_POST)})) {
     await mcp('tools/call', { name: 'say', arguments: { text: ${JSON.stringify(BOT_GROUP_FIXTURE_UPDATE)} } });
   }

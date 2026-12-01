@@ -5,7 +5,7 @@ import { Given, Then, When } from '@cucumber/cucumber';
 import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
-import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE } from '../../runner/test/helpers/managed-runner.ts';
+import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_CHIEF_GROUP_ACTIONS, BOT_CHIEF_GROUP_POST, BOT_CHIEF_GROUP_TODO, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE } from '../../runner/test/helpers/managed-runner.ts';
 import type { Team } from '../../runner/src/bots/team-state.ts';
 import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
@@ -69,6 +69,105 @@ async function chiefRequestEvents(world: ChiefWorld) {
     client.call<{ events: PersistedEvent[] }>('threads.events', { threadId: world.chiefRequestThread }));
   return events.filter(event => event.turnId === world.chiefTurn);
 }
+
+type ChiefGroupWorld = ChiefWorld & { fixtureGroup?: { id: string; chiefId: string; writerId: string } };
+
+Given('Chief has an owner grant for Draft Desk', async function (this: ChiefGroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  this.fixtureGroup = await this.app.withManagedRunner(async client => {
+    const add = async (name: string) => (await client.call<{ bot: { id: string } }>('bots.create', { name })).bot.id;
+    const chiefId = await add('Chief');
+    const writerId = await add('Writer');
+    const { team } = await client.call<{ team: Team }>('bots.teams.create', { title: 'Editorial', memberIds: [chiefId, writerId] });
+    const { team: assigned } = await client.call<{ team: Team }>('bots.teams.setChief', {
+      teamId: team.id, expectedRevision: team.revision, botId: chiefId, main: true,
+    });
+    const { group } = await client.call<{ group: { id: string } }>('bots.groups.create', {
+      teamId: team.id, title: 'Draft Desk', memberIds: [chiefId, writerId], adminId: chiefId,
+    });
+    await client.call('bots.teams.setGrants', { teamId: team.id, expectedRevision: assigned.revision, botId: chiefId,
+      grant: { updateGroup: { groupIds: [group.id] } } });
+    await client.call('bots.conversations.create', { botId: chiefId, operationId: 'group-actions-chief-chat' });
+    return { id: group.id, chiefId, writerId };
+  });
+});
+
+When('I open the granted Chief conversation', async function (this: ChiefWorld) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await click(this, 'Chief');
+});
+
+When('I ask Chief to use {string} on Draft Desk and approve it', async function (this: ChiefGroupWorld, tool: keyof typeof BOT_CHIEF_GROUP_ACTIONS) {
+  const action = BOT_CHIEF_GROUP_ACTIONS[tool];
+  assert.ok(action && this.fixtureGroup);
+  this.chiefRequestThread = await this.until('the Chief conversation', dump =>
+    dump.homePage === null && dump.transcript.state === 'loaded' && dump.selection?.id);
+  await this.app.do({ cmd: 'type', text: action.request });
+  await this.until('the Group request is in the composer', dump => dump.composer.text === action.request);
+  await this.app.do({ cmd: 'return' });
+  this.chiefTurn = await this.until('the current Chief request', dump => dump.transcript.rows.find(row =>
+    row.kind === 'user' && row.text.includes(action.request))?.turn);
+  for (const exact of [false, true]) {
+    const deadline = Date.now() + 15_000;
+    let id: string | undefined;
+    do {
+      const cards = (await chiefRequestEvents(this)).filter(row => row.type === 'approval.requested')
+        .filter(row => row.name === 'mcp__threadbear__' + tool && row.input.groupId === this.fixtureGroup?.id);
+      if (cards.length >= (exact ? 2 : 1)) {
+        const current = cards.at(-1);
+        if (exact && current) {
+          if (tool === 'post_to_group') assert.equal(current.input.text, BOT_CHIEF_GROUP_POST);
+          if (tool === 'group_todo') assert.equal(current.input.text, BOT_CHIEF_GROUP_TODO);
+          if (tool === 'delete_group') assert.match(current.title, /keep its history/);
+        }
+        id = current?.approvalId;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    assert.ok(id, 'Expected the approval for ' + tool);
+    await this.until('the matching Group action card is shown', dump =>
+      dump.transcript.rows.some(row => row.id === 'ap:' + id && row.onScreen && (row.height ?? 0) > 0));
+    await click(this, 'Allow');
+  }
+  await this.until('the Chief confirms the Group action', dump => {
+    const error = dump.transcript.rows.find(row => row.kind === 'assistant' && row.text.includes('Chief fixture error:'));
+    if (error) assert.fail(error.text);
+    return dump.transcript.rows.some(row => row.kind === 'assistant' && row.text.includes(action.reply));
+  });
+});
+
+Then("the Group shows Chief's post and the Writer's reply", async function (this: ChiefGroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.fixtureGroup);
+  const deadline = Date.now() + 15_000;
+  let observed = {};
+  do {
+    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
+    const ready = await this.app.withManagedRunner(client => client.call<{
+      round?: { status: string }; events: { kind: string; memberId?: string; authorName?: string; text?: string }[];
+    }>('bots.groups.read', { groupId: this.fixtureGroup?.id }));
+    const visiblePost = labels.some(row => row.label.includes(BOT_CHIEF_GROUP_POST));
+    const visibleReply = labels.some(row => row.label.includes('日本語の見出し案。'));
+    const savedPost = ready.events.some(row => row.kind === 'post' && row.memberId === this.fixtureGroup?.chiefId &&
+      row.authorName === 'Chief' && row.text === BOT_CHIEF_GROUP_POST);
+    const writerReplied = ready.events.some(row => row.kind === 'result' && row.memberId === this.fixtureGroup?.writerId);
+    observed = { visiblePost, visibleReply, savedPost, writerReplied, status: ready.round?.status };
+    if (visiblePost && visibleReply && savedPost && writerReplied && ready.round?.status === 'done') return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail('The Group did not display the authored post and save the member reply: ' + JSON.stringify(observed));
+});
+
+Then('Draft Desk is archived with its post and checklist intact', async function (this: ChiefGroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.fixtureGroup);
+  const { group, events, todos } = await this.app.withManagedRunner(client => client.call<{
+    group: { archivedAt?: string }; events: { memberId?: string; text?: string }[]; todos: { text: string }[];
+  }>('bots.groups.read', { groupId: this.fixtureGroup?.id }));
+  assert.ok(group.archivedAt);
+  assert.ok(events.some(row => row.memberId === this.fixtureGroup?.chiefId && row.text === BOT_CHIEF_GROUP_POST));
+  assert.deepEqual(todos.map(row => row.text), [BOT_CHIEF_GROUP_TODO]);
+  await waitForRoster(this, 'Draft Desk', false);
+});
 
 When('I allow each of the three Chief creations once', async function (this: ChiefWorld) {
   for (const name of ['Writer', 'Coder', 'Draft Desk']) {

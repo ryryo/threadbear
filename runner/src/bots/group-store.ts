@@ -43,6 +43,16 @@ const group = groupDraft.extend({ id, revision, adminId: id.nullable(), archived
 const entry = z.looseObject({ seq: z.int().positive(), id: z.string(), kind: z.string(), at: date });
 const schedule = z.object({ id, ceiling: z.enum(PERMISSION_MODES), settingsRevision: z.int().positive() });
 export type GroupSchedule = z.infer<typeof schedule>;
+const todoItem = z.object({ id, text: z.string().min(1).max(200), done: z.boolean(), createdBy: id, createdAt: date });
+const todos = z.array(todoItem).max(100);
+export const groupTodoCommand = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('list') }),
+  z.object({ action: z.literal('add'), text: z.string().transform(text => text.replace(/\s+/g, ' ').trim()).pipe(todoItem.shape.text) }),
+  z.object({ action: z.literal('check'), id: z.string().min(1).max(36), done: z.boolean().optional() }),
+  z.object({ action: z.literal('remove'), id: z.string().min(1).max(36) }),
+  z.object({ action: z.literal('clear') }),
+]);
+export type GroupTodoCommand = z.input<typeof groupTodoCommand>;
 const post = z.object({
   schedule: schedule.optional(),
   eventId: id, seq: z.int().positive(), operationId: z.string().min(1).max(128),
@@ -335,27 +345,68 @@ export class GroupStore {
     return row;
   }
 
-  post(id: string, operationId: string, text: string, at: string, scheduled?: GroupSchedule): GroupPost {
+  todos(id: string) {
+    return todos.parse(this.get(id).events.findLast(row => row.kind === 'group-todo')?.todos ?? []);
+  }
+
+  changeTodos(id: string, command: Exclude<GroupTodoCommand, { action: 'list' }>, by: string, at: string) {
+    const items = this.todos(id);
+    switch (command.action) {
+      case 'add':
+        if (items.length >= 100) throw new Error('The shared to-do list is full. Remove an item or clear completed items.');
+        items.push({ id: randomUUID(), text: command.text, done: false, createdBy: by, createdAt: at });
+        break;
+      case 'clear':
+        return this.saveTodos(id, items.filter(item => !item.done), at);
+      case 'check':
+      case 'remove': {
+        const matches = items.filter(item => item.id.startsWith(command.id));
+        if (matches.length !== 1) throw new Error('Choose one to-do by ID.');
+        const [item] = matches;
+        if (command.action === 'remove') return this.saveTodos(id, items.filter(other => other !== item), at);
+        item.done = command.done ?? true;
+        break;
+      }
+    }
+    return this.saveTodos(id, items, at);
+  }
+
+  private saveTodos(id: string, items: z.infer<typeof todos>, at: string) {
+    return this.change(id, book => {
+      if (book.group.archivedAt) throw new Error('This Group is archived.');
+      const checked = todos.parse(items);
+      const saved = book.events.findLast(row => row.kind === 'group-todo');
+      if (saved) saved.todos = checked;
+      else this.append(book, 'group-todo', at, { todos: checked });
+      return items;
+    });
+  }
+
+  post(id: string, operationId: string, text: string, at: string, scheduled?: GroupSchedule, author?: Pick<Bot, 'id' | 'name'>): GroupPost {
     const book = this.get(id);
     if (book.group.archivedAt) throw new Error('This Group is archived.');
     const previous = book.events.find(event => event.kind === 'post' && event.operationId === operationId);
     if (previous) {
-      if (previous.text !== text || (previous.schedule as GroupSchedule | undefined)?.id !== scheduled?.id) throw new Error('That operation ID already names a different post.');
+      if (previous.text !== text || previous.memberId !== author?.id ||
+          (previous.schedule as GroupSchedule | undefined)?.id !== scheduled?.id) throw new Error('That operation ID already names a different post.');
       return post.parse({ ...previous, eventId: previous.id });
     }
-    const members = book.group.memberIds.flatMap(id => this.member(book.group, id) ?? []);
+    const members = book.group.memberIds.filter(id => id !== author?.id).flatMap(id => this.member(book.group, id) ?? []);
     const mentioned = groupMentions(text, members);
     const mentions = mentioned.map(span => ({
       start: span.start, end: span.end, botIds: 'bot' in span ? [span.bot.id] : members.map(bot => bot.id),
     }));
     const calleeIds = [...new Set(mentions.flatMap(span => span.botIds))];
-    const ordered = !calleeIds.length && (book.group.mode === 'everyone' || book.group.adminId === null);
+    const ordered = !calleeIds.length && (book.group.mode === 'everyone' || book.group.adminId === null || book.group.adminId === author?.id);
     const admin = members.find(bot => bot.id === book.group.adminId);
     const fallback = [
       ...(admin ? [admin.id] : []),
       ...(ordered ? members.filter(bot => bot.id !== book.group.adminId).map(bot => bot.id) : []),
     ];
-    const fields = { operationId, text, ...(scheduled && { schedule: scheduled }), calleeIds: calleeIds.length ? calleeIds : fallback, mentions, ordered };
+    const fields = {
+      operationId, text, ...(scheduled && { schedule: scheduled }), ...(author && { memberId: author.id, authorName: author.name }),
+      calleeIds: calleeIds.length ? calleeIds : fallback, mentions, ordered,
+    };
     const event = this.append(book, 'post', at, fields);
     const ready = post.parse({ ...event, eventId: event.id });
     book.posts.push(ready);

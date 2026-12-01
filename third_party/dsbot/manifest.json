@@ -249,7 +249,7 @@
       "phase": 3,
       "portMode": "B",
       "portPath": "runner/src/bots/request-dispatch.ts",
-      "changes": "Adapt pinned destination, queue/steer and delegated ancestry to the local Runner. Reuse existing approval and access checks. L451–536 Main Bot authorization uses per-tool grants and native Thread identity. L90–150 list_bots returns scoped IDs and revisions for the named team. update_group uses the owner’s Group grant, the native revision-checked update and explicit approval of assigned folders."
+      "changes": "Adapt pinned destination, queue/steer and delegated ancestry to the local Runner. Reuse existing approval and access checks. L451–536 Main Bot authorization uses per-tool grants and native Thread identity. L90–150 list_bots returns scoped IDs and revisions for the named team. update_group uses the owner’s Group grant, the native revision-checked update and explicit approval of assigned folders. Group posting, the shared checklist and archiving use the same target grant, current revisions and owner approval."
     },
     {
       "upstreamPath": "ds-bot/test/handoff-results.test.js",

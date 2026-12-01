@@ -543,6 +543,23 @@ After saving Group settings, the Runner sends `bots.groups.updated`
 with empty params to local owner desktop connections. The app reloads
 the Group list using the current connection.
 
+The same target grant lets a Chief request `post_to_group` and
+`delete_group` for an active Group on its team. Both require the current
+team and Group revisions and the owner's approval of the specific action.
+`post_to_group` shows the complete message before approval, keeps the
+Chief's ID and name on the saved post, and uses the Group's usual mention
+and reply rules. It excludes the posting Chief from the opening call.
+`delete_group` archives an idle Group and keeps its history. It refuses
+a Group with work in progress. After approval the Runner checks the grant
+and current Group again. The local owner desktop refreshes on either save.
+
+For an allowed Group, `group_todo` lists, adds, checks, removes or clears
+completed items from the shared checklist. Changes require the owner to
+approve the action. The checklist holds up to 100 items of up to 200
+characters each. It uses ordinary Group history records and never runs
+work or modifies a delegation. The current list is returned as `todos`
+by `bots.groups.read`.
+
 In a regular Chief conversation started by the local owner, an approved
 `create_bot` call with an `operationId` saves a creation receipt for that
 exact request. New Codex sessions advertise the same Chief creation calls.

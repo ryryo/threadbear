@@ -604,6 +604,20 @@ Feature: Bot workspace
     Then the Group's composer is open
     And the shared Bot list shows "Draft Desk" without "Editorial"
 
+  @bots.chief_group_actions @bots @swift-pending
+  Scenario: Chief posts to a Group, adds a checklist item, and archives the Group after the owner approves
+    Given the app is connected to an isolated Bot Runner
+    And Chief has an owner grant for Draft Desk
+    When I open the granted Chief conversation
+    And I pick "Ask before edits" from the "permission" menu
+    And I ask Chief to use "post_to_group" on Draft Desk and approve it
+    When I choose "Draft Desk" in the shared Bot list
+    Then the Group shows Chief's post and the Writer's reply
+    When I choose "Chief" in the shared Bot list
+    And I ask Chief to use "group_todo" on Draft Desk and approve it
+    And I ask Chief to use "delete_group" on Draft Desk and approve it
+    Then Draft Desk is archived with its post and checklist intact
+
   @bots.group_search @bots @swift-pending
   Scenario: The owner can continue Group history search beyond the newest page
     Given the app is connected to an isolated Bot Runner

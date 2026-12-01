@@ -11,7 +11,7 @@ import type { Runner, Turn } from '../runner.ts';
 import { cutOut, type ThreadRecord } from '../store.ts';
 import { chiefGrant } from './chief-policy.ts';
 import { checkedBotWorkFolder } from './conversations.ts';
-import { groupDraft, type Group } from './group-store.ts';
+import { groupDraft, groupTodoCommand, type Group, type GroupTodoCommand } from './group-store.ts';
 import type { BotGroups } from './groups.ts';
 import type { Bot, BotRepository } from './repository.ts';
 import { chiefCreationOrigin, usesExtendedProfileFields, type ChiefCreationOrigin, type Team, type TeamGrant } from './team-state.ts';
@@ -414,21 +414,26 @@ export class BotTeams {
     return repo.updateManagedBot(team.id, revision, actor.id, botId, botRevision, { ...settings, modelBinding, workFolder }, runner.isoNow());
   }
 
+  private grantedGroup(threadId: string, revision: number, groupId: string, groupRevision: number) {
+    const { bot, team, ceiling } = this.actor(threadId);
+    const { groupIds } = chiefGrant(team, bot, 'updateGroup', revision);
+    if (!groupIds.includes(groupId)) throw new RpcError(ErrorCode.notAllowed, 'The owner has not allowed this Chief to manage this Group.');
+    const service = this.ports.chiefGroups?.();
+    if (!service) throw new RpcError(ErrorCode.notAllowed, 'Group management needs an updated Runner.');
+    const group = service.store.get(groupId).group;
+    if (group.teamId !== team.id || group.archivedAt) {
+      throw new RpcError(ErrorCode.notAllowed, 'Choose an active Group on this team.');
+    }
+    if (group.revision !== groupRevision) throw new RpcError(ErrorCode.busy, 'The Group changed. Read its current settings.');
+    return { bot, team, ceiling, service, group };
+  }
+
   async editGroup(threadId: string, revision: number, groupId: string, groupRevision: number, input: GroupEdit,
     approve?: (approval: GroupEditApproval) => Promise<void>) {
     const { runner } = this.ports;
     const changes = teamGroupEdit.parse(input);
     const inspect = () => {
-      const { bot, team, ceiling } = this.actor(threadId);
-      const { groupIds } = chiefGrant(team, bot, 'updateGroup', revision);
-      if (!groupIds.includes(groupId)) throw new RpcError(ErrorCode.notAllowed, 'The owner has not allowed edits to this Group.');
-      const service = this.ports.chiefGroups?.();
-      if (!service) throw new RpcError(ErrorCode.notAllowed, 'Group settings need an updated Runner.');
-      const group = service.store.get(groupId).group;
-      if (group.teamId !== team.id || group.archivedAt) {
-        throw new RpcError(ErrorCode.notAllowed, 'Choose an active Group on this team.');
-      }
-      if (group.revision !== groupRevision) throw new RpcError(ErrorCode.busy, 'The Group changed. Read its current settings.');
+      const { team, ceiling, service, group } = this.grantedGroup(threadId, revision, groupId, groupRevision);
       const ids = changes.memberIds ?? group.memberIds;
       const members = ids.map(id => this.nonPrivateMember(team, id));
       if (new Set(ids).size !== ids.length || (changes.adminId && !ids.includes(changes.adminId))) {
@@ -463,6 +468,36 @@ export class BotTeams {
     return plan.service.update(groupId, groupRevision, {
       ...changes, ...(changes.workFolder !== undefined && { workFolder: plan.workFolder ?? null }),
     });
+  }
+
+  async postToGroup(threadId: string, revision: number, groupId: string, groupRevision: number, operationId: string, text: string,
+    approve: (title: string, groupCeiling: Group['ceiling']) => Promise<void>) {
+    const { group } = this.grantedGroup(threadId, revision, groupId, groupRevision);
+    await approve(group.title, group.ceiling);
+    const { bot, service } = this.grantedGroup(threadId, revision, groupId, groupRevision);
+    return service.post(groupId, operationId, text, undefined, bot);
+  }
+
+  async archiveGroup(threadId: string, revision: number, groupId: string, groupRevision: number, approve: (title: string) => Promise<void>) {
+    const { group, service } = this.grantedGroup(threadId, revision, groupId, groupRevision);
+    service.assertIdleForArchive(groupId);
+    await approve(group.title);
+    const current = this.grantedGroup(threadId, revision, groupId, groupRevision);
+    current.service.assertIdleForArchive(groupId);
+    return current.service.archive(groupId, groupRevision);
+  }
+
+  async groupTodo(threadId: string, revision: number, groupId: string, groupRevision: number, input: GroupTodoCommand,
+    approve: (title: string, command: Exclude<GroupTodoCommand, { action: 'list' }>) => Promise<void>) {
+    const command = groupTodoCommand.parse(input);
+    const { group, service } = this.grantedGroup(threadId, revision, groupId, groupRevision);
+    if (command.action === 'list') return service.store.todos(groupId);
+    await approve(group.title, command);
+    const current = this.grantedGroup(threadId, revision, groupId, groupRevision);
+    const { runner } = this.ports;
+    const result = current.service.store.changeTodos(groupId, command, current.bot.id, runner.isoNow());
+    runner.notify({ method: 'bots.groups.updated', params: {} });
+    return result;
   }
 
   async stopBot(threadId: string, revision: number, botId: string, reason: string) {

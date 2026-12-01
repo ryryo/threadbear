@@ -68,6 +68,7 @@ type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => i
 import type { BotRequests } from './bots/request-service.ts';
 import type { BotTaskThreads } from './bots/task-threads.ts';
 import { chiefGroupInput, teamCatalogInput, teamGroupEdit, teamProfileInput, type BotTeams } from './bots/teams.ts';
+import { groupTodoCommand } from './bots/group-store.ts';
 import { NAME_MAX } from './bots/ported/requests.js';
 import { forgetInput, recallInput, rememberInput, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import type { MemoryNote } from './bots/ported/personal-memory.js';
@@ -83,7 +84,8 @@ type BotGroupTools = {
   say?: import('./bots/groups.ts').BotGroups['say'];
 };
 type BotTaskTools = Pick<BotTaskThreads, 'start'>;
-type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'editGroup' | 'stopBot'>;
+type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'editGroup' |
+  'postToGroup' | 'archiveGroup' | 'groupTodo' | 'stopBot'>;
 
 export type ThreadControl = {
   authorizeBotSend?(threadId: string, text: string, signal?: AbortSignal): Promise<void>;
@@ -2807,6 +2809,41 @@ export function buildThreadbearTools(
           return JSON.stringify({ groupId: group.id, groupRevision: group.revision, title: group.title,
             stoppedThreads: stopped.stopped.length, failedStops: stopped.failed.length, tasksStopped });
         })),
+      tool('post_to_group', 'Post as this Chief in an allowed Group after the owner approves the message. Use the current Group and team revisions from list_bots. @mentions choose who answers.', {
+        teamRevision: z.int().positive(), groupId: z.uuid(), groupRevision: z.int().positive(),
+        operationId: z.uuid().toLowerCase(), text: z.string().trim().min(1).max(30_000),
+      }, handle(async ({ teamRevision, groupId, groupRevision, operationId, text }, extra) => {
+        if (extra?.signal?.aborted) throw new Error('The Group post was cancelled.');
+        const post = await botTeams.postToGroup(selfId, teamRevision, groupId, groupRevision, operationId, text,
+          async (title, permissionMode) => {
+            await confirm('post_to_group', [`Post to ${title}`], { groupId, text, permissionMode }, extra?.signal, undefined, { noReview: true });
+            if (extra?.signal?.aborted) throw new Error('The Group post was cancelled.');
+          });
+        return JSON.stringify({ groupId, postId: post.eventId, sequence: post.seq, calledMembers: post.calleeIds });
+      })),
+      tool('delete_group', 'Archive an allowed idle Group and keep its history. Only do this when the user asks. Use the current Group and team revisions from list_bots.', {
+        teamRevision: z.int().positive(), groupId: z.uuid(), groupRevision: z.int().positive(),
+      }, handle(async ({ teamRevision, groupId, groupRevision }, extra) => {
+        if (extra?.signal?.aborted) throw new Error('The Group archive was cancelled.');
+        const { group } = await botTeams.archiveGroup(selfId, teamRevision, groupId, groupRevision, async title => {
+          await confirm('delete_group', [`Archive ${title} and keep its history`], { groupId, title }, extra?.signal, undefined, { noReview: true });
+          if (extra?.signal?.aborted) throw new Error('The Group archive was cancelled.');
+        });
+        return JSON.stringify({ groupId: group.id, title: group.title, groupRevision: group.revision, archivedAt: group.archivedAt });
+      })),
+      tool('group_todo', 'List or change the shared checklist of an allowed Group. Add text, check or remove by ID, or clear completed items. Use the current Group and team revisions from list_bots.', {
+        teamRevision: z.int().positive(), groupId: z.uuid(), groupRevision: z.int().positive(),
+        action: z.enum(['list', 'add', 'check', 'remove', 'clear']), text: z.string().max(1000).optional(),
+        id: z.string().min(1).max(36).optional(), done: z.boolean().optional(),
+      }, handle(async ({ teamRevision, groupId, groupRevision, ...input }, extra) => {
+        if (extra?.signal?.aborted) throw new Error('The Group checklist action was cancelled.');
+        const command = groupTodoCommand.parse(input);
+        const todos = await botTeams.groupTodo(selfId, teamRevision, groupId, groupRevision, command, async (title, change) => {
+          await confirm('group_todo', [`Change the shared checklist for ${title}`], { groupId, ...change }, extra?.signal, undefined, { noReview: true });
+          if (extra?.signal?.aborted) throw new Error('The Group checklist action was cancelled.');
+        });
+        return JSON.stringify({ groupId, todos });
+      })),
       tool('stop_bot', 'Stop the running Threads of a Bot the owner granted this Chief permission to stop.', {
         teamRevision: z.int().positive(), botId: z.uuid(), reason: z.string().trim().min(1).max(500),
       }, handle(async ({ teamRevision, botId, reason }) => {

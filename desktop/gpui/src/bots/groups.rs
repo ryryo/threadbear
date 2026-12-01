@@ -82,6 +82,7 @@ struct Row {
     seq: u64,
     kind: String,
     member_id: Option<String>,
+    author_name: Option<String>,
     text: Option<String>,
     result: Option<Value>,
 }
@@ -1411,12 +1412,17 @@ impl Threadbear {
         for row in rows {
             if let Some(text) = &row.text {
                 let author = row
-                    .member_id
+                    .author_name
                     .as_deref()
-                    .and_then(|id| self.bots.list.iter().find(|bot| bot.id == id))
-                    .map_or(if row.kind == "post" { "You" } else { "Group" }, |bot| {
-                        bot.name.as_str()
-                    });
+                    .or_else(|| {
+                        let id = row.member_id.as_deref()?;
+                        self.bots
+                            .list
+                            .iter()
+                            .find(|bot| bot.id == id)
+                            .map(|bot| bot.name.as_str())
+                    })
+                    .unwrap_or(if row.kind == "post" { "You" } else { "Group" });
                 let seq = row.seq;
                 let expanded = self
                     .bots

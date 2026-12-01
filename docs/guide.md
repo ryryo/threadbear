@@ -2358,6 +2358,9 @@ level, default working folder, character or color. The model stays on that
 Bot's current login. Confirm a new folder for that Bot when asked.
 The Chief can also change the settings of a Group specifically named in its
 grants. Confirm any new working folders assigned to Group members when asked.
+You can ask the Chief to post in an allowed Group under its own name, change
+the Group's shared checklist, or archive an idle Group while keeping its
+history. Approve each action when its details are shown.
 
 In a Bot’s **Settings**, choose its permission limit. Lowering the
 limit stops a conversation that is still running with broader access. A

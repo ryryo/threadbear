@@ -16,7 +16,16 @@ async function fixture() {
   const home = tmpDir();
   const root = join(home, 'bots');
   let conversations: BotConversations;
-  const h = makeHarness(home, {}, { accounts: new FakeAccounts(withCodex()), botContext: rec => conversations.context(rec) });
+  let groupService: BotGroups;
+  const h = makeHarness(home, {}, {
+    accounts: new FakeAccounts(withCodex()),
+    botContext: rec => {
+      if (!rec.botLink?.groupId) return conversations.context(rec);
+      groupService.threads.check(rec);
+      return 'Group fixture instructions';
+    },
+    botGroupQueue: (id, ref) => groupService.queue(id, ref),
+  });
   const repo = new BotRepository(root, 'owner');
   conversations = new BotConversations(h.runner, repo, root);
   const chief = repo.create({ name: 'Chief' });
@@ -27,7 +36,7 @@ async function fixture() {
   const team = repo.createTeam('Editorial', [chief.id, writer.id], now());
   const assigned = repo.setChief(team.id, team.revision, chief.id, { main: true }, now());
   const groups = new GroupStore(root, repo, () => {});
-  const groupService = new BotGroups({ runner: h.runner, store: groups, owns: () => true });
+  groupService = new BotGroups({ runner: h.runner, store: groups, owns: () => true });
   const service = new BotTeams({ repo, runner: h.runner, protect: () => {}, protectProfileGrants: () => {}, tasks: async () => {},
     chiefGroups: () => groupService, groupsForCatalog: () => groups.list() });
   for (const threadId of [administrator.threadId, worker.threadId]) {
@@ -172,6 +181,63 @@ test('a Chief updates a granted Group and the owner confirms the affected member
   const routine = await service.editGroup(administrator.threadId, scoped.revision, draft.id, changes.group.revision, { notice: 'Keep examples.' });
   assert.equal(routine.group.notice, 'Keep examples.');
   assert.equal(routine.group.workFolder, folder);
+});
+
+test('a Chief posts as itself and archives only an approved, idle Group', async t => {
+  const { h, chief, writer, administrator, worker, assigned, service, groups } = await fixture();
+  t.after(() => h.runner.shutdown());
+  const draft = groups.create({ title: 'Draft Desk', teamId: assigned.id, memberIds: [chief.id, writer.id], adminId: chief.id });
+  const idle = groups.create({ title: 'Edited Drafts', teamId: assigned.id, memberIds: [writer.id], adminId: writer.id });
+  const other = groups.create({ title: 'Other Desk', teamId: assigned.id, memberIds: [writer.id], adminId: writer.id });
+  const scoped = service.ownerSetGrants(assigned.id, assigned.revision, chief.id, { updateGroup: { groupIds: [draft.id, idle.id] } });
+  const postId = randomUUID();
+  const text = 'Please check the first draft.';
+  const requested: string[] = [];
+  const allow = async (title: string) => { requested.push(title); };
+  await assert.rejects(() => service.postToGroup(worker.threadId, scoped.revision, draft.id, draft.revision, postId, text, allow), /Only a Chief/);
+  await assert.rejects(() => service.archiveGroup(administrator.threadId, scoped.revision, other.id, other.revision, allow), /not allowed/);
+  await assert.rejects(() => service.postToGroup(administrator.threadId, scoped.revision, draft.id, draft.revision, postId, text,
+    async () => { throw new Error('Owner denied'); }), /Owner denied/);
+  assert.equal(groups.get(draft.id).events.length, 0);
+
+  const post = await service.postToGroup(administrator.threadId, scoped.revision, draft.id, draft.revision, postId, text, allow);
+  assert.deepEqual(post.calleeIds, [writer.id]);
+  const saved = groups.get(draft.id).events.find(row => row.id === post.eventId);
+  assert.equal(saved?.memberId, chief.id);
+  assert.equal(saved?.authorName, chief.name);
+  assert.equal(saved?.text, text);
+  const working = groups.get(draft.id).round;
+  assert.ok(working);
+  assert.equal(working.slots[0]?.id, writer.id);
+  await assert.rejects(() => service.archiveGroup(administrator.threadId, scoped.revision, draft.id, draft.revision, allow), /still working/);
+  assert.equal(groups.get(draft.id).group.archivedAt, undefined);
+
+  groups.change(idle.id, book => { groups.append(book, 'notice', h.runner.isoNow(), { text: 'Prior history stays here.' }); });
+  const archived = await service.archiveGroup(administrator.threadId, scoped.revision, idle.id, idle.revision, allow);
+  assert.ok(archived.group.archivedAt);
+  assert.ok(groups.get(idle.id).events.some(row => row.text === 'Prior history stays here.'));
+  assert.equal(groups.get(other.id).group.archivedAt, undefined);
+  assert.deepEqual(requested, [draft.title, idle.title]);
+});
+
+test('a Chief maintains the granted Group checklist and keeps its history separate from posts', async t => {
+  const { h, chief, writer, administrator, assigned, service, groups, repo } = await fixture();
+  t.after(() => h.runner.shutdown());
+  const draft = groups.create({ title: 'Draft Desk', teamId: assigned.id, memberIds: [chief.id, writer.id], adminId: writer.id });
+  const scoped = service.ownerSetGrants(assigned.id, assigned.revision, chief.id, { updateGroup: { groupIds: [draft.id] } });
+  const change = (action: Parameters<BotTeams['groupTodo']>[4], approve = async () => {}) =>
+    service.groupTodo(administrator.threadId, scoped.revision, draft.id, draft.revision, action, approve);
+  await assert.rejects(() => change({ action: 'add', text: 'Refused item' }, async () => { throw new Error('Owner denied'); }), /Owner denied/);
+  assert.deepEqual(await change({ action: 'list' }), []);
+  const [first] = await change({ action: 'add', text: 'Check   the heading.' });
+  assert.equal(first.text, 'Check the heading.');
+  const [,second] = await change({ action: 'add', text: 'Check the captions.' });
+  await change({ action: 'check', id: first.id });
+  assert.deepEqual(await change({ action: 'clear' }), [second]);
+  assert.deepEqual(await change({ action: 'list' }), [second]);
+  const reopened = new GroupStore(join(h.home, 'bots'), repo, () => {});
+  assert.deepEqual(reopened.todos(draft.id), [second]);
+  assert.equal(reopened.get(draft.id).events.some(row => row.kind === 'post'), false);
 });
 
 test('a Chief uses only the saved model, login, folder and permission in an allowed template', { skip: process.platform === 'win32' }, async () => {
