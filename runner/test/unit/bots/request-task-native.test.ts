@@ -96,6 +96,13 @@ test('a native background Task has one separate Thread and returns its saved res
   assert.equal(result.status, 200);
   const page = await result.json() as { items: typeof items };
   assert.ok(page.items.some(item => item.text === full));
+  const stoppable = await service.start(origin.threadId,
+    { operationId: 'stop-from-list', title: 'One more heading', brief: 'Check the second heading' }, async () => 'ask');
+  const stopped = await callPanel(ours.id, { action: 'stop', taskId: stoppable.id, expectedRevision: stoppable.revision });
+  assert.equal(stopped.status, 200);
+  const stoppedRow = (await stopped.json() as { task: { id: string; status: string; revision: number } }).task;
+  assert.deepEqual({ id: stoppedRow.id, status: stoppedRow.status }, { id: stoppable.id, status: 'stopped' });
+  assert.ok(stoppedRow.revision > stoppable.revision);
   const elsewhere = await open(otherSource);
   assert.equal((await callPanel(ours.id, { action: 'list' })).status, 403);
   assert.equal((await callPanel(elsewhere.id, { action: 'read', taskId: task.id, showSteps: false })).status, 409);

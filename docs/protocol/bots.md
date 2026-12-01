@@ -521,7 +521,11 @@ retains its link to the earlier task.
 The Mac opens the conversation Task panel through `bots.profilePanel.open`
 with `conversationTasks: {botId, conversationId, threadId}` or
 `conversationTasks: {groupId}`. The local owner lease scopes the list and
-actions to the exact Bot conversation or the Group's current members. A task
+actions to the exact Bot conversation or the Group's current members. The
+panel groups active and completed tasks, shows which Group member owns each
+task, and can open its reader or stop it from the list. A row may include
+`origin: 'bot-handoff'` to label work begun within a delegated request. A saved
+stop returns the updated row so older pages show its new status. A task
 ID is checked again before reading its execution history, adding an instruction
 or stopping it. The reader shows the brief, conversation messages and tool
 names, and uses the saved result if execution history is unavailable. The panel

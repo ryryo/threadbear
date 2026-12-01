@@ -4,6 +4,7 @@
 // See third_party/dsbot/LICENSE and third_party/dsbot/NOTICE.
 
 import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BotMark } from '../avatar-mark.mjs'
 import { MarkdownText } from './markdown.mjs'
 import { colorOf, inkText, Elapsed, sendsOnEnter, isImeComposing, relativeShort, useTaskStrings, defaultT, useMarkdownLabels } from './task-primitives.mjs'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.mjs'
@@ -123,6 +124,55 @@ export function taskOriginLabel(origin, t = defaultT) {
     case 'bot-handoff': return t('Teammate request')
     default: return ''
   }
+}
+
+// The original DetailsDrawer list, shown here below the focus deck.
+export function DetailsTaskList({ tasks, showBot, onOpen, onStop }) {
+  const strings = useTaskStrings()
+  const { t } = strings
+  const pending = useRef(null)
+  const [stoppingId, setStoppingId] = useState(null)
+  const stop = async (task) => {
+    if (pending.current) return
+    pending.current = task.id
+    setStoppingId(task.id)
+    try {
+      await onStop(task)
+    } finally {
+      pending.current = null
+      setStoppingId(null)
+    }
+  }
+  const groups = [
+    [t('Active'), tasks.filter(isActiveTask)],
+    [t('Completed'), tasks.filter(task => !isActiveTask(task))],
+  ]
+  const sections = groups.filter(([, rows]) => rows.length).map(([title, rows]) =>
+    h('section', { className: 'bt-tlist-group', key: title, 'aria-label': title },
+      h('div', { className: 'bt-tlist-head' },
+        h('h2', { className: 'bt-section-title' }, title),
+        h('span', { className: 'bt-tlist-count' }, rows.length)),
+      h('div', { className: 'bt-tlist', role: 'list' }, rows.map(task => {
+        const active = isActiveTask(task)
+        const origin = taskOriginLabel(task.origin, t)
+        return h('div', { className: `bt-tlist-row${active ? ' is-active' : ''}`, role: 'listitem', key: task.id },
+          h('button', { type: 'button', className: 'tb-task-list-open', title: task.title, onClick: () => onOpen(task) },
+            h('span', { className: 'bt-task-dot bt-tlist-dot', 'data-status': task.status, 'aria-hidden': true }),
+            h('span', { className: 'bt-tlist-main' },
+              h('span', { className: 'bt-tlist-title-row' },
+                showBot && task.bot ? h(BotMark, { bot: task.bot, size: 15, state: active ? 'working' : 'idle', label: task.bot.name }) : null,
+                h('span', { className: 'bt-tlist-title' }, task.title)),
+              h('span', { className: 'bt-tlist-sub' },
+                h('span', { className: 'bt-btask-status', 'data-status': task.status }, taskStatusLabel(task.status, t)),
+                origin ? h(Fragment, null, h('span', { 'aria-hidden': true }, '·'), h('span', null, origin)) : null,
+                active && Number.isFinite(task.startedAt) ? h(Elapsed, { at: task.startedAt, className: 'bt-task-row-time' })
+                  : Number.isFinite(task.endedAt) ? h(Fragment, null, h('span', { 'aria-hidden': true }, '·'),
+                    h('span', { className: 'bt-task-row-time' }, relativeShort(task.endedAt, strings))) : null)),
+            active ? null : h('span', { className: 'bt-tlist-go', 'aria-hidden': true }, h(ChevronRightIcon))),
+          active ? h('button', { type: 'button', className: 'bt-task-row-stop', title: t('Stop'),
+            disabled: stoppingId !== null, 'aria-busy': stoppingId === task.id || undefined, onClick: () => void stop(task) }, t('Stop')) : null)
+      }))))
+  return h('div', { className: 'bt-drawer-tasks' }, sections)
 }
 
 // Header Dynamic Island pod for background tasks: compact bar while closed,

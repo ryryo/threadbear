@@ -5,6 +5,8 @@
 
 export const JA = {
   "Starting": "開始中",
+  "Active": "実行中",
+  "Completed": "完了",
   "Queued": "待機中",
   "Copy": "コピー",
   "Copied": "コピーしました",

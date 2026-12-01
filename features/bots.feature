@@ -567,6 +567,20 @@ Feature: Bot workspace
     When I close the conversation Task Island
 
   @bots.tasks @bots @web-runtime @swift-pending
+  Scenario: The Task Island approves, sends a follow-up and stops without leaving the conversation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open a Bot conversation ready for a background task
+    And I pick "Ask before edits" from the "permission" menu
+    And I mark that thread as the first Bot conversation
+    And I write a two-line draft for the daily Bot actions
+    And I start a task that asks before continuing
+    And I open the active Task Island in the current Bot conversation
+    And I approve the task and send a follow-up from the Task Island
+    Then I can stop the task from the Task Island
+    When I close the conversation Task Island
+
+  @bots.tasks @bots @web-runtime @swift-pending
   Scenario: The Group Task Island reads its member’s result without leaving the Group
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed

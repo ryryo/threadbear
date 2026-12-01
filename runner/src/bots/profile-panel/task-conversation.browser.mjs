@@ -1,8 +1,7 @@
 import { createElement as h, useEffect, useState } from 'react';
 import {
-  isActiveTask, TaskIslandLocale, TaskIslandPod, TaskReaderView, taskStatusLabel,
+  DetailsTaskList, TaskIslandLocale, TaskIslandPod, TaskReaderView,
 } from './task-island-port/bot-tasks.mjs';
-import { JA } from './task-island-port/task-ja.mjs';
 
 export function ConversationTaskIsland({ request, initial, language }) {
   const [snapshot, setSnapshot] = useState(initial);
@@ -44,7 +43,12 @@ export function ConversationTaskIsland({ request, initial, language }) {
   const current = tasks.find(task => task.id === readerId);
   const readerBot = current && (group ? byId[current.botId] : bot);
   const send = async input => {
-    await request(input);
+    const task = (await request(input))?.task;
+    if (task) {
+      setOlder(previous => previous.map(page => ({ ...page,
+        tasks: page.tasks.map(row => row.id === task.id ? task : row),
+      })));
+    }
     await refresh();
   };
   const actions = {
@@ -60,6 +64,11 @@ export function ConversationTaskIsland({ request, initial, language }) {
       taskId: snapshot.approvals.find(card => card.id === approvalId)?.taskId, decision: choice === 'allow' ? 'allow' : 'deny' }),
   };
   const deck = { bot, room, roster, open, targetId: snapshot.subject.id, focusTaskId, actions, approvals };
+  const stopFromList = async task => {
+    setError('');
+    try { await actions.stopTask(task.botId, task.id); }
+    catch (failure) { setError(failure.message); }
+  };
   const before = pages.at(-1)?.more;
   const loadMore = async () => {
     if (busy || !before) return;
@@ -80,13 +89,8 @@ export function ConversationTaskIsland({ request, initial, language }) {
         h('div', { className: 'tb-task-deck' },
           h(TaskIslandPod, deck),
           tasks.length === 0 ? h('p', { className: 'bt-tread-empty' }, local('No tasks in this conversation yet.', 'この会話のタスクはまだありません。')) : null,
-          tasks.some(task => !isActiveTask(task)) ? h('ul', { className: 'tb-task-history', 'aria-label': local('Task history', 'タスク履歴') },
-            tasks.filter(task => !isActiveTask(task)).map(task => h('li', { key: task.id },
-              h('button', { type: 'button', className: 'bt-task-bar', title: task.title,
-                onClick: () => actions.openTask(undefined, task.botId, task.id) },
-              h('span', { className: 'bt-task-dot', 'data-status': task.status, 'aria-hidden': true }),
-              h('span', { className: 'bt-task-bar-label' }, task.title),
-              h('span', { className: 'bt-task-bar-time' }, taskStatusLabel(task.status, key => language === 'ja' ? JA[key] ?? key : key)))))) : null,
+          tasks.length ? h(DetailsTaskList, { tasks: tasks.map(task => ({ ...task, bot: byId[task.botId] })), showBot: group,
+            onOpen: task => actions.openTask(undefined, task.botId, task.id), onStop: stopFromList }) : null,
           before ? h('button', { type: 'button', className: 'bt-tread-more', title: local('Load earlier tasks', '以前のタスクを表示'),
             disabled: busy, onClick: loadMore }, local('Load earlier tasks', '以前のタスクを表示')) : null)));
 }

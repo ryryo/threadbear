@@ -1723,7 +1723,10 @@ async function seeRequestResult(world: BotWorld, text: string) {
   }
 }
 
-type TaskWorld = BotWorld & { taskBot?: string; taskOrigin?: string; taskThread?: string };
+type TaskWorld = BotWorld & {
+  taskBot?: string; taskOrigin?: string; taskThread?: string; taskId?: string;
+  heldTask?: Awaited<ReturnType<GpuiDriver['holdManagedBotReply']>>;
+};
 
 async function openTaskManagement(world: TaskWorld) {
   const hasManagement = await world.app.do({ cmd: 'a11y', label: 'Manage Bot tasks' })
@@ -1822,16 +1825,61 @@ When("I open this Bot's background tasks", async function (this: TaskWorld) {
   await openTaskManagement(this);
 });
 
-When('I open the Task Island in the current Bot conversation', async function (this: TaskWorld) {
-  await click(this, 'Background tasks');
-  this.profileUrl = await this.until('the conversation Task Island loads alongside the chat', dump =>
-    dump.selection?.id === this.taskOrigin
+async function openConversationTaskIsland(world: TaskWorld, label: string) {
+  await click(world, label);
+  world.profileUrl = await world.until('the conversation Task Island loads alongside the chat', dump =>
+    dump.selection?.id === world.taskOrigin
       ? profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key
       : undefined, 75_000);
+}
+
+When('I open the Task Island in the current Bot conversation', async function (this: TaskWorld) {
+  await openConversationTaskIsland(this, 'Background tasks');
+});
+
+When('I start a task that asks before continuing', async function (this: TaskWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.taskOrigin);
+  const brief = 'Check the heading before continuing.';
+  this.heldTask = await this.app.holdManagedBotReply(brief, true);
+  const { task } = await this.app.withManagedRunner(client => client.call<{ task: { id: string; threadId: string } }>(
+    'bots.tasks.start', { threadId: this.taskOrigin, title: 'Check the heading', brief, operationId: 'task-island-controls' }));
+  this.taskId = task.id;
+  this.taskThread = task.threadId;
+});
+
+When('I open the active Task Island in the current Bot conversation', async function (this: TaskWorld) {
+  await openConversationTaskIsland(this, '1 active background task');
+});
+
+When('I approve the task and send a follow-up from the Task Island', async function (this: TaskWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.heldTask && this.taskThread);
+  await waitForOriginalMemory(this, '.bt-tlist-group[aria-label="Active"] .bt-tlist-title', 'Check the heading');
+  await waitForOriginalMemory(this, '.bt-btask-cmd-code', 'printf task-island-fixture');
+  await clickProfileSetting(this, 'Allow once');
+  await this.heldTask.wait();
+  const { events } = await this.app.withManagedRunner(client => client.call<{ events: PersistedEvent[] }>(
+    'threads.events', { threadId: this.taskThread }));
+  assert.ok(events.some(event => event.type === 'approval.resolved' && event.decision === 'allow'));
+  await setProfileField(this, 'Sending to Check the heading', '見出し案をもう一つ追加してください。');
+  await clickProfileSetting(this, 'Send');
+  await waitForProfileSetting(this, 'document.querySelector(".bt-btask-ok")?.textContent.includes("Sent to background task")');
+});
+
+Then('I can stop the task from the Task Island', async function (this: TaskWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.heldTask && this.taskId);
+  try {
+    await clickProfileSetting(this, 'Stop');
+    await waitForOriginalMemory(this, '.bt-tlist-group[aria-label="Completed"]', 'Stopped');
+    const { task } = await this.app.withManagedRunner(client => client.call<{ task: { state: { status: string } } }>(
+      'bots.tasks.read', { taskId: this.taskId }));
+    assert.equal(task.state.status, 'stopped');
+  } finally {
+    this.heldTask.release();
+  }
 });
 
 When('I open the finished task in the Task Island', async function (this: TaskWorld) {
-  const selector = '.tb-task-history button[title="見出し案"]';
+  const selector = '.bt-tlist-group[aria-label="Completed"] button[title="見出し案"]';
   await waitForProfileSetting(this, 'Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
   okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
 });
@@ -1854,7 +1902,7 @@ When('I read the background title check in the Group Task Island', async functio
   await click(this, 'Background tasks');
   this.profileUrl = await this.until('the Group Task Island loads alongside the chat', dump =>
     profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key, 75_000);
-  const selector = `.tb-task-history button[title="${BOT_GROUP_TASK_FIXTURE_TITLE}"]`;
+  const selector = `.bt-tlist-group[aria-label="Completed"] button[title="${BOT_GROUP_TASK_FIXTURE_TITLE}"]`;
   await waitForProfileSetting(this, 'Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
   okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
   await waitForOriginalMemory(this, '.bt-tread-bot', BOT_FIXTURE_REPLY);
@@ -2309,7 +2357,7 @@ When('I open the original conversation schedule panel', async function (this: Bo
   await waitForProfileSetting(this, 'Boolean(document.querySelector(".tb-conversation-schedules"))');
 });
 
-async function setScheduleField(world: BotWorld, label: string, text: string) {
+async function setProfileField(world: BotWorld, label: string, text: string) {
   await waitForProfileSetting(world, `(() => {
     const field = document.querySelector('[aria-label="' + ${JSON.stringify(label)} + '"]');
     if (!field || field.disabled) return false;
@@ -2323,12 +2371,12 @@ async function setScheduleField(world: BotWorld, label: string, text: string) {
 
 When('I create, rename and pause a schedule in the conversation panel', async function (this: BotWorld) {
   await clickProfileSetting(this, 'New task');
-  await setScheduleField(this, 'Name', 'Read the daily draft');
-  await setScheduleField(this, 'What to do', 'Prepare a short summary');
+  await setProfileField(this, 'Name', 'Read the daily draft');
+  await setProfileField(this, 'What to do', 'Prepare a short summary');
   await clickProfileSetting(this, 'Create task');
   await waitForProfileSetting(this, 'document.querySelector(".bt-task-title")?.textContent === "Read the daily draft"');
   await clickProfileSetting(this, 'Edit task');
-  await setScheduleField(this, 'Name', 'Read the revised draft');
+  await setProfileField(this, 'Name', 'Read the revised draft');
   await clickProfileSetting(this, 'Save task');
   await waitForProfileSetting(this, 'document.querySelector(".bt-task-title")?.textContent === "Read the revised draft"');
   await clickProfileSetting(this, 'Pause task');

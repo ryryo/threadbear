@@ -63,7 +63,7 @@ export const BOT_GROUP_TASK_FIXTURE_TITLE = 'Background title check';
 export const BOT_GROUP_TASK_FIXTURE_BRIEF = 'Check one heading in the background.';
 
 export function installBotFixtureCli(home: string, replyGate?: string, toolFixture?: {
-  trigger: string; calls: { name: string; arguments: Record<string, unknown> }[];
+  trigger: string; calls: { name: string; arguments: Record<string, unknown> }[]; requireApproval?: boolean;
 }, models?: typeof BOT_CREATE_FIXTURE_MODELS, rejectFirstTurn = false): string {
   const cli = path.join(home, 'claude-fixture');
   fs.writeFileSync(cli, `#!${process.execPath}
@@ -161,6 +161,14 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   const isTrigger = fixture && JSON.stringify(frame.message.content).includes(fixture.trigger);
+  if (isTrigger && fixture.requireApproval) {
+    const checked = await chiefControl({ subtype: 'can_use_tool', tool_name: 'Bash',
+      tool_use_id: randomUUID(), input: { command: 'printf task-island-fixture' } });
+    if (checked.response?.behavior !== 'allow') {
+      next({ type: 'result', subtype: 'success', result: 'The fixture request was refused' });
+      return;
+    }
+  }
   if (gate && (!fixture || isTrigger)) {
     writeFileSync(gate + '.waiting', '');
     while (!existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 20));

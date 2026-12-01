@@ -46,7 +46,7 @@ export function taskConversationPanel(service: BotTaskThreads, target: Conversat
         case 'stop': {
           const result = await service.cancelConversationTask(target, input.taskId, input.expectedRevision);
           if (!result.saved) throw new Error('The task stopped, but its updated record could not be saved.');
-          return {};
+          return { task: publicTask(service.get(input.taskId), false) };
         }
         case 'answer':
           return service.answerConversationTask(target, input.taskId, input.approvalId, input.decision);
@@ -60,6 +60,7 @@ function publicTask(task: SavedTask, waiting: boolean) {
   const status = waiting ? 'waiting_approval' : task.state.status;
   return {
     id: task.id, botId: task.botId, threadId: task.threadId, title: task.title, status, revision: task.revision,
+    ...(task.originRequestId && { origin: 'bot-handoff' }),
     roomId: task.group?.groupId, startedAt: Date.parse(task.startedAt), updatedAt: Date.parse(task.updatedAt),
     endedAt: outcome ? Date.parse(task.updatedAt) : undefined,
     brief: task.briefPreview, summary: outcome?.summary,

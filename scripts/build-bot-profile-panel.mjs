@@ -32,8 +32,10 @@ body:has(.tb-conversation-tasks){padding:0}
 .tb-conversation-tasks{height:100dvh;box-sizing:border-box;display:flex;flex-direction:column;min-width:0}
 .tb-conversation-tasks .bt-tread{flex:1;min-height:0}
 .tb-task-deck{overflow:auto}
-.tb-task-history{list-style:none;margin:0;padding:8px 12px}
-.tb-task-history .bt-task-bar{width:100%;border-radius:8px}
+.tb-conversation-tasks .bt-drawer-tasks{padding:12px 16px 16px}
+.tb-conversation-tasks .bt-section-title{font-size:12px;font-weight:500;color:var(--bt-ink-2)}
+.tb-conversation-tasks .tb-task-list-open{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;padding:0;background:none;color:inherit;text-align:left;cursor:pointer}
+.tb-conversation-tasks .bt-tlist-row:focus-within{outline:2px solid var(--bt-accent);outline-offset:-2px}
 `;
 const styles = avatarStyle + AVATAR_LIBRARY_CSS;
 const bytes = Buffer.from(bundled.outputFiles[0].contents);
