@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { z } from 'zod';
-import { tmpDir } from '../helpers/fakes.ts';
+import { tmpDir } from '../helpers/tmp.ts';
 import { markGood, pointCurrentAt, readState, releaseHome, runnerVersion, staleRelease, statePath, takeRollbackNotice, type RunnerState } from '../../src/release.ts';
 import { restartPath, threadBinDir } from '../../src/restart.ts';
 import { execFileSync } from 'node:child_process';
@@ -84,7 +84,8 @@ function startRunner(entry: string, home: string, extra: Record<string, string> 
 
 async function connectOnce(home: string, port: number, client: string) {
   const token = fs.readFileSync(path.join(home, 'secrets', 'runner-token'), 'utf8').trim();
-  // The supervised child runs at background priority during the check.
+  // The runner under test runs at background priority with the rest of the
+  // check, and can take longer than the usual 5 s to prove itself.
   const c = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { authTimeoutMs: PATIENCE_MS });
   const notices: string[] = [];
   c.onNotification((m, p) => m === 'runner.notice' && notices.push(p.message));

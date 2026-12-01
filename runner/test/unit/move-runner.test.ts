@@ -700,3 +700,27 @@ test('a workspace move reuses native placement and keeps the Bot link and CLI tr
   assert.equal(fs.readFileSync(path.join(tDir, 'projects', projectDirName(realpath(work)), `${sid}.jsonl`), 'utf8'), '{"type":"user"}\n');
   assert.ok(t.store.log(id).read(1, t.store.log(id).lastSeq).some(event => event.type === 'assistant.text' && event.text === '確認済み'));
 });
+
+test('moved event logs are bounded before JSON parsing and failed staging is removed', async () => {
+  const work = tmpDir('tb-move-log-budget-');
+  const s = machine([{ id: 'claude-main', provider: 'claude', title: 'S', configDir: tmpDir() }]);
+  const t = machine([{ id: 'claude-1', provider: 'claude', title: 'T', configDir: tmpDir() }]);
+  const id = s.runner.create({ text: 'hello', accountId: 'claude-main', cwd: work }).thread.id;
+  s.adapter.last.init(); s.adapter.last.result('completed'); await tick();
+  const r = row(id, { info: (await s.runner.describeForMove(id, 0))! });
+  const plan = await t.runner.planMove(r);
+  assert.ok(!('problem' in plan));
+  if ('problem' in plan) return;
+  r.plan = plan;
+  const packed = await s.runner.packForMove(id, r);
+  for (const [data, error] of [
+    [Buffer.from('[' + '{},'.repeat(10_001) + '{}]\n'), /too complex/],
+    [Buffer.alloc(1024 * 1024 + 1, 32), /too big/],
+  ] as const) {
+    const entries = packed.entries.filter((e) => e.path !== 'thread/events.ndjson');
+    entries.push({ path: 'thread/events.ndjson', data });
+    await assert.rejects(t.runner.placeMove(r, entries), error);
+    assert.equal(fs.existsSync(path.join(t.home, 'moves', r.moveId)), false);
+    assert.equal(t.runner.threads.has(id), false);
+  }
+});

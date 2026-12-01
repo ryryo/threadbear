@@ -289,7 +289,11 @@ impl Threadbear {
                         }
                     }
                     // A runner from before `threads.samples`: on without them.
-                    Err(e) => eprintln!("threads.samples failed: {}", e.message),
+                    Err(e) => {
+                        use std::io::Write as _;
+                        let _ =
+                            writeln!(std::io::stderr(), "threads.samples failed: {}", e.message);
+                    }
                 }
                 cx.notify();
             })
@@ -366,7 +370,12 @@ impl Threadbear {
             )
             .await
             {
-                eprintln!("removing the tour's samples failed: {}", e.message);
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "removing the tour's samples failed: {}",
+                    e.message
+                );
             }
         })
         .detach();
@@ -565,7 +574,8 @@ impl Threadbear {
                     SidebarMode::Scheduled => due.push(Intro::Scheduled),
                     SidebarMode::Projects => due.push(Intro::Projects),
                     SidebarMode::Librarian => due.push(Intro::Librarian),
-                    SidebarMode::Inbox | SidebarMode::Recipes | SidebarMode::Bots => {}
+                    SidebarMode::Recipes => due.push(Intro::Recipes),
+                    SidebarMode::Inbox | SidebarMode::Bots => {}
                 }
             }
             for (on, w, intro) in [

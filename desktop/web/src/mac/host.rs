@@ -241,7 +241,7 @@ pub fn retry() -> bool {
 /// copies wanted the same profile).
 fn log_line(log_file: &std::path::Path, line: &str) {
     use std::io::Write as _;
-    eprintln!("threadbear-web: {line}");
+    let _ = writeln!(std::io::stderr(), "threadbear-web: {line}");
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -273,6 +273,9 @@ pub struct Launch {
     pub profile: PathBuf,
     pub log_file: PathBuf,
     pub accept_language_list: &'static str,
+    /// Chromium's own sandbox on: only when `bundle` is the app's own
+    /// bundle, with the framework and helpers inside it
+    /// (threadbear_core::web_runtime::InApp).
     pub sandboxed: bool,
 }
 
@@ -354,10 +357,23 @@ pub fn start(launch: Launch) -> Result<(), String> {
     }
     let (profile, log_file) = (launch.profile.clone(), launch.log_file.clone());
     let settings = Settings {
-        // A signed Mac application carries the framework inside its own
-        // outer bundle, where the macOS sandbox allows Chromium to load it.
-        // Unbundled development builds still use the separate runtime.
+        // Chromium's own sandbox, on when the runtime is inside the app's
+        // bundle. On a Mac it lets a helper read only inside the bundle macOS
+        // started the app from (the browser's real main bundle; CEF's
+        // main_bundle_path doesn't change that), so with the runtime in the
+        // data folder every sandboxed helper was refused the framework ("file
+        // system sandbox blocked open()") and it had to be off. make-bundle.sh
+        // puts an installed runtime into the bundle (put_in_app), and live
+        // pages, agent-written scripts, run only then (live_pages.rs).
         no_sandbox: i32::from(!launch.sandboxed),
+        // And nothing on the app's own command line can turn it off again
+        // (`open --args --no-sandbox`, Codex's review): with the sandbox on,
+        // Chromium takes only the switches the app adds itself
+        // (on_before_command_line_processing).
+        command_line_args_disabled: i32::from(launch.sandboxed),
+        // Chromium's "main bundle": the app's own when the runtime is in
+        // it, else the runtime's in the data folder (RUNTIME_BUNDLE in
+        // web_runtime.rs says why), where its helpers and framework are.
         main_bundle_path: text(&launch.bundle),
         browser_subprocess_path: text(&launch.helper),
         framework_dir_path: text(&launch.framework),

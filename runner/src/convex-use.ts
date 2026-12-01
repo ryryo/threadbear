@@ -97,6 +97,8 @@ export class ConvexUseTally {
     }
   }
 
+  // fullSync: whether full sync is on now, so the warning only says to turn it
+  // off where it's on.
   use(fullSync = false): ConvexUse {
     const from = dayKey(this.now() - (WINDOW_DAYS - 1) * DAY_MS);
     let sent = 0;
@@ -136,7 +138,7 @@ export function estimate(c: { sent: number; bodies: number; since: string; days:
   return out;
 }
 
-function warningText(io: number, storage: number, ioOver: boolean, storageOver: boolean, fullSync: boolean): string {
+export function warningText(io: number, storage: number, ioOver: boolean, storageOver: boolean, fullSync: boolean): string {
   const what = [ioOver ? `about ${mb(io)} of database I/O a month` : '', storageOver ? `about ${mb(storage)} of stored tool output` : ''].filter(Boolean).join(' and ');
   const fullSyncAdvice = fullSync
     ? 'To use less, turn full sync off ("sync": { "full": false } in runner.json). '

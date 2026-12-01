@@ -3,6 +3,7 @@
 
 import { msg, T, useMessages } from 'gt-react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
+import { BudgetedPicture } from './budgeted-picture';
 import remarkGfm from 'remark-gfm';
 import { go } from './route';
 import { escapeDestinations, findStep, readLink } from './thread-links';
@@ -48,7 +49,7 @@ function HeldPicture({ token, threadId, seq, index }: { token: string; threadId:
   const [asked, setAsked] = useState(false);
   const [failed, setFailed] = useState(false);
   const picture = useLiveQuery(api.phone.heldPicture, asked ? { token, threadId, seq, index } : 'skip');
-  if (picture) return <img className="tool-picture" src={picture.url} alt={`Picture ${index + 1} from this tool`} />;
+  if (picture) return <OutLink href={picture.url}><BudgetedPicture className="tool-picture" src={picture.url} alt={`Picture ${index + 1} from this tool`} /></OutLink>;
   if (failed) return <span className="muted"><T>Couldn't ask for that picture.</T></span>;
   return (
     <button
@@ -181,7 +182,7 @@ export function Worked({ ms, children }: { ms?: number; children: ReactNode }) {
 
 // A shared thread's picture (share:view): `src` for one written in a
 // message's Markdown, otherwise it goes after its row.
-export type Picture = { seq: number; src?: string; url: string; width?: number; height?: number };
+export type Picture = { seq: number; src?: string; url: string; mediaType?: string; width?: number; height?: number };
 
 // A message's text as Markdown, its links opening in a new tab. A picture
 // written as a path on Mike's Mac shows from `pictures` (src to URL) when
@@ -248,7 +249,7 @@ export function MessageText({
               if (url) {
                 return (
                   <OutLink className="pasted" href={url} title={`Picture ${picture}, click to open it`}>
-                    <img src={url} alt={`Picture ${picture}`} loading="lazy" />
+                    <BudgetedPicture src={url} alt={`Picture ${picture}`} />
                   </OutLink>
                 );
               }
@@ -336,6 +337,13 @@ export function MessageText({
             }
             return <>{children}</>;
           },
+          table: ({ children, ...p }) => (
+            <div className="md-table-slot">
+              <div className="md-table-scroll">
+                <table {...p}>{children}</table>
+              </div>
+            </div>
+          ),
           // Only the thread's own stored pictures are drawn; any other web
           // address is a link, never fetched by the page (picture-src.ts).
           img: ({ src, alt }) => {
@@ -350,7 +358,7 @@ export function MessageText({
             }
             return (
               <OutLink href={picture.url}>
-                <img className="picture" src={picture.url} alt={alt ?? ''} loading="lazy" referrerPolicy="no-referrer" />
+                <BudgetedPicture className="picture" src={picture.url} alt={alt ?? ''} referrerPolicy="no-referrer" />
               </OutLink>
             );
           },
@@ -485,16 +493,20 @@ export function PlanCard({ m, rows, pictures, threadPath, button }: { m: PageMes
   );
 }
 
-// Pictures that go after a row: an attachment, or what a tool handed back.
+// Pictures and videos that go after a row: an attachment, or what a tool handed back.
 export function Pictures({ items }: { items: Picture[] }) {
   if (!items.length) return null;
   return (
     <div className="pictures">
-      {items.map((p) => (
-        <OutLink key={p.url} href={p.url}>
-          <img className="picture" src={p.url} alt="" loading="lazy" width={p.width} height={p.height} />
-        </OutLink>
-      ))}
+      {items.map((p) =>
+        p.mediaType?.startsWith('video/') ? (
+          <video key={p.url} className="picture" src={p.url} controls playsInline preload="metadata" width={p.width} height={p.height} />
+        ) : (
+          <OutLink key={p.url} href={p.url}>
+            <BudgetedPicture className="picture" src={p.url} alt="" width={p.width} height={p.height} />
+          </OutLink>
+        ),
+      )}
     </div>
   );
 }

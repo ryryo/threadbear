@@ -8,6 +8,7 @@ import {
   plainArgv,
   refusal,
   ruleFor,
+  ruleMayCover,
   shellWords,
   unwrapShell,
   type ApprovalsDeps,
@@ -106,7 +107,10 @@ const CWD = '/work/proj';
 test('rules: exactly the command shown, in its folder, never Codex\'s proposed prefix', () => {
   assert.equal(ruleFor(req('grep TODO b.txt', { proposedExecpolicyAmendment: ['grep', 'TODO', 'b.txt'] }), CWD), commandRule(['grep', 'TODO', 'b.txt'], CWD));
   // F6/F16: the amendment can be shorter than the command; the rule never is.
-  assert.equal(ruleFor(req('grep -n TODO src', { proposedExecpolicyAmendment: ['grep'] }), CWD), commandRule(['grep', '-n', 'TODO', 'src'], CWD));
+  assert.equal(ruleFor(req('grep -c TODO src', { proposedExecpolicyAmendment: ['grep'] }), CWD), commandRule(['grep', '-c', 'TODO', 'src'], CWD));
+  // Where rm is a link out of the system's folders (Ubuntu's Rust coreutils)
+  // no rule covers it at all; never the prefix Codex proposed.
+  assert.equal(ruleFor(req('rm -rf build', { proposedExecpolicyAmendment: ['rm'] }), CWD), ruleMayCover(['rm']) ? commandRule(['rm', '-rf', 'build'], CWD) : null);
   assert.equal(ruleFor(req('grep -n TODO src', { proposedExecpolicyAmendment: ['rm', '-rf'] }), CWD), commandRule(['grep', '-n', 'TODO', 'src'], CWD));
   // The request's own folder when it names one, as the card shows.
   assert.equal(ruleFor(req('grep TODO b.txt', { cwd: '/elsewhere' }), CWD), commandRule(['grep', 'TODO', 'b.txt'], '/elsewhere'));
@@ -338,7 +342,7 @@ test('"Always allow" is offered only for a program whose words say what it does;
   assert.equal(commandAllowed(req('npm test'), [commandRule(['npm', 'test'], CWD)], CWD), false);
   assert.equal(commandAllowed(req('cargo run --bin tool'), [commandRule(['cargo', 'run', '--bin', 'tool'], CWD)], CWD), false);
   // A plain one keeps its exact rule, by bare name or from the system's folders.
-  // Use grep here: a system may link ls and wc outside the trusted directories.
+  // grep, as a system may link ls and wc from outside them (Ubuntu's Rust coreutils).
   for (const cmd of ['grep -n TODO src', '/usr/bin/grep -n TODO src', 'GREP -n TODO src', 'grep -rn TODO src']) assert.ok(ruleFor(req(cmd), CWD), cmd);
 });
 

@@ -13,7 +13,7 @@
 //    and a sentence, never a JSON-RPC error, and a tool whose arguments have
 //    changed takes the old ones too (formFor).
 import { z } from 'zod';
-import { FILING_PROJECTS, guideLine, POCKET_LINE, SERVER_NAME, SHOWING_THE_USER } from '../../threadbear-mcp.ts';
+import { FILING_PROJECTS, guideLine, SERVER_NAME, SHOWING_THE_USER } from '../../threadbear-mcp.ts';
 import { gateThreadbearTool, type ToolGateDeps } from '../tool-gate.ts';
 import { userLine } from '../../user-name.ts';
 import { CODEX_ONE_REPLY_DESCRIPTION, END_TURN_TOOL } from '../../needs.ts';
@@ -66,10 +66,8 @@ export const ONE_REPLY_TOOL_GUIDANCE =
 // own description.
 export function toolGuidance(tools: ToolDefinition[]): string {
   const base = tools.some((t) => t.name === END_TURN_TOOL && t.description === CODEX_ONE_REPLY_DESCRIPTION) ? ONE_REPLY_TOOL_GUIDANCE : TOOL_GUIDANCE;
-  // The pocket line only when the thread has the tool (sync on).
   const browser = tools.some((t) => t.name === 'browser_read') ? 'Use browser_read and browser_act for embedded Browser pages. Keep their tab IDs while the user views other tabs. browser_read captures never save; persistent captures are browser_act with save: true.\n\n' : '';
-  const guidance = browser + base;
-  return tools.some((t) => t.name === 'pocket') ? `${POCKET_LINE}\n\n${guidance}` : guidance;
+  return browser + base;
 }
 
 // The tools as one dynamic-tool namespace, with JSON Schema from zod.

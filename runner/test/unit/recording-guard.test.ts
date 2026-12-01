@@ -97,8 +97,9 @@ test('encoder executables and variants still block input with default and rename
   // so fake encoder names never compete with their real GUI jobs.
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-recording-'));
   try {
-    // Linux sleep can be a multicall program that exits if its filename changes.
-    // Use one copy of Node that can stay alive under every test name.
+    // A copy of Node, renamed for each name: /bin/sleep can be one multicall
+    // program that won't run under a name it doesn't know (Ubuntu's Rust
+    // coreutils), and Node runs under any.
     let binary = path.join(folder, 'encoder');
     fs.copyFileSync(process.execPath, binary);
     for (const name of ['ffmpeg', 'ffmpeg-static', 'ffmpeg7', 'FFmpeg', 'custom-ffmpeg', 'tb-screen-record-ffmpeg']) {

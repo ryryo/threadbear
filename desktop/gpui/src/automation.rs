@@ -642,8 +642,8 @@ fn step(
                 serde_json::to_string(&menus).unwrap_or_default()
             )))
         }
-        // Any dialog currently drawn in this window, for behaviours that
-        // open one from a menu rather than a labelled click.
+        // Each dialog up in this window, by what's in it (`dialogs_up`), for
+        // one opened from a menu rather than by a click that reports it.
         "dialogs" => {
             window.render_frame(cx);
             Ok(json!(dialogs_up(window)))
@@ -657,6 +657,10 @@ fn step(
         "den" => {
             if let Some(lines) = crate::about_window::dump(cx) {
                 return Ok(json!(format!("ok {}", lines.join(" | "))));
+            }
+            // `"peek": true` only checks whether About is open without opening it.
+            if cmd["peek"].as_bool() == Some(true) {
+                return Ok(json!("ok closed"));
             }
             app.update(cx, |t, cx| {
                 t.run_menu_item(threadbear_core::tr!("About Threadbear"), window, cx)

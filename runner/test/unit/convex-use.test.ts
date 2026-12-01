@@ -18,6 +18,11 @@ test('light use warns nothing; a month heading past 70% of Free warns, as an est
   assert.match(busy.warning ?? '', /estimate/);
   assert.match(busy.warning ?? '', /"full": false/);
   assert.match(busy.warning ?? '', /usageWarning/);
+  // With full sync off already, it doesn't say to turn it off.
+  const off = estimate({ sent: (FREE_IO_BYTES * WARN_AT) / 2, bodies: 0, since: 'x', days: 30 }, false);
+  assert.doesNotMatch(off.warning ?? '', /"full": false/);
+  assert.match(off.warning ?? '', /already off/);
+  assert.match(off.warning ?? '', /usageWarning/);
   const stored = estimate({ sent: 0, bodies: (FREE_STORAGE_BYTES * WARN_AT) / 1.3 + 1, since: 'x', days: 30 });
   assert.match(stored.warning ?? '', /stored tool output/);
   assert.match(stored.warning ?? '', /Full sync is already off/);

@@ -840,18 +840,31 @@ impl Threadbear {
         remove: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let before = self.threads.get(thread).and_then(|t| t.projects.clone());
+        let before = self.threads.get(thread).cloned();
         let titles: HashMap<String, String> = self
             .projects
             .list
             .iter()
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
-        let guess = rules::changing(before.as_deref().unwrap_or(&[]), &add, &remove, |id| {
-            titles.get(id).cloned()
-        });
+        let guess = rules::changing(
+            before
+                .as_ref()
+                .and_then(|t| t.projects.as_deref())
+                .unwrap_or(&[]),
+            &add,
+            &remove,
+            |id| titles.get(id).cloned(),
+        );
         if let Some(t) = self.threads.get_mut(thread).map(std::sync::Arc::make_mut) {
             t.projects = (!guess.is_empty()).then(|| guess.clone());
+        }
+        let token = match (&before, self.threads.get(thread)) {
+            (Some(b), Some(a)) => self.pending_updates.begin(b, a, false),
+            _ => None,
+        };
+        if token.is_some() {
+            self.notify_panes_summary(thread, cx);
         }
         cx.notify();
         let thread = thread.to_owned();
@@ -862,16 +875,68 @@ impl Threadbear {
             this.update(cx, |this, cx| {
                 match res {
                     Ok(v) => {
-                        if let Ok(t) = serde_json::from_value::<ThreadSummary>(v["thread"].clone())
-                        {
-                            this.store_reply_summary(t);
+                        let reply = v
+                            .get("thread")
+                            .and_then(|t| serde_json::from_value::<ThreadSummary>(t.clone()).ok());
+                        match token {
+                            Some(tok) => {
+                                let current = this.threads.get(&thread).cloned();
+                                let outcome = this.pending_updates.confirm(
+                                    &thread,
+                                    tok,
+                                    current.as_deref(),
+                                    reply.as_ref(),
+                                    crate::now_ms(),
+                                );
+                                if outcome.was_current && !outcome.applied.is_empty() {
+                                    if let Some(t) =
+                                        this.threads.get_mut(&thread).map(std::sync::Arc::make_mut)
+                                    {
+                                        threadbear_core::pending_updates::apply_fields(
+                                            t,
+                                            &outcome.applied,
+                                        );
+                                    }
+                                    this.notify_panes_summary(&thread, cx);
+                                }
+                            }
+                            None => {
+                                if let Some(reply) = reply {
+                                    if let Some(current) = this.threads.get(&thread).cloned() {
+                                        if let Some(val) =
+                                            this.pending_updates.confirm_untracked_projects(
+                                                &current,
+                                                &reply,
+                                                crate::now_ms(),
+                                            )
+                                        {
+                                            if let Some(t) = this
+                                                .threads
+                                                .get_mut(&thread)
+                                                .map(std::sync::Arc::make_mut)
+                                            {
+                                                threadbear_core::pending_updates::apply_fields(
+                                                    t,
+                                                    &[val],
+                                                );
+                                            }
+                                            this.notify_panes_summary(&thread, cx);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(e) => {
-                        if let Some(t) = this.threads.get_mut(&thread).map(std::sync::Arc::make_mut)
-                        {
-                            if same_memberships(t.projects.as_deref().unwrap_or(&[]), &guess) {
-                                t.projects = before;
+                        if let Some(tok) = token {
+                            let rollback = this.pending_updates.fail(&thread, tok, crate::now_ms());
+                            if !rollback.is_empty() {
+                                if let Some(t) =
+                                    this.threads.get_mut(&thread).map(std::sync::Arc::make_mut)
+                                {
+                                    threadbear_core::pending_updates::apply_fields(t, &rollback);
+                                }
+                                this.notify_panes_summary(&thread, cx);
                             }
                         }
                         this.show_error(e.message, cx);
@@ -1441,15 +1506,6 @@ impl Threadbear {
             "archived": project.archived,
         })
     }
-}
-
-/// Two thread memberships say the same thing (the guess is still what's
-/// there, so a refusal can put back what was).
-fn same_memberships(a: &[Membership], b: &[Membership]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(x, y)| x.id == y.id && x.pinned == y.pinned && x.by == y.by)
 }
 
 /// `ProjectIconView`: the project's picture, else its symbol, else the title's

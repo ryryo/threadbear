@@ -63,7 +63,7 @@ test('--on-host records nothing when the run passed', () => {
   assert.ok(!fs.existsSync(kept));
 });
 
-test('--on-host can find privately installed tools after the system tools', () => {
+test('--on-host finds a tool the host installed in its own bin, after the system\'s', () => {
   const { r } = onHost(0, macDf(100 * GiB), {
     body: '[[ "$PATH" == *":/usr/bin:"*":$HOME/.cache/threadbear-check/bin" ]] || exit 18\n',
   });

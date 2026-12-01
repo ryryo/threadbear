@@ -42,19 +42,18 @@ if [ -z "${THREADBEAR_BUILT_ON+set}" ]; then
   done
 fi
 
-# Archive used by the existing runtime installer and behaviour tests. Its
-# contents also pass through the helper's pinned, path-checked extraction.
-archive="${TB_WEB_RUNTIME_ARCHIVE:-}"
-if [ -z "$archive" ]; then
-  archive="$("$root/desktop/scripts/web-runtime-archive.sh" "$HOME/Library/Caches/Threadbear/web-runtime-archive")"
-fi
-
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$bins/threadbear-gpui" "$bundle/Contents/MacOS/threadbear-gpui"
 # Older Swift-to-GPUI installers check for this file to recognize an install.
 cp "$bins/threadbear-web-helper" "$bundle/Contents/MacOS/threadbear-web-helper"
-"$bins/threadbear-web-helper" --stage-runtime "$archive" "$bundle" "$bundle_id"
+if [ "${THREADBEAR_PUBLIC_RELEASE:-}" != "1" ]; then
+  archive="${TB_WEB_RUNTIME_ARCHIVE:-}"
+  if [ -z "$archive" ]; then
+    archive="$("$root/desktop/scripts/web-runtime-archive.sh" "$HOME/Library/Caches/Threadbear/web-runtime-archive")"
+  fi
+  "$bins/threadbear-web-helper" --stage-runtime "$archive" "$bundle" "$bundle_id"
+fi
 bundle_version="${THREADBEAR_BUNDLE_VERSION:-0.1}"
 bundle_build="${THREADBEAR_BUNDLE_BUILD:-1}"
 [[ "$bundle_version" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "Invalid THREADBEAR_BUNDLE_VERSION: $bundle_version" >&2; exit 2; }
@@ -167,14 +166,16 @@ if [ -z "$identity" ]; then
 fi
 # Sign inside out. The official archive has a flat framework, whose
 # original signature does not verify in an application's nested code.
-framework="$bundle/Contents/Frameworks/Chromium Embedded Framework.framework"
-for library in "$framework"/Libraries/*.dylib; do
-  codesign --force --timestamp=none --sign "$identity" "$library" 2>/dev/null
-done
-codesign --force --timestamp=none --sign "$identity" "$framework" 2>/dev/null
-for helper in "$bundle"/Contents/Frameworks/Threadbear\ Helper*.app; do
-  codesign --force --timestamp=none --sign "$identity" "$helper" 2>/dev/null
-done
+if [ -d "$bundle/Contents/Frameworks" ]; then
+  framework="$bundle/Contents/Frameworks/Chromium Embedded Framework.framework"
+  for library in "$framework"/Libraries/*.dylib; do
+    codesign --force --timestamp=none --sign "$identity" "$library" 2>/dev/null
+  done
+  codesign --force --timestamp=none --sign "$identity" "$framework" 2>/dev/null
+  for helper in "$bundle"/Contents/Frameworks/Threadbear\ Helper*.app; do
+    codesign --force --timestamp=none --sign "$identity" "$helper" 2>/dev/null
+  done
+fi
 codesign --force --timestamp=none --sign "$identity" "$bundle/Contents/MacOS/threadbear-web-helper" 2>/dev/null
 codesign --force --timestamp=none --sign "$identity" ${requirements[@]+"${requirements[@]}"} "$bundle" >/dev/null 2>&1
 codesign --verify --deep --strict "$bundle"

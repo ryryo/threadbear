@@ -534,13 +534,50 @@
 //    ask (Auto's safety check, a rule, a hook), which the phones, the website
 //    and another Mac's relay show under its title. A runner sends it only to
 //    a backend of 113 or later; an older phone ignores it.
-// 114: phone:registerDevice accepts an optional locale for push notifications.
-// 115: native Bot schedule targets and compare-and-save for owned Bot schedules.
-// 116: owner-readable Bot workspace projection and commands.
-// 117: Bot workspace ownership, destination Project preview, staged Thread
+// 114: videos from the phone (docs/protocol/threads.md, "Videos from the
+//    phone"). phone:send and phone:create take optional `videos`
+//    ({ chunks: Id<'_storage'>[], name? }[]), each chunk uploaded through
+//    phone:imageUploadUrl and /phone/upload (1 chunk for compressed clips up
+//    to 10 MB, up to 12 chunks for larger ones). phone:waiting adds optional
+//    `videos` when non-zero. Older phones never send `videos`; a newer phone
+//    offers videos only from 114.
+// 115: owned schedules may treat their selected model as a preference and
+//    fall back to another login in the same pool.
+// 116: synced starred models across Mac and phones (`starredModels` table,
+//    phone:starredModels, phone:setStarredModels, sync:starredModels,
+//    sync:setStarredModels). Queries return null when unset (so a client with
+//    local stars can seed once with onlyIfUnset) and `{ models, rev }` once set.
+// 117: shared memory accepts `vault/...` paths for the unified git-backed
+//    Memory Vault (memoryVault experiment). Older backends reject them, so
+//    runners upload `vault/...` paths only from 117.
+// 118: synced cross-device user preferences (`userPrefs` table,
+//    phone:userPrefs, phone:setUserPrefs, sync:userPrefs, sync:setUserPrefs)
+//    carrying `recentSlash`, `lastPicker`, `accent` and `dictationWords` with
+//    per-field monotonic `revs` and per-field `onlyIfUnset` seeding.
+// 119: boxes:deleteThread (owner only) deletes an archived virtual runner's
+//    thread, its save, any kept box, its rows and its runner immediately
+//    rather than waiting out deleteAfterDays twice over. A runner calls it
+//    only on a backend of 119 or later.
+// 120: schedule execution inputs are compared transactionally; remote run
+//    requests carry their caller ceiling and require an authority-aware claim.
+// 121: hosted HTML artifacts can declare isolated server-side tables stored in
+//    the `artifactData` Convex component, served through `/a/<slug>/data` with
+//    per-table access rules and slug-scoped owner capability tokens.
+// 122: project tasks and open questions (`projectTasks` table, sync:projectTasks,
+//    sync:putProjectTasks; docs/protocol/projects.md, "Tasks"). A runner keeps
+//    them in its own tasks.json before 122.
+// 123: a hosted page's rows read in pages (`cursor`), and its owner's table
+//    list carries each table's row count, for the app's Data view.
+// Note: Pocket and Quick Ask were removed without bumping API_VERSION;
+// `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
+// legacy stubs for older mobile clients.
+// 124: phone:registerDevice accepts an optional locale for push notifications.
+// 125: native Bot schedule targets and compare-and-save for owned Bot schedules.
+// 126: owner-readable Bot workspace projection and commands.
+// 127: Bot workspace ownership, destination Project preview, staged Thread
 //    and schedule claim, and scoped worker grants.
-// 118: durable scoped note erasure in the mirror and retention of receipt provenance.
-// 119: retired Bot workspace sources must acknowledge local copies of note erasures.
-// 120: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
-// 121: page-comment display ranges in messages and desktop relay sends.
-export const API_VERSION = 121;
+// 128: durable scoped note erasure in the mirror and retention of receipt provenance.
+// 129: retired Bot workspace sources must acknowledge local copies of note erasures.
+// 130: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
+// 131: page-comment display ranges in messages and desktop relay sends.
+export const API_VERSION = 131;
