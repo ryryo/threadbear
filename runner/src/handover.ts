@@ -1294,6 +1294,7 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
   };
   return {
     send: (id, text, images, o) => {
+      requireVisible?.(id);
       if (runner.has(id) || !remote?.owns(id)) return runner.send(id, text, images, o);
       // Draining peer on this same Mac: copy any phone videos into the shared
       // thread media folder and inline their paths before forwarding threads.send,

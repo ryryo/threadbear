@@ -2855,6 +2855,34 @@ impl Composer {
                 .into_any_element()
         }
     }
+
+    fn refresh_placeholder(
+        &mut self,
+        moving: Option<&str>,
+        paused_coordinator: bool,
+        bot_name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // With answers picked the box is for anything else; under asks with
+        // none picked it's the way to answer in other words.
+        let placeholder: SharedString = match moving {
+            Some(line) => line.into(),
+            None if self.editing.is_some() => tr!("Your message…").into(),
+            None if paused_coordinator => {
+                tr!("Coordinator is paused. Resume above to send…").into()
+            }
+            None if self.open_card(cx).is_none() && bot_name.is_some() => {
+                threadbear_core::trf!("Message {name}", name = bot_name.unwrap_or_default()).into()
+            }
+            None => self.card_placeholder(cx).into(),
+        };
+        if self.shown_placeholder != placeholder {
+            self.shown_placeholder = placeholder.clone();
+            self.input
+                .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        }
+    }
 }
 
 impl Render for Composer {
@@ -2879,28 +2907,15 @@ impl Render for Composer {
         }
         self.place_pending_page_comments(window, cx);
         self.renumber_chips(cx);
-        // With answers picked the box is for anything else; under asks with
-        // none picked it's the way to answer in other words.
         let moving = self.moving_line(cx);
         let paused_coordinator = self.paused_coordinator(cx).is_some();
-        let placeholder: SharedString = match &moving {
-            Some(line) => line.clone().into(),
-            None if self.editing.is_some() => tr!("Your message…").into(),
-            None if paused_coordinator => {
-                tr!("Coordinator is paused. Resume above to send…").into()
-            }
-            None if self.open_card(cx).is_none() && bot_name.is_some() => threadbear_core::trf!(
-                "Message {name}",
-                name = bot_name.as_deref().unwrap_or_default()
-            )
-            .into(),
-            None => self.card_placeholder(cx).into(),
-        };
-        if self.shown_placeholder != placeholder {
-            self.shown_placeholder = placeholder.clone();
-            self.input
-                .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
-        }
+        self.refresh_placeholder(
+            moving.as_deref(),
+            paused_coordinator,
+            bot_name.as_deref(),
+            window,
+            cx,
+        );
         let running = self.pane().is_some_and(|p| p.read(cx).summary.busy());
         if !running || !threadbear_core::composer::still_stopping(self.stopping, crate::now_ms()) {
             self.stopping = None;

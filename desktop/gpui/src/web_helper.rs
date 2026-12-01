@@ -31,9 +31,9 @@ fn stage_runtime() -> Result<(), String> {
         },
     )?;
     core::make_application_helpers(&bundle, &bin, id)?;
-    std::fs::write(
-        bundle.join("Contents/Resources").join(core::IN_APP_MARKER),
-        core::CEF_VERSION,
+    threadbear_core::private_file::write(
+        &bundle.join("Contents/Resources").join(core::IN_APP_MARKER),
+        core::CEF_VERSION.as_bytes(),
     )
     .map_err(|e| e.to_string())
 }
