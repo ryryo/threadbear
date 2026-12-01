@@ -551,7 +551,7 @@ export function executableAliasProblem(calledName: string, candidate: string, re
   // the distro's own aliases, with the same ownership checks as other system tools.
   if (process.platform === 'linux' && !userOwned && ['cp', 'mv', 'rm'].includes(calledProg) &&
       (candidate === `/usr/bin/${calledProg}` || candidate === `/bin/${calledProg}`) &&
-      real === `/usr/bin/gnu${calledProg}`) return undefined;
+      real === path.join('/usr/bin', `gnu${calledProg}`)) return undefined;
   const realIsExecLang = SHELLS.includes(realProg) || JS_RUNNERS.includes(realProg) || isOtherLang(realProg);
   const sameSystemShell = !userOwned && SHELLS.includes(calledProg) && SHELLS.includes(realProg);
   const sameSystemInert = !userOwned && INERT_PROGRAMS.has(calledProg) && INERT_PROGRAMS.has(realProg);
