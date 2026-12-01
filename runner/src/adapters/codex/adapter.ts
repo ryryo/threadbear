@@ -91,7 +91,7 @@ export type CodexAdapterDeps = {
   toolsFor?: (threadId: string) => ToolDefinition[];
   // MCP servers a thread gets besides config.toml's, read at each start or
   // resume (Agent Archive's and trusted Agent Plugins, with their experiments on).
-  mcpServers?: (opts?: { coordinator?: boolean }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
+  mcpServers?: (opts?: { coordinator?: boolean; threadId?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // ~/.codex: a session on any other login first has it share that
   // home's instructions, hooks, skills and config.toml, and gets the trust
   // its hooks have there (codex-home-share.ts, readyHome). Unset in tests.
@@ -814,7 +814,7 @@ export class CodexSession implements AgentSession {
       return;
     }
     const coordinator = opts.coordinator?.role === 'coordinator';
-    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator }));
+    const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator, threadId: opts.threadId }));
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;
     if (this.state !== 'starting') return;

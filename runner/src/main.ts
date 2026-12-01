@@ -478,7 +478,8 @@ async function main(): Promise<void> {
   });
   agentPlugins.syncSkills();
   let lastPluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
-  const sessionMcpServers = (opts?: { coordinator?: boolean }): Record<string, RunnerMcpServer> => {
+  const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string }): Record<string, RunnerMcpServer> => {
+    if (opts?.threadId && privateAgent(opts.threadId)) return {};
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) && !bots.hasPrivateBots() ? archiveMcpServer() : undefined;
     if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
@@ -591,7 +592,7 @@ async function main(): Promise<void> {
         () => privateAgent(threadId) ? undefined : vaultTools(), () => privateAgent(threadId) ? undefined : taskStore,
         requestTools(threadId), taskTools(threadId), teamTools(threadId), groupTools(threadId), memoryTool(threadId), browserControl(threadId)),
       ...Object.fromEntries(
-        Object.entries(privateAgent(threadId) ? {} : sessionMcpServers(opts)).map(([name, server]) => [
+        Object.entries(sessionMcpServers({ ...opts, threadId })).map(([name, server]) => [
           name,
           server.kind === 'stdio'
             ? { type: 'stdio' as const, ...wrapStdioWithCwd(server) }

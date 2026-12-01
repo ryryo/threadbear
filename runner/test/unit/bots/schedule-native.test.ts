@@ -11,6 +11,7 @@ import { botConversationSchedules } from '../../../src/bots/schedule-rpc.ts';
 import { BotScheduleTargets } from '../../../src/bots/schedule-target.ts';
 import { scheduleRouter } from '../../../src/handover.ts';
 import { nullLogger } from '../../../src/log.ts';
+import { scheduleAuthority } from '../../../src/schedule-authority.ts';
 import { Scheduler } from '../../../src/schedules.ts';
 import { makeHarness, tick } from '../../helpers/fakes.ts';
 
@@ -108,7 +109,7 @@ test('a Group pause withdraws only that schedule’s pending post, using the sav
   await scheduler.update({ scheduleId: first.id, paused: true, botEdit: { expectedUpdatedAt: revision } });
   assert.equal(groups.read(group.id).queued, 1);
   await assert.rejects(scheduler.update({ scheduleId: first.id, paused: false, botEdit: { expectedUpdatedAt: revision } }), /changed/);
-  await scheduler.delete(second.id, true);
+  await scheduler.delete(second.id, undefined, true);
   assert.equal(groups.read(group.id).queued, 0);
   const last = await scheduler.create({ ...input, cron: undefined, at: future, paused: true });
   assert.equal(last.paused, true);
@@ -133,7 +134,7 @@ test('the normal agent Schedule tools cannot list or look up a protected Bot sch
 });
 
 test('a Bot sees and edits only schedules for its own chat when the same Bot has another conversation', async () => {
-  const { chief, conversations, scheduler, future } = setup();
+  const { h, chief, conversations, scheduler, future } = setup();
   const a = conversations.create(chief.id, 'source');
   const b = conversations.create(chief.id, 'other-chat');
   const target = { kind: 'conversation' as const, botId: chief.id, conversationId: a.id, threadId: a.threadId };
@@ -148,8 +149,10 @@ test('a Bot sees and edits only schedules for its own chat when the same Bot has
   assert.deepEqual((await control.list()).map(row => row.id), [own.id]);
   await assert.rejects(async () => control.find(external.id), /No schedule/);
   await assert.rejects(control.delete(external.id), /No schedule/);
-  const paused = await control.update({ scheduleId: own.id, paused: true, botEdit: { expectedUpdatedAt: own.updatedAt } });
+  const authority = scheduleAuthority(own, h.runner.get(a.threadId).permissionMode);
+  const paused = await control.update({ scheduleId: own.id, paused: true, expectedAuthority: authority, botEdit: { expectedUpdatedAt: own.updatedAt } });
   assert.equal(paused.paused, true);
+  await assert.rejects(control.delete(own.id, authority), /changed/);
   await assert.rejects(control.update({ scheduleId: own.id, paused: false, botEdit: { expectedUpdatedAt: own.updatedAt } }), /changed/);
   assert.equal(scheduler.find(external.id).paused, false);
 });

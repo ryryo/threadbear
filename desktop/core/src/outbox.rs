@@ -504,6 +504,7 @@ impl<D: Clone> Outbox<D> {
                     thread,
                     text,
                     images,
+                    page_comments: Vec::new(),
                     after_seq,
                     draft: None,
                     gate: Gate::new(false),

@@ -1141,7 +1141,8 @@ export class Scheduler {
   }
 
   private checkAuthority(rec: ScheduleRecord, expected?: string): void {
-    if (expected !== undefined && scheduleAuthority(this.view(rec), rec.threadId ? this.accessNow(rec.threadId) : undefined) !== expected) throw bad("The schedule changed while this request waited, so nothing changed. Read it again and retry.");
+    const target = rec.botTarget?.kind === 'conversation' ? rec.botTarget.threadId : rec.threadId;
+    if (expected !== undefined && scheduleAuthority(this.view(rec), target ? this.accessNow(target) : undefined) !== expected) throw bad("The schedule changed while this request waited, so nothing changed. Read it again and retry.");
   }
 
   private async updateNow(p: UpdateScheduleParams): Promise<Schedule> {
@@ -1272,9 +1273,7 @@ export class Scheduler {
     return this.view(rec);
   }
 
-  delete(scheduleId: string, authorityOrBotEdit?: string | boolean): Promise<Record<string, never>> {
-    const expectedAuthority = typeof authorityOrBotEdit === 'string' ? authorityOrBotEdit : undefined;
-    const botEdit = authorityOrBotEdit === true;
+  delete(scheduleId: string, expectedAuthority?: string, botEdit = false): Promise<Record<string, never>> {
     return this.serialize(async () => {
       this.refused();
       const rec = this.mustGet(scheduleId);

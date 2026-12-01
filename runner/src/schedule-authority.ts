@@ -3,7 +3,12 @@
 const fields = ['id', 'updatedAt', 'threadId', 'runnerId', 'cwd', 'permissionMode', 'check', 'checkTimeoutSecs', 'text', 'title', 'at', 'cron', 'timezone', 'paused', 'accountId', 'poolId', 'provider', 'model', 'modelFallback', 'effort', 'starThreads'] as const;
 export function storedScheduleAuthority(schedule: object): string {
   const row = schedule as Record<string, unknown>;
-  return JSON.stringify(fields.map((field) => row[field] ?? null));
+  const bot = row.botTarget as Record<string, unknown> | undefined;
+  // Conversation-scoped Bot tools expose the target as threadId for the UI.
+  // Bind the stored target separately without changing API 120's normal array.
+  const binding = fields.map((field) => bot && field === 'threadId' ? null : row[field] ?? null);
+  if (bot) binding.push([bot.kind, bot.botId ?? null, bot.conversationId ?? null, bot.threadId ?? null, bot.groupId ?? null, row.botCeiling ?? null]);
+  return JSON.stringify(binding);
 }
 export function matchesScheduleAuthority(schedule: object, expected: string): boolean {
   try {

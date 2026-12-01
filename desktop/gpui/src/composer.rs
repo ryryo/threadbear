@@ -1140,13 +1140,18 @@ impl Composer {
     /// box empties at once; the words come back with a note when the shell
     /// can't take them. False when it isn't one, so it sends as usual.
     fn run_bang_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (text, images) = self.draft(cx);
+        let RestoreDraft {
+            text,
+            images,
+            page_notes,
+            ..
+        } = self.draft_from_content(self.input.read(cx).content());
+        if !images.is_empty() || !page_notes.is_empty() {
+            return false;
+        }
         let Some(command) = threadbear_core::terminal::bang_command(&text) else {
             return false;
         };
-        if !images.is_empty() {
-            return false;
-        }
         let (Some(thread), Some(app)) = (self.thread_id.clone(), self.app.upgrade()) else {
             return false;
         };
