@@ -436,6 +436,12 @@ impl Threadbear {
         .detach();
     }
 
+    pub(crate) fn note_group_settings_updated(&mut self, cx: &mut Context<Self>) {
+        if self.mode == SidebarMode::Bots && self.bots.groups.available {
+            self.load_group_roster(cx);
+        }
+    }
+
     pub(crate) fn note_group_thread_update(
         &mut self,
         thread: &ThreadSummary,

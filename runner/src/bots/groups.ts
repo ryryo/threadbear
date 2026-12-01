@@ -55,7 +55,7 @@ export class BotGroups {
     this.reviewRound = reviewRound;
   }
 
-  private canonicalFolder(folder: string | null | undefined): string | undefined {
+  resolveWorkFolder(folder: string | null | undefined): string | undefined {
     if (folder == null) return undefined;
     if (!isAbsolute(folder)) throw new Error('Choose an absolute Group working folder.');
     const canonical = realpathSync.native(folder);
@@ -65,7 +65,7 @@ export class BotGroups {
   }
 
   create({ workFolder, ...draft }: GroupSettings, operationId?: string) {
-    return this.store.create({ ...draft, ...(workFolder != null && { workFolder: this.canonicalFolder(workFolder) }) }, operationId);
+    return this.store.create({ ...draft, ...(workFolder != null && { workFolder: this.resolveWorkFolder(workFolder) }) }, operationId);
   }
 
   createChiefGroup(draft: GroupDraft, proof: ChiefGroupCreation, maxCreated: number, protect: () => void) {
@@ -74,8 +74,9 @@ export class BotGroups {
 
   async update(id: string, revision: number, { workFolder, ...draft }: Omit<GroupChanges, 'workFolder'> & { workFolder?: string | null }) {
     const old = this.store.get(id);
-    const changes = { ...draft, ...(workFolder !== undefined && { workFolder: this.canonicalFolder(workFolder) }) };
+    const changes = { ...draft, ...(workFolder !== undefined && { workFolder: this.resolveWorkFolder(workFolder) }) };
     const profile = this.store.update(id, revision, changes);
+    this.runner.notify({ method: 'bots.groups.updated', params: {} });
     const removed = old.group.memberIds.filter(member => !profile.memberIds.includes(member));
     const threads = removed.flatMap(member => old.threads[member]?.threadId ?? []);
     const stopped = this.stopThreads(id, threads);

@@ -1573,6 +1573,16 @@ Then('{string} is the Chief of the Bot team', async function (this: BotWorld, bo
 
 type GroupWorld = ExecutionWorld & { groupId?: string; groupNotice?: string };
 
+When('I rename {string} to {string} from another owner connection', async function (this: GroupWorld, oldTitle: string, title: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { groups } = await client.call<{ groups: { id: string; title: string; revision: number }[] }>('bots.groups.list', {});
+    const group = groups.find(row => row.title === oldTitle);
+    assert.ok(group);
+    await client.call('bots.groups.update', { groupId: group.id, expectedRevision: group.revision, changes: { title } });
+  });
+});
+
 When('I create a Group called {string} with {string}', async function (this: GroupWorld, title: string, bot: string) {
   await click(this, 'Groups');
   await click(this, 'New group');

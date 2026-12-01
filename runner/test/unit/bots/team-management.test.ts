@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { CodexTools, type ToolDefinition } from '../../../src/adapters/codex/tools.ts';
 import { BotConversations } from '../../../src/bots/conversations.ts';
 import { GroupStore } from '../../../src/bots/group-store.ts';
+import { BotGroups } from '../../../src/bots/groups.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotTeams } from '../../../src/bots/teams.ts';
 import { buildThreadbearTools } from '../../../src/threadbear-mcp.ts';
@@ -26,8 +27,9 @@ async function fixture() {
   const team = repo.createTeam('Editorial', [chief.id, writer.id], now());
   const assigned = repo.setChief(team.id, team.revision, chief.id, { main: true }, now());
   const groups = new GroupStore(root, repo, () => {});
+  const groupService = new BotGroups({ runner: h.runner, store: groups, owns: () => true });
   const service = new BotTeams({ repo, runner: h.runner, protect: () => {}, protectProfileGrants: () => {}, tasks: async () => {},
-    groupsForCatalog: () => groups.list() });
+    chiefGroups: () => groupService, groupsForCatalog: () => groups.list() });
   for (const threadId of [administrator.threadId, worker.threadId]) {
     h.runner.update({ threadId, permissionMode: 'full' });
     h.runner.send(threadId, 'Work on the user’s request');
@@ -135,6 +137,41 @@ test('a Chief updates only the granted fields and confirms the exact work folder
   await assert.rejects(() => service.editBot(administrator.threadId, saved.team.revision, writer.id, saved.bot.revision,
     { model: 'claude-not-on-this-login' }), /model/i);
   assert.deepEqual(repo.get(writer.id), saved.bot);
+});
+
+test('a Chief updates a granted Group and the owner confirms the affected members and folder', async t => {
+  const { h, home, repo, chief, writer, administrator, worker, assigned, service, groups } = await fixture();
+  t.after(() => h.runner.shutdown());
+  const coder = repo.create({ name: 'Coder' });
+  const team = repo.updateTeam(assigned.id, assigned.revision, { memberIds: [chief.id, writer.id, coder.id] }, h.runner.isoNow());
+  const draft = groups.create({ title: 'Draft Desk', teamId: team.id, memberIds: [chief.id, writer.id], adminId: chief.id });
+  const other = groups.create({ title: 'Other Desk', teamId: team.id, memberIds: [chief.id], adminId: chief.id });
+  const outsider = repo.create({ name: 'Outside' });
+  const otherTeam = repo.createTeam('Other team', [outsider.id], h.runner.isoNow());
+  const foreign = groups.create({ title: 'Outside Desk', teamId: otherTeam.id, memberIds: [outsider.id], adminId: outsider.id });
+  const scoped = service.ownerSetGrants(team.id, team.revision, chief.id, { updateGroup: { groupIds: [draft.id, foreign.id] } });
+  const folder = join(realpathSync.native(home), 'draft-work');
+  mkdirSync(folder);
+  const proposal = { title: 'Editorial Desk', notice: 'Keep each draft short.', mode: 'everyone' as const,
+    adminId: writer.id, memberIds: [chief.id, writer.id, coder.id], workFolder: folder };
+  await assert.rejects(() => service.editGroup(worker.threadId, scoped.revision, draft.id, draft.revision, proposal), /Only a Chief/);
+  await assert.rejects(() => service.editGroup(administrator.threadId, scoped.revision, other.id, other.revision, proposal), /not allowed/);
+  await assert.rejects(() => service.editGroup(administrator.threadId, scoped.revision, foreign.id, foreign.revision, proposal), /on this team/);
+  await assert.rejects(() => service.editGroup(administrator.threadId, scoped.revision, draft.id, draft.revision, proposal), /confirm/);
+  assert.deepEqual(groups.get(draft.id).group, draft);
+
+  const changes = await service.editGroup(administrator.threadId, scoped.revision, draft.id, draft.revision, proposal,
+    async approval => {
+      assert.equal(approval.title, 'Draft Desk');
+      assert.deepEqual(approval.workFolders, [chief, writer, coder].map(bot => ({ botId: bot.id, botName: bot.name, folder })));
+    });
+  assert.deepEqual(changes.group, { ...draft, ...proposal, revision: draft.revision + 1 });
+  assert.deepEqual(groups.get(draft.id).group, changes.group);
+  assert.deepEqual(groups.get(other.id).group, other);
+  assert.deepEqual(groups.get(foreign.id).group, foreign);
+  const routine = await service.editGroup(administrator.threadId, scoped.revision, draft.id, changes.group.revision, { notice: 'Keep examples.' });
+  assert.equal(routine.group.notice, 'Keep examples.');
+  assert.equal(routine.group.workFolder, folder);
 });
 
 test('a Chief uses only the saved model, login, folder and permission in an allowed template', { skip: process.platform === 'win32' }, async () => {

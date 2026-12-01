@@ -2356,6 +2356,8 @@ Bots belong to a named Group.
 If its grants allow it, the Chief can change another Bot's model, thinking
 level, default working folder, character or color. The model stays on that
 Bot's current login. Confirm a new folder for that Bot when asked.
+The Chief can also change the settings of a Group specifically named in its
+grants. Confirm any new working folders assigned to Group members when asked.
 
 In a Bot’s **Settings**, choose its permission limit. Lowering the
 limit stops a conversation that is still running with broader access. A

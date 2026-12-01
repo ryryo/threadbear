@@ -11,7 +11,7 @@ import type { Runner, Turn } from '../runner.ts';
 import { cutOut, type ThreadRecord } from '../store.ts';
 import { chiefGrant } from './chief-policy.ts';
 import { checkedBotWorkFolder } from './conversations.ts';
-import type { Group } from './group-store.ts';
+import { groupDraft, type Group } from './group-store.ts';
 import type { BotGroups } from './groups.ts';
 import type { Bot, BotRepository } from './repository.ts';
 import { chiefCreationOrigin, usesExtendedProfileFields, type ChiefCreationOrigin, type Team, type TeamGrant } from './team-state.ts';
@@ -36,6 +36,18 @@ export const teamProfileInput = z.strictObject({
   avatar: z.strictObject({ shape: z.string().regex(/^[a-z][\w-]{0,31}$/) }).nullable().optional(),
 });
 type Profile = z.infer<typeof teamProfileInput>;
+export const teamGroupEdit = groupDraft.pick({ title: true, notice: true, memberIds: true }).extend({
+  mode: groupDraft.shape.mode.removeDefault(),
+  adminId: groupDraft.shape.adminId.nullable(),
+  workFolder: groupDraft.shape.workFolder.unwrap().nullable(),
+}).partial().strict();
+type GroupEdit = z.infer<typeof teamGroupEdit>;
+type GroupEditApproval = {
+  title: string;
+  workFolder: string | null;
+  workFolders: { botId: string; botName: string; folder: string }[];
+  broaderAccess: boolean;
+};
 
 function catalogMatch<T extends { id: string }>(rows: T[], query: string, name: (row: T) => string, kind: 'Bot' | 'Group'): T {
   const id = rows.find(row => row.id === query);
@@ -400,6 +412,57 @@ export class BotTeams {
     protect();
     this.checkProfileGrantFormat(team.grantByChief[actor.id] ?? {});
     return repo.updateManagedBot(team.id, revision, actor.id, botId, botRevision, { ...settings, modelBinding, workFolder }, runner.isoNow());
+  }
+
+  async editGroup(threadId: string, revision: number, groupId: string, groupRevision: number, input: GroupEdit,
+    approve?: (approval: GroupEditApproval) => Promise<void>) {
+    const { runner } = this.ports;
+    const changes = teamGroupEdit.parse(input);
+    const inspect = () => {
+      const { bot, team, ceiling } = this.actor(threadId);
+      const { groupIds } = chiefGrant(team, bot, 'updateGroup', revision);
+      if (!groupIds.includes(groupId)) throw new RpcError(ErrorCode.notAllowed, 'The owner has not allowed edits to this Group.');
+      const service = this.ports.chiefGroups?.();
+      if (!service) throw new RpcError(ErrorCode.notAllowed, 'Group settings need an updated Runner.');
+      const group = service.store.get(groupId).group;
+      if (group.teamId !== team.id || group.archivedAt) {
+        throw new RpcError(ErrorCode.notAllowed, 'Choose an active Group on this team.');
+      }
+      if (group.revision !== groupRevision) throw new RpcError(ErrorCode.busy, 'The Group changed. Read its current settings.');
+      const ids = changes.memberIds ?? group.memberIds;
+      const members = ids.map(id => this.nonPrivateMember(team, id));
+      if (new Set(ids).size !== ids.length || (changes.adminId && !ids.includes(changes.adminId))) {
+        throw new RpcError(ErrorCode.badParams, 'Choose distinct members and an admin from those members.');
+      }
+      const workFolder = changes.workFolder === undefined ? group.workFolder : service.resolveWorkFolder(changes.workFolder);
+      const folderChanged = workFolder !== group.workFolder;
+      const working = members.filter(member => folderChanged || !group.memberIds.includes(member.id));
+      if (working.length && workFolder && service.resolveWorkFolder(workFolder) !== workFolder) {
+        throw new Error('Choose the Group working folder again.');
+      }
+      const workFolders = working.map(member => ({
+        botId: member.id,
+        botName: member.name,
+        folder: service.resolveWorkFolder(workFolder ?? member.workFolder ?? runner.cfg.defaults.cwd)!,
+      }));
+      const broaderAccess = raises(group.ceiling, ceiling);
+      const approval: GroupEditApproval | undefined = folderChanged || workFolders.length > 0 || broaderAccess
+        ? { title: group.title, workFolder: workFolder ?? null, workFolders, broaderAccess }
+        : undefined;
+      return { service, workFolder, approval };
+    };
+    const plan = inspect();
+    if (plan.approval) {
+      if (!approve) throw new Error('The owner must confirm this Group change.');
+      await approve(plan.approval);
+      const current = inspect();
+      if (current.service !== plan.service || !isDeepStrictEqual(current.approval, plan.approval)) {
+        throw new Error('The Group or its working folders changed during approval. Nothing was saved.');
+      }
+    }
+    return plan.service.update(groupId, groupRevision, {
+      ...changes, ...(changes.workFolder !== undefined && { workFolder: plan.workFolder ?? null }),
+    });
   }
 
   async stopBot(threadId: string, revision: number, botId: string, reason: string) {

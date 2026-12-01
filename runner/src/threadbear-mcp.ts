@@ -67,7 +67,7 @@ type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 import type { BotRequests } from './bots/request-service.ts';
 import type { BotTaskThreads } from './bots/task-threads.ts';
-import { chiefGroupInput, teamCatalogInput, teamProfileInput, type BotTeams } from './bots/teams.ts';
+import { chiefGroupInput, teamCatalogInput, teamGroupEdit, teamProfileInput, type BotTeams } from './bots/teams.ts';
 import { NAME_MAX } from './bots/ported/requests.js';
 import { forgetInput, recallInput, rememberInput, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import type { MemoryNote } from './bots/ported/personal-memory.js';
@@ -83,7 +83,7 @@ type BotGroupTools = {
   say?: import('./bots/groups.ts').BotGroups['say'];
 };
 type BotTaskTools = Pick<BotTaskThreads, 'start'>;
-type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'stopBot'>;
+type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'editGroup' | 'stopBot'>;
 
 export type ThreadControl = {
   authorizeBotSend?(threadId: string, text: string, signal?: AbortSignal): Promise<void>;
@@ -2793,6 +2793,20 @@ export function buildThreadbearTools(
         });
         return `Updated ${bot.name}.`;
       })),
+      tool('update_group', 'Change a Group the owner let this Chief edit. Use its current Group and team revisions from list_bots. To change members, give the full list.',
+        { teamRevision: z.int().positive(), groupId: z.uuid(), groupRevision: z.int().positive(), ...teamGroupEdit.shape },
+        handle(async ({ teamRevision, groupId, groupRevision, ...settings }, extra) => {
+          if (extra?.signal?.aborted) throw new Error('The Group edit was cancelled.');
+          const { group, stopped, tasksStopped } = await botTeams.editGroup(selfId, teamRevision, groupId, groupRevision, settings,
+            async ({ title, workFolder, workFolders, broaderAccess }) => {
+              const reason = broaderAccess ? `Edit ${title}, which can run with more access` : `Confirm the working folders for ${title}`;
+              await confirm('update_group', [reason], { ...settings, teamRevision, groupId, groupRevision, workFolder, workFolders },
+                extra?.signal, undefined, { noReview: true });
+              if (extra?.signal?.aborted) throw new Error('The Group edit was cancelled.');
+            });
+          return JSON.stringify({ groupId: group.id, groupRevision: group.revision, title: group.title,
+            stoppedThreads: stopped.stopped.length, failedStops: stopped.failed.length, tasksStopped });
+        })),
       tool('stop_bot', 'Stop the running Threads of a Bot the owner granted this Chief permission to stop.', {
         teamRevision: z.int().positive(), botId: z.uuid(), reason: z.string().trim().min(1).max(500),
       }, handle(async ({ teamRevision, botId, reason }) => {

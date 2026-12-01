@@ -798,7 +798,7 @@ export class RpcServer {
       // Not while the process lookup runs, nor after it refused (Gemini's
       // review of finding 175): it hasn't been placed yet.
       if (!c.authed || c.identifying || c.dropped || c.ws.readyState !== WebSocket.OPEN) continue;
-      if (n.method === 'bots.memory.updated' && !this.localOwnerDesktop(c)) continue;
+      if ((n.method === 'bots.memory.updated' || n.method === 'bots.groups.updated') && !this.localOwnerDesktop(c)) continue;
       if (c.caller !== undefined) {
         const thread = n.method === 'thread.updated' ? n.params.thread : undefined;
         if (thread && !this.opts.gate?.canReadThread(c.caller, thread.id, thread.privateBotId)) continue;

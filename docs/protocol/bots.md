@@ -527,6 +527,22 @@ The result carries IDs and revisions for follow-up tools, plus each Bot's
 role and whether it is working in a visible conversation. This lookup uses
 the existing tool approval rules and does not grant management access.
 
+An owner can allow a Chief to edit specific Groups through
+`updateGroup.groupIds`. In a direct Chief conversation, `update_group`
+takes a Group ID, the current team and Group revisions, and the settings
+to change. It can set the title, shared notice, reply mode, complete member
+list, admin (or null), and work folder (or null to use each member's folder).
+Only active non-Private Bots from that team can be members. The tool uses
+normal approval. A change that assigns working folders or affects a Group
+with broader permissions also asks the owner to confirm that exact change.
+The Runner rechecks the grant and settings before saving through the same
+service the desktop uses. The tool cannot change the Group's permission
+ceiling or automatic memory settings.
+
+After saving Group settings, the Runner sends `bots.groups.updated`
+with empty params to local owner desktop connections. The app reloads
+the Group list using the current connection.
+
 In a regular Chief conversation started by the local owner, an approved
 `create_bot` call with an `operationId` saves a creation receipt for that
 exact request. New Codex sessions advertise the same Chief creation calls.

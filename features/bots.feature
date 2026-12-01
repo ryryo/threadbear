@@ -590,6 +590,20 @@ Feature: Bot workspace
     And the Group call used its saved settings
     And the Group shows its working update and keeps an automatic note
 
+  @bots.group_roster_updates @bots @swift-pending
+  Scenario: A saved Group rename appears in the open Bots list
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Writer" from the Bots page
+    And I open a new Bot conversation
+    And I create a Group called "Editorial" with "Writer"
+    And I choose "Writer" in the shared Bot list
+    And I choose "Editorial" in the shared Bot list
+    Then the Group's composer is open
+    When I rename "Editorial" to "Draft Desk" from another owner connection
+    When I choose "Draft Desk" in the shared Bot list
+    Then the Group's composer is open
+    And the shared Bot list shows "Draft Desk" without "Editorial"
+
   @bots.group_search @bots @swift-pending
   Scenario: The owner can continue Group history search beyond the newest page
     Given the app is connected to an isolated Bot Runner
