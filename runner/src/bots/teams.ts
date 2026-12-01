@@ -1,4 +1,4 @@
-// Adapt DS-Bot's create_bot and update_bot authorization from src/host/tools.js
+// Adapt DS-Bot's list_bots and its Chief authorization from src/host/tools.js
 // at d104d9ca18d69a35460f14e15dff4d553181433a, using authenticated Thread links
 // and owner-defined grants. Apache-2.0, see ported/NOTICE.
 import { createHash } from 'node:crypto';
@@ -10,6 +10,7 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import type { Runner, Turn } from '../runner.ts';
 import { cutOut, type ThreadRecord } from '../store.ts';
 import { chiefGrant } from './chief-policy.ts';
+import type { Group } from './group-store.ts';
 import type { BotGroups } from './groups.ts';
 import type { Bot, BotRepository } from './repository.ts';
 import { chiefCreationOrigin, type ChiefCreationOrigin, type Team, type TeamGrant } from './team-state.ts';
@@ -22,6 +23,21 @@ export const chiefBotInput = z.strictObject({ teamRevision: z.int().positive(), 
   name: z.string().trim().min(1), operationId: z.uuid().toLowerCase() });
 export const chiefGroupInput = z.strictObject({ teamRevision: z.int().positive(), title: z.string().trim().min(1).max(120),
   memberBotIds: z.array(z.uuid()).min(2).max(12), operationId: z.uuid().toLowerCase() });
+export const teamCatalogInput = z.strictObject({
+  bot: z.string().trim().min(1).max(120).optional(),
+  group: z.string().trim().min(1).max(120).optional(),
+});
+
+function catalogMatch<T extends { id: string }>(rows: T[], query: string, name: (row: T) => string, kind: 'Bot' | 'Group'): T {
+  const id = rows.find(row => row.id === query);
+  if (id) return id;
+  const key = query.toLowerCase();
+  const matches = rows.filter(row => name(row).toLowerCase() === key);
+  if (matches.length !== 1) {
+    throw new RpcError(ErrorCode.badParams, `Choose one visible ${kind} by exact name or ID.`);
+  }
+  return matches[0];
+}
 
 function ownerPolicyOrdinal(team: Team): number {
   return team.audit.findLastIndex(event => event.kind === 'membership' || event.kind === 'chief' || event.kind === 'grants') + 1;
@@ -38,6 +54,7 @@ export class BotTeams {
     protect: () => void;
     protectChiefCreation?: () => void;
     chiefGroups?: () => BotGroups;
+    groupsForCatalog?: () => Group[];
     redact?: (text: string) => string;
     tasks: (threadId: string) => Promise<void>;
   };
@@ -196,6 +213,39 @@ export class BotTeams {
       .map(({ id, name, role, revision }) => ({ id, name, role, revision }));
     return { teamId: team.id, title: team.title, revision: team.revision, members,
       grant: team.chiefEnabled && team.chiefIds.includes(bot.id) ? team.grantByChief[bot.id] : undefined };
+  }
+
+  listBots(threadId: string, input: z.infer<typeof teamCatalogInput>) {
+    const { repo, runner } = this.ports;
+    const { bot, team } = this.actor(threadId);
+    const members = team.memberIds.map(id => repo.get(id)).filter(entry => !entry.archivedAt && !entry.privacy);
+    const memberIds = new Set(members.map(entry => entry.id));
+    const chief = team.chiefEnabled && team.chiefIds.includes(bot.id);
+    const visible = (this.ports.groupsForCatalog?.() ?? []).filter(group =>
+      group.teamId === team.id && !group.archivedAt && group.memberIds.every(id => memberIds.has(id)) &&
+      (chief || group.memberIds.includes(bot.id)));
+    const selectedBot = input.bot && catalogMatch(members, input.bot, row => row.name, 'Bot');
+    const selectedGroup = input.group && catalogMatch(visible, input.group, row => row.title, 'Group');
+    if (selectedBot && selectedGroup && !selectedGroup.memberIds.includes(selectedBot.id)) {
+      throw new RpcError(ErrorCode.badParams, 'This Bot is not a member of that Group.');
+    }
+
+    const visibleGroups = new Set(visible.map(group => group.id));
+    const working = new Set<string>();
+    for (const { rec, rt } of runner.threads.values()) {
+      const link = rec.botLink;
+      if (link && memberIds.has(link.botId) && rt.turn && !rt.deleted && !rec.copied && !rec.archivedAt &&
+          (!link.groupId || visibleGroups.has(link.groupId))) working.add(link.botId);
+    }
+    const bots = members.filter(entry => (!selectedBot || entry.id === selectedBot.id) &&
+      (!selectedGroup || selectedGroup.memberIds.includes(entry.id)));
+    const groups = visible.filter(group => (!selectedGroup || group.id === selectedGroup.id) &&
+      (!selectedBot || group.memberIds.includes(selectedBot.id)));
+    return {
+      team: { id: team.id, title: team.title, revision: team.revision },
+      bots: bots.map(({ id, name, role, revision }) => ({ id, name, role, revision, working: working.has(id) })),
+      groups: groups.map(({ id, title, revision, memberIds, adminId }) => ({ id, title, revision, memberIds, adminId })),
+    };
   }
 
   createBot(threadId: string, revision: number, templateId: string, name: string) {

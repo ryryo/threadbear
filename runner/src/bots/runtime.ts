@@ -735,6 +735,7 @@ export class BotRuntime {
         protectBotData(this.options.home, BOT_CHIEF_CREATION_FORMAT);
       },
       chiefGroups: () => this.groups(),
+      groupsForCatalog: () => this.groupsAvailable() ? this.groups().store.list() : [],
       redact: text => this.reviewDeps?.redact(text) ?? 'Team management request',
       tasks: async id => {
         const tasks = this.tasks();

@@ -67,7 +67,7 @@ type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 import type { BotRequests } from './bots/request-service.ts';
 import type { BotTaskThreads } from './bots/task-threads.ts';
-import { chiefGroupInput, type BotTeams } from './bots/teams.ts';
+import { chiefGroupInput, teamCatalogInput, type BotTeams } from './bots/teams.ts';
 import { NAME_MAX } from './bots/ported/requests.js';
 import { forgetInput, recallInput, rememberInput, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import type { MemoryNote } from './bots/ported/personal-memory.js';
@@ -83,7 +83,7 @@ type BotGroupTools = {
   say?: import('./bots/groups.ts').BotGroups['say'];
 };
 type BotTaskTools = Pick<BotTaskThreads, 'start'>;
-type BotTeamTools = Pick<BotTeams, 'read' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'stopBot'>;
+type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'stopBot'>;
 
 export type ThreadControl = {
   authorizeBotSend?(threadId: string, text: string, signal?: AbortSignal): Promise<void>;
@@ -2765,6 +2765,8 @@ export function buildThreadbearTools(
     )] : []),
     ...(botTeams ? [
       tool('bot_team', 'Read this Bot’s team, current revision and your granted management operations.', {}, handle(() => JSON.stringify(botTeams.read(selfId)))),
+      tool('list_bots', 'List active Bots and visible Groups on this team, with IDs and revisions. Filter by exact Bot or Group name or ID.',
+        teamCatalogInput.shape, handle(input => JSON.stringify(botTeams.listBots(selfId, input)))),
       tool('create_bot', 'Create a Bot with a template the owner granted this Chief. To include it in a Group in this request, give the call a unique operationId (UUID). Save the returned Bot ID and teamRevision.', {
         teamRevision: z.int().positive(), template: z.string().min(1), name: z.string().min(1),
         operationId: z.uuid().toLowerCase().optional(),

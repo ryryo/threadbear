@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { CodexTools, type ToolDefinition } from '../../../src/adapters/codex/tools.ts';
 import { BotConversations } from '../../../src/bots/conversations.ts';
+import { GroupStore } from '../../../src/bots/group-store.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotTeams } from '../../../src/bots/teams.ts';
+import { buildThreadbearTools } from '../../../src/threadbear-mcp.ts';
 import { makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
 
 async function fixture() {
@@ -21,15 +25,73 @@ async function fixture() {
   const now = () => h.runner.isoNow();
   const team = repo.createTeam('Editorial', [chief.id, writer.id], now());
   const assigned = repo.setChief(team.id, team.revision, chief.id, { main: true }, now());
-  const service = new BotTeams({ repo, runner: h.runner, protect: () => {}, tasks: async () => {} });
+  const groups = new GroupStore(root, repo, () => {});
+  const service = new BotTeams({ repo, runner: h.runner, protect: () => {}, tasks: async () => {},
+    groupsForCatalog: () => groups.list() });
   for (const threadId of [administrator.threadId, worker.threadId]) {
     h.runner.update({ threadId, permissionMode: 'full' });
     h.runner.send(threadId, 'Work on the user’s request');
     await tick();
     h.adapter.last.init();
   }
-  return { h, repo, chief, writer, administrator, worker, assigned, home, service };
+  return { h, repo, chief, writer, administrator, worker, assigned, home, service, groups };
 }
+
+test('the Chief can list and filter the current team without exposing another team or granting access', async t => {
+  const { h, repo, chief, writer, administrator, worker, assigned, service, groups } = await fixture();
+  t.after(() => h.runner.shutdown());
+  const coder = repo.create({ name: 'Coder', role: 'Code review' });
+  const other = repo.create({ name: 'Other' });
+  const team = repo.updateTeam(assigned.id, assigned.revision, { memberIds: [chief.id, writer.id, coder.id] }, h.runner.isoNow());
+  const otherTeam = repo.createTeam('Other team', [other.id], h.runner.isoNow());
+  const draft = groups.create({ title: 'Draft Desk', teamId: team.id, memberIds: [chief.id, writer.id], adminId: chief.id });
+  const code = groups.create({ title: 'Code Desk', teamId: team.id, memberIds: [chief.id, coder.id], adminId: chief.id });
+  const foreign = groups.create({ title: 'Outside', teamId: otherTeam.id, memberIds: [other.id], adminId: other.id });
+
+  const approvals: string[] = [];
+  const list = async (threadId: string, args: { bot?: string; group?: string } = {}) => {
+    const tools = buildThreadbearTools(h.runner, threadId, Date.now, undefined, undefined, undefined,
+      { provider: 'codex', botTeams: service });
+    const codex = new CodexTools(tools as ToolDefinition[], {
+      requestApproval: async ({ name }) => {
+        approvals.push(name);
+        return { decision: 'allow' };
+      },
+      cwd: () => h.home, mode: () => 'ask', rules: () => [], addRules: () => {},
+    });
+    const response = await codex.call({ namespace: 'threadbear', tool: 'list_bots', threadId,
+      turnId: 'current', callId: randomUUID(), arguments: args }, { fromChild: false, signal: new AbortController().signal });
+    const [content] = response.contentItems;
+    assert.ok(content?.type === 'inputText');
+    return { success: response.success, text: content.text };
+  };
+  const all = await list(administrator.threadId);
+  assert.equal(all.success, true);
+  assert.deepEqual(approvals, ['mcp__threadbear__list_bots']);
+  const catalog = JSON.parse(all.text);
+  assert.deepEqual(catalog.team, { id: team.id, title: 'Editorial', revision: team.revision });
+  assert.deepEqual(catalog.bots.map((bot: { id: string }) => bot.id), [chief.id, writer.id, coder.id]);
+  assert.deepEqual(catalog.bots[1], { id: writer.id, name: 'Writer', role: writer.role, revision: writer.revision, working: true });
+  assert.deepEqual(catalog.groups.map((group: { id: string }) => group.id).sort(), [draft.id, code.id].sort());
+
+  const selected = JSON.parse((await list(administrator.threadId, { bot: 'writer', group: draft.id })).text);
+  assert.deepEqual(selected.bots.map((bot: { id: string }) => bot.id), [writer.id]);
+  assert.deepEqual(selected.groups.map((group: { id: string }) => group.id), [draft.id]);
+  const myGroups = JSON.parse((await list(worker.threadId)).text);
+  assert.deepEqual(myGroups.groups.map((group: { id: string }) => group.id), [draft.id]);
+  for (const [caller, input] of [
+    [administrator.threadId, { group: foreign.id }],
+    [administrator.threadId, { bot: 'Other' }],
+    [administrator.threadId, { bot: 'Writer', group: 'Code Desk' }],
+    [worker.threadId, { group: code.id }],
+  ] as const) assert.equal((await list(caller, input)).success, false);
+  assert.throws(() => service.editBot(administrator.threadId, team.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
+
+  repo.updateTeam(team.id, team.revision, { memberIds: [chief.id, writer.id] }, h.runner.isoNow());
+  const current = JSON.parse((await list(administrator.threadId)).text);
+  assert.deepEqual(current.groups.map((group: { id: string }) => group.id), [draft.id]);
+  assert.deepEqual(current.bots.map((bot: { id: string }) => bot.id), [chief.id, writer.id]);
+});
 
 test('a Full general Bot and a Chief without a grant cannot update other Bot settings', async () => {
   const { chief, writer, administrator, worker, assigned, service } = await fixture();

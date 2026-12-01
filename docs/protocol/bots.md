@@ -506,6 +506,17 @@ fields on specific Bots. `stopOtherBot` names the Bots it may stop. Group
 grants are saved independently for creation and updates. An empty grant
 set gives the Chief no management authority.
 
+In a direct Bot conversation on a named team, `list_bots` returns that
+team's ID, title and revision, its active non-Private Bots, and its visible
+Groups. A Chief sees the team's Groups. Other members see Groups they belong
+to. Groups with an archived, Private or departed member are excluded.
+Optional `bot` and `group` selectors take an exact name or ID. Listing a Bot
+includes only its visible Groups. Listing a Group includes only its members.
+When both selectors are supplied, the Bot must belong to the Group.
+The result carries IDs and revisions for follow-up tools, plus each Bot's
+role and whether it is working in a visible conversation. This lookup uses
+the existing tool approval rules and does not grant management access.
+
 In a regular Chief conversation started by the local owner, an approved
 `create_bot` call with an `operationId` saves a creation receipt for that
 exact request. New Codex sessions advertise the same Chief creation calls.
