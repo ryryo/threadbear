@@ -246,7 +246,7 @@ enum Edit {
     WorkFolder,
     Review(String, usize),
     RequestRerun(String, u64),
-    NewTeam(Vec<String>),
+    NewTeam(Vec<(String, String)>),
     RenameTeam(String, u64),
     GrantChief(String, u64, String),
     TaskStart,
@@ -342,6 +342,8 @@ pub(crate) struct BotsState {
     conversation_memory: conversation_memory::ConversationMemory,
     new_chat: new_chat::NewChat,
     teams: Vec<TeamCard>,
+    teams_session: Option<u64>,
+    teams_request: Option<(u64, u64)>,
     selected_team: Option<String>,
     reason: Option<String>,
     list: Vec<Profile>,
@@ -478,7 +480,11 @@ impl Threadbear {
         self.bots.reason = value["reason"].as_str().map(str::to_owned);
         if self.bots.available && self.mode == SidebarMode::Bots {
             if reload || !was_available {
-                self.load_bot_list(cx);
+                if self.bots.show_teams && self.bots.teams_available {
+                    self.load_bot_teams(cx);
+                } else {
+                    self.load_bot_list(cx);
+                }
             }
             if self.bots.groups.available && (reload || !was_available || !was_groups) {
                 self.load_group_roster(cx);
@@ -523,13 +529,7 @@ impl Threadbear {
                 }
                 match result {
                     Ok(value) => {
-                        if request > this.bots.list_applied {
-                            if let Ok(bots) = serde_json::from_value(value["bots"].clone()) {
-                                this.bots.list = bots;
-                                this.bots.list_session = Some(session);
-                                this.bots.list_applied = request;
-                            }
-                        }
+                        this.apply_bot_list(value, session, request);
                         if foreground {
                             this.bots.error = None;
                             if let Some(id) = this.bots.selected.clone().filter(|_| {
@@ -550,6 +550,19 @@ impl Threadbear {
             .ok();
         })
         .detach();
+    }
+
+    fn apply_bot_list(&mut self, value: Value, session: u64, request: u64) -> bool {
+        if request <= self.bots.list_applied {
+            return self.bots.list_session == Some(session);
+        }
+        let Ok(bots) = serde_json::from_value(value["bots"].clone()) else {
+            return false;
+        };
+        self.bots.list = bots;
+        self.bots.list_session = Some(session);
+        self.bots.list_applied = request;
+        true
     }
 
     fn select_bot(&mut self, id: String, source: Option<String>, cx: &mut Context<Self>) {
@@ -1289,6 +1302,12 @@ impl Threadbear {
 
     fn render_bot_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.bots.busy;
+        let save_disabled = busy
+            || match &editor.kind {
+                Edit::NewTeam(members) => !self.team_draft_can_save(members),
+                Edit::RenameTeam(..) | Edit::GrantChief(..) => !self.bot_teams_ready(),
+                _ => false,
+            };
         v_flex()
             .id("bot-edit-form")
             .max_w(px(580.))
@@ -1307,7 +1326,7 @@ impl Threadbear {
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        bot_button("bot-editor-save", tr!("Save"), busy)
+                        bot_button("bot-editor-save", tr!("Save"), save_disabled)
                             .primary()
                             .loading(busy)
                             .on_click(
@@ -2575,11 +2594,17 @@ impl Threadbear {
                 json!({ "botId": id, "threadId": self.bots.source, "reportId": report_id, "index": index, "text": text }),
                 After::Reviews,
             ),
-            Edit::NewTeam(members) => (
-                "bots.teams.create",
-                json!({ "title": text, "memberIds": members }),
-                After::Teams,
-            ),
+            Edit::NewTeam(members) => {
+                if !self.team_draft_can_save(members) {
+                    return;
+                }
+                let ids: Vec<_> = members.iter().map(|(id, _)| id).collect();
+                (
+                    "bots.teams.create",
+                    json!({ "title": text, "memberIds": ids }),
+                    After::Teams,
+                )
+            }
             Edit::RenameTeam(team_id, revision) => (
                 "bots.teams.update",
                 json!({ "teamId": team_id, "expectedRevision": revision, "title": text }),
@@ -2713,6 +2738,14 @@ impl Threadbear {
         if self.bots.busy {
             return;
         }
+        let team_session = if matches!(after, After::Teams) {
+            if !self.bot_teams_ready() {
+                return;
+            }
+            self.bots.teams_session
+        } else {
+            None
+        };
         if params["operationId"].is_null()
             && (method.starts_with("bots.reviews.")
                 || method.starts_with("bots.memory.scope.")
@@ -2756,15 +2789,30 @@ impl Threadbear {
         let client = self.client.clone();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = call(client, method, params).await;
+            let result = if let Some(session) = team_session {
+                teams::team_request(client, session, method, params).await
+            } else {
+                call(client, method, params).await
+            };
             this.update_in(cx, |this, window, cx| {
                 this.bots.busy = false;
+                if team_session
+                    .is_some_and(|session| this.client.connected_session() != Some(session))
+                {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(value) => {
                         this.bots.pending_write = None;
                         this.bot_written(after, value, window, cx);
                     }
-                    Err(error) => this.bots.error = Some(error.message),
+                    Err(error) => {
+                        this.bots.error = Some(error.message);
+                        if matches!(after, After::Teams) {
+                            this.load_bot_teams(cx);
+                        }
+                    }
                 }
                 cx.notify();
             })

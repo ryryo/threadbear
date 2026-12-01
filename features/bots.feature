@@ -630,6 +630,54 @@ Feature: Bot workspace
     And I move "Writer" to the first Chief position
     Then the Team "Editorial" has Chiefs in saved order "Writer, Editor"
 
+  @bots.teams @bots @swift-pending
+  Scenario: Teams opened from a Bot thread shows the rest of the roster
+    Given the app is connected to an isolated Bot Runner
+    And an Editor thread and a Team with Chief Writer are saved
+    When I open the thread "Editor inbox thread"
+    And I open the Editor Bot from the thread header
+    And I open the Teams page
+    Then I can edit the grants for Chief "Writer"
+    When I start a Team draft named "Research"
+    And I select "Researcher" for the Team draft
+    And I save the Team draft
+    Then the Team "Research" has saved members "Researcher"
+
+  @bots.teams @bots @swift-pending
+  Scenario: A Team draft exposes an archived selection after reconnect
+    Given the app is connected to an isolated Bot Runner
+    And the isolated Runner has saved Bot "Editor"
+    And the isolated Runner has saved Bot "Writer"
+    When I open the saved Bot "Editor" from the Bots workspace
+    And I start a Team draft named "After reconnect"
+    And I select "Editor" for the Team draft
+    And I select "Writer" for the Team draft
+    And another owner action archives "Editor"
+    And the isolated Bot Runner restarts
+    Then the app is connected again
+    And the Team draft shows that "Editor" is no longer available
+    And the Team draft cannot be saved with that selection
+    When I deselect "Editor" from the Team draft
+    And I save the Team draft
+    Then the Team "After reconnect" has saved members "Writer"
+
+  @bots.teams @bots @swift-pending
+  Scenario: A Team draft can remove a Bot that joined another Team
+    Given the app is connected to an isolated Bot Runner
+    And the isolated Runner has saved Bot "Editor"
+    And the isolated Runner has saved Bot "Writer"
+    When I open the saved Bot "Editor" from the Bots workspace
+    And I start a Team draft named "Editorial"
+    And I select "Editor" for the Team draft
+    And I select "Writer" for the Team draft
+    And another owner action adds "Editor" to "Elsewhere"
+    And I save the Team draft
+    Then the Team draft shows that "Editor" is no longer available
+    When I deselect "Editor" from the Team draft
+    And I save the Team draft
+    Then the Team "Editorial" has saved members "Writer"
+    And the Team "Elsewhere" has saved members "Editor"
+
   @bots.chief_grants @bots @web-runtime @swift-pending
   Scenario: Team grants can be saved and reopened from its Chief card
     Given the app is connected to an isolated Bot Runner

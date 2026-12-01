@@ -1926,6 +1926,71 @@ Then('I can return directly to its original conversation', async function (this:
     d.selection?.id === this.taskOrigin && d.transcript.state === 'loaded');
 });
 
+Given('an Editor thread and a Team with Chief Writer are saved', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { bot: editor } = await client.call<{ bot: { id: string } }>('bots.create', { name: 'Editor' });
+    const { bot: writer } = await client.call<{ bot: { id: string } }>('bots.create', { name: 'Writer' });
+    await client.call('bots.create', { name: 'Researcher' });
+    const { team } = await client.call<{ team: { id: string; revision: number } }>('bots.teams.create', { title: 'Writing', memberIds: [writer.id] });
+    await client.call('bots.teams.setChief', { teamId: team.id, expectedRevision: team.revision, botId: writer.id, main: true });
+    const { thread } = await client.call<{ thread: { id: string } }>('bots.conversations.create', { botId: editor.id, operationId: randomUUID() });
+    await client.call('threads.update', { threadId: thread.id, title: 'Editor inbox thread', titleBy: 'mike' });
+  });
+});
+
+When('I open the Editor Bot from the thread header', async function (this: BotWorld) {
+  await click(this, 'Show the Bot’s notes and settings');
+});
+
+When('I open the Teams page', async function (this: BotWorld) {
+  await click(this, 'Teams');
+});
+
+Then('I can edit the grants for Chief {string}', async function (this: BotWorld, name: string) {
+  await waitForTeamControl(this, `Edit grants for ${name}`);
+});
+
+When('another owner action adds {string} to {string}', async function (this: BotWorld, name: string, title: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const bot = (await chiefBots(this.app)).find(item => item.name === name);
+  assert.ok(bot);
+  await this.app.withManagedRunner(client => client.call('bots.teams.create', { title, memberIds: [bot.id] }));
+});
+
+When('another owner action archives {string}', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { bots } = await client.call<{ bots: { id: string; name: string; revision: number }[] }>('bots.list', {});
+    const bot = bots.find(row => row.name === name);
+    assert.ok(bot);
+    await client.call('bots.archive', { botId: bot.id, expectedRevision: bot.revision });
+  });
+});
+
+Then('the Team draft cannot be saved with that selection', async function (this: BotWorld) {
+  const labels: { label: string; disabled?: boolean }[] = JSON.parse(await this.app.do({ cmd: 'labels' }));
+  assert.equal(labels.find(row => row.label === 'Save')?.disabled, true);
+});
+
+async function waitForTeamControl(world: BotWorld, label: string) {
+  const deadline = Date.now() + 12_000;
+  do {
+    const controls = await world.app.do({ cmd: 'labels' });
+    if (typeof controls === 'string' && controls.includes(JSON.stringify(label))) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.fail(`No Team control named "${label}"`);
+}
+
+Then('the Team draft shows that {string} is no longer available', async function (this: BotWorld, name: string) {
+  await waitForTeamControl(this, `Deselect unavailable Bot ${name}`);
+});
+
+When('I deselect {string} from the Team draft', async function (this: BotWorld, name: string) {
+  await click(this, `Deselect unavailable Bot ${name}`);
+});
+
 When('I create the Bot team {string}', async function (this: BotWorld, title: string) {
   await click(this, 'Teams');
   await click(this, 'New team');

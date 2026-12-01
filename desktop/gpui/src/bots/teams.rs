@@ -1,5 +1,23 @@
 use super::*;
 use std::collections::HashMap;
+use std::sync::Arc;
+use threadbear_client::runner::{Client, RpcError};
+
+pub(super) async fn team_request(
+    client: Arc<Client>,
+    session: u64,
+    method: &'static str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    crate::RT
+        .spawn(async move { client.call_for_session(session, method, params).await })
+        .await
+        .map_err(|error| RpcError {
+            code: -1,
+            message: error.to_string(),
+            data: None,
+        })?
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,22 +109,55 @@ impl Threadbear {
         self.bots.groups.visible = false;
         self.bots.show_schedules = false;
         self.bots.show_teams = true;
+        self.bots.error = None;
         self.load_bot_teams(cx);
     }
 
+    pub(super) fn bot_teams_ready(&self) -> bool {
+        self.bots.teams_session.is_some()
+            && self.bots.teams_session == self.client.connected_session()
+    }
+
     pub(super) fn load_bot_teams(&mut self, cx: &mut Context<Self>) {
-        self.bots.busy = true;
-        self.bots.error = None;
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        if self
+            .bots
+            .teams_request
+            .is_some_and(|(running, _)| running == session)
+        {
+            return;
+        }
+        self.bots.list_request += 1;
+        let request = self.bots.list_request;
+        self.bots.teams_session = None;
+        self.bots.teams_request = Some((session, request));
         cx.notify();
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let reply = call(client, "bots.teams.list", json!({})).await;
+            let reply = futures::try_join!(
+                team_request(
+                    client.clone(),
+                    session,
+                    "bots.list",
+                    json!({ "includeRosterMarks": true })
+                ),
+                team_request(client, session, "bots.teams.list", json!({})),
+            );
             this.update(cx, |this, cx| {
-                this.bots.busy = false;
+                if this.bots.teams_request != Some((session, request)) {
+                    return;
+                }
+                this.bots.teams_request = None;
+                if this.client.connected_session() != Some(session) {
+                    cx.notify();
+                    return;
+                }
                 match reply {
-                    Ok(value) => {
+                    Ok((roster, value)) => {
                         match serde_json::from_value::<Vec<TeamCard>>(value["teams"].clone()) {
-                            Ok(teams) => {
+                            Ok(teams) if this.apply_bot_list(roster, session, request) => {
                                 if !teams
                                     .iter()
                                     .any(|team| Some(&team.id) == this.bots.selected_team.as_ref())
@@ -115,8 +166,9 @@ impl Threadbear {
                                         teams.first().map(|team| team.id.clone());
                                 }
                                 this.bots.teams = teams;
+                                this.bots.teams_session = Some(session);
                             }
-                            Err(_) => {
+                            _ => {
                                 this.bots.error = Some(tr!("Could not read the Bot teams.").into())
                             }
                         }
@@ -182,7 +234,7 @@ impl Threadbear {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(tr!("Bot teams")),
         );
-        let disabled = self.bots.busy || self.bots.editor.is_some();
+        let disabled = self.bots.busy || self.bots.editor.is_some() || !self.bot_teams_ready();
         let mut tabs = h_flex().gap(px(6.)).flex_wrap().child(
             bot_button("bots-new-team", tr!("New team"), disabled)
                 .primary()
@@ -208,6 +260,23 @@ impl Threadbear {
             );
         }
         page = page.child(tabs);
+        if !self.bot_teams_ready() {
+            page = if self.bots.teams_request.is_some() {
+                page.child(tr!("Waiting for the Runner…"))
+            } else {
+                page.child(
+                    bot_button("reload-bot-teams", tr!("Reload teams"), self.bots.busy).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.bots.error = None;
+                            this.load_bot_teams(cx);
+                        }),
+                    ),
+                )
+            };
+            if self.bots.editor.is_none() {
+                return page.into_any_element();
+            }
+        }
         if let Some(editor) = &self.bots.editor {
             return page
                 .child(self.render_bot_editor(editor, cx))
@@ -239,15 +308,68 @@ impl Threadbear {
         })
     }
 
+    pub(super) fn team_draft_can_save(&self, picks: &[(String, String)]) -> bool {
+        self.bot_teams_ready()
+            && picks
+                .iter()
+                .all(|(id, _)| self.unassigned_team_bots().any(|bot| &bot.id == id))
+    }
+
+    fn toggle_team_member(&mut self, id: &str, label: &str, cx: &mut Context<Self>) {
+        if self.bots.busy || !self.bot_teams_ready() {
+            return;
+        }
+        if let Some(Edit::NewTeam(picks)) = self.bots.editor.as_mut().map(|editor| &mut editor.kind)
+        {
+            if let Some(at) = picks.iter().position(|(picked, _)| picked == id) {
+                picks.remove(at);
+            } else {
+                picks.push((id.to_owned(), label.to_owned()));
+            }
+            self.bots.error = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_team_member_picker(
         &self,
-        members: &[String],
+        members: &[(String, String)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if !self.bot_teams_ready() {
+            return div().into_any_element();
+        }
         let mut choices = Vec::new();
+        for (id, name) in members {
+            if self.unassigned_team_bots().any(|bot| &bot.id == id) {
+                continue;
+            }
+            let (id, name) = (id.clone(), name.clone());
+            choices.push(
+                h_flex()
+                    .gap(px(10.))
+                    .justify_between()
+                    .flex_wrap()
+                    .child(div().text_color(style::secondary_text(cx)).child(
+                        threadbear_core::trf!("{name} is no longer available", name = name),
+                    ))
+                    .child(
+                        bot_button(
+                            SharedString::from(format!("select-team-member-{id}")),
+                            threadbear_core::trf!("Deselect unavailable Bot {name}", name = name),
+                            self.bots.busy,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_team_member(&id, &name, cx)
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
         for bot in self.unassigned_team_bots() {
             let id = bot.id.clone();
-            let selected = members.contains(&id);
+            let name = bot.name.clone();
+            let selected = members.iter().any(|(member, _)| member == &id);
             let label = if selected {
                 threadbear_core::trf!("Deselect {name}", name = bot.name)
             } else {
@@ -266,19 +388,7 @@ impl Threadbear {
                         )
                         .when(selected, |button| button.primary())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.bots.busy {
-                                return;
-                            }
-                            if let Some(Edit::NewTeam(members)) =
-                                this.bots.editor.as_mut().map(|editor| &mut editor.kind)
-                            {
-                                if let Some(at) = members.iter().position(|member| member == &id) {
-                                    members.remove(at);
-                                } else {
-                                    members.push(id.clone());
-                                }
-                                cx.notify();
-                            }
+                            this.toggle_team_member(&id, &name, cx)
                         })),
                     )
                     .into_any_element(),
