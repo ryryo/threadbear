@@ -542,6 +542,32 @@ Feature: Bot workspace
     When I add "、見出し案をください" and send the daily draft
     Then the exact two-line draft and its reply are saved once in the second conversation
 
+  @bots.tasks @bots @web-runtime @swift-pending
+  Scenario: The Task Island opens a result beside the original Bot conversation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I open a Bot conversation ready for a background task
+    And I start a background task from that conversation
+    And I mark that thread as the first Bot conversation
+    And I write a two-line draft for the daily Bot actions
+    And I open the Task Island in the current Bot conversation
+    And I open the finished task in the Task Island
+    Then I read the full task reply alongside the same conversation
+    When I close the conversation Task Island
+
+  @bots.tasks @bots @web-runtime @swift-pending
+  Scenario: The Group Task Island reads its member’s result without leaving the Group
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Group called "Editorial" with "Writer"
+    And I post "Start a background title check." to the Group
+    Then the Group has the full saved reply
+    When I start a draft in the Group conversation
+    And I read the background title check in the Group Task Island
+    Then the Group has the full saved reply
+    And the Group composer can post its original draft and my next keystrokes
+
   @bots.teams @bots @swift-pending
   Scenario: The owner can replace the Chief of a Bot team
     Given the app is connected to an isolated Bot Runner

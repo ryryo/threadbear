@@ -58,6 +58,8 @@ export const BOT_FIXTURE_MEMORY_REPLY = '黄色い付箋を使う。';
 export const BOT_GROUP_FIXTURE_POST = 'Draft the dimensions.';
 export const BOT_GROUP_FIXTURE_UPDATE = 'I am checking the units.';
 export const BOT_GROUP_FIXTURE_NOTE = 'Use metric units.';
+export const BOT_GROUP_TASK_FIXTURE_POST = 'Start a background title check.';
+export const BOT_GROUP_TASK_FIXTURE_TITLE = 'Background title check';
 
 export function installBotFixtureCli(home: string, replyGate?: string, toolFixture?: {
   trigger: string; calls: { name: string; arguments: Record<string, unknown> }[];
@@ -190,6 +192,12 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   if (taskText.includes(${JSON.stringify(BOT_GROUP_FIXTURE_POST)})) {
     await mcp('tools/call', { name: 'say', arguments: { text: ${JSON.stringify(BOT_GROUP_FIXTURE_UPDATE)} } });
+  }
+  if (taskText.includes(${JSON.stringify(BOT_GROUP_TASK_FIXTURE_POST)})) {
+    await mcp('tools/call', { name: 'task_start', arguments: {
+      title: ${JSON.stringify(BOT_GROUP_TASK_FIXTURE_TITLE)}, brief: 'Check one heading in the background.',
+      operationId: randomUUID(),
+    } });
   }
   if (taskText.includes(${JSON.stringify(BOT_CHIEF_FIXTURE_REQUEST)})) {
     let text;

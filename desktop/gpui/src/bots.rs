@@ -456,6 +456,8 @@ impl Threadbear {
         self.bots.roster.flags_available = value["rosterFlags"].as_bool().unwrap_or(false);
         self.bots.restore.available = value["managedMemoryRestore"].as_bool().unwrap_or(false);
         self.bots.conversation_memory.available = value["memoryPanel"].as_bool().unwrap_or(false);
+        self.bots.conversation_memory.tasks_available =
+            value["conversationTasks"].as_bool().unwrap_or(false);
         self.bots.conversation_memory.group_available =
             value["groupMemoryPanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.available = value["profilePanel"].as_bool().unwrap_or(false);

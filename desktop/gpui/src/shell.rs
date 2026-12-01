@@ -7,7 +7,7 @@ use crate::app::Threadbear;
 use crate::icons;
 use crate::settings::WindowFrame;
 use crate::style::{self, px};
-use gpui_kit::component::{v_flex, ActiveTheme as _, Sizable as _, Theme};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
@@ -2528,7 +2528,12 @@ impl Threadbear {
         {
             self.opening.page_shown = None;
         }
-        let conversation_memory = self.render_conversation_memory(window, cx);
+        let (conversation_tasks, conversation_memory) =
+            match self.render_conversation_panel(window, cx) {
+                Some((true, tasks)) => (Some(tasks), None),
+                Some((false, memory)) => (None, Some(memory)),
+                None => (None, None),
+            };
         let main: AnyElement = if let Some(chat) = self.render_bots_new_chat(window, cx) {
             chat
         } else if let Some(memory) = conversation_memory {
@@ -2562,6 +2567,22 @@ impl Threadbear {
                 // No thread open is the new-thread page, as in the Swift app.
                 (None, None) => self.render_new_page(window, cx),
             }
+        };
+        let main = if let Some(tasks) = conversation_tasks {
+            h_flex()
+                .size_full()
+                .child(div().h_full().flex_1().min_w_0().child(main))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(0.45))
+                        .max_w(px(420.))
+                        .flex_none()
+                        .child(tasks),
+                )
+                .into_any_element()
+        } else {
+            main
         };
         let toasts = self.render_toasts(window, cx);
         div()

@@ -38,6 +38,10 @@ function fixture() {
   tasks = new BotTaskThreads({
     runner: h.runner, repo, journal,
     owns: () => true, parent: () => undefined, groupOrigin: rec => service.taskOrigin(rec),
+    groupMember: (groupId, id) => {
+      const { group } = service.store.get(groupId);
+      return !group.archivedAt && Boolean(service.store.member(group, id));
+    },
     groupActive: task => service.taskActive(task), groupReply: task => service.taskReply(task),
   });
   const restore = () => service = new BotGroups({
@@ -370,14 +374,18 @@ test('a saved message calls both named members and ignores mentions in quoted co
 
 test('native Tasks belong to the originating Group call, with a saved result or a scoped stop', async () => {
   for (const stopped of [false, true]) {
-    const { h, group, tasks, service } = fixture();
+    const { h, group, draft, tasks, service } = fixture();
     const groups = service();
+    const other = groups.create({ ...draft, title: 'Other Desk' });
     groups.post(group.id, 'first', 'Draft a title');
     await tick();
     const editor = h.adapter.last;
     editor.init();
     const task = await tasks.start(editor.opts.threadId, { title: 'Draft', brief: 'Propose a title', operationId: 'draft' }, async () => 'ask');
     assert.equal(task.group?.groupId, group.id);
+    assert.deepEqual(tasks.conversationTasks({ groupId: group.id }).rows.map(row => row.id), [task.id]);
+    assert.deepEqual(tasks.conversationTasks({ groupId: other.id }).rows, []);
+    assert.throws(() => tasks.readConversationTask({ groupId: other.id }, task.id), /not in this conversation/);
     await tick();
     const worker = h.adapter.last;
     worker.init();
@@ -403,6 +411,8 @@ test('native Tasks belong to the originating Group call, with a saved result or 
       const rows = final.events.filter(row => row.kind === 'task-result');
       assert.equal(rows.length, 1);
       assert.deepEqual(groups.result(group.id, rows[0].seq), { text: '見出し案を保存しました。', whole: true });
+      assert.ok(tasks.readConversationTask({ groupId: group.id }, task.id).items
+        .some(item => item.kind === 'bot' && item.text === '見出し案を保存しました。'));
     }
   }
 });

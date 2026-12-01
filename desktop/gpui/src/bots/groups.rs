@@ -1410,6 +1410,7 @@ impl Threadbear {
         let previous = group.clone();
         let original = self.uses_original_group_settings(cx);
         let details_group = group.id.clone();
+        let task_group = group.id.clone();
         let pause = if detail.frozen {
             "bots.groups.resume"
         } else {
@@ -1423,6 +1424,19 @@ impl Threadbear {
         h_flex()
             .gap(px(6.))
             .flex_wrap()
+            .children(
+                (has_memory && self.can_open_conversation_tasks(cx)).then(|| {
+                    bot_button("group-background-tasks", tr!("Background tasks"), busy).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_conversation_tasks(
+                                conversation_memory::Target::Group(task_group.clone()),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                }),
+            )
             .child(
                 bot_button("group-settings", tr!("Group settings"), busy).on_click(cx.listener(
                     move |this, _, window, cx| {

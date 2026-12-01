@@ -514,6 +514,16 @@ reports whether the stop was saved. These operations never stop the source
 conversation. `bots.tasks.retry` creates a separate execution attempt and
 retains its link to the earlier task.
 
+The Mac opens the conversation Task panel through `bots.profilePanel.open`
+with `conversationTasks: {botId, conversationId, threadId}` or
+`conversationTasks: {groupId}`. The local owner lease scopes the list and
+actions to the exact Bot conversation or the Group's current members. A task
+ID is checked again before reading its execution history, adding an instruction
+or stopping it. The reader shows the brief, conversation messages and tool
+names, and uses the saved result if execution history is unavailable. The panel
+can answer once when the existing approval can show every deciding detail in
+its card. Other approval types still open in the execution Thread.
+
 The terminal record preserves a reference to the full answer and any reply
 still due to the original conversation in one write. An unavailable
 transcript leaves a preview. The Runner keeps completed history, checks the

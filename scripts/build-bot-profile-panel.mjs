@@ -5,6 +5,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { avatarStyle } from '../runner/src/bots/profile-panel/avatar-style.mjs';
 import { AVATAR_LIBRARY_CSS } from '../runner/src/bots/profile-panel/avatar-library.mjs';
 import { GROUP_SETTINGS_CSS } from '../runner/src/bots/profile-panel/group-settings-port/styles.mjs';
+import { TASKS_CSS } from '../runner/src/bots/profile-panel/task-island-port/task-styles.mjs';
 import { botBrowserAdapter } from './bot-browser-adapter.mjs';
 
 const assets = new URL('../runner/src/bots/profile-panel/', import.meta.url);
@@ -18,15 +19,25 @@ const bundled = await build({
 const file = new URL('profile.js.gz', assets);
 const css = new URL('avatar.css', assets);
 const groupCss = new URL('group-settings-port/group-settings.css', assets);
+const taskCss = new URL('task-island-port/task-island.css', assets);
+const taskStyles = TASKS_CSS + `
+body:has(.tb-conversation-tasks){padding:0}
+.tb-conversation-tasks{height:100dvh;box-sizing:border-box;display:flex;flex-direction:column;min-width:0}
+.tb-conversation-tasks .bt-tread{flex:1;min-height:0}
+.tb-task-deck{overflow:auto}
+.tb-task-history{list-style:none;margin:0;padding:8px 12px}
+.tb-task-history .bt-task-bar{width:100%;border-radius:8px}
+`;
 const styles = avatarStyle + AVATAR_LIBRARY_CSS;
 const bytes = Buffer.from(bundled.outputFiles[0].contents);
 if (process.argv.includes('--check')) {
   if (!gunzipSync(readFileSync(file)).equals(bytes) || readFileSync(css, 'utf8') !== styles ||
-      readFileSync(groupCss, 'utf8') !== GROUP_SETTINGS_CSS) {
+      readFileSync(groupCss, 'utf8') !== GROUP_SETTINGS_CSS || readFileSync(taskCss, 'utf8') !== taskStyles) {
     throw new Error('Run node scripts/build-bot-profile-panel.mjs to rebuild the Bot profile assets.');
   }
 } else {
   writeFileSync(file, gzipSync(bytes, { level: 9 }));
   writeFileSync(css, styles);
   writeFileSync(groupCss, GROUP_SETTINGS_CSS);
+  writeFileSync(taskCss, taskStyles);
 }

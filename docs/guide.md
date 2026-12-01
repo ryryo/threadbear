@@ -2339,12 +2339,12 @@ request stops further delivery for that request and its children.
 For a delegated request, **Give up waiting** lets the parent Bot carry on
 with its other work. If a reply arrives later, open the request to read it.
 
-Use **Background tasks** to start work on its own thread while continuing the
-original conversation. Open the task to answer its questions and approvals.
-You can send more instructions, stop the task, read the saved result or open
-the original conversation from the same list. Opening a personal Bot task
-from Bots and returning to its conversation keeps the Bots list in place.
-Retrying keeps the previous attempt available.
+Open **Background tasks** in a Bot or Group conversation to see its tasks
+beside the chat. You can read a saved result, send more instructions, answer
+an approval or stop the task while keeping your draft in the conversation.
+Use **Manage Bot tasks** in a Bot conversation to start a new task, open its
+own thread or retry it. Questions and approvals that need the full card are
+answered in that task’s thread. Retrying keeps the previous attempt available.
 
 Open **Teams** to group Bots, appoint a Chief and allow specific management
 actions. In a local Claude or new Codex conversation, you can ask the Chief to create

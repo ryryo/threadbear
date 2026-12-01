@@ -3,13 +3,21 @@ import { ceilingMode, lowerMode } from '../access.ts';
 import { ErrorCode, RpcError, type BotInputRef, type PermissionMode } from '../protocol.ts';
 import type { Runner, ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
+import { remoteCardShowsAll, summaryField } from '../tools.ts';
 import type { BotRepository } from './repository.ts';
 import { keepResult, resultText } from './handoff-result.ts';
 import { BackgroundBotTasks } from './task-service.ts';
-import type { SavedTask, StartTask, TaskJournal } from './task-journal.ts';
+import { belongsToConversation, type ConversationTaskSource, type SavedTask, type StartTask, type TaskJournal } from './task-journal.ts';
 
 type TaskDraft = Pick<StartTask, 'title' | 'brief' | 'operationId' | 'retryOf'> & { folder?: string };
 type TaskInput = NonNullable<BotInputRef['task']>;
+export type ConversationTaskTarget =
+  | Omit<ConversationTaskSource, 'privateBotId'>
+  | { groupId: string };
+type TaskReaderItem = {
+  seq?: number; kind: 'task-brief' | 'user' | 'bot' | 'steps'; text?: string;
+  tools?: { name: string; ok?: boolean }[];
+};
 type Options = { runner: Runner; repo: BotRepository; journal: TaskJournal; owns: () => boolean; parent: (id: string) => string | undefined;
   childRequests?: (threadId: string) => boolean;
   cancelChildRequests?: (threadId: string) => void;
@@ -17,6 +25,7 @@ type Options = { runner: Runner; repo: BotRepository; journal: TaskJournal; owns
   groupOrigin?: (rec: ThreadRecord) => SavedTask['group'];
   groupActive?: (task: SavedTask) => boolean | undefined;
   groupReply?: (task: SavedTask) => boolean;
+  groupMember?: (groupId: string, botId: string) => boolean;
 };
 
 export class BotTaskThreads {
@@ -204,6 +213,108 @@ export class BotTaskThreads {
   list(botId: string, before?: string) {
     this.options.repo.get(botId);
     return this.options.journal.list(botId, before);
+  }
+
+  private conversationSource(target: Exclude<ConversationTaskTarget, { groupId: string }>): ConversationTaskSource {
+    const { runner, repo, owns } = this.options;
+    const { rec, rt } = this.local(target.threadId);
+    const link = rec.botLink;
+    if (!owns() || runner.stopping || runner.draining || rt.moving || rec.moved || rec.archivedAt || rec.botWorker ||
+        !link || link.groupId || link.taskId || link.botId !== target.botId || link.conversationId !== target.conversationId ||
+        !repo.matchesConversation(target.botId, target.conversationId, target.threadId)) {
+      throw new RpcError(ErrorCode.notAllowed, 'This Bot conversation is unavailable.');
+    }
+    const bot = repo.get(target.botId);
+    const privateBotId = bot.privacy ? bot.id : undefined;
+    if (bot.archivedAt || bot.privacy?.moving || rec.privateBotId !== privateBotId) {
+      throw new RpcError(ErrorCode.notAllowed, 'This Bot conversation is unavailable.');
+    }
+    return { ...target, privateBotId };
+  }
+
+  conversationTasks(target: ConversationTaskTarget, before?: string) {
+    if ('groupId' in target) return this.options.journal.groupConversationTasks(target.groupId,
+      task => this.visibleGroupTask(task, target.groupId), before);
+    return this.options.journal.conversationTasks(this.conversationSource(target), before);
+  }
+
+  private visibleGroupTask(task: SavedTask, groupId: string): boolean {
+    return task.group?.groupId === groupId && !task.privateBotId && this.options.owns() &&
+      this.options.groupMember?.(groupId, task.botId) === true;
+  }
+
+  private conversationTask(target: ConversationTaskTarget, id: string) {
+    const task = this.options.journal.get(id);
+    const visible = 'groupId' in target ? this.visibleGroupTask(task, target.groupId)
+      : belongsToConversation(task, this.conversationSource(target));
+    if (!visible) throw new RpcError(ErrorCode.notAllowed, 'This task is not in this conversation.');
+    const execution = this.options.runner.threads.get(task.threadId);
+    if (execution && (execution.rt.deleted || execution.rt.moving || execution.rec.copied || execution.rec.moved)) {
+      throw new RpcError(ErrorCode.notAllowed, 'The task conversation is unavailable.');
+    }
+    if (execution) this.check(execution.rec);
+    return { task, execution };
+  }
+
+  readConversationTask(target: ConversationTaskTarget, id: string, beforeSeq?: number, showSteps = false) {
+    const { task, execution } = this.conversationTask(target, id);
+    const items: TaskReaderItem[] = [];
+    let firstSeq = 0;
+    if (execution) {
+      const history = this.options.runner.events(task.threadId, { beforeSeq, limit: 100 });
+      firstSeq = history.firstSeq;
+      const outcomes = new Map(history.events.filter(event => event.type === 'tool.result').map(event => [event.itemId, event.ok]));
+      for (const event of history.events) {
+        const seq = event.seq;
+        if (event.type === 'user.message') {
+          const kind = event.botInput?.id === `bot-task-input:${id}` ? 'task-brief' : 'user';
+          items.push({ seq, kind, text: event.text });
+        } else if (event.type === 'assistant.text' && !event.summary && !event.narration) {
+          items.push({ seq, kind: 'bot', text: event.text });
+        } else if (event.type === 'tool.call' && showSteps) {
+          items.push({ seq, kind: 'steps', tools: [{ name: event.name, ok: outcomes.get(event.itemId) }] });
+        }
+      }
+    }
+    if (!beforeSeq && !firstSeq && 'outcome' in task.state) {
+      const saved = task.state.outcome;
+      items.push({ kind: 'bot', text: this.taskResult(id).result?.text ?? saved.summary });
+    }
+    return { items, ...(firstSeq > 1 && { cursor: String(firstSeq) }) };
+  }
+
+  sendConversationTask(target: ConversationTaskTarget, id: string, text: string, operationId: string) {
+    this.conversationTask(target, id);
+    return this.send(id, text, operationId);
+  }
+
+  cancelConversationTask(target: ConversationTaskTarget, id: string, revision: number) {
+    this.conversationTask(target, id);
+    return this.cancel(id, revision);
+  }
+
+  conversationTaskApprovals(target: ConversationTaskTarget, id: string) {
+    const { task, execution } = this.conversationTask(target, id);
+    if (!execution || !execution.rt.approvals.size || 'outcome' in task.state) return [];
+    const log = this.options.runner.store.log(task.threadId);
+    const pending = execution.rt.approvals;
+    return log.read(Math.max(1, log.lastSeq - 199), log.lastSeq).flatMap(event => {
+      if (event.type !== 'approval.requested') return [];
+      const card = pending.get(event.approvalId);
+      if (card?.kind !== 'tool' || card.macOnly || card.plan || card.queued?.size ||
+          !event.options.includes('allow') ||
+          !remoteCardShowsAll(event.name, event.input, execution.rec.cwd, event.title)) return [];
+      return [{ id: event.approvalId, taskId: task.id, taskTitle: task.title, tool: event.name, at: Date.parse(event.ts),
+        detail: { text: event.title, code: summaryField(event.input)?.trim() }, reason: event.reason }];
+    });
+  }
+
+  answerConversationTask(target: ConversationTaskTarget, taskId: string, approvalId: string, decision: 'allow' | 'deny') {
+    if (!this.conversationTaskApprovals(target, taskId).some(card => card.id === approvalId)) {
+      throw new RpcError(ErrorCode.notAllowed, 'Open the task conversation to answer this request.');
+    }
+    const { task } = this.conversationTask(target, taskId);
+    return this.options.runner.respondApproval({ threadId: task.threadId, approvalId, decision, remote: true });
   }
 
   send(id: string, text: string, operationId: string) {

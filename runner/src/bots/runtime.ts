@@ -20,6 +20,7 @@ import { BotReviews, type BotReviewOptions } from './reviews.ts';
 import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
 import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ConversationMemoryConnection, type ProfileCreationNotice, type ProfileFolderConnection, type ProfileMemoryRequest } from './profile-panel.ts';
+import { taskConversationPanel } from './task-conversation-panel.ts';
 import { MemoryPanel, type MemoryMovePlace, type MemoryPanelLanguage } from './memory-panel.ts';
 import { install as installAvatarLibrary } from './ported/avatar-library.js';
 import { BotRequests } from './request-service.ts';
@@ -184,9 +185,11 @@ export class BotRuntime {
   status() {
     const reason = this.unavailable();
     const groups = this.groupsAvailable();
+    const tasks = this.tasksAvailable();
     return { enabled: this.options.owns(), available: reason === undefined,
-      requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
+      requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks, teams: this.teamsAvailable(),
       groups, groupSettings: groups, groupSettingsPanel: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
+      conversationTasks: tasks,
       memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
@@ -276,6 +279,29 @@ export class BotRuntime {
           return this.profilePanel.openGroup(groupId, details, () => authorized() && this.groupsAvailable(), groupDesktop,
             this.groupPanelPorts(groupId, read));
         }
+        if ('conversationTasks' in input.data) {
+          if (!connection) throw new RpcError(ErrorCode.notAllowed, 'Open conversation tasks from the local Threadbear app.');
+          const target = input.data.conversationTasks;
+          const service = this.tasks();
+          const available = () => authorized() && this.tasksAvailable();
+          const profile = (id: string) => {
+            const { name, color } = this.repo().get(id);
+            return { id, name, color };
+          };
+          if ('groupId' in target) {
+            const { groupId } = target;
+            const initial = this.groups().store.get(groupId).group;
+            const subject = () => {
+              if (!available() || !this.groupsAvailable()) return undefined;
+              const { group } = this.groups().store.get(groupId);
+              return !group.archivedAt && group.revision === initial.revision && group.teamId === initial.teamId
+                ? { id: groupId, name: group.title, members: group.memberIds } : undefined;
+            };
+            return this.profilePanel.openConversationTasks(connection, available, taskConversationPanel(service, target, subject, profile));
+          }
+          const subject = this.conversationBotPanelSubject(target, available);
+          return this.profilePanel.openConversationTasks(connection, available, taskConversationPanel(service, target, subject, profile));
+        }
         if ('create' in input.data) {
           const start = input.data.start;
           const catalog = new BotCreationCatalog(this.options.runner());
@@ -316,23 +342,8 @@ export class BotRuntime {
         if ('botMemory' in input.data || 'groupMemory' in input.data) {
           if (!connection) throw new RpcError(ErrorCode.notAllowed, 'Open conversation memory from the local Threadbear app.');
           if ('botMemory' in input.data) {
-            const { botId, conversationId, threadId } = input.data.botMemory;
-            const privacyOperation = this.repo().get(botId).privacy?.operationId;
-            const describe = () => {
-              if (!authorized() || this.options.peerOwns?.(threadId) || this.options.threadUnavailableForAttachment?.(threadId)) return undefined;
-              const runner = this.options.runner();
-              const state = runner.threads.get(threadId);
-              const link = state?.rec.botLink;
-              if (runner.stopping || runner.draining || !state || state.rt.deleted || state.rt.moving ||
-                  state.rec.archivedAt || state.rec.copied || state.rec.moved || state.rec.botWorker ||
-                  link?.botId !== botId || link?.conversationId !== conversationId || link?.groupId || link?.taskId) return undefined;
-              const repo = this.repo();
-              if (!repo.matchesConversation(botId, conversationId, threadId)) return undefined;
-              const bot = repo.get(botId);
-              return !bot.archivedAt && !bot.privacy?.moving && bot.privacy?.operationId === privacyOperation &&
-                state.rec.privateBotId === (bot.privacy ? botId : undefined)
-                ? { id: botId, name: bot.name } : undefined;
-            };
+            const { botId, threadId } = input.data.botMemory;
+            const describe = this.conversationBotPanelSubject(input.data.botMemory, authorized);
             return this.profilePanel.openConversationMemory('/bot-memory', connection, authorized, describe,
               language => this.originalMemoryPanel(botId, language), this.reviewDeps && {
                 list: () => this.reviews().pendingProposals(botId, threadId),
@@ -378,6 +389,26 @@ export class BotRuntime {
         if (!this.profilePanel) throw new RpcError(ErrorCode.notAllowed, 'This Bot folder dialog is closed.');
         return this.profilePanel.chooseFolder(params, owner);
       },
+    };
+  }
+
+  private conversationBotPanelSubject({ botId, conversationId, threadId }: { botId: string; conversationId: string; threadId: string },
+    authorized: () => boolean) {
+    const privacyOperation = this.repo().get(botId).privacy?.operationId;
+    return () => {
+      if (!authorized() || this.options.peerOwns?.(threadId) || this.options.threadUnavailableForAttachment?.(threadId)) return undefined;
+      const runner = this.options.runner();
+      const state = runner.threads.get(threadId);
+      const link = state?.rec.botLink;
+      if (runner.stopping || runner.draining || !state || state.rt.deleted || state.rt.moving ||
+          state.rec.archivedAt || state.rec.copied || state.rec.moved || state.rec.botWorker ||
+          link?.botId !== botId || link?.conversationId !== conversationId || link?.groupId || link?.taskId) return undefined;
+      const repo = this.repo();
+      if (!repo.matchesConversation(botId, conversationId, threadId)) return undefined;
+      const bot = repo.get(botId);
+      return !bot.archivedAt && !bot.privacy?.moving && bot.privacy?.operationId === privacyOperation &&
+        state.rec.privateBotId === (bot.privacy ? botId : undefined)
+        ? { id: botId, name: bot.name } : undefined;
     };
   }
 
@@ -1235,6 +1266,12 @@ export class BotRuntime {
       cancelChildRequests: id => { if (this.requestsAvailable()) this.requests().cancelFrom(id); },
       parentCancelled: id => this.requestsAvailable() && this.requests().cancelled(id),
       groupOrigin: rec => this.groupsAvailable() ? this.groups().taskOrigin(rec) : undefined,
+      groupMember: (groupId, botId) => {
+        if (!this.groupsAvailable()) return false;
+        const { store } = this.groups();
+        const { group } = store.get(groupId);
+        return !group.archivedAt && Boolean(store.member(group, botId));
+      },
       groupActive: task => this.groupsAvailable() ? this.groups().taskActive(task) : undefined,
       groupReply: task => {
         if (!this.groupsAvailable() || !this.groups().taskReply(task)) return false;

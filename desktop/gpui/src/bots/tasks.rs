@@ -1,4 +1,5 @@
 use super::*;
+use threadbear_core::trn;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,18 +117,54 @@ impl Threadbear {
             })
             .count();
         let label = match active {
-            0 => "Background tasks".to_string(),
-            1 => "1 active background task".to_string(),
-            _ => format!("{active} active background tasks"),
+            0 => tr!("Background tasks").to_string(),
+            _ => trn!(
+                "1 active background task",
+                "{count} active background tasks",
+                active
+            ),
         };
         let bot = link.bot_id.clone();
         let thread = thread.id.clone();
+        let manage_bot = bot.clone();
+        let manage_thread = thread.clone();
+        let has_island = self.can_open_conversation_tasks(cx);
         Some(
-            bot_button("thread-background-tasks", label, self.bots.busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_bot_from_thread(bot.clone(), thread.clone(), cx);
-                    this.bots.tab = Tab::Tasks;
-                    cx.notify();
+            h_flex()
+                .gap(px(4.))
+                .child(
+                    bot_button("thread-background-tasks", label, self.bots.busy).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            if this.can_open_conversation_tasks(cx) {
+                                if this
+                                    .open_thread()
+                                    .is_some_and(|current| current.id == thread)
+                                {
+                                    this.open_conversation_tasks(
+                                        conversation_memory::Target::Bot(bot.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            } else {
+                                this.open_bot_from_thread(bot.clone(), thread.clone(), cx);
+                                this.bots.tab = Tab::Tasks;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+                .children(has_island.then(|| {
+                    bot_button(
+                        "thread-manage-tasks",
+                        tr!("Manage Bot tasks"),
+                        self.bots.busy,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_bot_from_thread(manage_bot.clone(), manage_thread.clone(), cx);
+                        this.bots.tab = Tab::Tasks;
+                        cx.notify();
+                    }))
                 }))
                 .into_any_element(),
         )

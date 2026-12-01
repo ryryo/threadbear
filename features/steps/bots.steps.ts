@@ -5,7 +5,7 @@ import { Given, Then, When } from '@cucumber/cucumber';
 import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
-import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_CHIEF_GROUP_ACTIONS, BOT_CHIEF_GROUP_POST, BOT_CHIEF_GROUP_TODO, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE } from '../../runner/test/helpers/managed-runner.ts';
+import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_CHIEF_GROUP_ACTIONS, BOT_CHIEF_GROUP_POST, BOT_CHIEF_GROUP_TODO, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE, BOT_GROUP_TASK_FIXTURE_TITLE } from '../../runner/test/helpers/managed-runner.ts';
 import type { Team } from '../../runner/src/bots/team-state.ts';
 import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
@@ -1644,6 +1644,12 @@ async function seeRequestResult(world: BotWorld, text: string) {
 
 type TaskWorld = BotWorld & { taskBot?: string; taskOrigin?: string; taskThread?: string };
 
+async function openTaskManagement(world: TaskWorld) {
+  const hasManagement = await world.app.do({ cmd: 'a11y', label: 'Manage Bot tasks' })
+    .then(out => out.startsWith('ok '), () => false);
+  await click(world, hasManagement ? 'Manage Bot tasks' : 'Background tasks');
+}
+
 When('I open a Bot conversation ready for a background task', async function (this: TaskWorld) {
   assert.ok(this.app instanceof GpuiDriver);
   const ready = await this.app.withManagedRunner(async client => {
@@ -1664,7 +1670,7 @@ When('I start a background task from that conversation', async function (this: T
   assert.ok(this.app instanceof GpuiDriver);
   await this.until('the originating conversation is loaded', d =>
     d.selection?.id === this.taskOrigin && d.transcript.state === 'loaded');
-  await click(this, 'Background tasks');
+  await openTaskManagement(this);
   await click(this, 'New background task');
   await this.app.do({ cmd: 'type', here: true, text: '見出し案\n背景で見出し案を考える' });
   await click(this, 'Save');
@@ -1690,7 +1696,47 @@ When('I start a background task from that conversation', async function (this: T
 When("I open this Bot's background tasks", async function (this: TaskWorld) {
   await this.until('the originating conversation is loaded', d =>
     d.selection?.id === this.taskOrigin && d.transcript.state === 'loaded');
+  await openTaskManagement(this);
+});
+
+When('I open the Task Island in the current Bot conversation', async function (this: TaskWorld) {
   await click(this, 'Background tasks');
+  this.profileUrl = await this.until('the conversation Task Island loads alongside the chat', dump =>
+    dump.selection?.id === this.taskOrigin
+      ? profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key
+      : undefined, 75_000);
+});
+
+When('I open the finished task in the Task Island', async function (this: TaskWorld) {
+  const selector = '.tb-task-history button[title="見出し案"]';
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
+});
+
+Then('I read the full task reply alongside the same conversation', async function (this: TaskWorld) {
+  await waitForOriginalMemory(this, '.bt-tread-bot', BOT_FIXTURE_REPLY);
+  const dump = await this.app.dump();
+  assert.equal(dump.selection?.id, this.taskOrigin);
+  assert.equal(dump.composer.text, dailyBotDraft);
+});
+
+When('I close the conversation Task Island', async function (this: TaskWorld) {
+  await click(this, 'Close tasks');
+  await this.until('the conversation retains its draft when the Task Island closes', dump =>
+    dump.selection?.id === this.taskOrigin && dump.composer.text === dailyBotDraft &&
+      !profilePages(dump).some(page => page.key === this.profileUrl));
+});
+
+When('I read the background title check in the Group Task Island', async function (this: GroupWorld) {
+  await click(this, 'Background tasks');
+  this.profileUrl = await this.until('the Group Task Island loads alongside the chat', dump =>
+    profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key, 75_000);
+  const selector = `.tb-task-history button[title="${BOT_GROUP_TASK_FIXTURE_TITLE}"]`;
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
+  await waitForOriginalMemory(this, '.bt-tread-bot', BOT_FIXTURE_REPLY);
+  await click(this, 'Close tasks');
+  await this.until('the Group Task Island closes', dump => !profilePages(dump).some(page => page.key === this.profileUrl));
 });
 
 When('I read the saved background task result', async function (this: TaskWorld) {

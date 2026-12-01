@@ -45,6 +45,11 @@ export type SavedTask = Omit<StartTask, 'brief'> & {
   updatedAt: string;
   state: TaskState;
 };
+export type ConversationTaskSource = { botId: string; threadId: string; conversationId: string; privateBotId?: string };
+export function belongsToConversation(task: SavedTask, source: ConversationTaskSource): boolean {
+  return task.group === undefined && task.botId === source.botId && task.sourceThreadId === source.threadId &&
+    task.sourceConversationId === source.conversationId && task.privateBotId === source.privateBotId;
+}
 type Writer = (file: string, body: string, mode: number) => void;
 
 export const BOT_WORKSPACE_CONCURRENCY = 4;
@@ -182,7 +187,19 @@ export class TaskJournal {
   }
 
   list(botId: string, before?: string): { rows: SavedTask[]; more?: string } {
-    const all = [...this.rows.values()].filter(row => row.botId === botId).reverse();
+    return this.page(row => row.botId === botId, before);
+  }
+
+  conversationTasks(source: ConversationTaskSource, before?: string) {
+    return this.page(row => belongsToConversation(row, source), before);
+  }
+
+  groupConversationTasks(groupId: string, visible: (task: SavedTask) => boolean, before?: string) {
+    return this.page(row => row.group?.groupId === groupId && visible(row), before);
+  }
+
+  private page(matches: (row: SavedTask) => boolean, before?: string): { rows: SavedTask[]; more?: string } {
+    const all = [...this.rows.values()].filter(matches).reverse();
     const index = before ? all.findIndex(row => row.id === before) : -1;
     if (before && index < 0) throw new Error('Invalid task history cursor');
     const rows = all.slice(index + 1, index + 51);

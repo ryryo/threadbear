@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { BotConversations } from '../../../src/bots/conversations.ts';
+import { ProfilePanelServer } from '../../../src/bots/profile-panel.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotRequests } from '../../../src/bots/request-service.ts';
 import { TaskJournal } from '../../../src/bots/task-journal.ts';
 import { BotTaskThreads } from '../../../src/bots/task-threads.ts';
+import { taskConversationPanel } from '../../../src/bots/task-conversation-panel.ts';
 import { atomicWriteFileSync } from '../../../src/fsutil.ts';
 import { makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
 
-test('a native background Task has one separate Thread and returns its saved result to its origin', async () => {
+test('a native background Task has one separate Thread and returns its saved result to its origin', async t => {
   const home = tmpDir();
   const root = join(home, 'bots');
   let conversations: BotConversations;
@@ -26,6 +28,7 @@ test('a native background Task has one separate Thread and returns its saved res
   conversations = new BotConversations(h.runner, repo, root);
   const bot = repo.create({ name: '編集者' });
   const origin = conversations.create(bot.id, 'foreground');
+  const other = conversations.create(bot.id, 'other conversation');
   const makeService = (runner = h.runner) => new BotTaskThreads({
     runner, repo, journal: new TaskJournal(root, atomicWriteFileSync, () => {}),
     owns: () => true, parent: () => undefined,
@@ -42,19 +45,30 @@ test('a native background Task has one separate Thread and returns its saved res
   ]);
   assert.equal(duplicate.id, task.id);
   assert.notEqual(task.threadId, origin.threadId);
-  assert.deepEqual(repo.conversations(bot.id).map(row => row.threadId), [origin.threadId]);
+  assert.equal(repo.conversations(bot.id).length, 2);
+  const source = { botId: bot.id, threadId: origin.threadId, conversationId: origin.id };
+  const otherSource = { botId: bot.id, threadId: other.threadId, conversationId: other.id };
+  assert.deepEqual(service.conversationTasks(source).rows.map(row => row.id), [task.id]);
+  assert.deepEqual(service.conversationTasks(otherSource).rows, []);
+  assert.throws(() => service.readConversationTask(otherSource, task.id), /not in this conversation/);
+  assert.throws(() => service.sendConversationTask(otherSource, task.id, 'wrong conversation', 'wrong'), /not in this conversation/);
+  assert.throws(() => service.cancelConversationTask(otherSource, task.id, task.revision), /not in this conversation/);
+  assert.throws(() => service.conversationTasks({ ...otherSource, conversationId: source.conversationId }), /unavailable/);
   await tick();
   const worker = h.adapter.last;
   worker.init();
   assert.equal(worker.opts.threadId, task.threadId);
-  const approval = h.runner.requestAgentApproval(task.threadId, {
-    name: 'mcp__threadbear__task_fixture', title: 'Approve this task step', input: { step: 'Check a title' },
+  const approval = worker.sink.requestApproval({
+    name: 'Bash', title: 'Check the title', input: { command: 'printf fixture' },
+    canAlwaysAllow: false, signal: new AbortController().signal,
   });
   await tick();
   const card = h.events(task.threadId).find(event => event.type === 'approval.requested');
   assert.ok(card);
   assert.ok(!h.events(origin.threadId).some(event => event.type === 'approval.requested'));
-  h.runner.respondApproval({ threadId: task.threadId, approvalId: card.approvalId, decision: 'allow' });
+  assert.deepEqual(service.conversationTaskApprovals(source, task.id).map(item => item.detail.code), ['printf fixture']);
+  assert.throws(() => service.answerConversationTask(otherSource, task.id, card.approvalId, 'allow'), /not in this conversation/);
+  service.answerConversationTask(source, task.id, card.approvalId, 'allow');
   assert.equal((await approval).decision, 'allow');
   const full = '背景Taskの長い日本語の答え。'.repeat(400);
   worker.text('answer', full);
@@ -62,6 +76,29 @@ test('a native background Task has one separate Thread and returns its saved res
   await tick();
   service.recover(task.threadId);
   assert.deepEqual(service.taskResult(task.id).result, { text: full, whole: true });
+  const { items } = service.readConversationTask(source, task.id);
+  assert.ok(items.some(item => item.kind === 'task-brief' && item.text?.includes('修正案を出す')));
+  assert.ok(items.some(item => item.kind === 'bot' && item.text === full));
+  const panel = new ProfilePanelServer({ read: id => repo.get(id), countMemory: () => 0,
+    update: (id, revision, patch) => repo.update(id, revision, patch) });
+  t.after(() => panel.dispose());
+  const owner = { owner: Symbol(), closed: () => {} };
+  const open = (target: typeof source) => panel.openConversationTasks(owner, () => true,
+    taskConversationPanel(service, target, () => ({ id: bot.id, name: bot.name }), id => repo.get(id)));
+  const ours = await open(source);
+  const address = new URL(ours.url);
+  const callPanel = (lease: string, body: object, origin = address.origin) =>
+    fetch(new URL('/api/conversation-tasks', address), { method: 'POST',
+      headers: { origin, 'content-type': 'application/json', 'x-threadbear-profile': lease }, body: JSON.stringify(body) });
+  assert.match(await (await fetch(address)).text(), /task-island\.css/);
+  assert.equal((await callPanel(ours.id, { action: 'list' }, 'http://localhost')).status, 403);
+  const result = await callPanel(ours.id, { action: 'read', taskId: task.id, showSteps: false });
+  assert.equal(result.status, 200);
+  const page = await result.json() as { items: typeof items };
+  assert.ok(page.items.some(item => item.text === full));
+  const elsewhere = await open(otherSource);
+  assert.equal((await callPanel(ours.id, { action: 'list' })).status, 403);
+  assert.equal((await callPanel(elsewhere.id, { action: 'read', taskId: task.id, showSteps: false })).status, 409);
   assert.equal(foreground.sent.length, 1);
   assert.equal(h.store.load(origin.threadId)?.queue.filter(input => input.botInput?.task?.id === task.id).length, 1);
   service.recover(task.threadId);
