@@ -324,8 +324,9 @@ export class BotRepository {
     const member = bot.archivedAt ? undefined : { id: bot.id, name: bot.name, private: Boolean(bot.privacy) };
     const chiefIds = setChief(current.chiefIds, member, change.main, change);
     const grantByChief = Object.fromEntries(Object.entries(current.grantByChief).filter(([chief]) => chiefIds.includes(chief)));
+    const reordersChiefs = change.primary && change.replace === undefined && current.chiefIds.includes(botId);
     return this.saveTeam({
-      ...current, chiefIds, chiefEnabled: change.main || current.chiefEnabled,
+      ...current, chiefIds, chiefEnabled: current.chiefEnabled || (change.main && !reordersChiefs),
       grantByChief, revision: current.revision + 1,
     }, { at, kind: 'chief', botId });
   }

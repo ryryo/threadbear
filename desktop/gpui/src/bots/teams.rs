@@ -23,6 +23,64 @@ struct TeamChange {
     reason: Option<String>,
 }
 
+// DS-Bot settings.js groups the ordered Main Bots and the roster in separate
+// SetSection cards. Keep those rows in the native owner view, with the existing
+// Chief grant editor opened from its Chief's row.
+fn team_card(title: impl Into<SharedString>, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    let mut card = v_flex()
+        .w_full()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(style::card_border(cx))
+        .bg(style::card_background(cx));
+    for (index, row) in rows.into_iter().enumerate() {
+        card = card.child(
+            div()
+                .min_h(px(48.))
+                .px(px(16.))
+                .py(px(10.))
+                .when(index > 0, |row| {
+                    row.border_t_1().border_color(style::hairline(cx))
+                })
+                .child(row),
+        );
+    }
+    v_flex()
+        .gap(px(6.))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .child(card)
+        .into_any_element()
+}
+
+fn team_bot_identity(bot: &Profile, cx: &App) -> Div {
+    let avatar = marks::picture(
+        &bot.pictures,
+        &bot.avatar,
+        bot.roster_mark.as_ref(),
+        cx.theme().is_dark(),
+        28.,
+    );
+    h_flex()
+        .flex_1()
+        .min_w(px(140.))
+        .gap(px(10.))
+        .child(div().size(px(28.)).flex_none().children(avatar))
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(div().text_ellipsis().child(bot.name.clone()))
+                .when(!bot.role.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .text_color(style::secondary_text(cx))
+                            .child(bot.role.clone()),
+                    )
+                }),
+        )
+}
+
 impl Threadbear {
     pub(super) fn open_bot_teams(&mut self, cx: &mut Context<Self>) {
         self.bots.workspace_move.visible = false;
@@ -129,7 +187,7 @@ impl Threadbear {
             bot_button("bots-new-team", tr!("New team"), disabled)
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.edit_bot(Edit::NewTeam, String::new(), window, cx)
+                    this.edit_bot(Edit::NewTeam(Vec::new()), String::new(), window, cx)
                 })),
         );
         for team in &self.bots.teams {
@@ -170,75 +228,227 @@ impl Threadbear {
         page.into_any_element()
     }
 
+    fn unassigned_team_bots(&self) -> impl Iterator<Item = &Profile> {
+        self.bots.list.iter().filter(|bot| {
+            bot.archived_at.is_none()
+                && !self
+                    .bots
+                    .teams
+                    .iter()
+                    .any(|team| team.member_ids.contains(&bot.id))
+        })
+    }
+
+    pub(super) fn render_team_member_picker(
+        &self,
+        members: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut choices = Vec::new();
+        for bot in self.unassigned_team_bots() {
+            let id = bot.id.clone();
+            let selected = members.contains(&id);
+            let label = if selected {
+                threadbear_core::trf!("Deselect {name}", name = bot.name)
+            } else {
+                threadbear_core::trf!("Select {name}", name = bot.name)
+            };
+            choices.push(
+                h_flex()
+                    .gap(px(10.))
+                    .flex_wrap()
+                    .child(team_bot_identity(bot, cx))
+                    .child(
+                        bot_button(
+                            SharedString::from(format!("select-team-member-{id}")),
+                            label,
+                            self.bots.busy,
+                        )
+                        .when(selected, |button| button.primary())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.bots.busy {
+                                return;
+                            }
+                            if let Some(Edit::NewTeam(members)) =
+                                this.bots.editor.as_mut().map(|editor| &mut editor.kind)
+                            {
+                                if let Some(at) = members.iter().position(|member| member == &id) {
+                                    members.remove(at);
+                                } else {
+                                    members.push(id.clone());
+                                }
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if choices.is_empty() {
+            choices.push(div().child(tr!("No unassigned Bots.")).into_any_element());
+        }
+        team_card(tr!("Team members"), choices, cx)
+    }
+
     fn render_bot_team(&self, team: &TeamCard, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.bots.busy;
         let id = team.id.clone();
         let revision = team.revision;
         let current = team.title.clone();
-        let mut actions = h_flex().gap(px(6.)).flex_wrap().child(
-            bot_button("bot-team-rename", tr!("Rename team"), busy).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.edit_bot(
-                        Edit::RenameTeam(id.clone(), revision),
-                        current.clone(),
-                        window,
-                        cx,
-                    )
-                },
-            )),
-        );
-        if !team.chief_ids.is_empty() {
-            actions = actions.child(self.team_action("bot-chief-enable", if team.chief_enabled { tr!("Turn off Chief tools") } else { tr!("Turn on Chief tools") }, "bots.teams.update",
-                json!({ "teamId": team.id, "expectedRevision": team.revision, "chiefEnabled": !team.chief_enabled }), cx));
+        let name = h_flex()
+            .justify_between()
+            .gap(px(10.))
+            .flex_wrap()
+            .child(div().child(team.title.clone()))
+            .child(
+                bot_button("bot-team-rename", tr!("Rename team"), busy).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.edit_bot(
+                            Edit::RenameTeam(id.clone(), revision),
+                            current.clone(),
+                            window,
+                            cx,
+                        )
+                    },
+                )),
+            );
+        let members: Vec<_> = team
+            .member_ids
+            .iter()
+            .filter_map(|id| self.bots.list.iter().find(|bot| &bot.id == id))
+            .collect();
+        let mut membership: Vec<_> = members
+            .iter()
+            .map(|bot| self.render_team_member(team, bot, true, cx))
+            .collect();
+        if membership.is_empty() {
+            membership.push(
+                div()
+                    .child(tr!("This team has no members."))
+                    .into_any_element(),
+            );
         }
-        let mut page = v_flex().gap(px(10.)).child(actions);
-        for bot in &self.bots.list {
-            if bot.archived_at.is_some() {
-                continue;
-            }
-            let member = team.member_ids.contains(&bot.id);
-            let listed_elsewhere = self
-                .bots
-                .teams
-                .iter()
-                .any(|other| other.id != team.id && other.member_ids.contains(&bot.id));
-            if listed_elsewhere {
-                continue;
-            }
-            let chief = team.chief_ids.contains(&bot.id);
-            let members: Vec<_> = if member {
-                team.member_ids
-                    .iter()
-                    .filter(|id| *id != &bot.id)
-                    .cloned()
-                    .collect()
-            } else {
-                team.member_ids
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::once(bot.id.clone()))
-                    .collect()
-            };
-            let mut row = h_flex()
-                .gap(px(6.))
-                .flex_wrap()
-                .child(div().min_w(px(120.)).child(bot.name.clone()));
-            if !chief {
-                row = row.child(self.team_action(SharedString::from(format!("bot-team-member-{}", bot.id)),
-                    if member {
-                        threadbear_core::trf!("Remove {name}", name = bot.name)
-                    } else {
-                        threadbear_core::trf!("Add {name}", name = bot.name)
-                    }, "bots.teams.update",
-                    json!({ "teamId": team.id, "expectedRevision": team.revision, "memberIds": members }), cx));
-            }
-            if member && bot.privacy.is_none() {
-                row = row.children(self.render_chief_tools(team, bot, cx));
-            }
-            page = page.child(row);
-        }
-        page.child(self.render_team_history(team, cx))
+        let available: Vec<_> = self
+            .unassigned_team_bots()
+            .map(|bot| self.render_team_member(team, bot, false, cx))
+            .collect();
+        v_flex()
+            .gap(px(18.))
+            .child(team_card(
+                tr!("Team name"),
+                vec![name.into_any_element()],
+                cx,
+            ))
+            .child(self.render_team_chiefs(team, &members, cx))
+            .child(team_card(tr!("Team members"), membership, cx))
+            .when(!available.is_empty(), |page| {
+                page.child(team_card(tr!("Unassigned Bots"), available, cx))
+            })
+            .child(self.render_team_history(team, cx))
             .into_any_element()
+    }
+
+    fn render_team_member(
+        &self,
+        team: &TeamCard,
+        bot: &Profile,
+        member: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut row = h_flex()
+            .gap(px(10.))
+            .flex_wrap()
+            .child(team_bot_identity(bot, cx));
+        if team.chief_ids.contains(&bot.id) {
+            row = row.child(
+                div()
+                    .text_color(style::secondary_text(cx))
+                    .child(tr!("Chief")),
+            );
+        } else {
+            let mut members = team.member_ids.clone();
+            let label = if member {
+                members.retain(|id| id != &bot.id);
+                threadbear_core::trf!("Remove {name}", name = bot.name)
+            } else {
+                members.push(bot.id.clone());
+                threadbear_core::trf!("Add {name}", name = bot.name)
+            };
+            row = row.child(self.team_action(
+                SharedString::from(format!("bot-team-member-{}", bot.id)),
+                label,
+                "bots.teams.update",
+                json!({ "teamId": team.id, "expectedRevision": team.revision, "memberIds": members }),
+                cx,
+            ));
+        }
+        row.into_any_element()
+    }
+
+    fn render_team_chiefs(
+        &self,
+        team: &TeamCard,
+        members: &[&Profile],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = Vec::new();
+        if !team.chief_ids.is_empty() {
+            let (state, label) = if team.chief_enabled {
+                (tr!("Chief tools are on"), tr!("Turn off Chief tools"))
+            } else {
+                (tr!("Chief tools are off"), tr!("Turn on Chief tools"))
+            };
+            rows.push(h_flex().gap(px(10.)).justify_between().flex_wrap()
+                .child(state)
+                .child(self.team_action(
+                    "bot-chief-enable",
+                    label,
+                    "bots.teams.update",
+                    json!({ "teamId": team.id, "expectedRevision": team.revision, "chiefEnabled": !team.chief_enabled }),
+                    cx,
+                ))
+                .into_any_element());
+        }
+        for id in &team.chief_ids {
+            if let Some(bot) = members.iter().find(|bot| &bot.id == id) {
+                let primary = team.chief_ids.first() == Some(id);
+                rows.push(
+                    h_flex()
+                        .gap(px(10.))
+                        .flex_wrap()
+                        .child(team_bot_identity(bot, cx))
+                        .when(primary, |row| {
+                            row.child(
+                                div()
+                                    .text_color(style::secondary_text(cx))
+                                    .child(tr!("Primary Chief")),
+                            )
+                        })
+                        .child(self.render_chief_tools(team, bot, cx))
+                        .into_any_element(),
+                );
+            }
+        }
+        for bot in members.iter().filter(|bot| {
+            bot.archived_at.is_none() && bot.privacy.is_none() && !team.chief_ids.contains(&bot.id)
+        }) {
+            rows.push(
+                h_flex()
+                    .gap(px(10.))
+                    .flex_wrap()
+                    .child(team_bot_identity(bot, cx))
+                    .child(self.render_chief_tools(team, bot, cx))
+                    .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .child(tr!("No Team members can be appointed Chief."))
+                    .into_any_element(),
+            );
+        }
+        team_card(tr!("Chiefs"), rows, cx)
     }
 
     pub(super) fn team_has_chief(&self, team: &str, chief: &str) -> bool {
@@ -253,10 +463,19 @@ impl Threadbear {
         team: &TeamCard,
         bot: &Profile,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let chief = team.chief_ids.contains(&bot.id);
-        let mut actions = h_flex().gap(px(6.));
+        let mut actions = h_flex().gap(px(6.)).flex_wrap();
         if chief {
+            if team.chief_ids.first() != Some(&bot.id) {
+                actions = actions.child(self.team_action(
+                    SharedString::from(format!("bot-primary-chief-{}", bot.id)),
+                    threadbear_core::trf!("Make {name} primary Chief", name = bot.name),
+                    "bots.teams.setChief",
+                    json!({ "teamId": team.id, "expectedRevision": team.revision, "botId": bot.id, "main": true, "primary": true }),
+                    cx,
+                ));
+            }
             if team.chief_ids.len() > 1 {
                 actions = actions.child(self.team_action(SharedString::from(format!("remove-chief-{}", bot.id)), threadbear_core::trf!("Remove {name} as Chief", name = bot.name),
                     "bots.teams.setChief", json!({ "teamId": team.id, "expectedRevision": team.revision, "botId": bot.id, "main": false }), cx));
@@ -268,31 +487,22 @@ impl Threadbear {
                 || "{}".to_string(),
                 |value| serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into()),
             );
-            return Some(
-                actions
-                    .child(div().child(tr!("Chief")))
-                    .child(
-                        bot_button(
-                            SharedString::from(format!("bot-chief-grants-{}", bot.id)),
-                            threadbear_core::trf!("Edit grants for {name}", name = bot.name),
-                            self.bots.busy,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if this.uses_original_chief_grants(cx) {
-                                    this.open_original_chief_grants(
-                                        team_id.clone(),
-                                        chief_id.clone(),
-                                        cx,
-                                    );
-                                } else {
-                                    this.edit_bot(edit.clone(), grant.clone(), window, cx);
-                                }
-                            },
-                        )),
+            return actions
+                .child(
+                    bot_button(
+                        SharedString::from(format!("bot-chief-grants-{}", bot.id)),
+                        threadbear_core::trf!("Edit grants for {name}", name = bot.name),
+                        self.bots.busy,
                     )
-                    .into_any_element(),
-            );
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.uses_original_chief_grants(cx) {
+                            this.open_original_chief_grants(team_id.clone(), chief_id.clone(), cx);
+                        } else {
+                            this.edit_bot(edit.clone(), grant.clone(), window, cx);
+                        }
+                    })),
+                )
+                .into_any_element();
         }
         let label = if team.chief_ids.is_empty() {
             threadbear_core::trf!("Make {name} Chief", name = bot.name)
@@ -305,17 +515,15 @@ impl Threadbear {
             actions = actions.child(self.team_action(SharedString::from(format!("add-chief-{}", bot.id)), threadbear_core::trf!("Add {name} as Chief", name = bot.name),
                 "bots.teams.setChief", json!({ "teamId": team.id, "expectedRevision": team.revision, "botId": bot.id, "main": true }), cx));
         }
-        Some(
-            actions
-                .child(self.team_action(
-                    SharedString::from(format!("bot-make-chief-{}", bot.id)),
-                    label,
-                    "bots.teams.setChief",
-                    params,
-                    cx,
-                ))
-                .into_any_element(),
-        )
+        actions
+            .child(self.team_action(
+                SharedString::from(format!("bot-make-chief-{}", bot.id)),
+                label,
+                "bots.teams.setChief",
+                params,
+                cx,
+            ))
+            .into_any_element()
     }
 
     fn team_action(
@@ -332,11 +540,7 @@ impl Threadbear {
     }
 
     fn render_team_history(&self, team: &TeamCard, cx: &App) -> AnyElement {
-        let mut history = v_flex().gap(px(4.)).child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr!("Changes")),
-        );
+        let mut history = Vec::new();
         for event in team.audit.iter().rev() {
             let who = event
                 .bot_id
@@ -363,11 +567,19 @@ impl Threadbear {
             } else {
                 threadbear_core::trf!("{title} · {at}", title = title, at = event.at)
             };
-            history = history.child(div().text_color(style::secondary_text(cx)).child(line));
-            if let Some(reason) = &event.reason {
-                history = history.child(div().child(reason.clone()));
-            }
+            history.push(
+                v_flex()
+                    .gap(px(4.))
+                    .child(div().text_color(style::secondary_text(cx)).child(line))
+                    .children(
+                        event
+                            .reason
+                            .as_ref()
+                            .map(|reason| div().child(reason.clone())),
+                    )
+                    .into_any_element(),
+            );
         }
-        history.into_any_element()
+        team_card(tr!("Changes"), history, cx)
     }
 }

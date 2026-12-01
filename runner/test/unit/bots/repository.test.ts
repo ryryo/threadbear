@@ -31,6 +31,26 @@ test('the ported roster rejects names that cannot be mentioned', t => {
   assert.equal(roster.update(writer.id, writer.revision, { name: '新 Writer' }).name, '新 Writer');
 });
 
+test('moving an existing Chief first preserves paused tools and both grants', t => {
+  const { open } = fixture(t);
+  const repo = open();
+  const editor = repo.create({ name: 'Editor' });
+  const writer = repo.create({ name: 'Writer' });
+  const at = '2026-12-02T00:00:00.000Z';
+  let team = repo.createTeam('Editorial', [editor.id, writer.id], at);
+  team = repo.setChief(team.id, team.revision, editor.id, { main: true }, at);
+  team = repo.setChief(team.id, team.revision, writer.id, { main: true }, at);
+  team = repo.setTeamGrants(team.id, team.revision, editor.id, { stopOtherBot: { botIds: [writer.id] } }, at);
+  team = repo.setTeamGrants(team.id, team.revision, writer.id, { stopOtherBot: { botIds: [editor.id] } }, at);
+  team = repo.updateTeam(team.id, team.revision, { chiefEnabled: false }, at);
+
+  const moved = repo.setChief(team.id, team.revision, writer.id, { main: true, primary: true }, at);
+  assert.deepEqual(moved.chiefIds, [writer.id, editor.id]);
+  assert.equal(moved.chiefEnabled, false);
+  assert.deepEqual(moved.grantByChief, team.grantByChief);
+  assert.deepEqual(open().team(team.id), moved);
+});
+
 test('a failed save does not leave the Bot registered in memory', t => {
   const { root, open } = fixture(t);
   const repo = open();

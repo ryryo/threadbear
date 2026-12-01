@@ -605,6 +605,31 @@ Feature: Bot workspace
     And I replace the Chief with "Writer"
     Then "Writer" is the Chief of the Bot team
 
+  @bots.teams @bots @swift-pending
+  Scenario: Team creation saves the selected members and the owner can move a Chief first
+    Given the app is connected to an isolated Bot Runner
+    And the isolated Runner has saved Bot "Editor"
+    And the isolated Runner has saved Bot "Writer"
+    And the isolated Runner has saved Bot "Researcher"
+    When I open the saved Bot "Editor" from the Bots workspace
+    And I start a Team draft named "Discarded"
+    And I select "Researcher" for the Team draft
+    And I cancel the Team draft
+    Then the isolated Runner still has no saved teams
+    When I start a Team draft named "Editorial"
+    And I select "Writer" for the Team draft
+    And I select "Editor" for the Team draft
+    And I save the Team draft
+    Then the Team "Editorial" has saved members "Writer, Editor"
+    When I add "Researcher" to the Bot team
+    Then the Team "Editorial" has saved members "Writer, Editor, Researcher"
+    When I remove "Researcher" from the Bot team
+    Then the Team "Editorial" has saved members "Writer, Editor"
+    When I appoint "Editor" as the first Chief
+    And I add "Writer" as another Chief
+    And I move "Writer" to the first Chief position
+    Then the Team "Editorial" has Chiefs in saved order "Writer, Editor"
+
   @bots.chief_grants @bots @web-runtime @swift-pending
   Scenario: Team grants can be saved and reopened from its Chief card
     Given the app is connected to an isolated Bot Runner

@@ -246,7 +246,7 @@ enum Edit {
     WorkFolder,
     Review(String, usize),
     RequestRerun(String, u64),
-    NewTeam,
+    NewTeam(Vec<String>),
     RenameTeam(String, u64),
     GrantChief(String, u64, String),
     TaskStart,
@@ -266,7 +266,7 @@ impl Edit {
             Self::WorkFolder => tr!("Working folder"),
             Self::Review(_, _) => tr!("Proposed note"),
             Self::RequestRerun(_, _) => tr!("Instructions for the new run"),
-            Self::NewTeam | Self::RenameTeam(..) => tr!("Team name"),
+            Self::NewTeam(_) | Self::RenameTeam(..) => tr!("Team name"),
             Self::GrantChief(..) => tr!("Management grants"),
             Self::TaskStart => tr!("Task title on the first line, then the brief"),
             Self::TaskWrite(_) => tr!("Instruction for the task"),
@@ -1299,6 +1299,10 @@ impl Threadbear {
                     .child(editor.kind.label()),
             )
             .child(Textarea::new(&editor.field))
+            .children(match &editor.kind {
+                Edit::NewTeam(members) => Some(self.render_team_member_picker(members, cx)),
+                _ => None,
+            })
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -2571,9 +2575,9 @@ impl Threadbear {
                 json!({ "botId": id, "threadId": self.bots.source, "reportId": report_id, "index": index, "text": text }),
                 After::Reviews,
             ),
-            Edit::NewTeam => (
+            Edit::NewTeam(members) => (
                 "bots.teams.create",
-                json!({ "title": text, "memberIds": [] }),
+                json!({ "title": text, "memberIds": members }),
                 After::Teams,
             ),
             Edit::RenameTeam(team_id, revision) => (

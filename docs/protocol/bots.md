@@ -554,6 +554,8 @@ workspace as the Bot profiles. Writes against an existing team take
 `expectedRevision`. A team may start with no Chief. Enabling the role takes
 a first Chief, and an active team must keep at least one. Replacing a Chief
 changes the roster in one write and removes the previous Chief's grants.
+Setting `primary: true` on an existing Chief without a replacement moves that
+Chief to the first position and preserves the enabled state and saved grants.
 A Private Bot cannot become a Chief or receive team management grants.
 
 A local owner desktop can open `bots.profilePanel.open` with

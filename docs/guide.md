@@ -2613,7 +2613,11 @@ own thread or retry it. Questions and approvals that need the full card are
 answered in that task’s thread. Retrying keeps the previous attempt available.
 
 Open **Teams** to group Bots, appoint a Chief and allow specific management
-actions. In a local Claude or new Codex conversation, you can ask the Chief to create
+actions. When you create a team, select its initial members before saving.
+The team page separates members from unassigned Bots. If the team has more
+than one Chief, use **Make … primary Chief** to change the order. Moving a
+Chief keeps its grants and the team's Chief tools setting.
+In a local Claude or new Codex conversation, you can ask the Chief to create
 Bots from its allowed templates and make a Group with the allowed members.
 Approve each creation in Ask mode. Open a saved result from the conversation
 and select Chief in the Bots list to return to the same conversation.

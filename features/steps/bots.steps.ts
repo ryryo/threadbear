@@ -1933,6 +1933,72 @@ When('I create the Bot team {string}', async function (this: BotWorld, title: st
   await click(this, 'Save');
 });
 
+When('I start a Team draft named {string}', async function (this: BotWorld, title: string) {
+  await click(this, 'Teams');
+  await click(this, 'New team');
+  await this.app.do({ cmd: 'type', here: true, text: title });
+});
+
+When('I select {string} for the Team draft', async function (this: BotWorld, bot: string) {
+  await click(this, `Select ${bot}`);
+});
+
+When('I cancel the Team draft', async function (this: BotWorld) {
+  await click(this, 'Cancel');
+});
+
+When('I save the Team draft', async function (this: BotWorld) {
+  await click(this, 'Save');
+});
+
+Then('the isolated Runner still has no saved teams', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const { teams } = await this.app.withManagedRunner(client =>
+    client.call<{ teams: unknown[] }>('bots.teams.list', {}));
+  assert.deepEqual(teams, []);
+});
+
+async function checkTeamOrder(world: BotWorld, title: string, names: string, field: 'memberIds' | 'chiefIds') {
+  assert.ok(world.app instanceof GpuiDriver);
+  const bots = await chiefBots(world.app);
+  const ids = names.split(', ').map(name => {
+    const bot = bots.find(row => row.name === name);
+    assert.ok(bot, `Missing Bot ${name}`);
+    return bot.id;
+  });
+  await world.app.withManagedRunner(async client => {
+    const deadline = Date.now() + 12_000;
+    let actual: string[] | undefined;
+    while (Date.now() < deadline) {
+      const { teams } = await client.call<{ teams: { title: string; memberIds: string[]; chiefIds: string[] }[] }>('bots.teams.list', {});
+      actual = teams.find(team => team.title === title)?.[field];
+      if (actual?.length === ids.length && ids.every((id, at) => id === actual?.[at])) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(actual, ids, `${title} did not save ${field} in the expected order`);
+  });
+}
+
+Then('the Team {string} has saved members {string}', async function (this: BotWorld, team: string, names: string) {
+  await checkTeamOrder(this, team, names, 'memberIds');
+});
+
+Then('the Team {string} has Chiefs in saved order {string}', async function (this: BotWorld, team: string, names: string) {
+  await checkTeamOrder(this, team, names, 'chiefIds');
+});
+
+When('I remove {string} from the Bot team', async function (this: BotWorld, bot: string) {
+  await click(this, `Remove ${bot}`);
+});
+
+When('I add {string} as another Chief', async function (this: BotWorld, bot: string) {
+  await click(this, `Add ${bot} as Chief`);
+});
+
+When('I move {string} to the first Chief position', async function (this: BotWorld, bot: string) {
+  await click(this, `Make ${bot} primary Chief`);
+});
+
 When('I add {string} to the Bot team', async function (this: BotWorld, bot: string) {
   await click(this, `Add ${bot}`);
 });
