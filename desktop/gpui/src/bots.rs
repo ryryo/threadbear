@@ -466,6 +466,7 @@ impl Threadbear {
             value["groupMemoryPanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.available = value["profilePanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.management = value["profileManagement"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.chief_grants = value["chiefGrantPanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.group_settings =
             value["groupSettingsPanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.creation_available =
@@ -898,7 +899,15 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.bots.profile_panel.active() {
-            if let Some(group) = self.bots.profile_panel.group() {
+            if let Some((team, chief)) = self.bots.profile_panel.chief_grants() {
+                if self.uses_original_chief_grants(cx)
+                    && self.original_chief_is_selected(team, chief)
+                    && !self.bots.workspace_move.visible
+                {
+                    return self.render_original_profile(window, cx);
+                }
+                self.dismiss_bot_profile(false, cx);
+            } else if let Some(group) = self.bots.profile_panel.group() {
                 if self.uses_original_group_settings(cx)
                     && self.original_group_is_selected(group)
                     && !self.bots.show_schedules

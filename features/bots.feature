@@ -591,6 +591,25 @@ Feature: Bot workspace
     And I replace the Chief with "Writer"
     Then "Writer" is the Chief of the Bot team
 
+  @bots.chief_grants @bots @web-runtime @swift-pending
+  Scenario: Team grants can be saved and reopened from its Chief card
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Editor" from the Bots page
+    And I create a Bot called "Writer" from the Bots page
+    And I create a Bot called "Unassigned" from the Bots page
+    And I create the Bot team "Editorial"
+    And I add "Editor" to the Bot team
+    And I add "Writer" to the Bot team
+    And I appoint "Editor" as the first Chief
+    And I create a Group called "Draft Desk" on team "Editorial" with "Writer"
+    And I open the grant card for Chief "Editor" on team "Editorial"
+    And I allow the Chief to edit the role of "Writer" and manage "Draft Desk"
+    Then the Runner has saved only the selected Chief grants
+    When I close the Chief grant card
+    And I reopen the grant card for Chief "Editor"
+    Then the grant card still shows the saved Bot, field and Group
+
   @bots.teams @bots @settings.language @swift-pending
   Scenario: A Japanese Bot team can appoint a Chief
     Given the app is connected to an isolated Bot Runner

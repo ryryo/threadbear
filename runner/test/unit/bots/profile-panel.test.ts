@@ -451,3 +451,42 @@ test('Group settings save the displayed Group and choose its folder through the 
   panel.close(id, undefined, owner);
   assert.equal((await call('view')).status, 403);
 });
+
+test('the Chief settings lease reads and saves only the selected Chief, and closes for its owner', async t => {
+  const panel = new ProfilePanelServer({ read: () => undefined, countMemory: () => 0,
+    update: () => assert.fail('a Chief settings lease cannot edit a Bot profile') });
+  t.after(() => panel.dispose());
+  const owner = Symbol();
+  let subject = { team: { id: 'one', title: 'Editorial', revision: 13, memberIds: ['chief'], chiefIds: ['chief'], grantByChief: {} },
+    chiefId: 'chief', chiefName: 'Chief', bots: [{ id: 'chief', name: 'Chief' }], groups: [] };
+  const writes: { revision: number; grant: object }[] = [];
+  const lease = await panel.openChiefGrants({ owner, closed: () => {} }, () => true,
+    { subject: () => subject, save: (revision, grant) => {
+      writes.push({ revision, grant });
+      subject = { ...subject, team: { ...subject.team, revision: 14 } };
+    } });
+  const url = new URL(lease.url);
+  assert.equal(url.pathname, '/chief-grants');
+  assert.match(await (await fetch(url.origin + url.pathname)).text(), /Chief grants/);
+  const call = (payload: object, origin = url.origin, id = lease.id) => fetch(url.origin + '/api/chief-grants', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Threadbear-Profile': id },
+    body: JSON.stringify(payload),
+  });
+  const shown = await call({ action: 'read' });
+  assert.equal(shown.status, 200);
+  assert.deepEqual(await shown.json(), { snapshot: subject });
+  const body = { action: 'save', expectedRevision: 13, grant: { stopOtherBot: { botIds: [] } } };
+  assert.equal((await call({ ...body, chiefId: 'other' })).status, 400);
+  assert.equal((await call({ ...body, teamId: 'other' })).status, 400);
+  assert.equal((await call(body, 'http://127.0.0.1:9999')).status, 403);
+  assert.deepEqual(writes, []);
+  const saved = await call(body);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { snapshot: subject });
+  assert.deepEqual(writes, [{ revision: 13, grant: body.grant }]);
+  panel.close(lease.id, undefined, Symbol());
+  assert.equal((await call({ action: 'read' })).status, 200);
+  panel.close(lease.id, undefined, owner);
+  assert.equal((await call(body)).status, 403);
+  assert.equal(writes.length, 1);
+});

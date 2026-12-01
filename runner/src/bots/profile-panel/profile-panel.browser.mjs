@@ -1,4 +1,4 @@
-import { createElement as h, useRef, useState } from 'react';
+import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { ProfilePanel } from './profile-panel.mjs';
 import { MemoryDialog } from './memory-dialog.mjs';
@@ -7,9 +7,12 @@ import { GroupSettingsPanel, groupSettingsText } from './group-settings-port/gro
 import { GroupOverview } from './group-settings-port/group-overview.mjs';
 import { ConversationTaskIsland } from './task-conversation.browser.mjs';
 import { ConversationSchedules } from './schedule-port/conversation-schedules.mjs';
+import { Card } from './profile-cards.mjs';
+import { chiefGrantForm } from './chief-grants-port/chief-grant-form.mjs';
 import { language, t } from './avatar-i18n.mjs';
 import { DICTIONARY, installLocale } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
 
+const { createElement: h, useRef, useState } = React;
 const code = window.location.hash.slice(1);
 const { pathname, search } = window.location;
 window.history.replaceState(null, '', pathname + search);
@@ -184,10 +187,31 @@ function GroupPanel({ initial, details }) {
     error ? h('p', { role: 'alert' }, error) : null);
 }
 
+const ChiefGrantForm = chiefGrantForm({ React, Card, t });
+function ChiefGrantsPanel({ initial }) {
+  const [snapshot, setSnapshot] = useState(initial);
+  const [saved, setSaved] = useState(false);
+  const { chiefName, team } = snapshot;
+  async function saveGrant(expectedRevision, grant) {
+    setSaved(false);
+    const { snapshot: stored } = await request('/api/chief-grants', 'POST', { action: 'save', expectedRevision, grant });
+    setSnapshot(stored);
+    setSaved(true);
+  }
+  return h('main', { className: 'tb-chief-grants' },
+    h('h1', null, t('Management grants for {name}', { name: chiefName })),
+    h('p', null, team.title),
+    h(ChiefGrantForm, { ...snapshot, key: team.revision, saveGrant }),
+    saved ? h('p', { role: 'status' }, t('Grants saved.')) : null);
+}
+
 try {
   if (pathname === '/bot-memory' || pathname === '/group-memory') {
     const owner = await request('/api/conversation-memory', 'GET');
     root.render(h(ConversationMemoryDialog, { owner }));
+  } else if (pathname === '/chief-grants') {
+    const { snapshot } = await request('/api/chief-grants', 'POST', { action: 'read' });
+    root.render(h(ChiefGrantsPanel, { initial: snapshot }));
   } else if (pathname === '/group-settings') {
     const { snapshot, details } = await request('/api/group-settings/view', 'GET');
     root.render(h(GroupPanel, { initial: snapshot, details }));

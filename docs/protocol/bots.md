@@ -546,6 +546,13 @@ a first Chief, and an active team must keep at least one. Replacing a Chief
 changes the roster in one write and removes the previous Chief's grants.
 A Private Bot cannot become a Chief or receive team management grants.
 
+A local owner desktop can open `bots.profilePanel.open` with
+`chiefGrants: { teamId, chiefId }`. Its fragment lease is scoped to that
+workspace, team and Chief. The page reads its snapshot on `/api/chief-grants`
+and sends only the grant and the revision it read. The Runner uses the
+existing Team grant setter. Closing the panel or disconnecting revokes the
+lease. Both reads and saves require the local origin and the lease.
+
 Management grants are per Chief and per operation. `createBot` allows
 specific owner-saved templates with a model, login, folder and permission
 ceiling, up to an owner-set total. `updateOtherBot` allows named profile

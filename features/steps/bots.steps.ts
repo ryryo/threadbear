@@ -1837,6 +1837,74 @@ When('I add {string} to the team and appoint it as Chief in Japanese', async fun
   await click(this, `${bot}をChiefにする`);
 });
 
+type ChiefGrantWorld = BotWorld & { editedChief?: string; editableBot?: string; managedGroup?: string };
+
+async function waitForChiefGrantCard(world: ChiefGrantWorld, name: string) {
+  await click(world, 'Edit grants for ' + name);
+  world.profileUrl = await world.until('the Chief grants page is open', dump =>
+    profilePages(dump).find(page => page.key.includes('/chief-grants?lang=') && !page.hidden && page.loading === false)?.key, 75_000);
+}
+
+When('I open the grant card for Chief {string} on team {string}', async function (this: ChiefGrantWorld, name: string, team: string) {
+  await click(this, 'Teams');
+  await click(this, team);
+  this.editedChief = name;
+  await waitForChiefGrantCard(this, name);
+});
+
+When('I reopen the grant card for Chief {string}', async function (this: ChiefGrantWorld, name: string) {
+  await waitForChiefGrantCard(this, name);
+});
+
+async function checkChiefGrant(world: ChiefGrantWorld, title: string, select = false) {
+  const expression = '(() => { const labels = document.querySelectorAll("label"); const label = Array.from(labels).find(item => item.textContent.trim() === '
+    + JSON.stringify(title) + '); const input = label?.querySelector("input[type=checkbox]"); if (!input) return false; '
+    + (select ? 'if (!input.checked) input.click(); ' : '') + 'return input.checked; })()';
+  assert.equal(await profileValue(world, expression), true, title);
+}
+
+When('I allow the Chief to edit the role of {string} and manage {string}', async function (this: ChiefGrantWorld, bot: string, group: string) {
+  this.editableBot = bot;
+  this.managedGroup = group;
+  await checkChiefGrant(this, 'Allow Edit Bots', true);
+  assert.equal(await profileValue(this, 'document.querySelector("main").textContent.includes("Unassigned")'), false);
+  await checkChiefGrant(this, bot, true);
+  await checkChiefGrant(this, 'Role', true);
+  await checkChiefGrant(this, 'Allow Manage Groups', true);
+  await checkChiefGrant(this, group, true);
+  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: 'button[type=submit]' }));
+  await waitForProfileSetting(this, 'document.querySelector("[role=status]")?.textContent === "Grants saved."');
+});
+
+Then('the Runner has saved only the selected Chief grants', async function (this: ChiefGrantWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(async client => {
+    const { teams } = await client.call<{ teams: Team[] }>('bots.teams.list', {});
+    const { bots } = await client.call<{ bots: { id: string; name: string }[] }>('bots.list', {});
+    const { groups } = await client.call<{ groups: { id: string; title: string }[] }>('bots.groups.list', {});
+    const chief = bots.find(row => row.name === this.editedChief);
+    const writer = bots.find(row => row.name === this.editableBot);
+    const group = groups.find(row => row.title === this.managedGroup);
+    assert.ok(chief && writer && group);
+    const team = teams.find(row => row.chiefIds.includes(chief.id));
+    assert.deepEqual(team?.grantByChief[chief.id], {
+      updateOtherBot: { botIds: [writer.id], fields: ['role'] },
+      updateGroup: { groupIds: [group.id] },
+    });
+  });
+});
+
+When('I close the Chief grant card', async function (this: ChiefGrantWorld) {
+  await click(this, 'Close Chief grants');
+});
+
+Then('the grant card still shows the saved Bot, field and Group', async function (this: ChiefGrantWorld) {
+  assert.ok(this.editableBot && this.managedGroup);
+  await checkChiefGrant(this, this.editableBot);
+  await checkChiefGrant(this, 'Role');
+  await checkChiefGrant(this, this.managedGroup);
+});
+
 Then('{string} is the Chief of the Bot team', async function (this: BotWorld, bot: string) {
   assert.ok(this.app instanceof GpuiDriver);
   const deadline = Date.now() + 15_000;

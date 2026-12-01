@@ -1,0 +1,7 @@
+/* Keep the settings Card styles and reset native fieldset spacing within them. */
+.tb-chief-grants fieldset{margin:0;min-width:0;padding:0}
+.tb-chief-grants fieldset:not(.bt-set-card){border:0}
+.tb-chief-grants fieldset:not(.bt-set-card)>legend{margin:8px 16px}
+.tb-chief-grants fieldset.bt-set-card{margin:8px 16px}
+.tb-chief-grants fieldset.bt-set-card>legend{margin:0 12px;padding:0 4px}
+.tb-chief-grants .bt-task-foot{justify-content:flex-end;gap:8px}
