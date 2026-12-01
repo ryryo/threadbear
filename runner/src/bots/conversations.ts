@@ -9,6 +9,15 @@ import { lowerMode, raises } from '../access.ts';
 import { copyAppearance, rosterCopy } from './ported/roster-copy.js';
 import { ownerKickoff } from './ported/roster-kickoff.js';
 
+export function checkedBotWorkFolder(runner: Runner, folder: string | null): string | undefined {
+  if (folder === null) return undefined;
+  if (!isAbsolute(folder)) throw new Error('Choose an existing work folder for this Bot.');
+  const canonical = realpathSync.native(folder);
+  if (!statSync(canonical).isDirectory()) throw new Error('Choose an existing work folder for this Bot.');
+  runner.checkBotFolder(canonical);
+  return canonical;
+}
+
 export class BotConversations {
   private readonly runner: Runner;
   private readonly repo: BotRepository;
@@ -317,12 +326,7 @@ export class BotConversations {
   }
 
   workFolder(botId: string, expectedRevision: number, folder: string | null) {
-    if (folder === null) return this.repo.setWorkFolder(botId, expectedRevision, undefined);
-    if (!isAbsolute(folder)) throw new Error('Choose an existing work folder for this Bot.');
-    const canonical = realpathSync.native(folder);
-    if (!statSync(canonical).isDirectory()) throw new Error('Choose an existing work folder for this Bot.');
-    this.runner.checkBotFolder(canonical);
-    return this.repo.setWorkFolder(botId, expectedRevision, canonical);
+    return this.repo.setWorkFolder(botId, expectedRevision, checkedBotWorkFolder(this.runner, folder));
   }
 
   private memoryFor(botId: string, threadId: string, access: 'read' | 'write' = 'read'): PersonalMemory {

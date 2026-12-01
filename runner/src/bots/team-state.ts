@@ -2,7 +2,11 @@ import { z } from 'zod';
 
 const id = z.uuid();
 const revision = z.int().positive();
-const fields = z.enum(['name', 'role', 'instructions']);
+const originalProfileFields = z.enum(['name', 'role', 'instructions']);
+const fields = z.enum([...originalProfileFields.options, 'model', 'effort', 'workFolder', 'color', 'avatar']);
+export type ManagedProfileField = z.infer<typeof fields>;
+export const usesExtendedProfileFields = (grant: TeamGrant) =>
+  grant.updateOtherBot?.fields.some(field => !originalProfileFields.safeParse(field).success) === true;
 const template = z.object({
   id: z.string().trim().min(1),
   role: z.string(),

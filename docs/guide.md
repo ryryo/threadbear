@@ -2353,6 +2353,9 @@ Approve each creation in Ask mode. Open a saved result from the conversation
 and select Chief in the Bots list to return to the same conversation.
 You can also ask the Chief which Bots and Groups are on its team, or which
 Bots belong to a named Group.
+If its grants allow it, the Chief can change another Bot's model, thinking
+level, default working folder, character or color. The model stays on that
+Bot's current login. Confirm a new folder for that Bot when asked.
 
 In a Bot’s **Settings**, choose its permission limit. Lowering the
 limit stops a conversation that is still running with broader access. A

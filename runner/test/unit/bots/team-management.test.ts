@@ -9,13 +9,13 @@ import { GroupStore } from '../../../src/bots/group-store.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotTeams } from '../../../src/bots/teams.ts';
 import { buildThreadbearTools } from '../../../src/threadbear-mcp.ts';
-import { makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
+import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from '../../helpers/fakes.ts';
 
 async function fixture() {
   const home = tmpDir();
   const root = join(home, 'bots');
   let conversations: BotConversations;
-  const h = makeHarness(home, {}, { botContext: rec => conversations.context(rec) });
+  const h = makeHarness(home, {}, { accounts: new FakeAccounts(withCodex()), botContext: rec => conversations.context(rec) });
   const repo = new BotRepository(root, 'owner');
   conversations = new BotConversations(h.runner, repo, root);
   const chief = repo.create({ name: 'Chief' });
@@ -26,7 +26,7 @@ async function fixture() {
   const team = repo.createTeam('Editorial', [chief.id, writer.id], now());
   const assigned = repo.setChief(team.id, team.revision, chief.id, { main: true }, now());
   const groups = new GroupStore(root, repo, () => {});
-  const service = new BotTeams({ repo, runner: h.runner, protect: () => {}, tasks: async () => {},
+  const service = new BotTeams({ repo, runner: h.runner, protect: () => {}, protectProfileGrants: () => {}, tasks: async () => {},
     groupsForCatalog: () => groups.list() });
   for (const threadId of [administrator.threadId, worker.threadId]) {
     h.runner.update({ threadId, permissionMode: 'full' });
@@ -85,7 +85,7 @@ test('the Chief can list and filter the current team without exposing another te
     [administrator.threadId, { bot: 'Writer', group: 'Code Desk' }],
     [worker.threadId, { group: code.id }],
   ] as const) assert.equal((await list(caller, input)).success, false);
-  assert.throws(() => service.editBot(administrator.threadId, team.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
+  await assert.rejects(() => service.editBot(administrator.threadId, team.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
 
   repo.updateTeam(team.id, team.revision, { memberIds: [chief.id, writer.id] }, h.runner.isoNow());
   const current = JSON.parse((await list(administrator.threadId)).text);
@@ -95,8 +95,46 @@ test('the Chief can list and filter the current team without exposing another te
 
 test('a Full general Bot and a Chief without a grant cannot update other Bot settings', async () => {
   const { chief, writer, administrator, worker, assigned, service } = await fixture();
-  assert.throws(() => service.editBot(worker.threadId, assigned.revision, chief.id, chief.revision, { role: 'Intruder' }), /Only a Chief/);
-  assert.throws(() => service.editBot(administrator.threadId, assigned.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
+  await assert.rejects(() => service.editBot(worker.threadId, assigned.revision, chief.id, chief.revision, { role: 'Intruder' }), /Only a Chief/);
+  await assert.rejects(() => service.editBot(administrator.threadId, assigned.revision, writer.id, writer.revision, { role: 'Editor' }), /has not allowed/);
+});
+
+test('a Chief updates only the granted fields and confirms the exact work folder', async t => {
+  const { h, home, repo, chief, writer, administrator, assigned, service } = await fixture();
+  t.after(() => h.runner.shutdown());
+  const account = h.runner.usableAccounts().find(row => row.provider === 'codex');
+  assert.ok(account?.models && account.models.length >= 2);
+  const [oldModel, newModel] = account.models;
+  const configured = repo.setModelBinding(writer.id, writer.revision, {
+    provider: account.provider, accountId: account.id, model: oldModel.id,
+  });
+  const folder = join(realpathSync.native(home), 'editorial');
+  mkdirSync(folder);
+
+  const limited = service.ownerSetGrants(assigned.id, assigned.revision, chief.id, {
+    updateOtherBot: { botIds: [writer.id], fields: ['model'] },
+  });
+  await assert.rejects(() => service.editBot(administrator.threadId, limited.revision, writer.id, configured.revision,
+    { model: newModel.id, workFolder: folder }), /cannot update those settings/);
+  assert.deepEqual(repo.get(writer.id), configured);
+  const granted = service.ownerSetGrants(assigned.id, limited.revision, chief.id, {
+    updateOtherBot: { botIds: [writer.id], fields: ['model', 'effort', 'workFolder', 'color', 'avatar'] },
+  });
+  const approvals: (string | null)[] = [];
+  await assert.rejects(() => service.editBot(administrator.threadId, granted.revision, writer.id, configured.revision,
+    { workFolder: folder }), /confirm/i);
+  const saved = await service.editBot(administrator.threadId, granted.revision, writer.id, configured.revision,
+    { model: newModel.id, effort: null, workFolder: folder, color: 'aurora', avatar: { shape: 'star' } },
+    async (_, chosen) => { approvals.push(chosen); });
+  assert.deepEqual(approvals, [folder]);
+  assert.equal(saved.bot.workFolder, folder);
+  assert.deepEqual(saved.bot.modelBinding, { provider: account.provider, accountId: account.id, model: newModel.id, useModelDefaultEffort: true });
+  assert.deepEqual(saved.bot.avatar, { shape: 'star' });
+  assert.equal(saved.team.revision, granted.revision + 1);
+  assert.equal(saved.bot.revision, configured.revision + 1);
+  await assert.rejects(() => service.editBot(administrator.threadId, saved.team.revision, writer.id, saved.bot.revision,
+    { model: 'claude-not-on-this-login' }), /model/i);
+  assert.deepEqual(repo.get(writer.id), saved.bot);
 });
 
 test('a Chief uses only the saved model, login, folder and permission in an allowed template', { skip: process.platform === 'win32' }, async () => {

@@ -10,7 +10,7 @@ import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_OPTIONAL_GROUP_ADMIN_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CHIEF_PROFILE_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_OPTIONAL_GROUP_ADMIN_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
 import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
@@ -734,6 +734,7 @@ export class BotRuntime {
         if (!this.chiefCreationAvailable()) throw new RpcError(ErrorCode.busy, 'Chief creation needs the updated primary Runner.');
         protectBotData(this.options.home, BOT_CHIEF_CREATION_FORMAT);
       },
+      protectProfileGrants: () => protectBotData(this.options.home, BOT_CHIEF_PROFILE_FORMAT),
       chiefGroups: () => this.groups(),
       groupsForCatalog: () => this.groupsAvailable() ? this.groups().store.list() : [],
       redact: text => this.reviewDeps?.redact(text) ?? 'Team management request',

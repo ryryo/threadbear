@@ -1,8 +1,8 @@
 // Chief checks adapt the create_bot and update_bot gates in DS-Bot's
 // ds-bot/src/host/tools.js at d104d9ca18d69a35460f14e15dff4d553181433a.
 // Copyright 2026 Fei2411 and the DS Bot contributors. Apache-2.0.
+import type { ManagedProfileField } from './team-state.ts';
 type Bot = { id: string; name: string; private?: boolean };
-type ProfileField = 'name' | 'role' | 'instructions';
 type Template = {
   id: string;
   role: string;
@@ -14,7 +14,7 @@ type Template = {
 };
 type Grants = {
   createBot: { maxCreated: number; templates: Template[] };
-  updateOtherBot: { botIds: string[]; fields: ProfileField[] };
+  updateOtherBot: { botIds: string[]; fields: ManagedProfileField[] };
   stopOtherBot: { botIds: string[] };
   createGroup: { memberBotIds: string[]; maxCreated: number; sameRequestTemplateIds?: string[] };
   updateGroup: { groupIds: string[] };

@@ -6,16 +6,16 @@ import { realpathSync, statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { lowerMode, raises } from '../access.ts';
-import { ErrorCode, RpcError } from '../protocol.ts';
+import { EFFORT_LEVELS, ErrorCode, RpcError } from '../protocol.ts';
 import type { Runner, Turn } from '../runner.ts';
 import { cutOut, type ThreadRecord } from '../store.ts';
 import { chiefGrant } from './chief-policy.ts';
+import { checkedBotWorkFolder } from './conversations.ts';
 import type { Group } from './group-store.ts';
 import type { BotGroups } from './groups.ts';
 import type { Bot, BotRepository } from './repository.ts';
-import { chiefCreationOrigin, type ChiefCreationOrigin, type Team, type TeamGrant } from './team-state.ts';
+import { chiefCreationOrigin, usesExtendedProfileFields, type ChiefCreationOrigin, type Team, type TeamGrant } from './team-state.ts';
 
-type Profile = Partial<Pick<Bot, 'name' | 'role' | 'instructions'>>;
 type Template = NonNullable<TeamGrant['createBot']>['templates'][number];
 
 export type ChiefCreationAdmission = Omit<ChiefCreationOrigin, 'turnId' | 'inputSeq'> & { repo: BotRepository };
@@ -27,6 +27,15 @@ export const teamCatalogInput = z.strictObject({
   bot: z.string().trim().min(1).max(120).optional(),
   group: z.string().trim().min(1).max(120).optional(),
 });
+export const teamProfileInput = z.strictObject({
+  name: z.string().min(1).optional(), role: z.string().optional(), instructions: z.string().optional(),
+  model: z.string().trim().min(1).max(256).optional(),
+  effort: z.enum(EFFORT_LEVELS).nullable().optional(),
+  workFolder: z.string().min(1).max(4096).nullable().optional(),
+  color: z.string().max(32).nullable().optional(),
+  avatar: z.strictObject({ shape: z.string().regex(/^[a-z][\w-]{0,31}$/) }).nullable().optional(),
+});
+type Profile = z.infer<typeof teamProfileInput>;
 
 function catalogMatch<T extends { id: string }>(rows: T[], query: string, name: (row: T) => string, kind: 'Bot' | 'Group'): T {
   const id = rows.find(row => row.id === query);
@@ -53,6 +62,7 @@ export class BotTeams {
     runner: Runner;
     protect: () => void;
     protectChiefCreation?: () => void;
+    protectProfileGrants?: () => void;
     chiefGroups?: () => BotGroups;
     groupsForCatalog?: () => Group[];
     redact?: (text: string) => string;
@@ -101,12 +111,19 @@ export class BotTeams {
     for (const template of templates) this.binding(template);
     protect();
     if (grants.createGroup?.sameRequestTemplateIds !== undefined) this.protectChiefCreation();
+    this.checkProfileGrantFormat(grants);
     return repo.setTeamGrants(teamId, revision, chiefId, grants, runner.isoNow());
   }
 
   private protectChiefCreation(): void {
     if (!this.ports.protectChiefCreation) throw new RpcError(ErrorCode.notAllowed, 'Chief creation needs an updated Runner.');
     this.ports.protectChiefCreation();
+  }
+
+  private checkProfileGrantFormat(grant: TeamGrant): void {
+    if (!usesExtendedProfileFields(grant)) return;
+    if (!this.ports.protectProfileGrants) throw new RpcError(ErrorCode.notAllowed, 'Extended Bot profile grants need an updated Runner.');
+    this.ports.protectProfileGrants();
   }
 
   admitCreation(rec: ThreadRecord): ChiefCreationAdmission | undefined {
@@ -333,16 +350,56 @@ export class BotTeams {
     return result;
   }
 
-  editBot(threadId: string, revision: number, botId: string, botRevision: number, update: Profile) {
-    const { repo, runner, protect } = this.ports;
+  private editableBot(threadId: string, revision: number, botId: string, botRevision: number, update: Profile) {
     const { bot, team } = this.actor(threadId);
     const grant = chiefGrant(team, bot, 'updateOtherBot', revision);
     if (!grant.botIds.includes(botId) || Object.keys(update).some(field => !grant.fields.some(allowed => allowed === field))) {
       throw new RpcError(ErrorCode.notAllowed, 'This Chief cannot update those settings on that Bot.');
     }
-    this.nonPrivateMember(team, botId);
+    const target = this.nonPrivateMember(team, botId);
+    if (target.revision !== botRevision) throw new RpcError(ErrorCode.busy, 'The Bot changed. Read its current settings.');
+    return { actor: bot, team, target };
+  }
+
+  private updatedModel(target: Bot, model: Profile['model'], effort: Profile['effort']): Bot['modelBinding'] {
+    if (model === undefined && effort === undefined) return undefined;
+    const { runner } = this.ports;
+    const binding = target.modelBinding;
+    const account = binding && runner.usableAccounts().find(row => row.id === binding.accountId && row.provider === binding.provider);
+    if (!binding || !account || account.signedOut || account.planEnded) {
+      throw new Error('Set the Bot’s available login and model in Settings first.');
+    }
+    const selected = model ?? binding.model;
+    const level = effort === undefined ? binding.effort : effort ?? undefined;
+    const checked = runner.checkSettings(account, selected, level);
+    if (!account.models?.some(choice => choice.id === selected) || checked.model !== selected || checked.effort !== level) {
+      throw new Error('That model or thinking level is not available on the Bot’s login.');
+    }
+    const { effort: _effort, useModelDefaultEffort: defaultEffort, ...unchanged } = binding;
+    return {
+      ...unchanged, model: selected,
+      ...(level !== undefined ? { effort: level } : effort === null || defaultEffort ? { useModelDefaultEffort: true as const } : {}),
+    };
+  }
+
+  async editBot(threadId: string, revision: number, botId: string, botRevision: number, update: Profile,
+    approveFolder?: (name: string, folder: string | null) => Promise<void>) {
+    const { repo, runner, protect } = this.ports;
+    const { actor, team, target } = this.editableBot(threadId, revision, botId, botRevision, update);
+    const { model, effort, workFolder: requestedFolder, ...settings } = update;
+    const workFolder = requestedFolder === undefined ? undefined : checkedBotWorkFolder(runner, requestedFolder) ?? null;
+    if (requestedFolder !== undefined && (workFolder ?? undefined) !== target.workFolder) {
+      if (!approveFolder) throw new Error('The owner must confirm this Bot’s work folder.');
+      await approveFolder(target.name, workFolder ?? null);
+      this.editableBot(threadId, revision, botId, botRevision, update);
+      if ((checkedBotWorkFolder(runner, requestedFolder) ?? null) !== workFolder) {
+        throw new Error('The work folder changed during approval. Nothing was saved.');
+      }
+    }
+    const modelBinding = this.updatedModel(target, model, effort);
     protect();
-    return repo.updateManagedBot(team.id, revision, bot.id, botId, botRevision, update, runner.isoNow());
+    this.checkProfileGrantFormat(team.grantByChief[actor.id] ?? {});
+    return repo.updateManagedBot(team.id, revision, actor.id, botId, botRevision, { ...settings, modelBinding, workFolder }, runner.isoNow());
   }
 
   async stopBot(threadId: string, revision: number, botId: string, reason: string) {

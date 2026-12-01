@@ -85,6 +85,9 @@ type State = z.infer<typeof state>;
 export type BotWorkspaceIdentity = { workspaceId: string; ownerRunnerId: string; epoch: number };
 type BotSettings = Pick<Bot, 'name' | 'role' | 'instructions'>;
 export type BotAppearancePatch = { avatar?: { shape?: string; image?: string } | null; color?: string | null };
+export type ManagedBotSettings = Partial<BotSettings> & BotAppearancePatch & {
+  modelBinding?: Bot['modelBinding']; workFolder?: string | null;
+};
 export type BotCreationSettings = Partial<BotSettings> & Pick<BotSettings, 'name'> &
   Pick<Bot, 'modelBinding' | 'workFolder'> & BotAppearancePatch & { brief?: string; kickoffLanguage?: 'en' | 'ja'; awaitPanelAcknowledgement?: true };
 export type BotCreationRef = { workspaceId: string; operationId: string };
@@ -579,10 +582,15 @@ export class BotRepository {
 
   updateAppearance(id: string, revision: number, changes: BotAppearancePatch): Bot {
     const entry = this.editable(id, revision);
+    this.applyAppearance(entry, changes);
+    return this.saveBot(entry);
+  }
+
+  private applyAppearance(entry: Bot, changes: BotAppearancePatch): void {
     const candidate = validatedAppearance(changes);
     if (changes.color === null) delete entry.color;
     if (changes.avatar === null) delete entry.avatar;
-    return this.saveBot({ ...entry, ...candidate });
+    Object.assign(entry, candidate);
   }
 
   updateWithReceipt(
@@ -628,10 +636,13 @@ export class BotRepository {
 
   updateManagedBot(
     teamId: string, expectedTeamRevision: number, actorId: string, botId: string, expectedBotRevision: number,
-    settings: Partial<BotSettings>, at: string,
+    settings: ManagedBotSettings, at: string,
   ): { bot: Bot; team: Team } {
     const team = this.checkedTeam(teamId, expectedTeamRevision);
     const bot = this.editProfile(botId, expectedBotRevision, settings);
+    this.applyAppearance(bot, settings);
+    if (settings.modelBinding !== undefined) this.applyModelBinding(bot, settings.modelBinding);
+    if (settings.workFolder !== undefined) this.applyWorkFolder(bot, settings.workFolder ?? undefined);
     bot.revision++;
     const next = this.saveTeam({ ...team, revision: team.revision + 1 },
       { at, kind: 'bot-updated', actorId, botId }, this.current.bots.map(item => item.id === botId ? bot : item));
@@ -649,19 +660,27 @@ export class BotRepository {
   }
 
   setModelBinding(id: string, expectedRevision: number, binding: Bot['modelBinding']): Bot {
-    if (this.current.initialModels?.some(row => row.botId === id && !row.applied)) throw new Error('Finish the pending Bot model selection first.');
     const entry = this.editable(id, expectedRevision);
+    this.applyModelBinding(entry, binding);
+    return this.saveBot(entry);
+  }
+
+  private applyModelBinding(entry: Bot, binding: Bot['modelBinding']): void {
+    if (this.current.initialModels?.some(row => row.botId === entry.id && !row.applied)) throw new Error('Finish the pending Bot model selection first.');
     if (binding) entry.modelBinding = modelBinding.parse(binding);
     else delete entry.modelBinding;
-    return this.saveBot(entry);
   }
 
   setWorkFolder(id: string, expectedRevision: number, folder: string | undefined): Bot {
     const entry = this.editable(id, expectedRevision);
+    this.applyWorkFolder(entry, folder);
+    return this.saveBot(entry);
+  }
+
+  private applyWorkFolder(entry: Bot, folder: string | undefined): void {
     if (entry.privacy) throw new Error('A private Bot keeps its dedicated work folder.');
     if (folder !== undefined) entry.workFolder = folder;
     else delete entry.workFolder;
-    return this.saveBot(entry);
   }
 
   setAutomation(id: string, expectedRevision: number, setting: 'reviewEnabled' | 'tidyEnabled', enabled: boolean, operationId: string, authorize: () => void = () => {}): Bot {

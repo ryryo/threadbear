@@ -67,7 +67,7 @@ type Aw<T> = T | Promise<T>;
 type Async<T, K extends keyof T> = { [P in K]: T[P] extends (...a: infer A) => infer R ? (...a: A) => Aw<R> : never };
 import type { BotRequests } from './bots/request-service.ts';
 import type { BotTaskThreads } from './bots/task-threads.ts';
-import { chiefGroupInput, teamCatalogInput, type BotTeams } from './bots/teams.ts';
+import { chiefGroupInput, teamCatalogInput, teamProfileInput, type BotTeams } from './bots/teams.ts';
 import { NAME_MAX } from './bots/ported/requests.js';
 import { forgetInput, recallInput, rememberInput, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
 import type { MemoryNote } from './bots/ported/personal-memory.js';
@@ -2783,9 +2783,14 @@ export function buildThreadbearTools(
         })),
       tool('update_bot', 'Update the specific Bot profile fields the owner granted this Chief.', {
         teamRevision: z.int().positive(), botId: z.uuid(), botRevision: z.int().positive(),
-        name: z.string().min(1).optional(), role: z.string().optional(), instructions: z.string().optional(),
-      }, handle(({ teamRevision, botId, botRevision, ...settings }) => {
-        const { bot } = botTeams.editBot(selfId, teamRevision, botId, botRevision, settings);
+        ...teamProfileInput.shape,
+      }, handle(async ({ teamRevision, botId, botRevision, ...settings }, extra) => {
+        if (extra?.signal?.aborted) throw new Error('The Bot edit was cancelled.');
+        const { bot } = await botTeams.editBot(selfId, teamRevision, botId, botRevision, settings, async (name, workFolder) => {
+          const title = workFolder === null ? `Clear the working folder for ${name}` : `Change the working folder for ${name}`;
+          await confirm('update_bot', [title], { botId, botRevision, teamRevision, workFolder }, extra?.signal);
+          if (extra?.signal?.aborted) throw new Error('The Bot edit was cancelled.');
+        });
         return `Updated ${bot.name}.`;
       })),
       tool('stop_bot', 'Stop the running Threads of a Bot the owner granted this Chief permission to stop.', {

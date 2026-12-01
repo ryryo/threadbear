@@ -502,7 +502,17 @@ A Private Bot cannot become a Chief or receive team management grants.
 Management grants are per Chief and per operation. `createBot` allows
 specific owner-saved templates with a model, login, folder and permission
 ceiling, up to an owner-set total. `updateOtherBot` allows named profile
-fields on specific Bots. `stopOtherBot` names the Bots it may stop. Group
+fields on specific Bots. In addition to `name`, `role` and `instructions`,
+an owner can grant `model`, `effort`, `workFolder`, `color` and `avatar`.
+The Bot keeps its configured login and provider when changing model, and the
+Runner validates the model and effort against that login. A null effort uses
+the model's default. A folder change asks the owner to confirm the resolved
+folder for this Bot, even if the general tool was allowed. A null folder
+clears the override. These settings apply to new conversations. Avatar
+edits select a character or reset it. The owner can upload photos in Settings.
+An extended grant requires Bot data format 17. A workspace bundle carrying
+one of these grants declares bundle format 9.
+`stopOtherBot` names the Bots it may stop. Group
 grants are saved independently for creation and updates. An empty grant
 set gives the Chief no management authority.
 
