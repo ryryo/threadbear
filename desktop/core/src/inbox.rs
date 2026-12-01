@@ -81,6 +81,8 @@ pub struct ThreadSummary {
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub bot_link: Option<BotLink>,
     #[serde(default, deserialize_with = "crate::wire::field")]
+    pub bot_task_active: Option<bool>,
+    #[serde(default, deserialize_with = "crate::wire::field")]
     pub bot_initial_conversation: bool,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub title: String,

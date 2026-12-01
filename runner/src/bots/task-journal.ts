@@ -55,6 +55,9 @@ type Writer = (file: string, body: string, mode: number) => void;
 export const BOT_WORKSPACE_CONCURRENCY = 4;
 
 const running = (task: SavedTask) => !('outcome' in task.state);
+export function isRosterTaskActive(state: TaskState | undefined): boolean {
+  return state?.status === 'running' || state?.status === 'waiting_work';
+}
 const taskFingerprint = (title: string, brief: string, folder?: string, retryOf?: string) =>
   createHash('sha256').update(JSON.stringify({ title: oneLine(title, TITLE_MAX).toWellFormed(), brief, folder, retryOf })).digest('hex');
 
@@ -76,12 +79,15 @@ export class TaskJournal {
   private rows: Map<string, SavedTask>;
   private readonly protect: () => void;
   private readonly otherActive: () => number;
+  private readonly rosterActivityChanged: (threadId: string) => void;
 
-  constructor(root: string, saveFile: Writer, protect: () => void, otherActive = () => 0) {
+  constructor(root: string, saveFile: Writer, protect: () => void, otherActive = () => 0,
+    rosterActivityChanged: (threadId: string) => void = () => {}) {
     this.file = join(root, 'tasks.json');
     this.saveFile = saveFile;
     this.protect = protect;
     this.otherActive = otherActive;
+    this.rosterActivityChanged = rosterActivityChanged;
     this.rows = this.read();
   }
 
@@ -96,10 +102,12 @@ export class TaskJournal {
   }
 
   private save(row: SavedTask): SavedTask {
+    const wasActive = isRosterTaskActive(this.rows.get(row.id)?.state);
     const next = new Map(this.rows).set(row.id, row);
     this.protect();
     this.saveFile(this.file, JSON.stringify([...next.values()]) + '\n', 0o600);
     this.rows = next;
+    if (isRosterTaskActive(row.state) !== wasActive) this.rosterActivityChanged(row.threadId);
     return structuredClone(row);
   }
 

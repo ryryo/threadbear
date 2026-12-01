@@ -312,11 +312,11 @@ export class GpuiDriver implements Driver {
     }
   }
 
-  async holdManagedBotReply(): Promise<{ wait: () => Promise<void>; release: () => void }> {
+  async holdManagedBotReply(trigger?: string): Promise<{ wait: () => Promise<void>; release: () => void }> {
     if (!this.managedPort || !this.ownsHome) throw new Error('This scenario has no isolated Bot Runner');
     const { installBotFixtureCli } = await import('../../runner/test/helpers/managed-runner.ts');
     const gate = path.join(this.home, 'allow-bot-reply');
-    installBotFixtureCli(this.home, gate);
+    installBotFixtureCli(this.home, gate, trigger === undefined ? undefined : { trigger, calls: [] });
     return {
       wait: async () => { await waitForFile(gate + '.waiting', 'The isolated Bot started answering', 20_000); },
       release: () => { fs.writeFileSync(gate, ''); },

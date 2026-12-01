@@ -822,6 +822,7 @@ export type RunnerDeps = {
   botInitialModelPending?: (rec: ThreadRecord) => boolean;
   botKickoffAllowed?: (rec: ThreadRecord) => boolean;
   botTaskQueue?: (threadId: string, task: NonNullable<BotInputRef['task']>) => 'allow' | 'wait' | 'drop';
+  botTaskRosterActive?: (rec: ThreadRecord) => boolean | undefined;
   botWorkerQueue?: (threadId: string, requestId: string) => 'allow' | 'wait' | 'drop';
   botGroupQueue?: (threadId: string, group: NonNullable<BotInputRef['group']>) => 'allow' | 'wait' | 'drop';
   botRequestQueue?: (threadId: string, request: NonNullable<BotInputRef['request']>) => 'allow' | 'wait' | 'drop';
@@ -966,6 +967,7 @@ export class Runner {
   private readonly botKickoffAllowed?: RunnerDeps['botKickoffAllowed'];
   private botRequestQueue?: RunnerDeps['botRequestQueue'];
   private botTaskQueue?: RunnerDeps['botTaskQueue'];
+  private readonly botTaskRosterActive?: RunnerDeps['botTaskRosterActive'];
   private readonly botGroupQueue?: RunnerDeps['botGroupQueue'];
   private readonly botWorkerQueue?: RunnerDeps['botWorkerQueue'];
   private botFolderRefusal?: (cwd: string, privateBotId?: string) => string | undefined;
@@ -1121,6 +1123,7 @@ export class Runner {
     this.botKickoffAllowed = deps.botKickoffAllowed;
     this.botRequestQueue = deps.botRequestQueue;
     this.botTaskQueue = deps.botTaskQueue;
+    this.botTaskRosterActive = deps.botTaskRosterActive;
     this.botGroupQueue = deps.botGroupQueue;
     this.botWorkerQueue = deps.botWorkerQueue;
     this.botFolderRefusal = deps.botFolderRefusal;
@@ -6857,6 +6860,10 @@ export class Runner {
     }
     if (rec.schedule) s.schedule = { ...rec.schedule };
     if (rec.startedBy) s.startedBy = { ...rec.startedBy };
+    if (rec.botLink?.taskId && !rec.botWorker && !rec.copied) {
+      const taskActive = this.botTaskRosterActive?.(rec);
+      if (taskActive !== undefined) s.botTaskActive = taskActive;
+    }
     if (rec.detached) s.detached = true;
     if (rec.asked) s.asked = rec.asked;
     if (rec.keywords) s.keywords = rec.keywords;

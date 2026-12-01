@@ -761,6 +761,15 @@ Feature: Bot workspace
     And I choose "編集者" in the shared Bot list
     Then the Bots list counts a running task for "編集者" until it finishes
 
+  @bots.roster_controls @bots @swift-pending
+  Scenario: A Group task counts on the Group row and leaves the member's count alone
+    Given the app is connected to an isolated Bot Runner
+    When I create a Bot called "Writer" from the Bots page
+    And I create a Group called "Editorial" with "Writer"
+    And I hold the Group background task reply
+    And I post "Start a background title check." to the Group
+    Then the Bots list counts the running task for Group "Editorial" and excludes it from "Writer"
+
   @bots.schedules @bots @swift-pending
   Scenario: Open the schedule editor from the conversation and return to the same draft
     Given the app is connected to an isolated Bot Runner

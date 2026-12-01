@@ -7,7 +7,7 @@ import { remoteCardShowsAll, summaryField } from '../tools.ts';
 import type { BotRepository } from './repository.ts';
 import { keepResult, resultText } from './handoff-result.ts';
 import { BackgroundBotTasks } from './task-service.ts';
-import { belongsToConversation, type ConversationTaskSource, type SavedTask, type StartTask, type TaskJournal } from './task-journal.ts';
+import { belongsToConversation, isRosterTaskActive, type ConversationTaskSource, type SavedTask, type StartTask, type TaskJournal } from './task-journal.ts';
 
 type TaskDraft = Pick<StartTask, 'title' | 'brief' | 'operationId' | 'retryOf'> & { folder?: string };
 type TaskInput = NonNullable<BotInputRef['task']>;
@@ -118,6 +118,15 @@ export class BotTaskThreads {
       throw new RpcError(ErrorCode.notAllowed, 'The Thread does not match this Bot task.');
     }
     return task;
+  }
+
+  rosterActive(rec: ThreadRecord): boolean | undefined {
+    try {
+      const { state } = this.check(rec);
+      return isRosterTaskActive(state) || (!('outcome' in state) && rec.status === 'waiting');
+    } catch {
+      return undefined;
+    }
   }
 
   active(rec: ThreadRecord): SavedTask {

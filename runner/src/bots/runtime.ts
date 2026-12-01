@@ -1330,8 +1330,15 @@ export class BotRuntime {
       journal: new TaskJournal(join(home, 'bots'), atomicWriteFileSync, () => {
         if (!owns() || !this.options.canChangePrivacy?.()) throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
         protectBotData(home, BOT_TASK_FORMAT);
-      }, () => this.groupsAvailable() ? this.groups().activeCount() : 0),
+      }, () => this.groupsAvailable() ? this.groups().activeCount() : 0, id => {
+        const thread = runner().threads.get(id);
+        if (thread) runner().markDirty(thread);
+      }),
     });
+  }
+
+  taskRosterActive(rec: ThreadRecord): boolean | undefined {
+    return this.tasksAvailable() ? this.tasks().rosterActive(rec) : undefined;
   }
 
   taskQueue(threadId: string, ref: NonNullable<BotInputRef['task']>): 'allow' | 'wait' | 'drop' {

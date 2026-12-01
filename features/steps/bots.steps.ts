@@ -5,7 +5,7 @@ import { Given, Then, When } from '@cucumber/cucumber';
 import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
-import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_CHIEF_GROUP_ACTIONS, BOT_CHIEF_GROUP_POST, BOT_CHIEF_GROUP_TODO, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE, BOT_GROUP_TASK_FIXTURE_TITLE } from '../../runner/test/helpers/managed-runner.ts';
+import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_CHIEF_GROUP_ACTIONS, BOT_CHIEF_GROUP_POST, BOT_CHIEF_GROUP_TODO, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE, BOT_GROUP_TASK_FIXTURE_BRIEF, BOT_GROUP_TASK_FIXTURE_TITLE } from '../../runner/test/helpers/managed-runner.ts';
 import type { Team } from '../../runner/src/bots/team-state.ts';
 import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
@@ -1747,6 +1747,13 @@ When('I open a Bot conversation ready for a background task', async function (th
   await this.app.do({ cmd: 'open', id: ready.origin });
 });
 
+function rosterHasActiveTask(labels: WorkspaceButton[], name: string): boolean | undefined {
+  const row = labels.filter(entry => entry.label === name && entry.role === 'Button')
+    .sort((left, right) => left.x - right.x)[0];
+  return row && labels.some(entry =>
+    entry.role === null && entry.label === '1 active background task' && Math.abs(entry.y - row.y) < 20);
+}
+
 Then('the Bots list counts a running task for {string} until it finishes', async function (this: TaskWorld, bot: string) {
   assert.ok(this.app instanceof GpuiDriver && this.taskOrigin);
   const fixture = await this.app.holdManagedBotReply();
@@ -1758,10 +1765,7 @@ Then('the Bots list counts a running task for {string} until it finishes', async
     let labels: WorkspaceButton[] = [];
     do {
       labels = JSON.parse(await driver.do({ cmd: 'labels' })) as WorkspaceButton[];
-      const row = labels.find(entry => entry.label === bot && entry.role === 'Button');
-      const count = row && labels.some(entry =>
-        entry.role === null && entry.label === '1 active background task' && Math.abs(entry.y - row.y) < 20);
-      if (row && Boolean(count) === shown) return;
+      if (rosterHasActiveTask(labels, bot) === shown) return;
       await new Promise(resolve => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
     const { threads } = await driver.withManagedRunner(client => client.call<{ threads: {
@@ -1981,7 +1985,41 @@ Then('{string} is the Chief of the Bot team', async function (this: BotWorld, bo
   });
 });
 
-type GroupWorld = ExecutionWorld & { groupId?: string; groupNotice?: string };
+type GroupWorld = ExecutionWorld & {
+  groupId?: string;
+  groupNotice?: string;
+  heldGroupTask?: Awaited<ReturnType<GpuiDriver['holdManagedBotReply']>>;
+};
+
+When('I hold the Group background task reply', async function (this: GroupWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  this.heldGroupTask = await this.app.holdManagedBotReply(BOT_GROUP_TASK_FIXTURE_BRIEF);
+});
+
+Then('the Bots list counts the running task for Group {string} and excludes it from {string}', async function (
+  this: GroupWorld, group: string, member: string,
+) {
+  assert.ok(this.heldGroupTask);
+  const task = this.heldGroupTask;
+  const waitForCounts = async (running: boolean) => {
+    const deadline = Date.now() + 10_000;
+    let labels: WorkspaceButton[] = [];
+    do {
+      labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as WorkspaceButton[];
+      if (rosterHasActiveTask(labels, group) === running && rosterHasActiveTask(labels, member) === false) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    const relevant = labels.filter(entry => entry.label === group || entry.label === member || /task/i.test(entry.label));
+    assert.fail(`The task count for ${group} should be ${running ? 'visible' : 'clear'} and ${member} should stay clear. ${JSON.stringify(relevant)}`);
+  };
+  try {
+    await task.wait();
+    await waitForCounts(true);
+  } finally {
+    task.release();
+  }
+  await waitForCounts(false);
+});
 
 When('I rename {string} to {string} from another owner connection', async function (this: GroupWorld, oldTitle: string, title: string) {
   assert.ok(this.app instanceof GpuiDriver);

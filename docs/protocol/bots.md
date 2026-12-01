@@ -528,6 +528,12 @@ names, and uses the saved result if execution history is unavailable. The panel
 can answer once when the existing approval can show every deciding detail in
 its card. Other approval types still open in the execution Thread.
 
+A local Task Thread summary can include `botTaskActive`. The value comes
+from the saved Task state and remains true while it waits for child work,
+even after its current turn ends. The field carries only the activity bit,
+under the execution Thread’s existing visibility rules. Older Runners omit
+it and clients can fall back to the native Thread’s running state.
+
 The terminal record preserves a reference to the full answer and any reply
 still due to the original conversation in one write. An unavailable
 transcript leaves a preview. The Runner keeps completed history, checks the
