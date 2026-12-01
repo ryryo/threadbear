@@ -241,6 +241,13 @@ impl Threadbear {
             .into_any_element()
     }
 
+    pub(super) fn team_has_chief(&self, team: &str, chief: &str) -> bool {
+        self.bots
+            .teams
+            .iter()
+            .any(|item| item.id == team && item.chief_ids.iter().any(|id| id == chief))
+    }
+
     fn render_chief_tools(
         &self,
         team: &TeamCard,
@@ -255,6 +262,8 @@ impl Threadbear {
                     "bots.teams.setChief", json!({ "teamId": team.id, "expectedRevision": team.revision, "botId": bot.id, "main": false }), cx));
             }
             let edit = Edit::GrantChief(team.id.clone(), team.revision, bot.id.clone());
+            let team_id = team.id.clone();
+            let chief_id = bot.id.clone();
             let grant = team.grant_by_chief.get(&bot.id).map_or_else(
                 || "{}".to_string(),
                 |value| serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into()),
@@ -270,7 +279,15 @@ impl Threadbear {
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.edit_bot(edit.clone(), grant.clone(), window, cx)
+                                if this.uses_original_chief_grants(cx) {
+                                    this.open_original_chief_grants(
+                                        team_id.clone(),
+                                        chief_id.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    this.edit_bot(edit.clone(), grant.clone(), window, cx);
+                                }
                             },
                         )),
                     )

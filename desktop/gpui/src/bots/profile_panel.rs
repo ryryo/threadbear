@@ -7,6 +7,7 @@ pub(super) struct ProfilePanel {
     pub(super) available: bool,
     pub(super) management: bool,
     pub(super) group_settings: bool,
+    pub(super) chief_grants: bool,
     pub(super) creation_available: bool,
     pub(super) creation_start: bool,
     current: Option<View>,
@@ -29,6 +30,7 @@ struct View {
     id: String,
     bot_id: Option<String>,
     group_id: Option<String>,
+    chief_grants: Option<(String, String)>,
     session: Option<u64>,
     management: bool,
     panel: ThreadSummary,
@@ -40,9 +42,17 @@ impl ProfilePanel {
     }
 
     pub(super) fn creating(&self) -> bool {
+        self.current.as_ref().is_some_and(|view| {
+            view.bot_id.is_none() && view.group_id.is_none() && view.chief_grants.is_none()
+        })
+    }
+
+    pub(super) fn chief_grants(&self) -> Option<(&str, &str)> {
         self.current
+            .as_ref()?
+            .chief_grants
             .as_ref()
-            .is_some_and(|view| view.bot_id.is_none() && view.group_id.is_none())
+            .map(|(team, chief)| (team.as_str(), chief.as_str()))
     }
 
     pub(super) fn group(&self) -> Option<&str> {
@@ -137,7 +147,7 @@ impl Threadbear {
                                         panels: Some(vec![json!({ "id": PANEL, "title": tr!("Group settings"), "kind": "url", "url": address })]),
                                         ..Default::default()
                                     };
-                                    this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: Some(group), session: Some(session), management: true, panel });
+                                    this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: Some(group), chief_grants: None, session: Some(session), management: true, panel });
                                     cx.notify();
                                     return;
                                 }
@@ -156,6 +166,99 @@ impl Threadbear {
                 cx.notify();
             }).ok();
         }).detach();
+    }
+
+    pub(super) fn uses_original_chief_grants(&self, cx: &App) -> bool {
+        self.bots.profile_panel.chief_grants
+            && crate::web_runtime::runtime(cx).is_some_and(|view| {
+                view.read(cx).state == threadbear_core::web_runtime::State::Ready
+            })
+    }
+
+    pub(super) fn original_chief_is_selected(&self, team: &str, chief: &str) -> bool {
+        self.home_page() == Some(SidebarMode::Bots)
+            && self.open_project().is_none()
+            && self.bots.show_teams
+            && self.bots.editor.is_none()
+            && self.bots.selected_team.as_deref() == Some(team)
+            && self.team_has_chief(team, chief)
+    }
+
+    pub(super) fn open_original_chief_grants(
+        &mut self,
+        team: String,
+        chief: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bots.busy
+            || !self.original_chief_is_selected(&team, &chief)
+            || !self.uses_original_chief_grants(cx)
+        {
+            return;
+        }
+        let Some(session) = self.client.connected_session() else {
+            return;
+        };
+        self.dismiss_conversation_memory(cx);
+        self.dismiss_bot_profile(false, cx);
+        let client = self.client.clone();
+        self.bots.busy = true;
+        self.bots.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = call(client, "bots.profilePanel.open", json!({ "chiefGrants": { "teamId": team, "chiefId": chief } })).await;
+            this.update(cx, |this, cx| {
+                this.bots.busy = false;
+                let same_connection = this.client.connected_session() == Some(session);
+                let selected = same_connection && this.original_chief_is_selected(&team, &chief);
+                match result {
+                    Ok(value) => {
+                        if let Ok(lease) = serde_json::from_value::<Lease>(value) {
+                            if selected {
+                                let language = threadbear_core::i18n::active_locale().name();
+                                let theme = if cx.theme().mode.is_dark() { "dark" } else { "light" };
+                                if let Some(address) = lease.address(language, theme, "/chief-grants") {
+                                    let panel = ThreadSummary {
+                                        panels: Some(vec![json!({ "id": PANEL, "title": tr!("Management grants"), "kind": "url", "url": address })]),
+                                        ..Default::default()
+                                    };
+                                    this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: None, group_id: None,
+                                        chief_grants: Some((team, chief)), session: Some(session), management: true, panel });
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                            if same_connection {
+                                this.revoke_profile(lease.id, None, cx);
+                            }
+                        }
+                        if selected {
+                            this.bots.error = Some(tr!("Could not open Chief grants.").into());
+                        }
+                    }
+                    Err(error) if selected => this.bots.error = Some(error.message),
+                    Err(_) => {}
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    pub(super) fn close_original_chief_grants(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let matched = self
+            .bots
+            .profile_panel
+            .current
+            .as_ref()
+            .is_some_and(|view| {
+                view.chief_grants.is_some()
+                    && view.id == id
+                    && self.client.connected_session() == view.session
+            });
+        if matched {
+            self.dismiss_bot_profile(true, cx);
+        }
+        matched
     }
 
     pub(super) fn open_original_profile(&mut self, cx: &mut Context<Self>) {
@@ -243,7 +346,7 @@ impl Threadbear {
                             panels: Some(vec![json!({ "id": PANEL, "title": if create { tr!("New Bot") } else { tr!("Profile") }, "kind": "url", "url": address })]),
                             ..Default::default()
                         };
-                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, group_id: None, session, management, panel });
+                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, group_id: None, chief_grants: None, session, management, panel });
                         cx.notify();
                         return;
                     }
@@ -505,6 +608,13 @@ impl Threadbear {
         };
         self.new_chat_creation_closed(false);
         self.revoke_profile(view.id, None, cx);
+        if view.chief_grants.is_some() {
+            if refresh && self.bots.show_teams {
+                self.load_bot_teams(cx);
+            }
+            cx.notify();
+            return;
+        }
         if view.group_id.is_some() {
             if refresh {
                 self.note_group_settings_updated(cx);
@@ -543,7 +653,9 @@ impl Threadbear {
             .child(
                 bot_button(
                     "bot-profile-close",
-                    if self.bots.profile_panel.group().is_some() {
+                    if self.bots.profile_panel.chief_grants().is_some() {
+                        tr!("Close Chief grants")
+                    } else if self.bots.profile_panel.group().is_some() {
                         tr!("Close Group settings")
                     } else if self.bots.profile_panel.creating() {
                         tr!("Cancel")

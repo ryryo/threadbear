@@ -14,6 +14,8 @@ import { groupPanelTarget, groupPanelEdit, groupPanelRevision, groupPanelDestina
 import { taskPanelTarget, taskPanelAction, type TaskPanel } from './task-conversation-panel.ts';
 import { schedulePanelTarget, schedulePanelAction, type conversationSchedulePanel } from './conversation-schedule-panel.ts';
 
+import { chiefGrantsAction, chiefGrantsPanel, chiefGrantsTarget, type ChiefGrantsPorts } from './chief-grants-panel.ts';
+
 type Profile = { id: string; name: string; role: string; instructions: string; revision: number; color?: unknown; avatar?: unknown };
 type Patch = Pick<Profile, 'name'> | Pick<Profile, 'role'> | Pick<Profile, 'instructions'>;
 type Ports = {
@@ -100,6 +102,7 @@ type ConversationMemory = MemorySession & ConversationLease & {
 type ConversationTasks = ConversationLease & { tasks: TaskPanel };
 type SchedulePanel = ReturnType<typeof conversationSchedulePanel>;
 type ConversationSchedules = ConversationLease & { schedules: SchedulePanel };
+type ChiefGrants = ConversationLease & { chiefGrants: ReturnType<typeof chiefGrantsPanel> };
 type PanelEndpoint<Input> = {
   path: string;
   schema: z.ZodType<Input>;
@@ -116,6 +119,11 @@ const scheduleEndpoint = {
   path: '/api/conversation-schedules', schema: schedulePanelAction,
   unavailable: 'Reopen this conversation’s scheduled tasks in Threadbear.',
   invalid: 'Choose an action on a scheduled task in this conversation.', failure: 'Could not change this scheduled task.',
+};
+const chiefGrantsEndpoint = {
+  path: '/api/chief-grants', schema: chiefGrantsAction,
+  unavailable: 'Reopen Chief grants in Threadbear.',
+  invalid: 'Choose an action on this Chief’s grants.', failure: 'Could not save the Chief’s grants.',
 };
 const draftAppearance = {
   color: z.string().max(32).nullable().optional(),
@@ -181,6 +189,7 @@ export const openProfilePanelInput = z.union([
   z.strictObject({ botMemory: z.strictObject({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid() }) }),
   z.strictObject({ groupMemory: z.strictObject({ groupId: z.uuid(), memberBotId: z.uuid().optional() }) }),
   z.strictObject({ groupSettings: groupPanelTarget }),
+  z.strictObject({ chiefGrants: chiefGrantsTarget }),
   z.strictObject({ conversationTasks: taskPanelTarget }),
   z.strictObject({ conversationSchedules: schedulePanelTarget }),
 ]);
@@ -216,6 +225,8 @@ const html = '<!doctype html><meta charset="utf-8"><title>Bot profile</title><me
 const settingsHtml = html.replace('<link rel="stylesheet" href="/profile.css">', '<link rel="stylesheet" href="/create.css"><link rel="stylesheet" href="/profile.css">');
 const groupSettingsHtml = settingsHtml.replace('<title>Bot profile</title>', '<title>Group</title>')
   .replace('<div id="root">', '<link rel="stylesheet" href="/group-settings.css"><div id="root">');
+const chiefGrantsHtml = settingsHtml.replace('<title>Bot profile</title>', '<title>Chief grants</title>')
+  .replace('<div id="root">', '<link rel="stylesheet" href="/chief-grants.css"><div id="root">');
 const scheduleHtml = settingsHtml.replace('<title>Bot profile</title>', '<title>Scheduled tasks</title>')
   .replace('<div id="root">', '<link rel="stylesheet" href="/schedule.css"><div id="root">');
 const taskHtml = html.replace('<title>Bot profile</title>', '<title>Tasks</title>')
@@ -264,7 +275,7 @@ export class ProfilePanelServer {
   private groupLease?: GroupLease;
   private createLease?: CreateLease;
   private readonly conversationRequests = new Map<symbol, symbol>();
-  private readonly conversations = new Map<string, ConversationMemory | ConversationTasks | ConversationSchedules>();
+  private readonly conversations = new Map<string, ConversationMemory | ConversationTasks | ConversationSchedules | ChiefGrants>();
   private readonly ports: Ports;
   private readonly now: () => number;
 
@@ -327,9 +338,14 @@ export class ProfilePanelServer {
     return this.openConversation('/conversation-schedules', connection, connected, schedules.subject, { schedules });
   }
 
+  openChiefGrants(connection: ConversationMemoryConnection, connected: () => boolean, ports: ChiefGrantsPorts) {
+    const chiefGrants = chiefGrantsPanel(ports);
+    return this.openConversation('/chief-grants', connection, connected, chiefGrants.subject, { chiefGrants });
+  }
+
   private async openConversation(
     path: string, connection: ConversationMemoryConnection, connected: () => boolean, describe: () => object | undefined,
-    contents: Pick<ConversationMemory, 'describe' | 'panel' | 'proposals'> | Pick<ConversationTasks, 'tasks'> | Pick<ConversationSchedules, 'schedules'>,
+    contents: Pick<ConversationMemory, 'describe' | 'panel' | 'proposals'> | Pick<ConversationTasks, 'tasks'> | Pick<ConversationSchedules, 'schedules'> | Pick<ChiefGrants, 'chiefGrants'>,
   ): Promise<{ id: string; url: string }> {
     const unavailable = () => new Error('This conversation panel cannot be opened now.');
     if (!connected() || !describe()) throw unavailable();
@@ -566,6 +582,8 @@ export class ProfilePanelServer {
         return send(res, 200, 'text/html; charset=utf-8', html);
       }
       if (/^\/create(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', createHtml);
+      if (/^\/chief-grants(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', chiefGrantsHtml);
+      if (req.url === '/chief-grants.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('chief-grants-port/chief-grants.css', source)));
       if (/^\/group-settings(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', groupSettingsHtml);
       if (/^\/conversation-tasks(?:\?lang=(?:en|ja)&theme=(?:light|dark))?$/.test(req.url ?? '')) return send(res, 200, 'text/html; charset=utf-8', taskHtml);
       if (req.url === '/task-island.css') return send(res, 200, 'text/css; charset=utf-8', readFileSync(new URL('task-island-port/task-island.css', source)));
@@ -602,6 +620,10 @@ export class ProfilePanelServer {
     if ((direct && 'schedules' in direct) || req.url === scheduleEndpoint.path) {
       const view = direct && 'schedules' in direct ? direct : undefined;
       return this.serveConversationActions(req, res, view, view?.schedules, scheduleEndpoint);
+    }
+    if ((direct && 'chiefGrants' in direct) || req.url === chiefGrantsEndpoint.path) {
+      const view = direct && 'chiefGrants' in direct ? direct : undefined;
+      return this.serveConversationActions(req, res, view, view?.chiefGrants, chiefGrantsEndpoint);
     }
     if (direct || req.url === '/api/conversation-memory' || req.url === '/api/conversation-memory/close' || req.url === '/api/memory-proposals') {
       return this.serveConversationMemory(req, res, direct && 'panel' in direct ? direct : undefined, memoryRequest);

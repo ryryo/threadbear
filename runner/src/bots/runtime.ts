@@ -191,7 +191,7 @@ export class BotRuntime {
     return { enabled: this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks, teams: this.teamsAvailable(),
       groups, groupSettings: groups, groupSettingsPanel: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
-      conversationTasks: tasks, conversationSchedules: this.botSchedulesAvailable(),
+      chiefGrantPanel: this.teamsAvailable(), conversationTasks: tasks, conversationSchedules: this.botSchedulesAvailable(),
       memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
@@ -273,6 +273,34 @@ export class BotRuntime {
             return false;
           }
         };
+        if ('chiefGrants' in input.data) {
+          if (!connection || !this.teamsAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Open Chief grants from the local desktop.');
+          const { teamId, chiefId } = input.data.chiefGrants;
+          const subject = () => {
+            if (!authorized() || !this.teamsAvailable()) return undefined;
+            const { repo } = this.getWorkspace();
+            const team = repo.team(teamId);
+            const chief = repo.get(chiefId);
+            if (!team.chiefIds.includes(chiefId) || chief.privacy || chief.archivedAt) return undefined;
+            const bots = team.memberIds.map(id => repo.get(id))
+              .filter(bot => !bot.privacy && !bot.archivedAt).map(({ id, name }) => ({ id, name }));
+            const groups = (this.groupsAvailable() ? this.groups().store.list() : [])
+              .filter(group => group.teamId === teamId && !group.archivedAt).map(({ id, title }) => ({ id, title }));
+            return { team: { id: team.id, title: team.title, revision: team.revision, memberIds: team.memberIds,
+              chiefIds: team.chiefIds, grantByChief: { [chiefId]: team.grantByChief[chiefId] ?? {} } },
+            chiefId, chiefName: chief.name, bots, groups };
+          };
+          return this.profilePanel.openChiefGrants(connection, authorized, { subject, save: (revision, grant) => {
+            const snapshot = subject();
+            if (!snapshot) throw new RpcError(ErrorCode.notAllowed, 'Reopen Chief grants from the local desktop.');
+            const allowedGroups = new Set([...snapshot.groups.map(group => group.id),
+              ...snapshot.team.grantByChief[chiefId]?.updateGroup?.groupIds ?? []]);
+            if (grant.updateGroup?.groupIds.some(id => !allowedGroups.has(id))) {
+              throw new RpcError(ErrorCode.notAllowed, 'Choose a Group on this team.');
+            }
+            this.teams().ownerSetGrants(teamId, revision, chiefId, grant);
+          } });
+        }
         if ('groupSettings' in input.data) {
           const { groupId, details = false } = input.data.groupSettings;
           if (!groupDesktop || !this.groupsAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Open Group settings from the local desktop.');
