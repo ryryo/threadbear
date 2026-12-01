@@ -584,7 +584,7 @@ export class BotRuntime {
   }
 
   workspaceIsMoving(): boolean {
-    return this.transfer().blocked();
+    return this.transferBlocked() !== false;
   }
 
   workspaceMovesAvailable(): boolean {
@@ -1243,8 +1243,18 @@ export class BotRuntime {
     const { guarded, owns } = this.options;
     if (!owns()) return 'Bot controls are available on the owning Runner.';
     if (!guarded()) return 'Bots need the updated Runner supervisor to be running.';
-    if (this.transfer().blocked()) return 'The Bot workspace is frozen for a move.';
+    const blocked = this.transferBlocked();
+    if (blocked === 'corrupt') return 'The Bot workspace transfer record could not be read.';
+    if (blocked) return 'The Bot workspace is frozen for a move.';
     return undefined;
+  }
+
+  private transferBlocked(): boolean | 'corrupt' {
+    try {
+      return this.transfer().blocked();
+    } catch {
+      return 'corrupt';
+    }
   }
 
   private transfer(): BotWorkspaceTransfer {
@@ -1332,7 +1342,9 @@ export class BotRuntime {
   private repo(): BotRepository {
     const { home, owner } = this.options;
     return this.repository ??= new BotRepository(join(home, 'bots'), owner(), () => {
-      if (this.transfer().blocked()) throw new RpcError(ErrorCode.busy, 'The Bot workspace is frozen for a move.');
+      const blocked = this.transferBlocked();
+      if (blocked === 'corrupt') throw new RpcError(ErrorCode.busy, 'The Bot workspace transfer record could not be read.');
+      if (blocked) throw new RpcError(ErrorCode.busy, 'The Bot workspace is frozen for a move.');
       protectBotData(home);
     });
   }

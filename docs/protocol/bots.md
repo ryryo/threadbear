@@ -22,7 +22,7 @@ the runner, phone or schedule for a tagged delivery, or `unknown` when the
 internal caller supplies no verified source. Text and caller-supplied RPC
 fields cannot name that source.
 
-On a Runner with the Bot experiment available, the local owner can call
+On the owning Runner with its updated supervisor running, the local owner can call
 `bots.list`, `bots.get`, `bots.create`, `bots.update` and `bots.archive`.
 `bots.get` returns the Bot and its conversation links. Settings edits and archive
 require the revision the editor began with. An archived Bot's settings and
@@ -211,8 +211,8 @@ settings. A reopened conversation can call
 `bots.conversations.resumeInitialModel` with the target, epoch and pending
 operation ID returned by the card. It can only finish that saved selection.
 Model references do not grant access to other Bot controls.
-The current owning Runner checks the committed creation receipt, the
-experiment and its supervisor again before releasing a pending greeting.
+The current owning Runner checks the committed creation receipt and its
+supervisor again before releasing a pending greeting.
 The greeting has one stable input ID. Recovery checks both the saved queue
 and the Thread log before it can start the same input again. An attempt
 stopped before the model did work by an authentication or usage failure

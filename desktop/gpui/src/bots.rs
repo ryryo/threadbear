@@ -317,6 +317,7 @@ enum BotWorkerState {
 #[derive(Default)]
 pub(crate) struct BotsState {
     offered: bool,
+    discover_request: u64,
     available: bool,
     requests_available: bool,
     request_abandonment: bool,
@@ -376,52 +377,87 @@ impl Threadbear {
         self.bots.offered
     }
 
+    pub(crate) fn cancel_bots_discovery(&mut self) {
+        self.bots.discover_request = self.bots.discover_request.wrapping_add(1);
+    }
+
     pub(crate) fn discover_bots(&mut self, cx: &mut Context<Self>) {
+        self.discover_bots_attempt(0, cx);
+    }
+
+    fn discover_bots_attempt(&mut self, attempt: u8, cx: &mut Context<Self>) {
+        self.bots.discover_request = self.bots.discover_request.wrapping_add(1);
+        let request = self.bots.discover_request;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let status = call(client, "bots.status", json!({})).await;
-            this.update(cx, |this, cx| {
-                let value = status.unwrap_or_default();
-                this.bots.offered = value["enabled"].as_bool().unwrap_or(false);
-                this.bots.available = value["available"].as_bool().unwrap_or(false);
-                this.bots.requests_available = value["requests"].as_bool().unwrap_or(false);
-                this.bots.tasks_available = value["tasks"].as_bool().unwrap_or(false);
-                this.bots.request_abandonment =
-                    value["requestAbandonment"].as_bool().unwrap_or(false);
-                this.bots.workers_available = value["workers"].as_bool().unwrap_or(false);
-                this.bots.teams_available = value["teams"].as_bool().unwrap_or(false);
-                this.bots.schedules_available = value["schedules"].as_bool().unwrap_or(false);
-                this.bots.workspace_move.available =
-                    value["workspaceMoves"].as_bool().unwrap_or(false);
-                this.bots.groups.available = value["groups"].as_bool().unwrap_or(false);
-                this.bots.groups.settings_available =
-                    value["groupSettings"].as_bool().unwrap_or(false);
-                this.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);
-                this.bots.roster.flags_available = value["rosterFlags"].as_bool().unwrap_or(false);
-                this.bots.restore.available =
-                    value["managedMemoryRestore"].as_bool().unwrap_or(false);
-                this.bots.conversation_memory.available =
-                    value["memoryPanel"].as_bool().unwrap_or(false);
-                this.bots.conversation_memory.group_available =
-                    value["groupMemoryPanel"].as_bool().unwrap_or(false);
-                this.bots.profile_panel.available =
-                    value["profilePanel"].as_bool().unwrap_or(false);
-                this.bots.profile_panel.creation_available =
-                    value["createPanel"].as_bool().unwrap_or(false);
-                this.bots.profile_panel.creation_start =
-                    value["createPanelStart"].as_bool().unwrap_or(false);
-                this.bots.reason = value["reason"].as_str().map(str::to_owned);
-                if this.bots.available && this.mode == SidebarMode::Bots {
-                    this.load_bot_list(cx);
-                    if this.bots.groups.available {
-                        this.load_group_roster(cx);
+            let retry = this
+                .update(cx, |this, cx| {
+                    if this.bots.discover_request != request {
+                        return false;
                     }
+                    match status {
+                        Ok(value) => {
+                            this.apply_bots_status(&value, cx);
+                            false
+                        }
+                        Err(e) if e.code == -32601 => {
+                            this.apply_bots_status(&Value::Null, cx);
+                            false
+                        }
+                        Err(_) => this.client.connected_session().is_some(),
+                    }
+                })
+                .unwrap_or(false);
+            if !retry {
+                return;
+            }
+            let delay = std::time::Duration::from_secs(1u64 << attempt.min(4));
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                if this.bots.discover_request != request
+                    || this.client.connected_session().is_none()
+                {
+                    return;
                 }
-                cx.notify();
+                this.discover_bots_attempt(attempt.saturating_add(1), cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    fn apply_bots_status(&mut self, value: &Value, cx: &mut Context<Self>) {
+        self.bots.offered = value["enabled"].as_bool().unwrap_or(false);
+        self.bots.available = value["available"].as_bool().unwrap_or(false);
+        self.bots.requests_available = value["requests"].as_bool().unwrap_or(false);
+        self.bots.tasks_available = value["tasks"].as_bool().unwrap_or(false);
+        self.bots.request_abandonment = value["requestAbandonment"].as_bool().unwrap_or(false);
+        self.bots.workers_available = value["workers"].as_bool().unwrap_or(false);
+        self.bots.teams_available = value["teams"].as_bool().unwrap_or(false);
+        self.bots.schedules_available = value["schedules"].as_bool().unwrap_or(false);
+        self.bots.workspace_move.available = value["workspaceMoves"].as_bool().unwrap_or(false);
+        self.bots.groups.available = value["groups"].as_bool().unwrap_or(false);
+        self.bots.groups.settings_available = value["groupSettings"].as_bool().unwrap_or(false);
+        self.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);
+        self.bots.roster.flags_available = value["rosterFlags"].as_bool().unwrap_or(false);
+        self.bots.restore.available = value["managedMemoryRestore"].as_bool().unwrap_or(false);
+        self.bots.conversation_memory.available = value["memoryPanel"].as_bool().unwrap_or(false);
+        self.bots.conversation_memory.group_available =
+            value["groupMemoryPanel"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.available = value["profilePanel"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.creation_available =
+            value["createPanel"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.creation_start =
+            value["createPanelStart"].as_bool().unwrap_or(false);
+        self.bots.reason = value["reason"].as_str().map(str::to_owned);
+        if self.bots.available && self.mode == SidebarMode::Bots {
+            self.load_bot_list(cx);
+            if self.bots.groups.available {
+                self.load_group_roster(cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn open_bots(&mut self, cx: &mut Context<Self>) {

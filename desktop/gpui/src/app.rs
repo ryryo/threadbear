@@ -1071,6 +1071,7 @@ impl Threadbear {
                     self.load_coordinators(cx);
                 }
                 if !connected {
+                    self.cancel_bots_discovery();
                     self.disconnect_conversation_memory(cx);
                     crate::browser_direct::disconnect();
                 }
@@ -1236,6 +1237,7 @@ impl Threadbear {
                     self.runner_settings_state
                         .on_updated(params["settings"].clone());
                     self.load_coordinators(cx);
+                    self.discover_bots(cx);
                 }
                 // A login appearing or going, its models once asked, its
                 // usage; and the pools after a save: both replace `hello`'s.

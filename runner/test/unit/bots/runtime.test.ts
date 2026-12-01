@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { BotRuntime } from '../../../src/bots/runtime.ts';
 import { BotRepository } from '../../../src/bots/repository.ts';
 import { BotWorkspaceTransfer } from '../../../src/bots/workspace-transfer.ts';
+import { FakeClock } from '../../../src/clock.ts';
 import { neutraliseCopied } from '../../../src/real-copy.ts';
 import { FakeAccounts, makeHarness, tick, tmpDir } from '../../helpers/fakes.ts';
 
@@ -360,3 +361,44 @@ test('a restarted Runner cannot create or use a Bot workspace already frozen for
   assert.throws(() => h.runner.send(thread.id, 'Do work on the old owner'), /move/);
   assert.equal(h.adapter.sessions.length, 0);
 });
+
+test('a malformed bots-transfer.json fails closed for Bots without blocking startup or ordinary threads', () => {
+  const home = tmpDir();
+  let runtime: BotRuntime;
+  const h = makeHarness(home, {}, {
+    botContext: rec => runtime.context(rec),
+    botPermissionCeiling: rec => runtime.permissionCeiling(rec),
+    botWorkspaceBlocked: rec => runtime.blocksWorkspaceThread(rec),
+  });
+  const options = { home, runner: () => h.runner, owner: () => 'source', guarded: () => true, owns: () => true };
+  const original = runtime = new BotRuntime(options);
+  const { bot } = original.methods['bots.create']({ name: 'Editor' }) as { bot: { id: string } };
+  const { thread } = original.methods['bots.conversations.create']({ botId: bot.id, operationId: 'chat' }) as { thread: { id: string } };
+  writeFileSync(join(home, 'bots-transfer.json'), '{"moveId":"broken"');
+
+  const reopened = runtime = new BotRuntime(options);
+  assert.doesNotThrow(() => reopened.startRequests());
+  assert.doesNotThrow(() => reopened.startReviews({
+    clock: new FakeClock(),
+    redact: text => text,
+    privateFolder: () => false,
+    askers: {
+      claude: async () => { throw new Error('unused'); },
+      codex: async () => { throw new Error('unused'); },
+    },
+    onError: () => {},
+  }));
+  const status = reopened.methods['bots.status']({});
+  assert.equal(status.enabled, true);
+  assert.equal(status.available, false);
+  assert.match(status.reason ?? '', /transfer record/);
+  assert.equal(reopened.workspaceIsMoving(), true);
+  assert.throws(() => reopened.methods['bots.create']({ name: 'Reviewer' }), /transfer record/);
+  assert.throws(() => h.runner.send(thread.id, 'Do work with corrupt transfer'), /move/);
+
+  const ordinary = h.runner.makeThread({ text: '', title: 'Ordinary thread' }).st.rec;
+  assert.equal(h.runner.update({ threadId: ordinary.id, title: 'Still works' }).thread.title, 'Still works');
+  reopened.stopRequests();
+  reopened.stopReviews();
+});
+
