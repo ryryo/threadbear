@@ -3,7 +3,8 @@
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--stage-runtime")) {
         if let Err(error) = stage_runtime() {
-            eprintln!("threadbear-web-helper: {error}");
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "threadbear-web-helper: {error}");
             std::process::exit(1);
         }
         return;
