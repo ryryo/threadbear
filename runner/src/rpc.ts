@@ -20,7 +20,7 @@ import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
-import type { ConversationMemoryConnection, ProfileCreationNotice, ProfileMemoryRequest } from './bots/profile-panel.ts';
+import type { ConversationMemoryConnection, ProfileCreationNotice, ProfileFolderConnection, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
 import { browserDirectSupports, DesktopBrowserBroker, notExecuted, readBrowserDirectOperations, type BrowserCommand, type BrowserDirectOperation, type BrowserDownloadRetention, type BrowserImageRetention, type BrowserPdfRetention, type BrowserResult } from './browser-direct.ts';
 import { readBrowserImageArtifact, saveBrowserImageArtifact } from './browser-image-artifacts.ts';
@@ -187,8 +187,9 @@ export type RpcServerOptions = {
   methods?: Record<string, (params: Record<string, unknown>) => unknown>;
   botProfilePanel?: {
     open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-      creation: (notice: ProfileCreationNotice) => void, connection: ConversationMemoryConnection) => Promise<{ id: string; url: string }>;
+      creation: (notice: ProfileCreationNotice) => void, connection: ConversationMemoryConnection, folders: ProfileFolderConnection) => Promise<{ id: string; url: string }>;
     close: (params: Record<string, unknown>, owner: symbol) => unknown;
+    chooseFolder?: (params: Record<string, unknown>, owner: symbol) => unknown;
     disconnect?: (owner: symbol) => void;
   };
   helloNotices?: () => { level: 'info' | 'warning' | 'error'; message: string }[];
@@ -1045,17 +1046,24 @@ export class RpcServer {
     }
     switch (method) {
       case 'bots.profilePanel.open':
+      case 'bots.profilePanel.folderChoice':
       case 'bots.profilePanel.close': {
         const panel = this.opts.botProfilePanel;
         if (!panel) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
         const connected = () => this.localOwnerDesktop(conn);
         if (!connected()) throw new RpcError(ErrorCode.notAllowed, 'Open this profile from the local Threadbear app.');
+        if (method === 'bots.profilePanel.folderChoice') {
+          if (!panel.chooseFolder) throw new RpcError(ErrorCode.methodNotFound, `Unknown method ${method}`);
+          return panel.chooseFolder(p, conn.profileOwner);
+        }
         return method === 'bots.profilePanel.open' ? panel.open(p, connected, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memory', params });
         }, params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.creation', params });
         }, { owner: conn.profileOwner, closed: params => {
           if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.memoryClosed', params });
+        } }, { owner: conn.profileOwner, request: params => {
+          if (connected()) this.send(conn, { jsonrpc: '2.0', method: 'bots.profilePanel.folder', params });
         } }) : panel.close(p, conn.profileOwner);
       }
       case 'auth':

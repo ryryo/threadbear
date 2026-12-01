@@ -1035,14 +1035,23 @@ async function profileValue(world: BotWorld, js: string) {
 
 When('I open the original Bot profile editor', async function (this: BotWorld) {
   await click(this, 'Settings');
-  await click(this, 'Open profile editor');
   this.profileUrl = await this.until('the original profile page laid out and loaded', dump =>
     profilePages(dump).find(page => page.key.startsWith('http://127.0.0.1:') && page.key.includes('/?lang=') && !page.hidden && page.loading === false)?.key,
   75_000);
 });
 
+Given('the isolated Runner has saved Bot {string}', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  await this.app.withManagedRunner(client => client.call('bots.create', { name }));
+});
+
+When('I open the saved Bot {string} from the Bots workspace', async function (this: BotWorld, name: string) {
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await click(this, name);
+});
+
 Then('the original profile cards show the Bot {string}', async function (this: BotWorld, name: string) {
-  assert.equal(await profileValue(this, 'document.querySelectorAll(".bt-set-card").length'), 4);
+  assert.ok(Number(await profileValue(this, 'document.querySelectorAll(".bt-set-card").length')) >= 4);
   assert.equal(await profileValue(this, 'getComputedStyle(document.querySelector(".bt-set-card")).borderRadius'), '12px');
   assert.equal(await profileValue(this, profileField('Name') + '.value'), name);
 });
@@ -1064,10 +1073,88 @@ When('I save {string} and High effort in the original Bot settings', async funct
 });
 
 When('I set the Bot working folder to a new fixture folder', async function (this: ExecutionWorld) {
-  this.workFolder = realpathSync.native(tempFolder('bot-work-folder'));
-  await click(this, 'Enter a path…');
-  await this.app.do({ cmd: 'type', here: true, text: this.workFolder });
-  await click(this, 'Save');
+  this.workFolder = process.env.TB_BOT_SETTINGS_WORK_FOLDER;
+  assert.ok(this.workFolder);
+  await clickProfileSetting(this, 'Choose a folder…');
+  await waitForProfileSetting(this, 'document.querySelector("main")?.textContent.includes(' + JSON.stringify(this.workFolder) + ')');
+});
+
+async function waitForProfileSetting(world: BotWorld, predicate: string) {
+  const deadline = Date.now() + 12_000;
+  do {
+    const outcome = await profileValue(world, predicate);
+    if (outcome === true) return;
+    const failure = await profileValue(world, 'document.querySelector("[role=alert]")?.textContent');
+    if (failure) assert.fail(String(failure));
+    await new Promise(resolve => setTimeout(resolve, 70));
+  } while (Date.now() < deadline);
+  assert.fail('The settings action did not finish: ' + predicate);
+}
+
+async function clickProfileSetting(world: BotWorld, label: string) {
+  const script = `(() => {
+    const button = [...document.querySelectorAll("button")].find(button =>
+      (button.getAttribute("aria-label") || button.querySelector(".bt-bs-label")?.textContent || button.textContent).trim()
+        === ${JSON.stringify(label)});
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`;
+  await waitForProfileSetting(world, script);
+}
+
+When('I change permission, Pin and Hide in the original Bot settings', async function (this: BotWorld) {
+  await waitForProfileSetting(this, `(() => {
+    const picker = document.querySelector("main select[aria-label='Permission limit']") ??
+      [...document.querySelectorAll("main label")].find(row => row.textContent.startsWith("Permission limit"))?.querySelector("select");
+    if (!picker || picker.disabled) return false;
+    picker.value = "ask";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  })()`);
+  await clickProfileSetting(this, 'Pin');
+  await waitForProfileSetting(this, `document.querySelector("button[aria-label='Pin']")?.getAttribute("aria-checked") === "true"`);
+  await clickProfileSetting(this, 'Hide from sidebar');
+  await waitForProfileSetting(this, `document.querySelector("button[aria-label='Hide from sidebar']")?.getAttribute("aria-checked") === "true"`);
+});
+
+When('I make the Bot private from that same settings panel', async function (this: BotWorld) {
+  const folder = process.env.TB_BOT_SETTINGS_PRIVATE_FOLDER;
+  assert.ok(folder);
+  await clickProfileSetting(this, 'Set private work folder');
+  await waitForProfileSetting(this, 'document.querySelector("main")?.textContent.includes(' + JSON.stringify(folder) + ')');
+});
+
+When('I archive the Bot from that same settings panel', async function (this: BotWorld) {
+  await clickProfileSetting(this, 'Archive Bot');
+  await clickProfileSetting(this, 'Archive Profile editor?');
+  await waitForProfileSetting(this, `document.querySelector("[role='status']")?.textContent === "Bot archived. Its conversations are kept."`);
+});
+
+Then('the Runner saved the settings and the private folder for {string}', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const { bots } = await this.app.withManagedRunner(client => client.call<{ bots: {
+    name: string; pinned?: boolean; hidden?: boolean; permissionCeiling?: string; privacy?: { folder: string };
+  }[] }>('bots.list', {}));
+  const bot = bots.find(row => row.name === name);
+  assert.ok(bot?.pinned && bot.hidden);
+  assert.equal(bot.permissionCeiling, 'ask');
+  assert.equal(bot.privacy?.folder, process.env.TB_BOT_SETTINGS_PRIVATE_FOLDER);
+});
+
+Then('the Runner kept the archived Bot settings for {string}', async function (this: BotWorld, name: string) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const app = this.app;
+  const deadline = Date.now() + 12_000;
+  do {
+    const { bots } = await app.withManagedRunner(client => client.call<{ bots: {
+      name: string; archivedAt?: string; privacy?: { folder: string };
+    }[] }>('bots.list', {}));
+    const bot = bots.find(row => row.name === name);
+    if (bot?.archivedAt && bot.privacy?.folder === process.env.TB_BOT_SETTINGS_PRIVATE_FOLDER) return;
+    await new Promise(resolve => setTimeout(resolve, 70));
+  } while (Date.now() < deadline);
+  assert.fail('The archived Bot and its private settings were not saved');
 });
 
 Then('the new Bot conversation uses Sonnet, High effort and the chosen folder', async function (this: ExecutionWorld) {
@@ -1105,18 +1192,6 @@ When('I manage the memory from the original profile', async function (this: BotW
   okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-mem-row-go' }));
 });
 
-When('I select a model for the Bot {string} to use for memory', async function (this: BotWorld, name: string) {
-  assert.ok(this.app instanceof GpuiDriver);
-  await this.app.withManagedRunner(async client => {
-    const { bots } = await client.call<{ bots: { id: string; name: string; revision: number }[] }>('bots.list', {});
-    const bot = bots.find(item => item.name === name);
-    assert.ok(bot);
-    const { thread } = await client.call<{ thread: { id: string } }>('bots.conversations.create', { botId: bot.id, operationId: randomUUID() });
-    await client.call('threads.update', { threadId: thread.id, accountId: 'claude-main', model: 'claude-haiku-5-5' });
-    await client.call('bots.settings.conversationModel', { botId: bot.id, expectedRevision: bot.revision, threadId: thread.id });
-  });
-});
-
 Then('the original memory summary opens with its question field', async function (this: BotWorld) {
   for (let attempt = 0; attempt < 60; attempt += 1) {
     if (await profileValue(this, 'document.querySelector(".bt-mem[role=dialog] input")?.placeholder') === 'Ask or update') return;
@@ -1126,7 +1201,10 @@ Then('the original memory summary opens with its question field', async function
 });
 
 When('I open all entries from the original memory summary', async function (this: BotWorld) {
-  okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector: '.bt-mem-head .bt-soft' }));
+  for (const selector of ['.bt-mem-head button[aria-haspopup=menu]', '.bt-mem-menu [title="All entries"]', '.bt-mem-native']) {
+    await waitForProfileSetting(this, 'Boolean(document.querySelector(' + JSON.stringify(selector) + '))');
+    okValue(await this.app.do({ cmd: 'webPanel', do: 'click', key: this.profileUrl, selector }));
+  }
 });
 
 async function waitForOriginalMemory(world: BotWorld, selector: string, text: string) {

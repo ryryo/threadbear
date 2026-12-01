@@ -251,16 +251,32 @@ Feature: Bot workspace
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
     And the isolated Bot Runner offers "Fixture Sonnet"
-    When I create a Bot called "Settings editor" from the Bots page
+    And the isolated Runner has saved Bot "Settings editor"
+    When I open the saved Bot "Settings editor" from the Bots workspace
     And I open the original Bot profile editor
     And I save "Fixture Sonnet" and High effort in the original Bot settings
-    And I close the original Bot profile editor
     And I set the Bot working folder to a new fixture folder
+    And I close the original Bot profile editor
     And I open the Bot's Conversations tab
     And I open a new Bot conversation
     Then the new Bot conversation uses Sonnet, High effort and the chosen folder
     When I send "Write a short headline"
     Then the transcript shows a reply starting "日本語の見出し案。"
+
+  @bots.profile_management @bots @web-runtime @swift-pending
+  Scenario: One Bot Settings panel changes access, sidebar, and privacy
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Runner has saved Bot "Profile editor"
+    When I open the saved Bot "Profile editor" from the Bots workspace
+    And I open the original Bot profile editor
+    Then the original profile cards show the Bot "Profile editor"
+    When I change permission, Pin and Hide in the original Bot settings
+    And I make the Bot private from that same settings panel
+    Then the Runner saved the settings and the private folder for "Profile editor"
+    When I archive the Bot from that same settings panel
+    Then the Runner kept the archived Bot settings for "Profile editor"
+    And I close the original Bot profile editor
 
   @bots.kickoff_retry @bots.creation_models @bots @web-runtime @swift-pending
   Scenario: Retry on the first Bot conversation continues after its usage failure
@@ -350,13 +366,15 @@ Feature: Bot workspace
       | light      |
       | dark       |
 
-  @bots.profile_panel @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots.creation_models @bots @web-runtime @swift-pending
   Scenario: The original profile editor saves one Bot and its lease closes with the view
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
-    When I create a Bot called "別のBot" from the Bots page
+    And the isolated Bot Runner offers "Fixture Sonnet"
+    And the isolated Runner has saved Bot "別のBot"
+    And the isolated Runner has saved Bot "編集者"
+    When I open the saved Bot "編集者" from the Bots workspace
     And I record the avatar of "別のBot"
-    And I create a Bot called "編集者" from the Bots page
     And I narrow the window beside Highlights
     And I open the original Bot profile editor
     Then the original profile cards show the Bot "編集者"
@@ -368,8 +386,8 @@ Feature: Bot workspace
     Then the old profile view cannot read the Bot
     When I give the Bot "別のBot" the note "別の覚書"
     And I give the Bot "編集者" the note "編集担当の覚書"
-    And I select a model for the Bot "編集者" to use for memory
     And I open the original Bot profile editor
+    And I save "Fixture Sonnet" and High effort in the original Bot settings
     Then the original memory card shows "1 entry"
     When I manage the memory from the original profile
     Then the original memory summary opens with its question field

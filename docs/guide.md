@@ -2393,10 +2393,11 @@ From a Bot conversation, choose **Run on another Runner** and give it a brief.
 The owning Runner keeps the Bot settings and memory. **Worker requests** shows
 the runs and opens their results from the original conversation.
 
-In a Bot's **Settings**, choose **Open profile editor** to edit its name,
-label, instructions, model or thinking level. Set **Working folder** from
-Settings to choose the directory for new conversations. The saved model,
-thinking level and folder apply when you start a new conversation.
+Open a Bot's **Settings** to edit its name, label, instructions, model,
+thinking level, list visibility or permission limit in one panel. Use
+**Working folder** or **Privacy** to choose a folder in the desktop dialog.
+You can also archive the Bot from **Manage**. The saved model, thinking
+level and working folder apply when you start a new conversation.
 Name and label save on Enter or when you leave the
 field. Instructions can have multiple lines and save when you leave the
 field. Escape restores the saved text. The **Memory** card shows how many

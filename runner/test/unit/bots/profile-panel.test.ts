@@ -302,3 +302,97 @@ test('the active profile alone can read, import and remove photos without changi
   assert.equal((await request('DELETE', { id })).status, 403);
   assert.equal((await library.avatarLibraryView()).total, 0);
 });
+
+
+test('management settings use the selected profile lease, origin and current revision', async t => {
+  let connected = true;
+  let saved: { id: string; revision: number; folder?: string | null } = { id: 'writer', revision: 1, folder: '/fixture/editorial' };
+  const profiles = {
+    writer: () => ({ ...saved, name: 'Writer', role: '', instructions: '' }),
+    other: () => ({ id: 'other', revision: 1, name: 'Other', role: '', instructions: '' }),
+  };
+  const get = (id: string) => profiles[id as keyof typeof profiles]?.();
+  const panel = new ProfilePanelServer({
+    read: get,
+    countMemory: () => 0,
+    update: () => { throw new Error('wrong route'); },
+    management: {
+      read: id => ({ id, workFolder: id === saved.id ? saved.folder : null }),
+      write: (id, rev, change) => {
+        assert.equal(id, saved.id);
+        if (saved.revision !== rev) throw new Error('The Bot changed.');
+        if (change.op !== 'workFolder') throw new Error('wrong command');
+        saved = { id, revision: rev + 1, folder: change.folder };
+        return profiles.writer();
+      },
+    },
+  });
+  t.after(() => panel.dispose());
+  const { id, url } = await panel.open('writer', () => connected, () => {}, { owner: Symbol(), request: () => {} });
+  const origin = new URL(url).origin;
+  const request = (data?: object, requestOrigin = origin) => fetch(origin + '/api/management', {
+    method: data ? 'PATCH' : 'GET',
+    headers: { 'X-Threadbear-Profile': id, ...(data && { Origin: requestOrigin, 'Content-Type': 'application/json' }) },
+    ...(data && { body: JSON.stringify(data) }),
+  });
+  const draft = { expectedRevision: 1, change: { op: 'workFolder', folder: null } };
+  assert.deepEqual(await (await request()).json(), { settings: { id: 'writer', workFolder: '/fixture/editorial' } });
+  assert.equal((await request(draft, 'https://unrelated.example')).status, 403);
+  assert.equal((await request({ ...draft, botId: 'other' })).status, 400);
+  assert.equal((await request({ ...draft, change: { ...draft.change, folder: '/fixture/other' } })).status, 400);
+  assert.equal((await request({ expectedRevision: 1, change: { op: 'rosterFlags' } })).status, 400);
+  const applied = await request(draft);
+  assert.equal(applied.status, 200);
+  assert.deepEqual(await applied.json(), { bot: { id: 'writer', name: 'Writer', role: '', instructions: '', revision: 2 }, settings: { id: 'writer', workFolder: null } });
+  assert.equal((await request(draft)).status, 409);
+  connected = false;
+  assert.equal((await request()).status, 403);
+});
+
+test('a profile folder dialog saves only the choice from the opening desktop', async t => {
+  const owner = Symbol();
+  const prompts: { id: string; requestId: string; botId: string; purpose: 'work' | 'private' }[] = [];
+  const picked: { id: string; purpose: string; folder: string | null }[] = [];
+  let revision = 1;
+  const read = (id: string) => ({ id, name: 'Writer', role: '', instructions: '', revision });
+  const panel = new ProfilePanelServer({
+    read, countMemory: () => 0, update: () => { throw new Error('wrong route'); },
+    management: {
+      read: () => ({ canChooseFolder: true, canMakePrivate: true }),
+      write: () => { throw new Error('wrong route'); },
+      picked: (id, expectedRevision, purpose, folder) => {
+        assert.equal(revision, expectedRevision);
+        picked.push({ id, purpose, folder });
+        revision += 1;
+        return read(id);
+      },
+    },
+  });
+  t.after(() => panel.dispose());
+  const { id, url } = await panel.open('writer', () => true, () => {}, { owner, request: prompt => { prompts.push(prompt); } });
+  const origin = new URL(url).origin;
+  const request = (data: object) => fetch(origin + '/api/management-folder', { method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Threadbear-Profile': id }, body: JSON.stringify(data) });
+  const prompt = async (expected: number) => {
+    for (let i = 0; prompts.length < expected && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(prompts.length, expected);
+    return prompts[expected - 1];
+  };
+  assert.equal((await request({ expectedRevision: 1, purpose: 'work', folder: '/fixture/wrong' })).status, 400);
+  const saving = request({ expectedRevision: 1, purpose: 'work' });
+  const first = await prompt(1);
+  assert.equal(first.botId, 'writer');
+  assert.throws(() => panel.chooseFolder({ id, requestId: first.requestId, folder: '/fixture/wrong' }, Symbol()));
+  panel.chooseFolder({ id, requestId: first.requestId, folder: '/fixture/editorial' }, owner);
+  assert.equal((await saving).status, 200);
+  assert.deepEqual(picked, [{ id: 'writer', purpose: 'work', folder: '/fixture/editorial' }]);
+
+  const cancelled = request({ expectedRevision: 2, purpose: 'private' });
+  panel.chooseFolder({ id, requestId: (await prompt(2)).requestId, folder: null }, owner);
+  assert.deepEqual(await (await cancelled).json(), {});
+  const closing = request({ expectedRevision: 2, purpose: 'work' });
+  await prompt(3);
+  panel.close(id, undefined, owner);
+  assert.equal((await closing).status, 403);
+  assert.equal(picked.length, 1);
+});

@@ -56,6 +56,21 @@ permission to read its sources or the scope's permanent-erasure record invalidat
 that result. A late model reply must still match the exact input and the open view.
 An unsuccessful refresh leaves a retry action. Polling does not retry the same
 failed input. Neither the generated summary nor the answer is saved to disk.
+
+The full Settings panel is advertised as `profileManagement` in
+`bots.status`. An app that can run it opts in with `management: true`
+when opening the selected Bot. Its management routes use the same
+lease and expected revision for the working folder, permission limit,
+list flags and archive. To choose a working or private folder, the
+page asks the Runner to send `bots.profilePanel.folder` only to the
+desktop that opened it. The desktop opens its normal folder dialog and
+answers `bots.profilePanel.folderChoice` with the lease ID, request ID
+and selected path or null. The browser cannot supply that path. The
+Runner checks the original owner connection, lease and Bot revision
+again before calling the same settings methods as the native editor.
+Closing the panel, cancelling the dialog or disconnecting while choosing
+a folder leaves the setting unchanged.
+
 The summary dialog reads the visible entries with `entries: true` on
 `/api/memory-view` and the latest history on `/api/memory-history`. The
 Runner resolves the scopes from the same open profile. History requires

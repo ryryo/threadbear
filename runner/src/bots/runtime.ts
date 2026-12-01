@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import type { Clock } from '../clock.ts';
@@ -19,7 +19,7 @@ import { modelRow } from '../runner/models.ts';
 import { BotReviews, type BotReviewOptions } from './reviews.ts';
 import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
-import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ConversationMemoryConnection, type ProfileCreationNotice, type ProfileMemoryRequest } from './profile-panel.ts';
+import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ConversationMemoryConnection, type ProfileCreationNotice, type ProfileFolderConnection, type ProfileMemoryRequest } from './profile-panel.ts';
 import { MemoryPanel, type MemoryMovePlace, type MemoryPanelLanguage } from './memory-panel.ts';
 import { install as installAvatarLibrary } from './ported/avatar-library.js';
 import { BotRequests } from './request-service.ts';
@@ -182,7 +182,8 @@ export class BotRuntime {
     const groups = this.groupsAvailable();
     return { enabled: this.options.owns(), available: reason === undefined,
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks: this.tasksAvailable(), teams: this.teamsAvailable(),
-      groups, groupSettings: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, memoryPanel: reason === undefined, groupMemoryPanel: groups,
+      groups, groupSettings: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
+      memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
 
@@ -194,7 +195,7 @@ export class BotRuntime {
   profilePanelControl() {
     return {
       open: (params: Record<string, unknown>, connected: () => boolean, openMemory: (request: ProfileMemoryRequest) => void,
-        notify?: (notice: ProfileCreationNotice) => void, connection?: ConversationMemoryConnection) => {
+        notify?: (notice: ProfileCreationNotice) => void, connection?: ConversationMemoryConnection, folders?: ProfileFolderConnection) => {
         const input = openProfilePanelInput.safeParse(params);
         if (!input.success) throw new RpcError(ErrorCode.badParams, 'Choose the Bot whose profile to open.');
         const isCreation = 'create' in input.data;
@@ -215,6 +216,42 @@ export class BotRuntime {
           saveExecution: (id, { expectedRevision, generation, model, effort }) =>
             this.getWorkspace().repo.setModelBinding(id, expectedRevision, this.modelCatalog().binding(generation, model ?? undefined, effort)),
           updateAppearance: (id, revision, changes) => this.getWorkspace().repo.updateAppearance(id, revision, changes),
+          management: {
+            read: id => {
+              const { repo } = this.getWorkspace();
+              const bot = repo.get(id);
+              if (bot.archivedAt) return undefined;
+              const chief = repo.teams().some(team => team.chiefIds.includes(id));
+              return {
+                name: bot.name, workFolder: bot.workFolder ?? null, privateFolder: bot.privacy?.folder,
+                isPrivate: Boolean(bot.privacy), permissionCeiling: bot.permissionCeiling ?? 'full',
+                pinned: bot.pinned === true, hidden: bot.hidden === true,
+                canChooseFolder: !bot.privacy,
+                canMakePrivate: !chief && !bot.privacy && this.options.canChangePrivacy?.() === true,
+                canSetPermission: this.teamsAvailable() && this.options.canChangePrivacy?.() === true,
+                canSetFlags: !chief && this.rosterFlagsAvailable(), canHide: !chief,
+                canArchive: !chief,
+              };
+            },
+            write: async (id, revision, change) => {
+              const { repo, conversations } = this.getWorkspace();
+              switch (change.op) {
+                case 'workFolder': return conversations.workFolder(id, revision, change.folder);
+                case 'permissionCeiling': return (await this.setBotCeiling(id, revision, change.ceiling)).bot;
+                case 'rosterFlags': {
+                  const { op: _op, ...flags } = change;
+                  this.methods['bots.roster.flags']({ target: { kind: 'bot', id }, expectedRevision: revision, flags });
+                  return repo.get(id);
+                }
+                case 'archive': return conversations.archive(id, revision);
+              }
+            },
+            picked: async (id, revision, purpose, folder) => {
+              if (purpose === 'work') return this.getWorkspace().conversations.workFolder(id, revision, folder);
+              await this.makePrivate({ botId: id, expectedRevision: revision, folder, operationId: randomUUID() });
+              return this.getWorkspace().repo.get(id);
+            },
+          },
           avatarLibrary: installAvatarLibrary({ home: this.options.home }),
         });
         const authorized = () => {
@@ -314,7 +351,7 @@ export class BotRuntime {
           return this.profilePanel.openConversationMemory('/group-memory', connection, authorized, describe,
             language => memberBotId ? this.originalMemoryPanel(memberBotId, language) : this.originalGroupMemoryPanel(initial, language));
         }
-        return this.profilePanel.open(input.data.botId, authorized, openMemory);
+        return this.profilePanel.open(input.data.botId, authorized, openMemory, input.data.management ? folders : undefined);
       },
       close: (params: Record<string, unknown>, owner?: symbol) => {
         const close = method(closeProfilePanelInput, ({ id, acknowledgedCreation }) => {
@@ -324,6 +361,10 @@ export class BotRuntime {
         return close(params);
       },
       disconnect: (owner: symbol) => this.profilePanel?.closeConversationMemoryFor(owner),
+      chooseFolder: (params: Record<string, unknown>, owner: symbol) => {
+        if (!this.profilePanel) throw new RpcError(ErrorCode.notAllowed, 'This Bot folder dialog is closed.');
+        return this.profilePanel.chooseFolder(params, owner);
+      },
     };
   }
 

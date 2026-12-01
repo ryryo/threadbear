@@ -5,6 +5,7 @@ const PANEL: &str = "bot.original-profile";
 #[derive(Default)]
 pub(super) struct ProfilePanel {
     pub(super) available: bool,
+    pub(super) management: bool,
     pub(super) creation_available: bool,
     pub(super) creation_start: bool,
     current: Option<View>,
@@ -26,6 +27,8 @@ struct Lease {
 struct View {
     id: String,
     bot_id: Option<String>,
+    session: Option<u64>,
+    management: bool,
     panel: ThreadSummary,
 }
 
@@ -66,6 +69,20 @@ impl Lease {
 }
 
 impl Threadbear {
+    pub(super) fn uses_profile_settings(&self, cx: &App) -> bool {
+        self.bots.profile_panel.management
+            && !self.bots.detail.as_ref().is_some_and(|detail| {
+                detail
+                    .bot
+                    .privacy
+                    .as_ref()
+                    .is_some_and(|privacy| privacy.moving.is_some())
+            })
+            && crate::web_runtime::runtime(cx).is_some_and(|view| {
+                view.read(cx).state == threadbear_core::web_runtime::State::Ready
+            })
+    }
+
     pub(super) fn open_original_profile(&mut self, cx: &mut Context<Self>) {
         let Some(detail) = &self.bots.detail else {
             return;
@@ -99,7 +116,9 @@ impl Threadbear {
         start: Option<Value>,
         cx: &mut Context<Self>,
     ) {
+        let session = self.client.connected_session();
         let create = bot.is_none();
+        let management = !create && self.uses_profile_settings(cx);
         let new_chat = self.new_chat_creating();
         let selected = self.bots.selected.clone();
         let client = self.client.clone();
@@ -107,12 +126,17 @@ impl Threadbear {
         self.bots.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let params = if let Some(ref id) = bot { json!({ "botId": id }) }
+            let params = if let Some(ref id) = bot {
+                    if management { json!({ "botId": id, "management": true }) } else { json!({ "botId": id }) }
+                }
                 else if let Some(start) = start { json!({ "create": true, "start": start }) }
                 else { json!({ "create": true }) };
             let result = call(client, "bots.profilePanel.open", params).await;
             this.update(cx, |this, cx| {
                 this.bots.busy = false;
+                if management && this.client.connected_session() != session {
+                    return;
+                }
                 let value = match result {
                     Ok(value) => value,
                     Err(error) => {
@@ -144,7 +168,7 @@ impl Threadbear {
                             panels: Some(vec![json!({ "id": PANEL, "title": if create { tr!("New Bot") } else { tr!("Profile") }, "kind": "url", "url": address })]),
                             ..Default::default()
                         };
-                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, panel });
+                        this.bots.profile_panel.current = Some(View { id: lease.id, bot_id: bot, session, management, panel });
                         cx.notify();
                         return;
                     }
@@ -155,6 +179,96 @@ impl Threadbear {
                 cx.notify();
             }).ok();
         }).detach();
+    }
+
+    pub(crate) fn pick_profile_folder(&mut self, params: &Value, cx: &mut Context<Self>) {
+        let Some(view) = self.bots.profile_panel.current.as_ref() else {
+            return;
+        };
+        let Some((request, purpose)) = params["requestId"].as_str().zip(params["purpose"].as_str())
+        else {
+            return;
+        };
+        let Some(session) = view.session else {
+            return;
+        };
+        if !view.management
+            || self.client.connected_session() != Some(session)
+            || self.home_page() != Some(SidebarMode::Bots)
+            || self.bots.tab != Tab::Settings
+            || self.bots.selected.as_deref() != view.bot_id.as_deref()
+            || params["id"].as_str() != Some(view.id.as_str())
+            || params["botId"].as_str() != view.bot_id.as_deref()
+        {
+            return;
+        }
+        let fixture = match purpose {
+            "work" => "TB_BOT_SETTINGS_WORK_FOLDER",
+            "private" => "TB_BOT_SETTINGS_PRIVATE_FOLDER",
+            _ => return,
+        };
+        let (id, request) = (view.id.clone(), request.to_owned());
+        if let Some(path) = cfg!(feature = "automation")
+            .then(|| std::env::var(fixture).ok())
+            .flatten()
+        {
+            self.send_profile_folder_choice(id, request, session, Some(path), cx);
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr!("Choose").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = paths
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| {
+                    paths
+                        .first()
+                        .and_then(|path| path.to_str())
+                        .map(str::to_owned)
+                });
+            this.update(cx, |this, cx| {
+                this.send_profile_folder_choice(id, request, session, folder, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn send_profile_folder_choice(
+        &self,
+        id: String,
+        request: String,
+        session: u64,
+        folder: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.client.connected_session() != Some(session)
+            || self
+                .bots
+                .profile_panel
+                .current
+                .as_ref()
+                .is_none_or(|view| view.id != id)
+        {
+            return;
+        }
+        let client = self.client.clone();
+        cx.spawn(async move |_, _| {
+            let _ = call(
+                client,
+                "bots.profilePanel.folderChoice",
+                json!({ "id": id, "requestId": request, "folder": folder }),
+            )
+            .await;
+        })
+        .detach();
     }
 
     pub(crate) fn manage_profile_memory(&mut self, params: &Value, cx: &mut Context<Self>) {
@@ -262,9 +376,15 @@ impl Threadbear {
         };
         self.new_chat_creation_closed(false);
         self.revoke_profile(view.id, None, cx);
+        if view.management && self.bots.tab == Tab::Settings {
+            self.bots.tab = Tab::Conversations;
+        }
         if refresh {
             if let Some(bot) = self.bots.selected.clone() {
                 self.load_bot(bot, cx);
+            }
+            if view.management {
+                self.refresh_bots_status(cx);
             }
         }
         cx.notify();

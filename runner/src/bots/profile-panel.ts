@@ -7,7 +7,7 @@ import type { BotReviews } from './reviews.ts';
 import { MEMORY_LIMITS } from './ported/memory-entries.js';
 import { copyAppearance, MAX_AVATAR_IMAGE } from './ported/roster-copy.js';
 import type { AvatarLibrary } from './ported/avatar-library.js';
-import { EFFORT_LEVELS } from '../protocol.ts';
+import { EFFORT_LEVELS, PERMISSION_MODES } from '../protocol.ts';
 import { memoryQuestionMax, type MemoryPanel, type MemoryPanelLanguage } from './memory-panel.ts';
 
 type Profile = { id: string; name: string; role: string; instructions: string; revision: number; color?: unknown; avatar?: unknown };
@@ -21,6 +21,11 @@ type Ports = {
   saveExecution?: (botId: string, input: z.infer<typeof executionEdit>) => Profile;
   updateAppearance?: (botId: string, revision: number, patch: BotAppearancePatch) => Profile;
   avatarLibrary?: AvatarLibrary;
+  management?: {
+    read: (botId: string) => (Record<string, unknown> & { canChooseFolder?: boolean; canMakePrivate?: boolean }) | undefined;
+    write: (botId: string, expectedRevision: number, change: z.infer<typeof managementAction>) => Profile | Promise<Profile>;
+    picked?: (botId: string, expectedRevision: number, purpose: FolderPurpose, folder: string) => Profile | Promise<Profile>;
+  };
   now?: () => number;
 };
 export type ProfileMemoryRequest = { id: string; botId: string };
@@ -62,7 +67,12 @@ type MemorySession = {
 };
 type Lease = MemorySession & ProfileMemoryRequest & {
   expires: number; connected: () => boolean; openMemory: (request: ProfileMemoryRequest) => void; memoryOpened?: true;
+  folders?: ProfileFolderConnection;
+  pendingFolder?: { id: string; finish: (path: string | null) => void };
 };
+type FolderPurpose = 'work' | 'private';
+export type ProfileFolderRequest = ProfileMemoryRequest & { requestId: string; purpose: FolderPurpose };
+export type ProfileFolderConnection = { owner: symbol; request: (prompt: ProfileFolderRequest) => void };
 type MemoryOwner = { id: string; name: string; group?: true };
 export type ConversationMemoryConnection = { owner: symbol; closed: (notice: { id: string }) => void };
 type ReviewDecisions = {
@@ -134,7 +144,7 @@ const proposalDecision = z.strictObject({
 const proposalInput = z.union([z.strictObject({ action: z.literal('list') }), proposalDecision]);
 const questionInput = z.strictObject({ language, text: z.string().trim().min(1).max(memoryQuestionMax), operationId: z.uuid() });
 export const openProfilePanelInput = z.union([
-  z.strictObject({ botId: z.uuid() }), z.strictObject({ create: z.literal(true), start: z.strictObject({
+  z.strictObject({ botId: z.uuid(), management: z.literal(true).optional() }), z.strictObject({ create: z.literal(true), start: z.strictObject({
     name: z.string().trim().max(40), brief: z.string().trim().max(30_000),
   }).optional() }),
   z.strictObject({ botMemory: z.strictObject({ botId: z.uuid(), conversationId: z.uuid(), threadId: z.uuid() }) }),
@@ -142,6 +152,18 @@ export const openProfilePanelInput = z.union([
 ]);
 export const closeProfilePanelInput = z.strictObject({ id: z.string().regex(/^[a-f0-9]{64}$/), acknowledgedCreation: z.uuid().optional() });
 const revision = z.int().positive();
+const managementAction = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('workFolder'), folder: z.null() }),
+  z.strictObject({ op: z.literal('permissionCeiling'), ceiling: z.enum(PERMISSION_MODES) }),
+  z.strictObject({ op: z.literal('rosterFlags'), pinned: z.boolean().optional(), hidden: z.boolean().optional() }),
+  z.strictObject({ op: z.literal('archive') }),
+]).refine(change => change.op !== 'rosterFlags' || change.pinned !== undefined || change.hidden !== undefined);
+const managementEdit = z.strictObject({ expectedRevision: revision, change: managementAction });
+const folderPick = z.strictObject({ expectedRevision: revision, purpose: z.enum(['work', 'private']) });
+const folderChoice = z.strictObject({
+  id: z.string().regex(/^[a-f0-9]{64}$/), requestId: z.string().regex(/^[a-f0-9]{32}$/),
+  folder: z.string().min(1).max(4096).nullable(),
+});
 const executionEdit = z.strictObject({
   expectedRevision: revision, generation: z.string().regex(/^[a-f0-9]{64}$/),
   model: z.string().max(256).nullable(), effort: z.enum(EFFORT_LEVELS).nullable().optional(),
@@ -210,13 +232,14 @@ export class ProfilePanelServer {
     this.now = ports.now ?? Date.now;
   }
 
-  async open(botId: string, connected: () => boolean, openMemory: Lease['openMemory']): Promise<{ id: string; url: string }> {
+  async open(botId: string, connected: () => boolean, openMemory: Lease['openMemory'], folders?: ProfileFolderConnection): Promise<{ id: string; url: string }> {
     if (!connected() || !this.read(botId)) throw new Error('This Bot profile cannot be edited now.');
     const origin = await (this.binding ??= this.listen());
     if (!connected() || !this.read(botId)) throw new Error('This Bot profile cannot be edited now.');
     const id = randomBytes(32).toString('hex');
     this.createLease = undefined;
-    this.lease = { id, botId, expires: this.now() + lifetime, connected, openMemory };
+    this.dropProfile();
+    this.lease = { id, botId, expires: this.now() + lifetime, connected, openMemory, folders };
     return { id, url: `${origin}/#${id}` };
   }
 
@@ -225,7 +248,7 @@ export class ProfilePanelServer {
     const origin = await (this.binding ??= this.listen());
     if (!connected()) throw new Error('Open Bot creation from the local Threadbear app.');
     const id = randomBytes(32).toString('hex');
-    this.lease = undefined;
+    this.dropProfile();
     this.createLease = { id, expires: this.now() + lifetime, connected, ...actions };
     return { id, url: `${origin}/create#${id}` };
   }
@@ -259,6 +282,7 @@ export class ProfilePanelServer {
   }
 
   closeConversationMemoryFor(owner: symbol) {
+    if (this.lease?.folders?.owner === owner) this.dropProfile();
     this.conversationRequests.delete(owner);
     for (const [id, view] of this.conversations) {
       if (owner === view.owner) this.conversations.delete(id);
@@ -268,7 +292,7 @@ export class ProfilePanelServer {
   close(id: string, acknowledgedCreation?: string, owner?: symbol) {
     const memory = this.conversations.get(id);
     if (memory && memory.owner === owner) this.conversations.delete(id);
-    if (this.lease?.id === id) this.lease = undefined;
+    if (this.lease?.id === id && (!this.lease.folders || this.lease.folders.owner === owner)) this.dropProfile();
     const view = this.createLease;
     if (view?.id !== id) return;
     this.createLease = undefined;
@@ -280,7 +304,7 @@ export class ProfilePanelServer {
   async dispose() {
     this.conversationRequests.clear();
     this.conversations.clear();
-    this.lease = undefined;
+    this.dropProfile();
     this.createLease = undefined;
     const server = this.server;
     this.server = undefined;
@@ -292,6 +316,42 @@ export class ProfilePanelServer {
         server.closeAllConnections();
       });
     }
+  }
+
+  chooseFolder(params: Record<string, unknown>, owner: symbol) {
+    const choice = folderChoice.parse(params);
+    const lease = this.lease;
+    if (!lease || !lease.connected() || lease.expires <= this.now() || lease.folders?.owner !== owner ||
+        lease.id !== choice.id || lease.pendingFolder?.id !== choice.requestId) {
+      throw new Error('This Bot folder dialog is closed.');
+    }
+    lease.pendingFolder.finish(choice.folder);
+    return {};
+  }
+
+  private dropProfile() {
+    const lease = this.lease;
+    this.lease = undefined;
+    lease?.pendingFolder?.finish(null);
+  }
+
+  private askFolder(lease: Lease, connection: ProfileFolderConnection, purpose: FolderPurpose, res: ServerResponse) {
+    return new Promise<string | null>(resolve => {
+      const id = randomBytes(16).toString('hex');
+      const closed = () => finish(null);
+      const timeout = setTimeout(closed, 120_000);
+      timeout.unref();
+      function finish(path: string | null) {
+        clearTimeout(timeout);
+        res.off('close', closed);
+        if (lease.pendingFolder?.id === id) delete lease.pendingFolder;
+        resolve(path);
+      }
+      lease.pendingFolder = { id, finish };
+      res.once('close', closed);
+      try { connection.request({ id: lease.id, requestId: id, botId: lease.botId, purpose }); }
+      catch { finish(null); }
+    });
   }
 
   private listen(): Promise<string> {
@@ -377,6 +437,9 @@ export class ProfilePanelServer {
     if (direct || req.url === '/api/conversation-memory' || req.url === '/api/conversation-memory/close' || req.url === '/api/memory-proposals') {
       return this.serveConversationMemory(req, res, direct, memoryRequest);
     }
+    const management = req.url === '/api/management' && (req.method === 'GET' || req.method === 'PATCH') ? this.ports.management : undefined;
+    const picker = req.url === '/api/management-folder' && req.method === 'POST' && this.ports.management?.picked
+      ? this.ports.management : undefined;
     const profileRequest = req.url === '/api/profile' && (req.method === 'GET' || req.method === 'PATCH');
     const execution = req.url === '/api/execution' && (req.method === 'GET' || req.method === 'PATCH') ? this.ports.execution : undefined;
     const setAppearance = req.url === '/api/appearance' && req.method === 'PATCH' ? this.ports.updateAppearance : undefined;
@@ -390,16 +453,23 @@ export class ProfilePanelServer {
       if (!active()) return json(res, 403, { error: 'Reopen Bot creation in Threadbear.' });
       return this.serveLibrary(req, res, library, active);
     }
-    if (!profileRequest && !count && !navigate && !setAppearance && !library && !memory && !execution) {
+    if (!profileRequest && !count && !navigate && !setAppearance && !library && !memory && !execution && !management && !picker) {
       return json(res, 404, { error: 'There is no such Bot profile resource.' });
     }
     const lease = this.approved(req);
     const profile = lease && this.read(lease.botId);
     const forbidden = () => json(res, 403, { error: 'Reopen this Bot profile in Threadbear.' });
     if (!lease || !profile) return forbidden();
+    if ((management || picker) && !lease.folders) return json(res, 404, { error: 'This desktop does not offer Bot settings here.' });
     if (library) return this.serveLibrary(req, res, library, () => this.approved(req) === lease && this.read(lease.botId) !== undefined);
     if (count) return json(res, 200, { count: this.ports.countMemory(lease.botId) });
-    if (req.method === 'GET') return json(res, 200, execution ? execution(lease.botId) : publicProfile(profile));
+    if (req.method === 'GET') {
+      if (management) {
+        const settings = management.read(lease.botId);
+        return settings ? json(res, 200, { settings }) : forbidden();
+      }
+      return json(res, 200, execution ? execution(lease.botId) : publicProfile(profile));
+    }
     if (req.headers.origin !== this.origin) return forbidden();
     if (memory) {
       const current = () => this.approved(req) === lease && this.read(lease.botId) !== undefined;
@@ -418,6 +488,30 @@ export class ProfilePanelServer {
     const raw = await jsonBody(req, setAppearance ? maxAppearanceBody : maxBody);
     if (this.approved(req) !== lease || !this.read(lease.botId)) return forbidden();
     try {
+      if (picker?.picked && lease.folders) {
+        const input = folderPick.safeParse(raw).data;
+        if (!input) return json(res, 400, { error: 'Choose a Bot folder in the desktop app.' });
+        const settings = picker.read(lease.botId);
+        if (!(input.purpose === 'work' ? settings?.canChooseFolder : settings?.canMakePrivate)) return forbidden();
+        if (lease.pendingFolder || this.read(lease.botId)?.revision !== input.expectedRevision) {
+          return json(res, 409, { error: 'The Bot changed or its folder dialog is already open.' });
+        }
+        const path = await this.askFolder(lease, lease.folders, input.purpose, res);
+        if (res.destroyed) return;
+        if (this.approved(req) !== lease || !this.read(lease.botId)) return forbidden();
+        if (path === null) return json(res, 200, {});
+        if (this.read(lease.botId)?.revision !== input.expectedRevision) throw new Error('The Bot changed. Reopen its settings.');
+        const saved = await picker.picked(lease.botId, input.expectedRevision, input.purpose, path);
+        if (this.approved(req) !== lease) return forbidden();
+        return json(res, 200, { bot: publicProfile(saved), settings: picker.read(lease.botId) ?? null });
+      }
+      if (management) {
+        const input = managementEdit.safeParse(raw).data;
+        if (!input) return json(res, 400, { error: 'Choose one Bot setting to save.' });
+        const saved = await management.write(lease.botId, input.expectedRevision, input.change);
+        if (this.approved(req) !== lease) return forbidden();
+        return json(res, 200, { bot: publicProfile(saved), settings: management.read(lease.botId) ?? null });
+      }
       if (execution && this.ports.saveExecution) {
         const input = executionEdit.safeParse(raw).data;
         if (!input) return json(res, 400, { error: 'Choose a valid Bot model and effort.' });

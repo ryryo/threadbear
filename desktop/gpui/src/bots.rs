@@ -459,6 +459,7 @@ impl Threadbear {
         self.bots.conversation_memory.group_available =
             value["groupMemoryPanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.available = value["profilePanel"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.management = value["profileManagement"].as_bool().unwrap_or(false);
         self.bots.profile_panel.creation_available =
             value["createPanel"].as_bool().unwrap_or(false);
         self.bots.profile_panel.creation_start =
@@ -1029,6 +1030,8 @@ impl Threadbear {
                                 this.load_bot_requests(cx);
                             } else if tab == Tab::Tasks {
                                 this.load_bot_tasks(false, cx);
+                            } else if tab == Tab::Settings && this.uses_profile_settings(cx) {
+                                this.open_original_profile(cx);
                             }
                             cx.notify();
                         }))

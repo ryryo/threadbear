@@ -71,9 +71,13 @@ function ConversationMemoryDialog({ owner }) {
 }
 
 async function mountProfile() {
-  const [initial, initialExecution] = await Promise.all([
+  const [initial, initialExecution, initialManagement] = await Promise.all([
     request('/api/profile', 'GET'),
     request('/api/execution', 'GET').catch(error => {
+      if (error.status !== 404) throw error;
+      return undefined;
+    }),
+    request('/api/management', 'GET').then(result => result.settings).catch(error => {
       if (error.status !== 404) throw error;
       return undefined;
     }),
@@ -84,6 +88,9 @@ async function mountProfile() {
   root.render(h(ProfilePanel, {
     initial, initialExecution, t, appearance: true,
     saveExecution: input => request('/api/execution', 'PATCH', input),
+    initialManagement,
+    saveManagement: input => request('/api/management', 'PATCH', input),
+    pickManagementFolder: input => request('/api/management-folder', 'POST', input),
     library: {
       avatarLibrary: ({ offset, limit }) => request('/api/avatar-library?' + new URLSearchParams({ offset, limit }), 'GET'),
       importAvatars: items => request('/api/avatar-library', 'POST', { items }),

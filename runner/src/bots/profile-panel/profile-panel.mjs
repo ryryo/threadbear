@@ -3,9 +3,11 @@ import { BotProfileCards } from './profile-cards.mjs';
 import { profileActions } from './profile-actions.mjs';
 import { MemoryDialog } from './memory-dialog.mjs';
 
-export function ProfilePanel({ initial, initialExecution, saveExecution, callOwner, memory, library, appearance, t }) {
+export function ProfilePanel({ initial, initialExecution, saveExecution, initialManagement, saveManagement, pickManagementFolder, callOwner, memory, library, appearance, t }) {
   const [bot, setBot] = useState(initial);
   const [execution, setExecution] = useState(initialExecution);
+  const [settings, setSettings] = useState(initialManagement);
+  const [archived, setArchived] = useState(false);
   const [error, setError] = useState(null);
   const [pending, setPending] = useState(0);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -43,6 +45,28 @@ export function ProfilePanel({ initial, initialExecution, saveExecution, callOwn
         return false;
       }
     });
+    const manage = work => enqueue(async () => {
+      try {
+        const saved = await work(current.current.revision);
+        if (saved.bot) acceptProfile(saved.bot);
+        // Cancelling an operating-system folder dialog changes no saved field.
+        if (saved.settings !== undefined) setSettings(saved.settings);
+        if (saved.settings === null) setArchived(true);
+        return true;
+      } catch (failure) {
+        setError(failure);
+        return false;
+      }
+    });
+    const mutate = change => manage(expectedRevision => saveManagement({ expectedRevision, change }));
+    const management = initialManagement && {
+      pickWorkFolder: () => manage(expectedRevision => pickManagementFolder({ expectedRevision, purpose: 'work' })),
+      makePrivate: () => manage(expectedRevision => pickManagementFolder({ expectedRevision, purpose: 'private' })),
+      setWorkFolder: folder => mutate({ op: 'workFolder', folder }),
+      setPermission: ceiling => mutate({ op: 'permissionCeiling', ceiling }),
+      setFlags: flags => mutate({ op: 'rosterFlags', ...flags }),
+      archive: () => mutate({ op: 'archive' }),
+    };
     const navigation = memory && {
       memoryView: memory.memoryView,
       async openMemory(botId) {
@@ -56,10 +80,11 @@ export function ProfilePanel({ initial, initialExecution, saveExecution, callOwn
         }
       },
     };
-    return { ...edits, chooseExecution, ...navigation, ...library };
-  }, [appearance, callOwner, memory, library, saveExecution]);
+    return { ...edits, chooseExecution, ...management, ...navigation, ...library };
+  }, [appearance, callOwner, memory, library, saveExecution, initialManagement, saveManagement, pickManagementFolder]);
+  if (archived) return h('main', null, h('p', { role: 'status' }, t('Bot archived. Its conversations are kept.')));
   return h('main', null,
-    h(BotProfileCards, { bot, execution, pending: pending > 0, actions, appearance, t, run: result => result.catch(setError) }),
+    h(BotProfileCards, { bot, execution, settings, pending: pending > 0, actions, appearance, t, run: result => result.catch(setError) }),
     memoryOpen ? h(MemoryDialog, { key: bot.id, owner: bot, actions: {
       memoryView: memory.dialogView, memoryAsk: memory.memoryAsk, memoryHistory: memory.memoryHistory, memoryChange: memory.memoryChange,
       openNativeMemory: () => memory.openMemory(bot.id).catch(setError), closeMemory: () => setMemoryOpen(false),
