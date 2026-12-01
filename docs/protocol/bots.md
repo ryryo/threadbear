@@ -66,6 +66,11 @@ That revision belongs to this panel and accounts for each visible scope's
 journal head and most recent erasure. A changed revision requires a fresh
 read. The panel distinguishes undo records from the changes they undo.
 History omits erasure receipts and their removed content.
+When entries are requested, `/api/memory-view` includes the latest visible tidy
+with its counts, up to 20 changed entries, scope, journal ID and current scope
+revision. The dialog uses the regular Undo mutation to restore the batch.
+An undone batch no longer appears. The preview uses the journal snapshots
+already subject to permanent erasure.
 `/api/memory-change` accepts the selected scope label, an entry or change
 identifier, the displayed scope revision, the page context and an
 operation ID for Remove or Undo. The Runner resolves the scope from the
@@ -281,6 +286,11 @@ reservations require Bot data format 11. The recorded copies and attached
 links use workspace envelope version 3 when they move.
 
 ## Bot memory review and visibility
+
+If one review answer yields more than eight valid proposals, the Runner
+keeps them in order across additional pending cards. The source and cursor
+are saved with all these cards in one checkpoint. One answer's usage and
+rejected count are recorded once.
 
 The Runner identifies the author of a review input from the persisted
 `botInput.source`, matched to the conversation. Only a new authenticated owner
@@ -629,8 +639,15 @@ If the source is also still on the old Runner, delivery waits for its
 handover.
 
 `bot_remember` saves a note to the calling Bot's own memory, or to the
-current Group's memory during a Group turn. The Runner resolves the scope
-from the conversation and records the Bot, Thread, turn and input event.
+current Group's memory during a Group turn. An explicit `scope` uses
+the authenticated Bot and its current write access. The first Chief of
+an enabled Team or the admin of the current Group can save to the same
+Team. A Team save normally goes to a shared topic. With `always: true`
+it goes to the Team memory every conversation reads. The optional
+`topic` files a note under a named Index entry. The optional `replace`
+names a saved note by ID or unique text and keeps its ID and placement.
+Correcting a resident Team note also requires `always: true`.
+The Runner records the Bot, Thread, turn and input event.
 During a handover the old Runner forwards the same operation ID to the
 primary, which verifies the peer's active turn and saves the change in
 the scope's existing journal. It returns the stored receipt for a retry

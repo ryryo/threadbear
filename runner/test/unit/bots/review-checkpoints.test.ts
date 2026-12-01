@@ -30,6 +30,19 @@ test('the source, candidates and cursor survive restart in the same checkpoint',
   assert.throws(() => reopened.record(evidence, 0, { rejected: 0, changes: [] }), /checkpoint changed/);
 });
 
+test('a review of ten proposals saves two pending cards before advancing the cursor', t => {
+  const { home, conversationId, evidence } = fixture(t);
+  const storage = new ReviewCheckpoints(home);
+  const changes = Array.from({ length: 10 }, (_, n) => ({ op: 'add' as const, text: `Editorial rule ${n + 1}.` }));
+  storage.record(evidence, 0, { rejected: 1, changes, usage: { outputTokens: 55 } });
+  const cards = storage.reports(conversationId);
+  assert.deepEqual(cards.map(card => card.changes.length), [8, 2]);
+  assert.deepEqual(cards.flatMap(card => card.changes), changes.map(change => ({ ...change, decision: 'pending' })));
+  assert.deepEqual(cards.map(card => card.rejected), [1, 0]);
+  assert.equal(cards[1].usage, undefined);
+  assert.equal(storage.cursor(conversationId), 22);
+});
+
 test('a failed save never advances a review, and a diagnostic keeps only safe fields', t => {
   const { home, conversationId, evidence } = fixture(t);
   const storage = new ReviewCheckpoints(home, () => { throw new Error('fixture write failure'); });

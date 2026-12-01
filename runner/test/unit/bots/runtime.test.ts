@@ -102,6 +102,69 @@ test('an active Bot can recall its own and Team notes and remove one own note', 
   assert.match(rows[0]?.before ?? '', /under 60 characters/);
 });
 
+test('bot_remember creates a linked topic and replaces a saved fact without changing its id', async () => {
+  let runtime: BotRuntime;
+  const h = makeHarness(tmpDir(), {}, { botContext: rec => runtime.context(rec) });
+  runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
+    enabled: () => true, guarded: () => true, owns: () => true });
+  const { bot } = runtime.methods['bots.create']({ name: 'Writer' }) as { bot: { id: string } };
+  const { thread } = runtime.methods['bots.conversations.create']({ botId: bot.id, operationId: 'test-writer' }) as { thread: { id: string } };
+  h.runner.send(thread.id, 'Remember where the travel documents are.');
+  await tick();
+  h.adapter.last.init();
+  const turnId = h.runner.threads.get(thread.id)!.rt.turn!.turnId;
+  const original = runtime.rememberFromTurn(thread.id, turnId, {
+    text: 'Travel documents are in the desk.', topic: 'travel', scope: 'own', pin: true, operationId: 'save-travel',
+  });
+  assert.equal(original.note?.topic, 'travel');
+  const input = {
+    text: 'Travel documents are in the safe.', replace: 'in the desk', topic: 'travel', scope: 'own',
+    pin: false, operationId: 'edit-travel',
+  };
+  const updated = runtime.rememberFromTurn(thread.id, turnId, input);
+  assert.equal(updated.note?.id, original.note?.id);
+  assert.equal(updated.note?.pinned, true);
+  assert.equal(updated.note?.topic, 'travel');
+  assert.deepEqual(runtime.rememberFromTurn(thread.id, turnId, input), updated);
+  const recalled = runtime.recallFromTurn(thread.id, turnId, { topic: 'travel' });
+  assert.match(recalled, /in the safe/);
+  assert.doesNotMatch(recalled, /in the desk/);
+});
+
+test('a Team Chief remembers shared and resident notes while an ordinary Team member cannot write either', async () => {
+  let runtime: BotRuntime;
+  const h = makeHarness(tmpDir(), {}, { botContext: rec => runtime.context(rec) });
+  const repo = new BotRepository(join(h.home, 'bots'), 'local');
+  const chief = repo.create({ name: 'Chief' });
+  const member = repo.create({ name: 'Writer' });
+  const team = repo.createTeam('Editorial', [chief.id, member.id], h.runner.isoNow());
+  repo.setChief(team.id, team.revision, chief.id, { main: true }, h.runner.isoNow());
+  runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'local',
+    enabled: () => true, guarded: () => true, owns: () => true });
+  const active = async (id: string) => {
+    const { thread } = runtime.methods['bots.conversations.create']({ botId: id, operationId: id }) as { thread: { id: string } };
+    h.runner.send(thread.id, 'Remember the editorial guidance.');
+    await tick();
+    h.adapter.last.init();
+    return [thread.id, h.runner.threads.get(thread.id)!.rt.turn!.turnId] as const;
+  };
+  const chiefTurn = await active(chief.id);
+  const shared = runtime.rememberFromTurn(...chiefTurn, {
+    scope: 'team', text: 'Ask about the archive when needed.', pin: false, operationId: 'shared-note',
+  });
+  const resident = runtime.rememberFromTurn(...chiefTurn, {
+    scope: 'team', always: true, text: 'Use sentence case.', pin: false, operationId: 'resident-note',
+  });
+  assert.equal(shared.note?.topic, 'shared');
+  assert.equal(resident.note?.topic, undefined);
+  const notes = runtime.recallFromTurn(...chiefTurn, { scope: 'team', query: 'sentence case' });
+  assert.match(notes, /Use sentence case/);
+  const memberTurn = await active(member.id);
+  assert.throws(() => runtime.rememberFromTurn(...memberTurn, {
+    scope: 'team', always: true, text: 'Unapproved team note.', pin: false, operationId: 'member-note',
+  }), /cannot use that memory scope/);
+});
+
 test('a kept turn stores one Bot note on the primary with the authenticated source', async () => {
   const home = tmpDir();
   let old: BotRuntime;

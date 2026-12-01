@@ -520,6 +520,7 @@ export class ProfilePanelServer {
           const snapshot = summarySnapshot(service);
           const sections = input.entries ? service.entrySections() : undefined;
           const moveTargets = input.entries ? service.moveTargets(lease.id) : undefined;
+          const tidy = input.entries ? service.latestTidy() : undefined;
           authorize();
           const state = lease.summary ??= {};
           pruneSummary(state, snapshot);
@@ -558,7 +559,7 @@ export class ProfilePanelServer {
               if (currentSnapshot()) state.attempt = { key, pending: false };
             }).catch(() => { if (currentAttempt()) lease.summary = undefined; });
           }
-          return json(res, 200, { fingerprint, entries: entries.map(() => ({})), ...(sections && { sections, moveTargets }), canSummarize: canAsk,
+          return json(res, 200, { fingerprint, entries: entries.map(() => ({})), ...(sections && { sections, moveTargets, tidy }), canSummarize: canAsk,
             pageContext: service.pageContext(lease.id),
             summary: state.saved?.result ?? null,
             fresh: fresh(), summarizing: state.attempt?.pending === true,

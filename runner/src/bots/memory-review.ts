@@ -2,7 +2,7 @@
 // ds-bot/src/host/memory-review.js. Apache-2.0, Fei2411 and contributors.
 import type { Clock, TimerHandle } from '../clock.ts';
 import { z } from 'zod';
-import { REVIEW_CHANGES_MAX, reviewRequest, reviewSystem, writtenIn } from './ported/memory-copy.js';
+import { reviewRequest, reviewSystem, writtenIn } from './ported/memory-copy.js';
 import { cleanDay, cleanEntry, looksSecret, MEMORY_LIMITS, parseReview } from './ported/memory-entries.js';
 import type { MemoryNote } from './ported/personal-memory.js';
 import { fitted } from './ported/review-lines.js';
@@ -105,8 +105,10 @@ export async function reviewBatch({ bot, lines, through, notes, redact, ask, gro
   try { parsed = reply.length <= MAX_REPLY_CHARS ? parseReview(reply) : undefined; }
   catch { parsed = undefined; }
   if (!parsed) return { ...batch, diagnostic: 'invalid-reply' };
-  batch.rejected = parsed.leftOut.length + Math.max(0, parsed.changes.length - REVIEW_CHANGES_MAX);
-  for (const change of parsed.changes.slice(0, REVIEW_CHANGES_MAX)) {
+  // The prompt asks for at most eight changes. The original still handles
+  // every proposal in the reply, marking malformed ones instead of dropping the rest.
+  batch.rejected = parsed.leftOut.length;
+  for (const change of parsed.changes) {
     const note = typeof change.entry === 'number' ? notes[change.entry - 1] : undefined;
     const text = cleanEntry(change.text);
     const invalidText = !text || text.length > MEMORY_LIMITS.entry || looksSecret(change.text ?? '') || redact(change.text ?? '') !== change.text;

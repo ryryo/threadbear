@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { askRequest, askSystem, groupSummaryRequest, summaryRequest, SUMMARY_SYSTEM, writtenIn } from './ported/memory-copy.js';
-import { cleanEntry, looksSecret, MAIN, MEMORY_LIMITS, parseAsk, parseMemory } from './ported/memory-entries.js';
+import { cleanEntry, entryId, looksSecret, MAIN, MEMORY_LIMITS, parseAsk, parseMemory } from './ported/memory-entries.js';
 import type { MemoryNote, PersonalMemory, ScopeChange } from './ported/personal-memory.js';
 
 import type { BotWorkspaceIdentity } from './repository.ts';
@@ -138,6 +138,27 @@ export class MemoryPanel {
       });
       return [{ scope, revision: store.revision(), size, limit: MEMORY_LIMITS[scope === 'own' ? 'bot' : scope], notes }];
     });
+  }
+
+  latestTidy() {
+    const stores = this.options.open('read');
+    const visible = scopes.flatMap(scope => {
+      const history = stores[scope]?.history() ?? [];
+      const row = history.find(change => change.tidy !== undefined);
+      if (!row?.tidy || history.some(change => change.restored === row.id)) return [];
+      return [{ scope, revision: history[0]?.id ?? 'empty', changeId: row.id, time: row.time, tidy: row.tidy }];
+    }).sort((a, b) => b.time.localeCompare(a.time));
+    const latest = visible[0];
+    if (!latest) return null;
+    const { scope, revision, changeId, tidy } = latest;
+    const changed = tidy.files.flatMap(file => {
+      const before = new Map(parseMemory(file.before).entries.map(entry => [entryId(entry), entry.text]));
+      return parseMemory(file.after).entries.filter(entry => before.get(entryId(entry)) !== entry.text);
+    });
+    const retired = tidy.retired.filter(entry => entry.into === undefined).flatMap(entry => parseMemory(entry.line).entries);
+    const items = [...changed, ...retired].map(entry => this.displayText(entry.text)).filter(Boolean).slice(0, 20)
+      .map(text => ({ text }));
+    return { scope, revision, changeId, ...tidy.counts, items };
   }
 
   history(input: { before?: string; revision?: string; pageContext: string }, panelId: string) {

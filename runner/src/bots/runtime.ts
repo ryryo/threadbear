@@ -40,7 +40,7 @@ import type { BotScheduleScope } from './schedule-rpc.ts';
 import { BotScheduleTargets } from './schedule-target.ts';
 import type { ForgetInput, RecallInput, RememberInput } from './memory-tool.ts';
 import type { MemoryActor } from './memory-policy.ts';
-import { MAIN, MEMORY_LIMITS, cleanTopic } from './ported/memory-entries.js';
+import { MAIN, MEMORY_LIMITS, TEAM_SHARED, cleanTopic } from './ported/memory-entries.js';
 import { memoryRecall, memoryRecallSource } from './ported/memory-recall.js';
 import { activeBotInput } from './turn-proof.ts';
 import { reviewGroupMemory } from './group-auto-memory.ts';
@@ -422,13 +422,29 @@ export class BotRuntime {
   }
 
   rememberFromTurn(threadId: string, turnId: string, input: RememberInput, kept = false) {
-    const { actor, conversations, runner, source } = this.memoryTurn(threadId, turnId, kept);
-    const scope = actor.groupId ? { kind: 'group' as const, id: actor.groupId } : { kind: 'bot' as const, id: actor.id };
-    const memory = conversations.scopedMemory.open(scope, actor, 'write');
+    const { actor, conversations, runner, source, groupAdmin } = this.memoryTurn(threadId, turnId, kept);
+    const scope = this.memoryScope(actor, input.scope ?? (actor.groupId ? 'group' : 'own'));
+    const repo = this.repo();
+    // The owner appoints the Team Chief or the admin of the current Group.
+    // Reading Team memory does not grant other members a write.
+    if (!actor.private && scope.kind === 'team') {
+      const team = scope.id === repo.workspaceId() ? undefined : repo.team(scope.id);
+      if (groupAdmin || (team?.chiefEnabled && team.chiefIds[0] === actor.id)) actor.grants = [{ kind: 'team', id: scope.id, write: true }];
+    }
+    const memory = conversations.scopedMemory.open(scope, actor, 'write', input.scope !== undefined);
+    const topic = input.topic && cleanTopic(input.topic);
+    if (input.topic !== undefined && !topic) throw new RpcError(ErrorCode.badParams, 'Choose a valid memory topic.');
+    const addTopic = scope.kind === 'team' ? input.always ? undefined : (topic ?? TEAM_SHARED) : topic;
+    const change = input.replace === undefined
+      ? { op: 'add' as const, text: input.text, until: input.until, topic: addTopic }
+      : { op: 'remember-replace' as const, text: input.text, match: input.replace, topic,
+        topicsOnly: scope.kind === 'team' && !input.always };
     protectBotData(this.options.home);
-    return memory.change({ op: 'add', text: input.text, until: input.until }, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
+    return memory.change(change, `bot:${threadId}:${input.operationId}`, memory.revision(), runner.isoNow(), {
       actor: actor.id, sourceThreadId: threadId, sourceTurnId: turnId, sourceSeq: source.seq, pin: input.pin,
-    }, () => runner.notify({ method: 'bots.memory.updated', params: { target: scope, at: Date.parse(runner.isoNow()) } }));
+    }, () => {
+      if (scope.kind !== 'team') runner.notify({ method: 'bots.memory.updated', params: { target: { kind: scope.kind, id: scope.id }, at: Date.parse(runner.isoNow()) } });
+    });
   }
 
   recallFromTurn(threadId: string, turnId: string, input: RecallInput): string {
@@ -497,8 +513,10 @@ export class BotRuntime {
     if (bot.archivedAt || bot.privacy?.moving || rec.privateBotId !== (bot.privacy ? bot.id : undefined)) {
       throw new RpcError(ErrorCode.notAllowed, 'This Bot cannot save notes now.');
     }
+    let groupAdmin = false;
     if (link.groupId) {
-      const { round, frozen } = this.groups().threads.check(rec);
+      const { group, round, frozen } = this.groups().threads.check(rec);
+      groupAdmin = group.adminId === bot.id && group.teamId === repo.teamIdForBot(bot.id);
       if (frozen || round?.status !== 'running' || !round.slots.some(slot =>
         slot.status === 'speaking' && slot.threadId === threadId && slot.turnId === turnId)) {
         throw new RpcError(ErrorCode.notAllowed, 'Only a speaking member can save Group notes.');
@@ -509,7 +527,7 @@ export class BotRuntime {
     const actor: BotMemoryActor = {
       kind: 'bot', id: bot.id, private: Boolean(bot.privacy), groupId: link.groupId, teamId: repo.teamIdForBot(bot.id), grants: [],
     };
-    return { actor, conversations, runner, source };
+    return { actor, conversations, runner, source, groupAdmin };
   }
 
   requests(): BotRequests {

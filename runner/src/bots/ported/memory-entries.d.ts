@@ -1,4 +1,5 @@
 export const MEMORY_LIMITS: { entry: number; bot: number; team: number; group: number };
+export const TEAM_SHARED: 'shared';
 export const MAIN: 'MEMORY.md';
 export function cleanEntry(raw: unknown): string;
 export function cleanDay(raw: unknown): string | undefined;

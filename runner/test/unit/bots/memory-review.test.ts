@@ -43,6 +43,16 @@ test('a review only requests a model for new owner words and retains Japanese an
   assert.deepEqual(result, { first: 20, through: 22, more: false, rejected: 0, changes: [{ op: 'add', text: 'ユーザーは短い見出しを好む' }] });
 });
 
+test('the review preserves valid proposals after the eighth', async () => {
+  const changes = Array.from({ length: 10 }, (_, n) => ({ op: 'add', text: `Editorial rule ${n + 1}.` }));
+  const result = await reviewBatch({
+    bot: { name: 'Writer' }, lines: [{ who: 'user', seq: 20, text: 'User: Remember these editorial rules.' }],
+    through: 22, notes: [], redact: String, ask: async () => JSON.stringify({ changes }),
+  });
+  assert.equal(result.rejected, 0);
+  assert.deepEqual(result.changes, changes);
+});
+
 test('the review response never routes writes, modifies a pin, or keeps an identified secret', async () => {
   const result = await reviewBatch({
     bot: { name: 'Writer' }, lines: [{ who: 'user', seq: 20, text: 'User: Use short headings' }], through: 21,

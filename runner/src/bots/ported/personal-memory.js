@@ -8,15 +8,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  cleanDay, cleanEntry, cleanTopic, EMPTY_MAIN, entryId, formatEntry, insertEntry, isExpired, isPinned,
-  joinLines, looksSecret, MAIN, MEMORY_LIMITS, newEntryId, parseMemory, splitMeta, squash,
+  addLink, cleanDay, cleanEntry, cleanTopic, EMPTY_MAIN, entryId, formatEntry, insertEntry, isExpired, isPinned,
+  joinLines, looksSecret, MAIN, matchEntries, MEMORY_LIMITS, newEntryId, parseMemory, splitMeta, squash,
 } from './memory-entries.js';
 import { checkPath, MemoryJournal } from './memory-journal.js';
 import { record } from './memory-pending.js';
 import { rankEntries } from './memory-search.js';
 import { draftTidy, parseTidy } from './tidy-draft.js';
 import { eraseMemoryCopies } from '../memory-erasure.js';
-import { planTeamMemoryLayer, teamLayerEntryFingerprint } from './memory-layer.js';
+import { planTeamMemoryLayer, roomInTopic, teamLayerEntryFingerprint } from './memory-layer.js';
 
 function read(root, path, empty) {
   checkPath(root, path);
@@ -116,7 +116,8 @@ export class PersonalMemory {
     const transaction = { operationId, hash };
     let result;
     switch (mutation.op) {
-      case 'add': result = this.add(mutation.text, { until: mutation.until, ...source }, time, transaction); break;
+      case 'add': result = this.add(mutation.text, { until: mutation.until, topic: mutation.topic, ...source }, time, transaction); break;
+      case 'remember-replace': result = this.replace(undefined, mutation.text, time, transaction, mutation, source); break;
       case 'edit': result = this.replace(mutation.entryId, mutation.text, time, transaction); break;
       case 'pin': result = this.setPinned(mutation.entryId, mutation.pinned, time, transaction); break;
       case 'layer': this.setTeamLayer(mutation.entryId, mutation.always, time, transaction); break;
@@ -139,7 +140,9 @@ export class PersonalMemory {
 
   files() {
     const main = this.load();
-    return [main, ...[...new Set(main.links)].slice(0, MEMORY_LIMITS.topics).map(topic => this.load(`${topic}.md`)).filter(file => file.content !== null)];
+    const links = [...new Set(main.links)];
+    const topics = this.scope === 'team' ? links : links.slice(0, MEMORY_LIMITS.topics);
+    return [main, ...topics.map(topic => this.load(`${topic}.md`)).filter(file => file.content !== null)];
   }
 
   scopeFiles() {
@@ -215,7 +218,7 @@ export class PersonalMemory {
     return entries.length + erased.length < 65_536 ? newEntryId([...entries, ...erased]) : randomUUID();
   }
 
-  add(raw, { until, sourceThreadId, sourceTurnId, sourceSeq, actor, pin = true }, time, transaction) {
+  add(raw, { until, topic, sourceThreadId, sourceTurnId, sourceSeq, actor, pin = true }, time, transaction) {
     const history = this.history();
     const text = entryText(raw);
     this.refuseSecret(raw);
@@ -223,8 +226,8 @@ export class PersonalMemory {
     if (until !== undefined && (typeof until !== 'string' || cleanDay(until) !== until)) {
       throw new Error('Enter an expiry date as YYYY-MM-DD');
     }
-    const files = this.files();
-    const file = files[0];
+    const files = topic === undefined ? this.files() : this.scopeFiles();
+    const main = files[0];
     const siblings = this.allEntries(files);
     const same = siblings.find(entry => squash(entry.text) === squash(text));
     if (same !== undefined) {
@@ -233,11 +236,27 @@ export class PersonalMemory {
     }
     const meta = { id: this.nextEntryId(siblings, history), pinned: pin ? 'yes' : undefined, added: time.slice(0, 10), until };
     const line = formatEntry(text, meta);
-    const result = note({ text, meta });
-    this.publish('add', insertEntry(file.lines, line), time, {
+    const name = topic === undefined ? undefined : roomInTopic(files, topic, line.length);
+    const linked = name !== undefined && main.links.includes(name);
+    const useTopic = name !== undefined && (linked || this.scope === 'team' || main.links.length < MEMORY_LIMITS.topics);
+    const file = useTopic ? files.find(row => row.topic === name) ?? {
+      file: `${name}.md`, topic: name, ...parseMemory(`# ${name}\n`),
+    } : main;
+    const result = note({ text, meta, file });
+    const detail = {
       after: line, sourceThreadId, sourceTurnId, sourceSeq, ...(actor === undefined ? {} : { actor }),
       ...(transaction ? { transaction: { ...transaction, note: result } } : {}),
-    });
+    };
+    const lines = insertEntry(file.lines, line);
+    if (useTopic) {
+      const scope = this.scope;
+      const steps = [{ action: 'write', path: file.file, text: joinLines(lines) }];
+      if (!linked) steps.push({ action: 'write', path: MAIN, text: joinLines(addLink(main.lines, name)) });
+      this.storage.publish(record({ id: randomUUID(), time, op: 'add', scope, steps,
+        row: { op: 'add', scope, file: file.file, actor: 'user', ...detail } }));
+    } else {
+      this.publish('add', lines, time, detail);
+    }
     return result;
   }
 
@@ -283,10 +302,10 @@ export class PersonalMemory {
     return receipt;
   }
 
-  replace(id, raw, time, transaction) {
+  replace(id, raw, time, transaction, selection, source) {
     this.history();
     const entries = this.allEntries();
-    const old = this.find(entries, id);
+    const old = selection === undefined ? this.find(entries, id) : this.rememberTarget(entries, selection);
     const file = old.file;
     const text = entryText(raw);
     this.refuseSecret(raw);
@@ -302,11 +321,21 @@ export class PersonalMemory {
       this.refuseSecret(before);
       const lines = [...file.lines];
       lines[old.line] = line;
-      this.publish('replace', lines, time, { before, after: line, ...(transaction ? { transaction: { ...transaction, note: result } } : {}) }, file.file);
+      const origin = source && { actor: source.actor, sourceThreadId: source.sourceThreadId,
+        sourceTurnId: source.sourceTurnId, sourceSeq: source.sourceSeq };
+      this.publish('replace', lines, time, { before, after: line, ...origin, ...(transaction ? { transaction: { ...transaction, note: result } } : {}) }, file.file);
     } else if (transaction) {
       throw new Error('This leaves the note unchanged');
     }
     return result;
+  }
+
+  rememberTarget(entries, { match, topic, topicsOnly }) {
+    const matches = matchEntries(entries.filter(entry => topic === undefined || entry.file.topic === topic), match);
+    if (matches.length !== 1) throw new Error('Choose one matching note using bot_recall.');
+    const [entry] = matches;
+    if (topicsOnly && entry.file.topic === undefined) throw new Error('Use always: true to correct a resident Team note.');
+    return entry;
   }
 
   setPinned(id, pinned, time, transaction) {

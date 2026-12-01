@@ -101,15 +101,20 @@ export class ReviewCheckpoints {
   }
 
   private writeReport(state: Checkpoint, source: ReviewEvidence, result: Result, retry?: Report['retry']): Report {
-    const accepted = report.parse({
-      id: randomUUID(), source, rejected: result.rejected,
-      ...(result.diagnostic === undefined ? {} : { diagnostic: result.diagnostic }),
-      ...(result.usage === undefined ? {} : { usage: result.usage }),
-      ...(retry === undefined ? {} : { retry }),
-      changes: result.changes.map(item => ({ ...item, decision: 'pending' })),
-    });
-    this.save({ ...state, reports: [accepted, ...state.reports] });
-    return accepted;
+    const cards = [];
+    // Keep the existing saved card shape. Plan the whole reply first so the
+    // cursor and all its pending proposals go to disk in one write.
+    for (let at = 0; at === 0 || at < result.changes.length; at += REVIEW_CHANGES_MAX) {
+      cards.push(report.parse({
+        id: randomUUID(), source, rejected: at === 0 ? result.rejected : 0,
+        ...(at === 0 && result.diagnostic !== undefined && { diagnostic: result.diagnostic }),
+        ...(at === 0 && result.usage !== undefined && { usage: result.usage }),
+        ...(at === 0 && retry !== undefined && { retry }),
+        changes: result.changes.slice(at, at + REVIEW_CHANGES_MAX).map(item => ({ ...item, decision: 'pending' })),
+      }));
+    }
+    this.save({ ...state, reports: [...cards, ...state.reports] });
+    return cards[0];
   }
 
   reject(conversationId: string, reportId: string, changeIndex: number, operationId: string): void {

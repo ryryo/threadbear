@@ -16,11 +16,17 @@ export type MemoryChange = {
   actor?: string;
   transaction?: { operationId: string; hash: string; note?: MemoryNote };
   review?: ReviewReceipt;
+  tidy?: {
+    counts: TidyCounts;
+    files: { before: string | null; after: string | null }[];
+    retired: { line: string; into?: string }[];
+  };
 };
 
 export type ReviewSource = { reportId: string; index: number; conversationId: string; threadId: string; first: number; through: number };
 export type ReviewReceipt = ReviewSource & { operationId: string; acceptedText?: string; erased?: true };
-export type ScopeChange = { op: 'add'; text: string; until?: string }
+export type ScopeChange = { op: 'add'; text: string; until?: string; topic?: string }
+  | { op: 'remember-replace'; text: string; match: string; topic?: string; topicsOnly: boolean }
   | { op: 'edit'; entryId: string; text: string }
   | { op: 'pin'; entryId: string; pinned: boolean }
   | { op: 'layer'; entryId: string; always: boolean }

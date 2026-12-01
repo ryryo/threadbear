@@ -2301,16 +2301,24 @@ opens the memory summary. Use **Ask or update** to ask about the saved notes or 
 saved login and model. The **Memory options** menu switches between the
 summary, all entries and change history in the same dialog. Use **Open in
 Memory tab** for native scope management, backups and permanent deletion.
+When memory has been tidied, **All entries** shows the latest tidy and the
+notes it affected. Expand the card to see the notes or choose **Undo** to
+restore the batch while the affected files are unchanged.
 
 **Memory review** can propose changes from the user's messages after a
 conversation. Turn it on after choosing the Bot's model and login. You can
 accept, edit or reject a proposed change and review the same messages again.
+When one review proposes more than eight valid changes, the remaining
+proposals appear in additional cards from the same conversation.
 **Turn on automatic tidy** queues a tidy after you accept a change to the
 Bot's memory.
 
 You can also ask a Bot to remember a preference or decision during a
 conversation. A Bot saves the note in its own memory or in the current
-Group's memory. The change record includes the conversation that supplied it.
+Group's memory. Ask it to file the note under a topic or correct a saved note.
+The Team's first enabled Chief or a Group's administrator can also save to
+that Team. Ask for the note in every conversation to make it resident.
+The change record includes the conversation that supplied it.
 
 On a paired device, open **Bots** to edit the settings and notes shared by
 the owning Runner. If another device saved a change first, the page shows

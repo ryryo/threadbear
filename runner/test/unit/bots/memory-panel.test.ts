@@ -115,3 +115,38 @@ test('a deleted note or closed panel invalidates an in-flight model reply before
     assert.equal(own.list(now.slice(0, 10)).some(entry => entry.text.includes('yellow')), false);
   }
 });
+
+test('the conversation memory view shows a committed tidy and undoes it in the same dialog', async t => {
+  const own = new PersonalMemory(join(tmpDir(), 'tidied'));
+  const ended = own.add('Use the old blue packaging.', { until: '2026-11-27', pin: false }, now);
+  const pinned = own.add('Keep the product name.', { pin: true }, now);
+  const input = own.tidyInput('2026-11-28');
+  assert.ok(input);
+  const sorted = own.tidy(input, '{"changes":[]}', 'test-tidy', now);
+
+  const server = new ProfilePanelServer({ read: id => ({ id, name: 'Editor', role: '', instructions: '', revision: 1 }),
+    countMemory: () => 0, update: () => assert.fail('profile change') });
+  t.after(() => server.dispose());
+  const lease = await server.openConversationMemory('/bot-memory', { owner: Symbol(), closed: () => {} }, () => true,
+    () => ({ id: 'editor', name: 'Editor' }),
+    () => new MemoryPanel({ name: 'Editor', language: 'en', open: () => ({ own }), now: () => now, redact: String, ask: async () => '' }));
+  const request = async (path: string, body: object) => {
+    const url = new URL(path, lease.url);
+    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ language: 'en', ...body }),
+      headers: { 'Content-Type': 'application/json', Origin: url.origin, 'X-Threadbear-Profile': lease.id } });
+    assert.equal(response.status, 200);
+    return await response.json() as { pageContext: string; tidy: ReturnType<MemoryPanel['latestTidy']>;
+      sections: ReturnType<MemoryPanel['entrySections']> };
+  };
+  const before = await request('/api/memory-view', { entries: true });
+  assert.ok(before.tidy);
+  assert.deepEqual(before.tidy, { scope: 'own', revision: sorted.revision, changeId: sorted.revision,
+    merged: 0, moved: 0, retired: 1, items: [{ text: ended.text }] });
+  assert.deepEqual(before.sections[0].notes.map(row => row.id), [pinned.id]);
+
+  await request('/api/memory-change', { pageContext: before.pageContext, scope: before.tidy.scope,
+    expectedRevision: before.tidy.revision, operationId: randomUUID(), mutation: { op: 'restore', changeId: before.tidy.changeId } });
+  const after = await request('/api/memory-view', { entries: true });
+  assert.equal(after.tidy, null);
+  assert.deepEqual(new Set(after.sections[0].notes.map(row => row.id)), new Set([pinned.id, ended.id]));
+});

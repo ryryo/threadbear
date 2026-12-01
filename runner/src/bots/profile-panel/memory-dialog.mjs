@@ -168,8 +168,17 @@ function EntryRow({ entry, onRemove, onPin, onLayer, onMove, destinations, write
       icon: h(TrashIcon), disabled: writeLocked, onConfirm: () => onRemove(entry) }))
 }
 
-function Entries({ owner, sections, destinations, remove, pin, layer, move, writeLocked }) {
-  return h('div', { className: 'bt-mem-entries' }, sections.map(section => {
+function TidyNote({ tidy, undo, writeLocked }) {
+  const line = t('Tidied: {merged} merged, {moved} moved, {retired} archived', tidy)
+  return h('details', { className: 'bt-mem-tidy' },
+    h('summary', null, h('span', null, line),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Undo'), disabled: writeLocked,
+        onClick: event => { event.preventDefault(); undo(tidy) } }, t('Undo'))),
+    h('ul', null, tidy.items.map((item, at) => h('li', { key: at }, item.text))))
+}
+
+function Entries({ owner, sections, destinations, remove, pin, layer, move, tidy, undo, writeLocked }) {
+  return h('div', { className: 'bt-mem-entries' }, tidy ? h(TidyNote, { tidy, undo, writeLocked }) : null, sections.map(section => {
     const title = section.scope === 'group' ? t('Group memory')
       : section.scope === 'team' ? t('Team memory') : t("{name}'s memory", { name: owner.name })
     const groups = groupEntries(section.notes.map(note => ({ ...note, scope: section.scope })))
@@ -449,7 +458,7 @@ export function MemoryDialog({ owner, actions }) {
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void load({ summarize: true }) }, t('Try again'))) : null,
         view === null ? (error ? null : h(Skeleton))
           : page === 'entries' ? (view.sections ? h(Entries, { owner, sections: view.sections, destinations: view.moveTargets ?? [],
-              remove, pin, layer, move, writeLocked }) : h(Skeleton))
+              remove, pin, layer, move, tidy: view.tidy, undo, writeLocked }) : h(Skeleton))
             : page === 'history' ? h(History, { key: view.pageContext + ':' + view.fingerprint, owner, readPage: readHistory,
               onReadFailure: refreshAfterDeniedRead, now, undo, writeLocked })
               : view.canSummarize === false && view.entries.length > 0 && !view.summary

@@ -9,6 +9,7 @@ const japanese = {
   'Only when needed': '必要なときだけ',
   'Every conversation': '毎回の会話で使う',
   'Move to…': '移動先を選ぶ…',
+  'Tidied: {merged} merged, {moved} moved, {retired} archived': '整理完了: {merged} 件統合、{moved} 件移動、{retired} 件アーカイブ',
 };
 
 export const language = new URLSearchParams(globalThis.location?.search).get('lang') === 'ja' ? 'ja' : 'en';
