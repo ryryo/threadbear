@@ -745,20 +745,7 @@ owned by that Runner. Each action rechecks ownership. Creation selects one
 of the panel's current Bot or Group destinations. Ordinary schedules and
 schedules owned by other Runners stay outside this view.
 
-The schedule panel advertises `supportsIntervals` when the Runner and its
-active schedule store can save elapsed-time rules. With it, Bot owners can
-create or edit an interval from one minute to seven days in whole minutes.
-`botTiming: {kind: 'every', everySeconds}` can take the place of `at` or
-`cron`. The Runner records `botTiming.firstRunAt` and calculates each next
-time from that same cycle. A changed interval starts a new cycle. Renaming,
-pausing, and resuming keep the cycle. An interval does not use a time zone.
-An existing interval remains visible when a store cannot add new ones.
-
-The Runner protects Bot storage format 18 before saving the first interval.
-A synced store needs backend API 132, which preserves the timing and
-requires an interval-aware Runner for claims and saves. A move to another
-Runner waits until interval schedules are removed or changed to supported
-time-of-day rules.
+The panel advertises `supportsIntervals` when it can save [elapsed Bot schedules](projects.md#schedules).
 
 A scheduled delivery uses the lower of the recorded permission ceiling
 and the current Bot or Group limit. A schedule still points to the same
