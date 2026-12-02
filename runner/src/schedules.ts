@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import type { Runner } from './runner.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
-import type { BotScheduleTarget, EffortLevel, PermissionMode, Provider, Schedule } from './protocol.ts';
+import type { BotScheduleInterval, BotScheduleTarget, EffortLevel, PermissionMode, Provider, Schedule } from './protocol.ts';
 import { EFFORT_LEVELS, ErrorCode, PROVIDERS, RpcError, isEffortLevel, isPermissionMode, isProvider } from './protocol.ts';
 import { atomicWriteFileSync, isDirectory, readJsonSync } from './fsutil.ts';
 import { expandHome } from './config.ts';
@@ -80,6 +80,7 @@ class HeldLocal extends Error {
 export type ScheduleBackend = {
   // The whole table now and whenever it changes. Returns the unsubscribe.
   supportsBotTargets?: boolean;
+  supportsBotIntervals?: boolean;
   subscribe(onRows: (rows: StoredSchedule[]) => void, onError: (e: Error) => void): () => void;
   save(s: StoredSchedule, expectedAuthority?: string, expectedUpdatedAt?: string): Promise<void>;
   remove(scheduleId: string, expectedAuthority?: string, expectedUpdatedAt?: string): Promise<void>;
@@ -142,6 +143,7 @@ export type CreateScheduleParams = {
   text: string;
   title?: string;
   botTarget?: BotScheduleTarget;
+  botTiming?: Omit<BotScheduleInterval, 'firstRunAt'>;
   at?: string;
   cron?: string;
   timezone?: string;
@@ -182,6 +184,7 @@ export type CreateScheduleParams = {
 export type UpdateScheduleParams = {
   scheduleId: string;
   botEdit?: { expectedUpdatedAt: string };
+  botTiming?: Omit<BotScheduleInterval, 'firstRunAt'>;
   // The check it must still have, compared as it saves (update_schedule
   // carrying a check to a new folder, whose card showed this one). Not
   // from a client.
@@ -329,7 +332,7 @@ export class Scheduler {
   // One file a run, so two runner processes in a handover never write over
   // each other's (a list in one file would need a lock).
   private runsDir: string;
-  private readonly botSchedules?: { targets: () => BotScheduleTargets; protect: () => void; moving?: () => boolean };
+  private readonly botSchedules?: { targets: () => BotScheduleTargets; protect: (elapsed?: boolean) => void; supportsIntervals?: () => boolean; moving?: () => boolean };
 
   constructor(deps: {
     runner: ScheduleRunner;
@@ -1085,6 +1088,7 @@ export class Scheduler {
   workspaceScheduleRevisions(): WorkspaceScheduleRevision[] {
     const own = this.listRecords().filter(row => row.botTarget && this.mine(row));
     if (!own.length) return [];
+    if (own.some(row => row.botTiming)) throw bad('Remove or change elapsed Bot schedules before moving the workspace.');
     if (this.mode !== 'backend') throw bad('Wait for all Bot reservations to sync before moving the workspace.');
     const waiting = new Set(this.readRuns().map(row => row.scheduleId));
     if (own.some(({ id }) => this.holds.has(id) || this.runningNow.has(id) || this.checking.has(id) ||
@@ -1152,11 +1156,30 @@ export class Scheduler {
 
   // ------------------------------------------------------------ mutations
 
+  elapsedSchedulesAvailable(): boolean {
+    if (this.botSchedules?.supportsIntervals?.() !== true || this.attaching) return false;
+    return this.mode === 'local' ? !this.syncOn : this.backend?.supportsBotIntervals === true;
+  }
+
+  private intervalTiming(input: Omit<BotScheduleInterval, 'firstRunAt'>, previous?: BotScheduleInterval): BotScheduleInterval {
+    if (!this.elapsedSchedulesAvailable()) throw bad('Elapsed Bot schedules are unavailable on this Runner or schedule store.');
+    const seconds = input?.everySeconds;
+    if (input?.kind !== 'every' || !Number.isInteger(seconds) || seconds < 60 || seconds > 604_800 || seconds % 60 !== 0) {
+      throw bad('Repeat every 1 minute to 7 days.');
+    }
+    if (previous?.everySeconds === seconds) return previous;
+    return { kind: 'every', everySeconds: seconds, firstRunAt: new Date(this.clock.now() + seconds * 1000).toISOString() };
+  }
+
   async create(p: CreateScheduleParams): Promise<Schedule> {
     this.refused();
     const text = p.text?.trim();
     if (!text) throw bad('text is required');
-    if ((p.cron === undefined) === (p.at === undefined)) throw bad('Give either at (once) or cron (repeating).');
+    if (p.botTiming === undefined) {
+      if ((p.cron === undefined) === (p.at === undefined)) throw bad('Give either at (once) or cron (repeating).');
+    } else if (!p.botTarget || p.at !== undefined || p.cron !== undefined || p.timezone !== undefined) {
+      throw bad('Use an interval by itself for a Bot schedule.');
+    }
     const runnerId = p.runnerId?.trim() ? await this.resolveRunner(p.runnerId) : this.self.id;
     const away = runnerId !== this.self.id;
     if (p.accountId && p.poolId) throw bad('Give accountId or poolId, not both: a pool picks the login.');
@@ -1184,6 +1207,7 @@ export class Scheduler {
     }
     if (p.timezone) rec.timezone = this.checkedZone(p.timezone);
     if (p.at !== undefined) rec.at = new Date(this.parseAt(p.at)).toISOString();
+    else if (p.botTiming !== undefined) rec.botTiming = this.intervalTiming(p.botTiming);
     else rec.cron = this.parsedCron(p.cron!).source;
     if (rec.botTarget) {
       if (rec.at && Date.parse(rec.at) <= this.clock.now()) throw bad('Pick a time in the future.');
@@ -1233,7 +1257,7 @@ export class Scheduler {
     if (!away) this.approveCheck(rec, p.checkCard);
     // Before it's saved, so its first run can't come without it.
     if (rec.threadId) this.setCeiling(rec, p.ceiling ?? (p.createdBy === undefined ? 'full' : p.createdBy === rec.threadId ? (this.savedMode(rec.threadId) ?? 'ask') : 'ask'));
-    if (rec.botTarget) this.botSchedules?.protect();
+    if (rec.botTarget) this.botSchedules?.protect(rec.botTiming !== undefined);
     if (checkAfter) this.markActivating(rec.id, { createdBy: p.createdBy ?? '', creatorMode: p.creatorMode!, here: true });
     try {
       // Saved or not, as far as this runner can tell: taken out again.
@@ -1309,7 +1333,7 @@ export class Scheduler {
       if (p.paused === true && rec.at && Date.parse(rec.at) <= this.clock.now() && !rec.finishedAt) throw bad('This task is due now and cannot be paused.');
       if (p.paused === false) {
         this.botTargets().verify(rec.botTarget);
-        if (rec.at && !p.at && !p.cron && (rec.finishedAt || Date.parse(rec.at) <= this.clock.now())) throw bad('Pick a time in the future.');
+        if (rec.at && !p.at && !p.cron && !p.botTiming && (rec.finishedAt || Date.parse(rec.at) <= this.clock.now())) throw bad('Pick a time in the future.');
       }
     } else if (p.botEdit) {
       throw bad('That schedule has no Bot target.');
@@ -1323,6 +1347,12 @@ export class Scheduler {
       rec.text = p.text.trim();
     }
     if (p.at !== undefined && p.cron !== undefined) throw bad('Give at or cron, not both.');
+    if (p.botTiming !== undefined && (!rec.botTarget || p.at !== undefined || p.cron !== undefined || p.timezone !== undefined)) {
+      throw bad('Use an interval by itself for a Bot schedule.');
+    }
+    if (rec.botTiming && p.timezone !== undefined && p.at === undefined && p.cron === undefined) {
+      throw bad('An elapsed interval does not use a time zone.');
+    }
     if (p.timezone !== undefined) {
       if (p.timezone === null || p.timezone === '') delete rec.timezone;
       else rec.timezone = this.checkedZone(p.timezone);
@@ -1331,12 +1361,22 @@ export class Scheduler {
     if (p.at !== undefined) {
       rec.at = new Date(this.parseAt(p.at)).toISOString();
       delete rec.cron;
+      delete rec.botTiming;
       delete rec.finishedAt;
       replan = true;
     }
     if (p.cron !== undefined) {
       rec.cron = this.parsedCron(p.cron).source;
       delete rec.at;
+      delete rec.botTiming;
+      delete rec.finishedAt;
+      replan = true;
+    }
+    if (p.botTiming !== undefined) {
+      rec.botTiming = this.intervalTiming(p.botTiming, rec.botTiming);
+      delete rec.at;
+      delete rec.cron;
+      delete rec.timezone;
       delete rec.finishedAt;
       replan = true;
     }
@@ -1418,6 +1458,7 @@ export class Scheduler {
     // A lowered one before the save, a lifted one after it: a run in
     // between goes by the lower.
     if (ceiling !== undefined && raises(this.ceilingOf(rec), ceiling)) this.setCeiling(rec, ceiling);
+    if (p.botTiming !== undefined) this.botSchedules?.protect(true);
     await this.put(rec, p.expectedAuthority, p.botEdit?.expectedUpdatedAt);
     if (rec.botTarget && rec.paused && !was?.paused) this.dropQueued(rec);
     if (ceiling !== undefined && ceiling !== this.ceilingOf(rec)) this.setCeiling(rec, ceiling);
@@ -2433,6 +2474,13 @@ export class Scheduler {
       rec.nextRunAt = rec.at;
       return;
     }
+    if (rec.botTiming) {
+      const period = rec.botTiming.everySeconds * 1000;
+      const first = Date.parse(rec.botTiming.firstRunAt);
+      const steps = Math.max(0, Math.floor((this.clock.now() - first) / period) + 1);
+      rec.nextRunAt = new Date(first + steps * period).toISOString();
+      return;
+    }
     const t = nextRun(parseCron(rec.cron!), this.clock.now(), rec.timezone ?? this.zone());
     if (t !== undefined) rec.nextRunAt = new Date(t).toISOString();
   }
@@ -2509,6 +2557,7 @@ export class Scheduler {
   }
 
   private whenText(rec: ScheduleRecord): string {
+    if (rec.botTiming) return `Every ${rec.botTiming.everySeconds / 60} min`;
     if (rec.at) return describeAt(Date.parse(rec.at), rec.timezone ?? this.zone(), this.clock.now());
     try {
       return describeCron(parseCron(rec.cron ?? ''), rec.timezone);

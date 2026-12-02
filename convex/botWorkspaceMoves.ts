@@ -35,6 +35,9 @@ async function scheduleRows(ctx: MutationCtx, runnerId: string, expected: readon
   if (rows.length !== revision.size || rows.some(row => revision.get(row.id) !== row.updatedAt)) {
     throw new ConvexError({ kind: 'conflict', message: 'Bot reservations changed or have not all synced. Refresh them before moving.' });
   }
+  if (rows.some(row => row.botTiming)) {
+    throw new ConvexError({ kind: 'busy', message: 'Remove or change elapsed Bot schedules before moving the workspace.' });
+  }
   if (rows.some(row => row.claim || row.runRequestedAt)) {
     throw new ConvexError({ kind: 'busy', message: 'Wait for the Bot reservations’ current runs to settle.' });
   }

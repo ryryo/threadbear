@@ -1121,6 +1121,8 @@ export type BotScheduleTarget =
   | { kind: 'newConversation'; botId: string }
   | { kind: 'group'; groupId: string };
 
+export type BotScheduleInterval = { kind: 'every'; everySeconds: number; firstRunAt: string };
+
 // A message sent at a set time, once (at) or over and over (cron). See
 // "Schedules" in docs/protocol.md.
 export type Schedule = {
@@ -1173,6 +1175,7 @@ export type Schedule = {
   runnerIcon?: string; // its SF Symbol (RunnerInfo.icon)
   runRequestedAt?: string;
   botTarget?: BotScheduleTarget;
+  botTiming?: BotScheduleInterval;
   botCeiling?: PermissionMode;
   runRequestedAuthority?: string;
   runRequestedBy?: PermissionMode;

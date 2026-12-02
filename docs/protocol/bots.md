@@ -745,6 +745,8 @@ owned by that Runner. Each action rechecks ownership. Creation selects one
 of the panel's current Bot or Group destinations. Ordinary schedules and
 schedules owned by other Runners stay outside this view.
 
+The panel advertises `supportsIntervals` when it can save [elapsed Bot schedules](projects.md#schedules).
+
 A scheduled delivery uses the lower of the recorded permission ceiling
 and the current Bot or Group limit. A schedule still points to the same
 conversation if the user opens another one. When the configured Bot or

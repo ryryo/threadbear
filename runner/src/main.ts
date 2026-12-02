@@ -999,7 +999,8 @@ async function main(): Promise<void> {
   bootStep('machine');
   scheduler = new Scheduler({
     runner,
-    botSchedules: { targets: () => bots.scheduledTargets(), protect: () => bots.protectScheduleData(), moving: () => bots.workspaceIsMoving() },
+    botSchedules: { targets: () => bots.scheduledTargets(), protect: elapsed => bots.protectScheduleData(elapsed),
+      supportsIntervals: () => bots.elapsedSchedulesAvailable(), moving: () => bots.workspaceIsMoving() },
     home: cfg.home,
     clock: realClock,
     log,

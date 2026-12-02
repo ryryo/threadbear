@@ -877,6 +877,41 @@ Feature: Bot workspace
     And I create and pause a reservation for the workspace Bot
     Then the paused reservation starts a new conversation with "Editor"
 
+  @bots.schedules @bots @web-runtime @swift-pending
+  Scenario: The workspace list creates and manages an elapsed interval
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Runner has saved Bot "Editor"
+    When I open the original workspace schedule list
+    And I create a reservation that repeats every seven minutes
+    Then the saved reservation has the workspace Bot as its destination
+    When I reopen the workspace list for the elapsed reservation
+    And I edit, pause and delete the elapsed reservation
+    Then the elapsed reservation is removed from the Runner
+
+  @bots.schedules @bots @web-runtime @swift-pending
+  Scenario: A Bot conversation shows its own elapsed reservation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    When I create a Bot called "Editor" from the Bots page
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    And I open the original conversation schedule panel
+    And I create a reservation that repeats every seven minutes
+    Then the saved reservation belongs to the current Bot conversation
+
+  @bots.schedules @bots @web-runtime @swift-pending
+  Scenario: A Group conversation shows its own elapsed reservation
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Runner has saved Bot "Writer"
+    When I open the saved Bot "Writer" from the Bots workspace
+    And I create a Group called "Editorial" with "Writer"
+    And I start a draft in the Group conversation
+    And I open the original conversation schedule panel
+    And I create a reservation that repeats every seven minutes
+    Then the saved reservation belongs to the Group
+
   @bots.schedules @bots @web-runtime @settings.language @swift-pending
   Scenario: The Japanese schedule form shows the Runner time zone in Japanese
     Given the app is connected to an isolated Bot Runner

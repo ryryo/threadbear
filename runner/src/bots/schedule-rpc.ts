@@ -12,7 +12,11 @@ const target = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('newConversation'), botId: id }),
   z.object({ kind: z.literal('group'), groupId: id }),
 ]);
+export const botIntervalInput = z.strictObject({
+  kind: z.literal('every'), everySeconds: z.number().int().min(60).max(604_800).multipleOf(60),
+});
 const timing = {
+  botTiming: botIntervalInput.optional(),
   at: z.string().trim().min(1).optional(),
   cron: z.string().trim().min(1).optional(),
   timezone: z.string().trim().min(1).optional(),
@@ -39,9 +43,15 @@ export function botScheduleMethods(scheduler: Scheduler, available: () => boolea
       async input => ({ schedule: await get().create(input) })),
     'bots.schedules.update': method(identity.extend({
       ...timing, expectedUpdatedAt: z.iso.datetime(), title: title.optional(), text: text.optional(), paused: z.boolean().optional(),
-    }), async ({ expectedUpdatedAt, ...input }) => ({
-      schedule: await get().update({ ...input, botEdit: { expectedUpdatedAt } }),
-    })),
+    }), async ({ expectedUpdatedAt, ...input }) => {
+      const service = get();
+      // Older desktop editors prefill a one-off time when they cannot edit
+      // a rule. A routine edit must not silently replace the interval.
+      if ((input.at !== undefined || input.cron !== undefined) && service.find(input.scheduleId).botTiming) {
+        throw new RpcError(ErrorCode.badParams, 'Open the Bot schedule panel to change this interval.');
+      }
+      return { schedule: await service.update({ ...input, botEdit: { expectedUpdatedAt } }) };
+    }),
     'bots.schedules.delete': method(identity, ({ scheduleId }) => get().delete(ownerRow(scheduleId).id, undefined, {})),
     'bots.schedules.run': method(identity, ({ scheduleId }) => get().runNow(ownerRow(scheduleId).id, 'full', true)),
   };

@@ -8,6 +8,8 @@ export function storedScheduleAuthority(schedule: object): string {
   // Bind the stored target separately without changing API 120's normal array.
   const binding = fields.map((field) => bot && field === 'threadId' ? null : row[field] ?? null);
   if (bot) binding.push([bot.kind, bot.botId ?? null, bot.conversationId ?? null, bot.threadId ?? null, bot.groupId ?? null, row.botCeiling ?? null]);
+  const interval = row.botTiming as Record<string, unknown> | undefined;
+  if (interval) binding.push([interval.kind, interval.everySeconds, interval.firstRunAt]);
   return JSON.stringify(binding);
 }
 export function matchesScheduleAuthority(schedule: object, expected: string): boolean {

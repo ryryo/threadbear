@@ -7,7 +7,7 @@ import { boundedReviewResult } from './reviewResult';
 // row once when it's back.
 import { pageComments, pageCommentsInText } from './pageComments';
 import { ConvexError, v } from 'convex/values';
-import { botScheduleTarget } from './botScheduleValues';
+import { botScheduleInterval, botScheduleTarget } from './botScheduleValues';
 import { botNoteScope, botWorkspaceProjection } from './botWorkspaceValues';
 import { botNoteCommand, botNoteErasure, botSchedulesFrozen, botWorkspaceOwner, erasedBotNoteCommand, pendingBotNoteDrafts, requireBotRunnerProcess, requireBotWorkspaceWrite, retiredBotSourcesErased, safeBotNoteResult, withoutErasedBotNotes } from './botWorkspaceAuthority';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
@@ -3001,9 +3001,21 @@ const ownedScheduleDoc = v.object({
   provider: v.optional(v.string()),
   starThreads: v.optional(v.boolean()),
   botTarget: v.optional(botScheduleTarget),
+  botTiming: v.optional(botScheduleInterval),
   botCeiling: v.optional(v.string()),
   modelFallback: v.optional(v.boolean()),
 });
+
+function verifyScheduleInterval(schedule: { botTiming?: { everySeconds: number; firstRunAt: string }; botTarget?: unknown; at?: string; cron?: string; timezone?: string }) {
+  if (!schedule.botTiming) return;
+  const { everySeconds, firstRunAt } = schedule.botTiming;
+  const first = new Date(firstRunAt);
+  if (!schedule.botTarget || schedule.at !== undefined || schedule.cron !== undefined || schedule.timezone !== undefined ||
+      !Number.isInteger(everySeconds) || everySeconds < 60 || everySeconds > 604_800 || everySeconds % 60 !== 0 ||
+      !Number.isFinite(first.getTime()) || first.toISOString() !== firstRunAt) {
+    throw new ConvexError({ kind: 'badArgs', message: 'Invalid elapsed Bot schedule.' });
+  }
+}
 
 const lastRunDoc = v.object({ at: v.string(), outcome: v.string(), threadId: v.optional(v.string()), note: v.optional(v.string()), botSettingsRevision: v.optional(v.number()) });
 
@@ -3143,15 +3155,17 @@ export const schedulesSince = query({
 // schedules.update has it. A change to when it runs drops a claim on the
 // old time.
 export const saveSchedule = mutation({
-  args: { key: v.string(), schedule: ownedScheduleDoc, expectedAuthority: v.optional(v.string()), expectedUpdatedAt: v.optional(v.string()) },
+  args: { key: v.string(), schedule: ownedScheduleDoc, expectedAuthority: v.optional(v.string()), expectedUpdatedAt: v.optional(v.string()), intervalGuard: v.optional(v.literal(1)) },
   returns: v.null(),
-  handler: async (ctx, { key, schedule, expectedAuthority, expectedUpdatedAt }) => {
+  handler: async (ctx, { key, schedule, expectedAuthority, expectedUpdatedAt, intervalGuard }) => {
     const caller = await runnerAuth(ctx, key, 'saveSchedule');
     schedule = clean(schedule);
     delete schedule.runRequestedAt;
     delete schedule.runRequestedAuthority;
     delete schedule.runRequestedBy;
     const row = await scheduleRow(ctx, schedule.id);
+    if ((row?.botTiming || schedule.botTiming) && intervalGuard !== 1) throw forbidden('save an elapsed Bot schedule with an older Runner');
+    verifyScheduleInterval(schedule);
     if (expectedAuthority !== undefined && (!row || !matchesScheduleAuthority(row, expectedAuthority))) throw new ConvexError({ kind: 'staleAuthority', message: 'The schedule changed. Read it again and retry.' });
     // A schedule is its runner sending that text with those permissions,
     // so a runner key puts one only on its own runner (schedules.create
@@ -3195,14 +3209,15 @@ export const saveSchedule = mutation({
 });
 
 export const deleteSchedule = mutation({
-  args: { key: v.string(), scheduleId: v.string(), expectedAuthority: v.optional(v.string()), expectedUpdatedAt: v.optional(v.string()) },
+  args: { key: v.string(), scheduleId: v.string(), expectedAuthority: v.optional(v.string()), expectedUpdatedAt: v.optional(v.string()), intervalGuard: v.optional(v.literal(1)) },
   returns: v.boolean(),
-  handler: async (ctx, { key, scheduleId, expectedAuthority, expectedUpdatedAt }) => {
+  handler: async (ctx, { key, scheduleId, expectedAuthority, expectedUpdatedAt, intervalGuard }) => {
     const caller = await runnerAuth(ctx, key, 'deleteSchedule');
     // Another runner's schedule is as good as missing to a runner key: no
     // refusal to say it's there or whose it is.
     const row = visibleTo(caller, await scheduleRow(ctx, scheduleId));
     if (!row) return false;
+    if (row.botTiming && intervalGuard !== 1) return false;
     if (row.botTarget && await botSchedulesFrozen(ctx, row.runnerId)) throw forbidden('delete a moving Bot schedule');
     if (row.botTarget && row.updatedAt !== expectedUpdatedAt) {
       throw new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before deleting.' });
@@ -3223,9 +3238,9 @@ export const deleteSchedule = mutation({
 // caps), nothing changes and `held` says which and why, so the runner keeps
 // running them from its own file rather than losing any (schedules.ts).
 export const adoptSchedules = mutation({
-  args: { key: v.string(), runnerId: v.string(), schedules: v.array(ownedScheduleDoc) },
+  args: { key: v.string(), runnerId: v.string(), schedules: v.array(ownedScheduleDoc), intervalGuard: v.optional(v.literal(1)) },
   returns: v.object({ held: v.array(v.object({ id: v.string(), why: v.string() })) }),
-  handler: async (ctx, { key, runnerId, schedules }) => {
+  handler: async (ctx, { key, runnerId, schedules, intervalGuard }) => {
     const caller = await runnerAuth(ctx, key, 'adoptSchedules');
     schedules = clean(schedules);
     for (const schedule of schedules) { delete schedule.runRequestedAt; delete schedule.runRequestedAuthority; delete schedule.runRequestedBy; }
@@ -3234,6 +3249,8 @@ export const adoptSchedules = mutation({
     const held: { id: string; why: string }[] = [];
     let count = caller.owner ? 0 : await ownedCount(ctx, runnerId);
     for (const s of schedules) {
+      if (s.botTiming && intervalGuard !== 1) throw forbidden('adopt an elapsed Bot schedule with an older Runner');
+      verifyScheduleInterval(s);
       if (await scheduleRow(ctx, s.id)) continue;
       if (await scheduleIdTaken(ctx, caller, s.id)) {
         if (!caller.owner) held.push({ id: s.id.slice(0, 64), why: "its id is another runner's" });
@@ -3274,13 +3291,14 @@ export const claimSchedule = mutation({
     kind: v.union(v.literal('due'), v.literal('request')),
     expect: v.string(),
     authorityGuard: v.optional(v.literal(1)),
+    intervalGuard: v.optional(v.literal(1)),
   },
   returns: v.boolean(),
-  handler: async (ctx, { key, runnerId, scheduleId, holder, kind, expect, authorityGuard }) => {
+  handler: async (ctx, { key, runnerId, scheduleId, holder, kind, expect, authorityGuard, intervalGuard }) => {
     const caller = await runnerAuth(ctx, key, 'claimSchedule');
     await actAs(ctx, caller, runnerId);
     const row = await scheduleRow(ctx, scheduleId);
-    if (!row || row.runnerId !== runnerId) return false;
+    if (!row || row.runnerId !== runnerId || (row.botTiming && intervalGuard !== 1)) return false;
     if (row.botTarget && await botSchedulesFrozen(ctx, runnerId)) return false;
     const now = Date.now();
     if (row.claim && row.claim.until > now && row.claim.holder !== holder) return false;
