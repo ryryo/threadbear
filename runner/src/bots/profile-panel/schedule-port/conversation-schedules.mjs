@@ -1,12 +1,18 @@
 import * as React from 'react';
 import { ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon } from '../../../../../third_party/dsbot/baseline/ds-bot/src/client/icons.js';
-import { dateLocale, hostText, t } from '../../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
+import { dateLocale, hostText as upstreamHostText, language, t } from '../../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
+import { hostText } from '../avatar-i18n.mjs';
 import { Segmented } from '../motion.mjs';
 import { createRunnerScheduleActions, sameScheduleTarget } from './runner-adapter.mjs';
 import { createScheduleViews } from './schedules.mjs';
 
 const { createElement: h, useMemo } = React;
-const options = { React, Segmented, ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon, t, dateLocale, hostText, wallTimeStep: 60 };
+export function scheduleHostText(message) {
+  const localized = hostText(message, language());
+  return localized === message ? upstreamHostText(message) : localized;
+}
+
+const options = { React, Segmented, ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon, t, dateLocale, hostText: scheduleHostText, wallTimeStep: 60 };
 const clockSchedules = createScheduleViews({ ...options, supportsIntervals: false });
 const intervalSchedules = createScheduleViews(options);
 

@@ -490,3 +490,37 @@ test('the Chief settings lease reads and saves only the selected Chief, and clos
   assert.equal((await call(body)).status, 403);
   assert.equal(writes.length, 1);
 });
+
+test('schedule and task panels localize real host errors only in Japanese', async t => {
+  const port = new URL('../../../src/bots/profile-panel/', import.meta.url);
+  const upstream = await import(new URL('../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js', import.meta.url).href);
+  const { scheduleHostText } = await import(new URL('schedule-port/conversation-schedules.mjs', port).href);
+  const { taskErrorText } = await import(new URL('task-conversation.browser.mjs', port).href);
+  let language = 'ja';
+  t.after(upstream.installLocale({
+    getLocale: () => ({ active: language }),
+    register: () => {},
+    bind: () => (message: string) => upstream.DICTIONARY[language]?.[message] ?? message,
+  }));
+
+  const scheduleErrors = [
+    ['Pick an hour and minute', '時刻を指定してください。'],
+    ['Pick a time zone', 'タイムゾーンを選択してください。'],
+    ['Pick a valid time zone', '有効なタイムゾーンを選択してください。'],
+    ['Enter a schedule', '実行する日時や間隔を入力してください。'],
+    ['This task is busy. Try again in a moment.', 'この予約は処理中です。少し待ってから再試行してください。'],
+    ['Choose this conversation.', 'この会話を選択してください。'],
+  ] as const;
+  for (const [error, translated] of scheduleErrors) {
+    assert.equal(upstream.hostText(error), error);
+    assert.equal(scheduleHostText(error), translated);
+  }
+  assert.equal(scheduleHostText('Choose an account'), upstream.hostText('Choose an account'));
+  assert.equal(taskErrorText(new Error('This task is not in this conversation.'), 'ja'), 'このタスクはこの会話にありません。');
+  assert.equal(taskErrorText('The task changed before it was stopped.', 'ja'), '停止する前にタスクが変更されました。');
+  assert.equal(taskErrorText(new Error('This Bot task has ended.'), 'en'), 'This Bot task has ended.');
+  assert.equal(taskErrorText(new Error('An unknown error.'), 'ja'), 'An unknown error.');
+
+  language = 'en';
+  for (const [error] of scheduleErrors) assert.equal(scheduleHostText(error), error);
+});

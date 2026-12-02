@@ -1,4 +1,4 @@
-import { t as panelText } from './avatar-i18n.mjs';
+import { hostText, t as panelText } from './avatar-i18n.mjs';
 import { createElement as h, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CreateBot } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/create-bot.js';
@@ -91,7 +91,7 @@ function Creation({ initial }) {
     h('div', { className: 'bt-create-card', role: 'dialog', 'aria-label': t('Create Bot') },
       h('p', null, language === 'ja' ? '前回のBot作成を再開できます。' : 'Your previous Bot creation is ready to reopen.'),
       h('strong', null, catalog.previousCreation.name),
-      error ? h('p', { role: 'alert' }, error.message) : null,
+      error ? h('p', { role: 'alert' }, hostText(error.message)) : null,
       h('div', { className: 'bt-actions' },
         h('button', { type: 'button', className: 'bt-send', disabled: retrying, onClick: retry }, language === 'ja' ? 'Botを開く' : 'Open Bot'),
         h('button', { type: 'button', className: 'bt-soft', disabled: retrying, onClick: actions.closeOverlay }, t('Close')))));
@@ -99,12 +99,12 @@ function Creation({ initial }) {
     h(CreateBot, { roster: catalog, actions, start: initial.start, brief: initial.start?.brief,
       onBack: actions.closeOverlay, onCreated: () => setSaved(true) }),
     canRetry ? h('button', { type: 'button', className: 'bt-soft', disabled: retrying, onClick: retry }, t('Retry')) : null,
-    error ? h('p', { role: 'alert' }, error.message) : null);
+    error ? h('p', { role: 'alert' }, hostText(error.message)) : null);
 }
 
 const root = createRoot(document.getElementById('root'));
 try {
   root.render(h(Creation, { initial: await readCatalog() }));
 } catch (error) {
-  root.render(h('p', { role: 'alert' }, error.message));
+  root.render(h('p', { role: 'alert' }, hostText(error.message)));
 }

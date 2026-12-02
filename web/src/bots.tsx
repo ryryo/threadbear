@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { msg, T, useMessages } from 'gt-react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionArgs, FunctionReturnType } from 'convex/server';
@@ -15,6 +15,14 @@ type Profile = Settings & { id: string; revision: number };
 type Draft = { base: Profile; settings: Settings; operationId: string; commandId?: Id<'commands'> };
 type Result = { outcome: 'saved'; bot: Profile } | { outcome: 'conflict'; current: Profile };
 const fields = ['name', 'role', 'instructions'] as const;
+
+function BotActionButton({ label, tooltip = label, primary = false, type = 'button', ...props }:
+  Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children' | 'title' | 'className'> & {
+    label: string; tooltip?: string; primary?: boolean;
+  }) {
+  const translate = useMessages();
+  return <button {...props} type={type} className={primary ? 'btn primary' : 'btn'} title={translate(tooltip) ?? tooltip}>{translate(label) ?? label}</button>;
+}
 
 function load(key: string): Draft | null {
   try {
@@ -101,7 +109,8 @@ function ProfileEditor({ token, workspaceId, runnerId, epoch, profile, children 
       <label>{labels.name}<input value={settings.name} onChange={e => edit('name', e.target.value)} disabled={waiting} required /></label>
       <label>{labels.role}<input value={settings.role} onChange={e => edit('role', e.target.value)} disabled={waiting} /></label>
       <label>{labels.instructions}<textarea value={settings.instructions} onChange={e => edit('instructions', e.target.value)} disabled={waiting} rows={4} /></label>
-      <button type="submit" disabled={!changed.length || waiting || !!conflict}>{waiting ? <T>Waiting for Runner…</T> : <T>Save settings</T>}</button>
+      <BotActionButton type="submit" primary disabled={!changed.length || waiting || !!conflict}
+        label={waiting ? msg('Waiting for Runner…') : msg('Save settings')} />
       {error || report?.state === 'failed' ? <p role="alert">{error || report?.note || <T>The Runner could not confirm the edit.</T>}</p> : null}
       {editState === 'saved' ? <p role="status"><T>Settings saved.</T></p> : null}
       {conflict && draft ? <div role="status">
@@ -111,12 +120,14 @@ function ProfileEditor({ token, workspaceId, runnerId, epoch, profile, children 
           <p>{translate(msg('Saved: {value}'), { value: conflict[field] })}</p>
           <p>{translate(msg('Draft: {value}'), { value: settings[field] })}</p>
         </div>)}
-        <button type="button" onClick={() => setEditState(null)}><T>Use saved settings</T></button>
-        <button type="button" onClick={() => setEditState({
-          base: conflict,
-          settings: { ...conflict, ...Object.fromEntries(changed.map(field => [field, settings[field]])) },
-          operationId: crypto.randomUUID(),
-        })}><T>Continue editing my draft</T></button>
+        <div className="bot-device-actions">
+          <BotActionButton label={msg('Use saved settings')} onClick={() => setEditState(null)} />
+          <BotActionButton label={msg('Continue editing my draft')} onClick={() => setEditState({
+            base: conflict,
+            settings: { ...conflict, ...Object.fromEntries(changed.map(field => [field, settings[field]])) },
+            operationId: crypto.randomUUID(),
+          })} />
+        </div>
       </div> : null}
     </form>
   </article>;
@@ -146,13 +157,13 @@ function StartConversation({ token, workspace, botId }: { token: string; workspa
     if (threadId) go(threadPath(threadId));
   }, [threadId]);
   return <div className="bot-device-start">
-    <button type="button" disabled={command.busy} onClick={() => {
+    <BotActionButton primary label={command.busy ? msg('Opening conversation…') : msg('New conversation')} disabled={command.busy} onClick={() => {
       const id = operationId.current ??= crypto.randomUUID();
       void command.run(() => mutate({ token, runnerId: workspace.ownerRunnerId, input: {
         workspaceId: workspace.workspaceId, epoch: workspace.epoch, operationId: id,
         action: { kind: 'conversation.start', botId },
       } }), undefined);
-    }}>{command.busy ? <T>Opening conversation…</T> : <T>New conversation</T>}</button>
+    }} />
     {command.state.kind === 'done' && !threadId
       ? <p role="status"><T>The new Bot conversation is unavailable.</T></p> : <CommandNote command={command} />}
   </div>;
@@ -350,12 +361,17 @@ function Notes({ token, workspace, scope, checkErasure, registerDrafts }: {
   const removal = action.draft?.kind === 'note.remove' ? action.draft : undefined;
   return <details>
     <summary><T>Notes</T></summary>
-    {scope.rows.map(row => <p key={row.id}>{row.text}{row.pinned ? null : <>
-      {' '}<button disabled={disabled} onClick={() => action.edit({ kind: 'note.edit', ...initial, entryId: row.id, text: row.text })}><T>Edit</T></button>
-      {' '}<button disabled={disabled || !!draft && !saved} onClick={() => void action.submit({ kind: 'note.remove', ...initial, entryId: row.id })}><T>Remove</T></button>
-    </>}</p>)}
+    {scope.rows.map(row => <div key={row.id} className="bot-device-note">
+      <p>{row.text}</p>
+      {row.pinned ? null : <div className="bot-device-actions">
+        <BotActionButton label={msg('Edit')} tooltip={msg('Edit this note')} disabled={disabled}
+          onClick={() => action.edit({ kind: 'note.edit', ...initial, entryId: row.id, text: row.text })} />
+        <BotActionButton label={msg('Remove')} tooltip={msg('Remove this note')} disabled={disabled || !!draft && !saved}
+          onClick={() => void action.submit({ kind: 'note.remove', ...initial, entryId: row.id })} />
+      </div>}
+    </div>)}
     {removal && !saved && !scope.rows.some(row => row.id === removal.entryId) ?
-      <button type="button" disabled={disabled} onClick={() => void action.submit()}><T>Retry removal</T></button> : null}
+      <BotActionButton label={msg('Retry removal')} disabled={disabled} onClick={() => void action.submit()} /> : null}
     <form onSubmit={event => {
       event.preventDefault();
       if (draft?.text.trim() && !disabled && !saved) void action.submit();
@@ -364,19 +380,21 @@ function Notes({ token, workspace, scope, checkErasure, registerDrafts }: {
         const text = event.target.value;
         action.edit(draft && !saved ? { ...draft, text } : { kind: 'note.add', ...initial, text });
       }} rows={3} maxLength={300} disabled={disabled} /></label>
-      <button disabled={disabled || saved || !draft?.text.trim()} type="submit"><T>Save note</T></button>
+      <BotActionButton type="submit" primary label={msg('Save note')} disabled={disabled || saved || !draft?.text.trim()} />
     </form>
     {action.waiting ? <p role="status"><T>Waiting for Runner…</T></p> : null}
     {action.problem ? <p role="alert">{action.problem}</p> : null}
-    {saved ? <button onClick={() => action.edit(null)}><T>Clear saved draft</T></button> : null}
+    {saved ? <BotActionButton label={msg('Clear saved draft')} onClick={() => action.edit(null)} /> : null}
     {conflict ? <div role="status">
       <h3><T>Notes changed on the Runner</T></h3>
       {action.result?.rows?.map(row => <p key={row.id}>{translate(msg('Saved: {value}'), { value: row.text })}</p>)}
       {draft?.text ? <p>{translate(msg('Draft: {value}'), { value: draft.text })}</p> : null}
-      <button onClick={() => action.edit(null)}><T>Use saved notes</T></button>
-      {draft ? <button onClick={() => {
-        if (action.result?.revision) action.edit({ ...draft, expectedRevision: action.result.revision });
-      }}><T>Continue editing my draft</T></button> : null}
+      <div className="bot-device-actions">
+        <BotActionButton label={msg('Use saved notes')} onClick={() => action.edit(null)} />
+        {draft ? <BotActionButton label={msg('Continue editing my draft')} onClick={() => {
+          if (action.result?.revision) action.edit({ ...draft, expectedRevision: action.result.revision });
+        }} /> : null}
+      </div>
     </div> : null}
   </details>;
 }
@@ -398,11 +416,11 @@ function GroupView({ token, workspace, group, checkErasure, registerDrafts }: {
       <label><T>Message the Group</T><textarea value={text} rows={3} maxLength={30_000} onChange={event => {
         action.edit({ kind: 'group.post', groupId: group.id, text: event.target.value });
       }} disabled={action.waiting} /></label>
-      <button type="submit" disabled={!text.trim() || action.waiting || saved}><T>Post to Group</T></button>
+      <BotActionButton type="submit" primary label={msg('Post to Group')} disabled={!text.trim() || action.waiting || saved} />
     </form>
     {action.waiting ? <p role="status"><T>Waiting for Runner…</T></p> : null}
     {action.problem ? <p role="alert">{action.problem}</p> : null}
-    {saved ? <button onClick={() => action.edit(null)}><T>Clear sent draft</T></button> : null}
+    {saved ? <BotActionButton label={msg('Clear sent draft')} onClick={() => action.edit(null)} /> : null}
   </details>;
 }
 
@@ -436,9 +454,9 @@ function TaskView({ token, workspace, task }: { token: string; workspace: Worksp
   return <li className="bot-device-row">
     <BotThreadLink threadId={task.threadId}>{task.title}</BotThreadLink>
     <BotWorkStatus status={task.status} />
-    {busy ? <button disabled={action.command.busy} onClick={() => void action.send({
+    {busy ? <BotActionButton label={msg('Stop task')} disabled={action.command.busy} onClick={() => void action.send({
       kind: 'task.stop', taskId: task.id, expectedRevision: task.revision,
-    })}><T>Stop task</T></button> : null}
+    })} /> : null}
     <CommandNote command={action.command} />
   </li>;
 }

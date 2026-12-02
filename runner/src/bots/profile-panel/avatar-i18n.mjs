@@ -32,6 +32,24 @@ const japanese = {
   'This task is due now and can’t be paused.': 'この予約は実行時刻になったため一時停止できません。',
   'This task is busy. Try again in a moment.': 'この予約は処理中です。少し待ってから再試行してください。',
   'Choose this conversation.': 'この会話を選択してください。',
+  'Reopen this conversation’s tasks in Threadbear.': 'Threadbearでこの会話のタスクを開き直してください。',
+  'Choose an action on a task in this conversation.': 'この会話のタスクに対する操作を選択してください。',
+  'Could not open this task.': 'このタスクを開けませんでした。',
+  'This Bot conversation is unavailable.': 'このBot会話は利用できません。',
+  'This task is not in this conversation.': 'このタスクはこの会話にありません。',
+  'The task conversation is unavailable.': 'タスクの会話は利用できません。',
+  'This Bot task has ended.': 'このBotタスクは終了しています。',
+  'The task changed before it was stopped.': '停止する前にタスクが変更されました。',
+  'The task stopped, but its updated record could not be saved.': 'タスクは停止しましたが、更新した記録を保存できませんでした。',
+  'Open the task conversation to answer this request.': 'この依頼に回答するには、タスクの会話を開いてください。',
+  'This operation already belongs to a different task message.': 'この操作はすでに別のタスクメッセージに使われています。',
+  'This operation needs a saved template before it can be enabled.': 'この操作を有効にするには、先にテンプレートを保存してください。',
+  'This operation needs a saved template before it can be edited.': 'この操作を編集するには、先にテンプレートを保存してください。',
+  'Enable the operation first.': '先にこの操作を有効にしてください。',
+  'This operation is unavailable from the Bot creation form.': 'Bot作成画面ではこの操作を利用できません。',
+  'Reopen this Bot profile in Threadbear.': 'ThreadbearでこのBotのプロフィールを開き直してください。',
+  'This Bot profile cannot be saved here.': 'ここからはこのBotのプロフィールを保存できません。',
+  'Could not read the Bot’s memory count.': 'Botのメモの件数を取得できませんでした。',
   'Model for new conversations': '新しい会話で使うモデル',
   'Working folder': '作業フォルダ',
   Folder: 'フォルダ',
@@ -109,9 +127,9 @@ const avatarErrors = [
   [/^The avatar image is too large: .+$/, 'アバター画像のサイズが大きすぎます'],
 ];
 
-export function hostText(message) {
-  if (language === 'en') return message;
-  if (Object.hasOwn(japanese, message)) return t(message);
+export function hostText(message, locale = language) {
+  if (locale !== 'ja') return message;
+  if (Object.hasOwn(japanese, message)) return japanese[message];
   const match = avatarErrors.find(([pattern]) => pattern.test(message));
   return match ? message.replace(...match) : message;
 }

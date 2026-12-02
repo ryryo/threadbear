@@ -653,6 +653,9 @@ a.lab-review-head:hover { color: var(--muted); }
 .bot-device-card form { gap: .75rem; }
 .bot-device-card input, .bot-device-card textarea { box-sizing: border-box; min-width: 0; width: 100%; font: inherit; padding: .45rem; }
 .bot-device-card button { justify-self: start; }
+.bot-device-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.bot-device-note { margin: .7rem 0; }
+.bot-device-note p { margin: 0 0 .35rem; overflow-wrap: anywhere; }
 .bot-device-start { margin-bottom: .65rem; }
 .bot-device-meta { color: var(--muted); }
 .bot-device-list { margin: 0; padding: 0; list-style: none; }

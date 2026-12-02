@@ -1,7 +1,12 @@
-import { createElement as h, useEffect, useState } from 'react';
+import { createElement as h, useCallback, useEffect, useState } from 'react';
 import {
   DetailsTaskList, TaskIslandLocale, TaskIslandPod, TaskReaderView,
 } from './task-island-port/bot-tasks.mjs';
+import { hostText } from './avatar-i18n.mjs';
+
+export function taskErrorText(failure, language) {
+  return hostText(failure?.message ?? String(failure), language);
+}
 
 export function ConversationTaskIsland({ request, initial, language }) {
   const [snapshot, setSnapshot] = useState(initial);
@@ -11,6 +16,7 @@ export function ConversationTaskIsland({ request, initial, language }) {
   const [readerId, setReaderId] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const translateError = useCallback(failure => taskErrorText(failure, language), [language]);
   const refresh = async () => setSnapshot(await request({ action: 'list' }));
   useEffect(() => {
     let cancelled = false;
@@ -20,14 +26,14 @@ export function ConversationTaskIsland({ request, initial, language }) {
         const next = await request({ action: 'list' });
         if (!cancelled) setSnapshot(next);
       } catch (failure) {
-        if (!cancelled) setError(failure.message);
+        if (!cancelled) setError(translateError(failure));
         if (failure.status === 403) return;
       }
       if (!cancelled) timer = setTimeout(poll, 2500);
     };
     timer = setTimeout(poll, 2500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [request]);
+  }, [request, translateError]);
 
   const pages = [snapshot, ...older];
   const tasks = [...new Map(pages.slice().reverse().flatMap(page => page.tasks.map(task => [task.id, task]))).values()].reverse();
@@ -67,7 +73,7 @@ export function ConversationTaskIsland({ request, initial, language }) {
   const stopFromList = async task => {
     setError('');
     try { await actions.stopTask(task.botId, task.id); }
-    catch (failure) { setError(failure.message); }
+    catch (failure) { setError(translateError(failure)); }
   };
   const before = pages.at(-1)?.more;
   const loadMore = async () => {
@@ -77,12 +83,12 @@ export function ConversationTaskIsland({ request, initial, language }) {
     try {
       const page = await request({ action: 'list', before });
       setOlder(previous => [...previous, page]);
-    } catch (failure) { setError(failure.message); }
+    } catch (failure) { setError(translateError(failure)); }
     finally { setBusy(false); }
   };
   const local = (english, japanese) => language === 'ja' ? japanese : english;
   const label = local('Background tasks', 'バックグラウンドタスク');
-  return h(TaskIslandLocale, { locale: language },
+  return h(TaskIslandLocale, { locale: language, hostText: translateError },
     h('main', { className: 'bt-task-island-surface tb-conversation-tasks', 'aria-label': label },
       error ? h('p', { className: 'bt-tread-err', role: 'alert' }, error) : null,
       current ? h(TaskReaderView, { bot: readerBot, task: current, actions }) :

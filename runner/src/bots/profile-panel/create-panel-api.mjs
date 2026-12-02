@@ -1,3 +1,5 @@
+import { hostText } from './avatar-i18n.mjs';
+
 let code;
 if (typeof window !== 'undefined') {
   const { hash, pathname, search } = window.location;
@@ -30,7 +32,7 @@ export const photos = {
 // read the catalog the local Threadbear owner already approved.
 export async function call(endpoint) {
   if (endpoint !== 'local-agents' && endpoint !== 'local-agent-refresh') {
-    throw new Error('This operation is unavailable from the Bot creation form.');
+    throw new Error(hostText('This operation is unavailable from the Bot creation form.'));
   }
   return { detected: (await readCatalog()).agents, custom: [] };
 }

@@ -1,3 +1,5 @@
+import { hostText } from '../avatar-i18n.mjs';
+
 // Chief grant controls use the existing Threadbear grant schema.
 export const MANAGED_FIELDS = Object.freeze([
   'name',
@@ -39,7 +41,7 @@ export function withOperation(grant, operation, on) {
   }
   if (next[operation] === undefined) {
     if (!canEnableOperation(next, operation)) {
-      throw new Error('This operation needs a saved template before it can be enabled.');
+      throw new Error(hostText('This operation needs a saved template before it can be enabled.'));
     }
     next[operation] = SEEDS[operation]();
   }
@@ -56,7 +58,7 @@ export function setGrantOperation(grant, operation, value) {
 export function updateOperation(grant, operation, patch) {
   const current = grant?.[operation];
   if (current === undefined && !SEEDS[operation]) {
-    throw new Error('This operation needs a saved template before it can be edited.');
+    throw new Error(hostText('This operation needs a saved template before it can be edited.'));
   }
   return setGrantOperation(grant, operation, {
     ...(clone(current) ?? SEEDS[operation]?.() ?? {}),
@@ -66,7 +68,7 @@ export function updateOperation(grant, operation, patch) {
 
 export function toggleOperationId(grant, operation, key, id) {
   const current = grant?.[operation];
-  if (current === undefined) throw new Error('Enable the operation first.');
+  if (current === undefined) throw new Error(hostText('Enable the operation first.'));
   const list = current[key] ?? [];
   const next = list.includes(id) ? list.filter(item => item !== id) : [...list, id];
   return updateOperation(grant, operation, { [key]: next });

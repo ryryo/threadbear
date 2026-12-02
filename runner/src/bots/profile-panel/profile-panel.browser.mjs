@@ -9,7 +9,7 @@ import { ConversationTaskIsland } from './task-conversation.browser.mjs';
 import { ConversationSchedules } from './schedule-port/conversation-schedules.mjs';
 import { Card } from './profile-cards.mjs';
 import { chiefGrantForm } from './chief-grants-port/chief-grant-form.mjs';
-import { language, t } from './avatar-i18n.mjs';
+import { hostText, language, t } from './avatar-i18n.mjs';
 import { DICTIONARY, installLocale } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
 
 const { createElement: h, useRef, useState } = React;
@@ -58,7 +58,7 @@ function ConversationMemoryDialog({ owner }) {
     closing.current = true;
     setError('');
     try { await request('/api/conversation-memory/close', 'POST'); }
-    catch (failure) { closing.current = false; setError(failure.message); }
+    catch (failure) { closing.current = false; setError(hostText(failure.message)); }
   }
   return h('main', null, h(MemoryDialog, {
     owner, actions: {
@@ -90,7 +90,7 @@ async function mountProfile() {
     }),
   ]);
   const selected = botId => {
-    if (botId !== initial.id) throw new Error('Reopen this Bot profile in Threadbear.');
+    if (botId !== initial.id) throw new Error(hostText('Reopen this Bot profile in Threadbear.'));
   };
   root.render(h(ProfilePanel, {
     initial, initialExecution, t, appearance: true,
@@ -104,7 +104,7 @@ async function mountProfile() {
       deleteAvatar: id => request('/api/avatar-library', 'DELETE', { id }),
     },
     async callOwner(method, params) {
-      if (!['bots.update', 'bots.updateAppearance'].includes(method)) throw new Error('This Bot profile cannot be saved here.');
+      if (!['bots.update', 'bots.updateAppearance'].includes(method)) throw new Error(hostText('This Bot profile cannot be saved here.'));
       selected(params.botId);
       const { botId: _id, ...patch } = params;
       return request(method === 'bots.updateAppearance' ? '/api/appearance' : '/api/profile', 'PATCH', patch);
@@ -113,7 +113,7 @@ async function mountProfile() {
       async memoryView(botId) {
         selected(botId);
         const { count } = await request('/api/memory-count', 'GET');
-        if (!Number.isSafeInteger(count) || count < 0) throw new Error('Could not read the Bot’s memory count.');
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error(hostText('Could not read the Bot’s memory count.'));
         // DS-Bot's unchanged hook only reads entries.length.
         return { entries: { length: count } };
       },
@@ -172,7 +172,7 @@ function GroupPanel({ initial, details }) {
     setOpening(true);
     setError('');
     try { await action(); }
-    catch (error) { setError(error.message); }
+    catch (error) { setError(hostText(error.message)); }
     finally { setOpening(false); }
   };
   return h('div', null,
@@ -225,5 +225,5 @@ try {
     await mountProfile();
   }
 } catch (error) {
-  root.render(h('p', { role: 'alert' }, error.message));
+  root.render(h('p', { role: 'alert' }, hostText(error.message)));
 }

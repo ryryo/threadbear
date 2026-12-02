@@ -1,6 +1,7 @@
 // Settings structure follows DS Bot capability-settings.js at d104d9ca.
 // Copyright 2026 Fei2411 and the DS Bot contributors. Apache-2.0.
 // Team grant values are Threadbear's owner-side contract.
+import { hostText } from '../avatar-i18n.mjs';
 import {
   MANAGED_FIELDS, grantFor, toggleOperationId, updateOperation, removeTemplate, withOperation,
 } from './team-chief-model.mjs';
@@ -108,7 +109,7 @@ export function chiefGrantForm({ React, Card, t }) {
       try {
         await saveGrant(scope.revision, grant);
       } catch (failure) {
-        setError(failure?.message ?? String(failure));
+        setError(hostText(failure?.message ?? String(failure)));
       } finally {
         saving.current = false;
         setBusy(false);

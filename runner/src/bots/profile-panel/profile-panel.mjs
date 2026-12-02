@@ -1,3 +1,4 @@
+import { hostText } from './avatar-i18n.mjs';
 import { createElement as h, useMemo, useRef, useState } from 'react';
 import { BotProfileCards } from './profile-cards.mjs';
 import { BotManagementCards } from './profile-management-cards.mjs';
@@ -97,5 +98,5 @@ export function ProfilePanel({ initial, initialExecution, saveExecution, initial
       openNativeMemory: () => memory.openMemory(bot.id).catch(setError), closeMemory: () => setMemoryOpen(false),
     } }) : null,
     pending > 0 ? h('p', { role: 'status' }, t('Saving…')) : null,
-    error ? h('p', { role: 'alert' }, error.message) : null);
+    error ? h('p', { role: 'alert' }, hostText(error.message)) : null);
 }
