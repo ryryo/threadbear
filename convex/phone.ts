@@ -777,6 +777,61 @@ export const botWorkspaces = query({
   },
 });
 
+const botWorkspaceRef = { runnerId: v.string(), workspaceId: v.string(), epoch: v.number() };
+
+async function visibleBotWorkspace(ctx: QueryCtx, { runnerId, workspaceId, epoch }: {
+  runnerId: string; workspaceId: string; epoch: number;
+}) {
+  const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
+  const workspace = row?.workspace;
+  if (!workspace || workspace.workspaceId !== workspaceId || workspace.epoch !== epoch) return undefined;
+  const owner = await botWorkspaceOwner(ctx, workspaceId);
+  return owner && owner.ownerRunnerId === runnerId && owner.epoch === epoch ? workspace : undefined;
+}
+
+export const botConversations = query({
+  args: { token: v.string(), ...botWorkspaceRef, botId: v.string() },
+  returns: v.array(v.object({ id: v.string(), title: v.string() })),
+  handler: async (ctx, { token, botId, ...ref }) => {
+    await checkPhoneToken(ctx, token);
+    const workspace = await visibleBotWorkspace(ctx, ref);
+    if (!workspace?.profiles.some(profile => profile.id === botId)) return [];
+    const threads = await ctx.db.query('threads').withIndex('by_bot_conversation', q =>
+      q.eq('runnerId', ref.runnerId).eq('botLink.botId', botId).eq('botLink.groupId', undefined)
+        .eq('botLink.taskId', undefined).eq('archivedAt', undefined))
+      .order('desc').take(50);
+    return threads.filter(thread => thread.view !== 'den').map(thread => ({ id: thread.threadId, title: thread.title }));
+  },
+});
+
+export const botSchedules = query({
+  args: { token: v.string(), ...botWorkspaceRef },
+  returns: v.array(v.object({
+    id: v.string(), title: v.string(), target: v.string(), whenText: v.string(), nextRunAt: v.optional(v.string()),
+    status: v.union(v.literal('active'), v.literal('paused'), v.literal('finished')),
+  })),
+  handler: async (ctx, { token, ...ref }) => {
+    await checkPhoneToken(ctx, token);
+    const workspace = await visibleBotWorkspace(ctx, ref);
+    if (!workspace) return [];
+    const bots = new Map(workspace.profiles.map(bot => [bot.id, bot.name]));
+    const groups = new Map(workspace.groups.map(group => [group.id, group.title]));
+    const rows = ctx.db.query('schedules').withIndex('by_runner_owned_bot',
+      q => q.eq('runnerId', ref.runnerId).eq('owned', true).gt('botTarget.kind', undefined));
+    const schedules = [];
+    for await (const row of rows) {
+      const destination = row.botTarget;
+      if (!destination) continue;
+      const target = destination.kind === 'group' ? groups.get(destination.groupId) : bots.get(destination.botId);
+      if (target === undefined) continue;
+      const status = row.finishedAt ? 'finished' : row.paused ? 'paused' : 'active';
+      const nextRunAt = status === 'active' && row.nextRunAt && isReadableTime(row.nextRunAt) ? row.nextRunAt : undefined;
+      schedules.push({ id: row.id, title: row.title, target, whenText: row.whenText, status, ...(nextRunAt && { nextRunAt }) } as const);
+    }
+    return schedules;
+  },
+});
+
 export const botNoteErasures = query({
   args: { token: v.string(), targets: v.array(botNoteTarget) },
   returns: v.array(v.boolean()),

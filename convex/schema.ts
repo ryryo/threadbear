@@ -881,6 +881,7 @@ export const appSchema = defineSchema({
     .index('by_runner_share', ['runnerId', 'share.access'])
     // How many of a runner key's threads are in a view the phone reads whole (its cap).
     .index('by_runner_view', ['runnerId', 'view', 'lastActivityMs'])
+    .index('by_bot_conversation', ['runnerId', 'botLink.botId', 'botLink.groupId', 'botLink.taskId', 'archivedAt', 'lastActivityMs'])
     // setPresence finds held pushes with this, rather than reading every
     // thread the runner has ever had each time Mike leaves the Mac.
     .index('by_runner_pushHeld', ['runnerId', 'pushHeldAt'])

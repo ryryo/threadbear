@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { msg, T, useMessages } from 'gt-react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionArgs, FunctionReturnType } from 'convex/server';
@@ -36,8 +36,8 @@ function persist(key: string, draft: object | null) {
   }
 }
 
-function ProfileEditor({ token, workspaceId, runnerId, epoch, profile }: {
-  token: string; workspaceId: string; runnerId: string; epoch: number; profile: Profile;
+function ProfileEditor({ token, workspaceId, runnerId, epoch, profile, children }: {
+  token: string; workspaceId: string; runnerId: string; epoch: number; profile: Profile; children?: ReactNode;
 }) {
   const key = `bot-device-draft:${runnerId}:${workspaceId}:${epoch}:${profile.id}`;
   const translate = useMessages();
@@ -96,6 +96,7 @@ function ProfileEditor({ token, workspaceId, runnerId, epoch, profile }: {
 
   return <article className="bot-device-profile">
     <h2>{profile.name}</h2>
+    {children}
     <form onSubmit={e => { e.preventDefault(); void save(); }}>
       <label>{labels.name}<input value={settings.name} onChange={e => edit('name', e.target.value)} disabled={waiting} required /></label>
       <label>{labels.role}<input value={settings.role} onChange={e => edit('role', e.target.value)} disabled={waiting} /></label>
@@ -122,6 +123,41 @@ function ProfileEditor({ token, workspaceId, runnerId, epoch, profile }: {
 }
 
 type Workspace = FunctionReturnType<typeof api.phone.botWorkspaces>[number];
+
+function workspaceRef(workspace: Workspace) {
+  return { runnerId: workspace.ownerRunnerId, workspaceId: workspace.workspaceId, epoch: workspace.epoch };
+}
+
+function BotConversations({ token, workspace, botId }: { token: string; workspace: Workspace; botId: string }) {
+  const [open, setOpen] = useState(false);
+  const rows = useLiveQuery(api.phone.botConversations, open ? { token, ...workspaceRef(workspace), botId } : 'skip');
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><T>Conversations</T></summary>
+    {rows === undefined ? <p role="status"><T>Loading…</T></p> : rows.length === 0
+      ? <p><T>No Bot conversations yet.</T></p>
+      : <ul>{rows.map(row => <li key={row.id}><a href={threadPath(row.id)}>{row.title}</a></li>)}</ul>}
+  </details>;
+}
+
+function BotSchedules({ token, workspace }: { token: string; workspace: Workspace }) {
+  const [open, setOpen] = useState(false);
+  const rows = useLiveQuery(api.phone.botSchedules, open ? { token, ...workspaceRef(workspace) } : 'skip');
+  const status = {
+    active: <T>Active</T>,
+    paused: <T>Paused</T>,
+    finished: <T>Finished</T>,
+  };
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><T>Bot schedules</T></summary>
+    {rows === undefined ? <p role="status"><T>Loading…</T></p> : rows.length === 0
+      ? <p><T>No Bot schedules.</T></p>
+      : <ul>{rows.map(row => <li key={row.id}>
+        <strong>{row.title}</strong> · {row.target}<br />
+        {row.whenText} · {status[row.status]}
+        {row.nextRunAt ? <><br /><T>Next run</T> <time dateTime={row.nextRunAt}>{new Date(row.nextRunAt).toLocaleString()}</time></> : null}
+      </li>)}</ul>}
+  </details>;
+}
 type Action = FunctionArgs<typeof api.phone.actOnBotWorkspace>['input']['action'];
 
 function useWorkspaceAction(token: string, workspace: Workspace) {
@@ -426,6 +462,7 @@ export default function BotsPage({ token }: { token: string }) {
   const capable = (me?.apiVersion ?? 0) >= 126;
   const checkErasure = (me?.apiVersion ?? 0) >= 128;
   const registerDrafts = (me?.apiVersion ?? 0) >= 130;
+  const activityAvailable = (me?.apiVersion ?? 0) >= 133;
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <a href="/" onClick={e => { e.preventDefault(); go('/'); }}><T>Threads</T></a>
@@ -436,8 +473,11 @@ export default function BotsPage({ token }: { token: string }) {
     {capable && workspaces === undefined ? <p><T>Loading Bots…</T></p> : null}
     {workspaces?.length === 0 ? <p><T>No Bot workspace is available on this device.</T></p> : null}
     {workspaces?.map(workspace => <section key={workspace.workspaceId}>
+      {activityAvailable ? <BotSchedules token={token} workspace={workspace} /> : null}
       {workspace.profiles.map(profile => <div key={`${workspace.epoch}:${profile.id}`}>
-        <ProfileEditor token={token} workspaceId={workspace.workspaceId} runnerId={workspace.ownerRunnerId} epoch={workspace.epoch} profile={profile} />
+        <ProfileEditor token={token} workspaceId={workspace.workspaceId} runnerId={workspace.ownerRunnerId} epoch={workspace.epoch} profile={profile}>
+          {activityAvailable ? <BotConversations token={token} workspace={workspace} botId={profile.id} /> : null}
+        </ProfileEditor>
         {workspace.notes.filter(scope => scope.scope === 'bot' && scope.scopeId === profile.id)
           .map(scope => <Notes key={scope.scopeId} token={token} workspace={workspace} scope={scope} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
       </div>)}

@@ -411,6 +411,12 @@ requires an interval-aware Runner for claims and saves. A move to another
 Runner waits until interval schedules are removed or changed to supported
 time-of-day rules.
 
+Paired iOS and Web clients on API 133 can read public Bot and Group
+schedules through `phone:botSchedules`. The read takes the active Runner ID,
+workspace ID and epoch from `phone:botWorkspaces` and returns a title,
+target name, timing, next run and state. Schedule messages and settings stay
+out of these rows. Changes use the owning Runner's Bot schedule panel.
+
 The desktop composer's quick send times (beside Send, and its right-click)
 are ordinary one-off schedules with `at` filled in, made through the same
 editor and `schedules.create`, with no call of their own: tonight at 21:00

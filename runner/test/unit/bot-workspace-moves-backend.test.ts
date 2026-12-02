@@ -76,9 +76,51 @@ async function fixture(workspaceId = WORKSPACE, checksum = DIGEST, sealed: Buffe
     }),
     queueEdit: () => call(b.ctx, phone.editBotProfile, { token, runnerId: SOURCE, edit }),
     deviceList: () => call(b.ctx, phone.botWorkspaces, { token }),
+    readBotConversations: (botId: string, epoch = 1) => call(b.ctx, phone.botConversations, {
+      token, runnerId: SOURCE, workspaceId, epoch, botId,
+    }),
+    readBotSchedules: (epoch = 1) => call(b.ctx, phone.botSchedules, { token, runnerId: SOURCE, workspaceId, epoch }),
     publish,
   };
 }
+
+test('paired devices see the public Bot’s current conversations on its own Runner', async () => {
+  const t = await fixture();
+  const botLink = { botId: 'bot-id', conversationId: 'chat' };
+  const thread = { ...THREAD_BASICS, runnerId: SOURCE, view: 'inbox', botLink };
+  await t.ctx.db.insert('threads', { ...thread, threadId: 'chat', title: 'Draft outline' });
+  await t.ctx.db.insert('threads', { ...thread, threadId: 'elsewhere', title: 'Other Runner', runnerId: OTHER });
+  await t.ctx.db.insert('threads', { ...thread, threadId: 'task', title: 'Task', botLink: { ...botLink, taskId: 'task' } });
+  await t.ctx.db.insert('threads', { ...thread, threadId: 'group', title: 'Group', botLink: { ...botLink, groupId: 'group' } });
+  await t.ctx.db.insert('threads', { ...thread, threadId: 'archived', title: 'Archived', view: 'den' });
+  assert.deepEqual(await t.readBotConversations('bot-id'), [{ id: 'chat', title: 'Draft outline' }]);
+  assert.deepEqual(await t.readBotConversations('hidden-bot'), []);
+  assert.deepEqual(await t.readBotConversations('bot-id', 2), []);
+});
+
+test('paired devices see the timing of public Bot schedules without exposing the scheduled message', async () => {
+  const t = await fixture();
+  const workspace = await t.ctx.db.query('botWorkspaces').first();
+  await t.ctx.db.patch('botWorkspaces', workspace._id, { workspace: {
+    ...workspace.workspace, groups: [{ id: 'desk', title: 'Draft Desk', status: 'idle', queued: 0, events: [] }],
+  } });
+  const at = '2026-12-02T09:00:00.000Z';
+  const schedule = { title: 'Prepare draft', runnerId: SOURCE, owned: true, text: 'Private payload',
+    whenText: 'Every 5 minutes', paused: false, createdAt: at, updatedAt: at, nextRunAt: at, runs: 0 };
+  const botTarget = { kind: 'newConversation', botId: 'bot-id' };
+  await t.ctx.db.insert('schedules', { ...schedule, id: 'visible', botTarget,
+    botTiming: { kind: 'every', everySeconds: 300, firstRunAt: at } });
+  await t.ctx.db.insert('schedules', { ...schedule, id: 'other-runner', runnerId: OTHER, botTarget });
+  await t.ctx.db.insert('schedules', { ...schedule, id: 'general' });
+  await t.ctx.db.insert('schedules', { ...schedule, id: 'private', botTarget: { ...botTarget, botId: 'private-bot' } });
+  await t.ctx.db.insert('schedules', { ...schedule, id: 'group', title: 'Desk digest', whenText: 'Every day',
+    paused: true, botTarget: { kind: 'group', groupId: 'desk' } });
+  assert.deepEqual((await t.readBotSchedules()).sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id)), [
+    { id: 'group', title: 'Desk digest', target: 'Draft Desk', whenText: 'Every day', status: 'paused' },
+    { id: 'visible', title: 'Prepare draft', target: 'Editor', whenText: 'Every 5 minutes', nextRunAt: at, status: 'active' },
+  ]);
+  assert.deepEqual(await t.readBotSchedules(2), []);
+});
 
 test('only the active workspace owner can list active destination Projects', async () => {
   const t = await fixture();

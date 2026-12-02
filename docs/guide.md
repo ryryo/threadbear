@@ -2526,6 +2526,13 @@ themselves so it stays true.
 
 ### Bots
 
+Open **Bots** from the iPhone Inbox menu or the Web sidebar. Select a Bot's
+**Conversations** to continue an existing conversation. Open a Group to read
+and post messages, or find its background work under **Work** on iPhone and
+below the Groups on Web. **Bot schedules** shows the timing, next run and
+status of synced Bot and Group reservations. Edit them from Bots on the
+owning Mac.
+
 The desktop app's **Bots** page gives each Bot its own
 name, role, instructions and notes. Create a Bot, then start a conversation.
 Open **Notes** from that conversation or click the Bot in its header. A note

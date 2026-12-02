@@ -777,6 +777,9 @@ row sent to that backend carries `botLink` with its existing Bot,
 conversation, and optional task and Group IDs. Older backends receive
 the usual Thread row. Private Bot threads and their links stay local.
 
+Since API 133, `phone:botConversations` lists a public Bot's conversations as ordinary Threads.
+Paired clients can also [view public Bot and Group schedules](projects.md#schedules) on that workspace.
+
 The same device command queue accepts a note change at its memory
 revision, a Group message under a stable operation ID, and a stop at
 the Task revision. The owning Runner checks that the target still
