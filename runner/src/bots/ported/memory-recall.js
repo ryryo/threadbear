@@ -74,7 +74,7 @@ export function memoryRecall(snapshots, args = {}) {
   const hits = (every.length > 0 ? every : scored).sort((a, b) => b.count - a.count || (scores.get(b.entry) ?? 0) - (scores.get(a.entry) ?? 0)).slice(0, RECALL_MAX)
   const names = loaded.map(item => item.label)
   const labels = names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}` : names.join(' and ')
-  if (hits.length === 0) return `Nothing in ${labels} mentions "${query}". read_own_chat searches what was said.`
+  if (hits.length === 0) return `Nothing in ${labels} mentions "${query}". Use read_thread without a thread id for recent messages in this conversation.`
   return [
     every.length > 0 ? `Entries with "${query}" in ${labels}:` : `No entry has all of "${query}"; entries with the most of these words:`,
     ...hits.map(({ entry, tag }) => `[${where(tag, entry.file)}] ${formatEntry(entry.text, entry.meta).slice(2)}`),

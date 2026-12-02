@@ -1,5 +1,6 @@
 export const REVIEW_CHANGES_MAX: number;
 export const SUMMARY_SYSTEM: string;
+export function memoryRules(review: boolean): string;
 export function summaryRequest(options: { name: string; own: string[]; team: string[]; language: string }): string;
 export function groupSummaryRequest(options: { name: string; lines: string[]; language: string }): string;
 export function askSystem(group: boolean): string;

@@ -86,10 +86,10 @@ impl Threadbear {
 
     fn scheduled_bot_label(&self, target: &Value) -> String {
         if let Some(id) = target["threadId"].as_str() {
-            return self
-                .threads
-                .get(id)
-                .map_or_else(|| "Bot conversation".into(), |thread| thread.title.clone());
+            return self.threads.get(id).map_or_else(
+                || tr!("Bot conversation").into(),
+                |thread| thread.title.clone(),
+            );
         }
         if let Some(id) = target["botId"].as_str() {
             let name = self
@@ -98,10 +98,10 @@ impl Threadbear {
                 .iter()
                 .find(|bot| bot.id == id)
                 .map_or("Bot", |bot| bot.name.as_str());
-            return format!("New conversation with {name}");
+            return trf!("New conversation with {name}", name = name);
         }
         self.group_title(target["groupId"].as_str().unwrap_or_default())
-            .unwrap_or("Bot Group")
+            .unwrap_or(tr!("Bot Group"))
             .to_owned()
     }
 
@@ -111,7 +111,7 @@ impl Threadbear {
             div()
                 .text_size(px(24.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Bot schedules"),
+                .child(tr!("Bot schedules")),
         );
         for row in &self.bots.schedule_rows {
             let Some(id) = row["id"].as_str() else {
@@ -121,7 +121,7 @@ impl Threadbear {
             let target = row["botTarget"].clone();
             let title = row["title"]
                 .as_str()
-                .unwrap_or("Scheduled message")
+                .unwrap_or(tr!("Scheduled message"))
                 .to_owned();
             let label = row["botTargetLabel"]
                 .as_str()
@@ -130,14 +130,14 @@ impl Threadbear {
             let target_line = label.clone();
             let saved = row.clone();
             let when = if row["paused"] == true {
-                "Paused"
+                tr!("Paused")
             } else {
                 row["whenText"].as_str().unwrap_or_default()
             };
             let mut actions = h_flex().gap(px(6.)).flex_wrap().child(
                 bot_button(
                     SharedString::from(format!("bot-schedule-edit-{id}")),
-                    "Edit schedule",
+                    tr!("Edit schedule"),
                     busy,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -145,18 +145,22 @@ impl Threadbear {
                 })),
             );
             for (name, method, params) in [
-                ("Run now", "bots.schedules.run", json!({ "scheduleId": id })),
+                (
+                    tr!("Run now"),
+                    "bots.schedules.run",
+                    json!({ "scheduleId": id }),
+                ),
                 (
                     if row["paused"] == true {
-                        "Resume schedule"
+                        tr!("Resume schedule")
                     } else {
-                        "Pause schedule"
+                        tr!("Pause schedule")
                     },
                     "bots.schedules.update",
                     json!({ "scheduleId": id, "paused": row["paused"] != true, "expectedUpdatedAt": row["updatedAt"] }),
                 ),
                 (
-                    "Delete schedule",
+                    tr!("Delete schedule"),
                     "bots.schedules.delete",
                     json!({ "scheduleId": id }),
                 ),
@@ -180,7 +184,7 @@ impl Threadbear {
             );
         }
         if self.bots.schedule_rows.is_empty() && !busy {
-            page = page.child("Create a schedule from a Bot conversation or Group.");
+            page = page.child(tr!("Create a schedule from a Bot conversation or Group."));
         }
         page.into_any_element()
     }

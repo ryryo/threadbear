@@ -26,15 +26,15 @@ struct TaskOutcome {
 impl TaskStatus {
     fn label(&self) -> &'static str {
         match self.status.as_str() {
-            "reserved" => "Starting",
-            "queued" => "Queued",
-            "running" => "Running",
-            "waiting_work" => "Waiting for replies",
-            "completed" => "Completed",
-            "failed" => "Failed",
-            "interrupted" => "Interrupted",
-            "stopped" => "Stopped",
-            _ => "Status unavailable",
+            "reserved" => tr!("Starting"),
+            "queued" => tr!("Queued"),
+            "running" => tr!("Running"),
+            "waiting_work" => tr!("Waiting for replies"),
+            "completed" => tr!("Completed"),
+            "failed" => tr!("Failed"),
+            "interrupted" => tr!("Interrupted"),
+            "stopped" => tr!("Stopped"),
+            _ => tr!("Status unavailable"),
         }
     }
 }
@@ -87,7 +87,7 @@ impl Threadbear {
             return Some(
                 bot_button(
                     "thread-task-source",
-                    "Original conversation",
+                    tr!("Original conversation"),
                     !self.threads.contains_key(&source),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -203,7 +203,8 @@ impl Threadbear {
                                 this.bots.task_more = value["more"].as_str().map(str::to_owned);
                             }
                             Err(_) => {
-                                this.bots.error = Some("Could not read this Bot’s tasks.".into())
+                                this.bots.error =
+                                    Some(tr!("Could not read this Bot’s tasks.").into())
                             }
                         }
                     }
@@ -233,7 +234,7 @@ impl Threadbear {
                         match serde_json::from_value::<RequestResult>(value["result"].clone()) {
                             Ok(result) => this.bots.task_result = Some((id, result)),
                             Err(_) => {
-                                this.bots.error = Some("This task has no saved answer.".into())
+                                this.bots.error = Some(tr!("This task has no saved answer.").into())
                             }
                         }
                     }
@@ -289,7 +290,7 @@ impl Threadbear {
                     .child(
                         bot_button(
                             "bot-start-task",
-                            "New background task",
+                            tr!("New background task"),
                             busy || details.bot.archived_at.is_some(),
                         )
                         .primary()
@@ -298,7 +299,7 @@ impl Threadbear {
                         })),
                     )
                     .child(
-                        bot_button("bot-refresh-tasks", "Refresh tasks", busy)
+                        bot_button("bot-refresh-tasks", tr!("Refresh tasks"), busy)
                             .loading(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.load_bot_tasks(false, cx))),
                     ),
@@ -311,7 +312,7 @@ impl Threadbear {
         }
         if self.bots.task_more.is_some() {
             page = page.child(
-                bot_button("bot-more-tasks", "Older tasks", busy)
+                bot_button("bot-more-tasks", tr!("Older tasks"), busy)
                     .on_click(cx.listener(|this, _, _, cx| this.load_bot_tasks(true, cx))),
             );
         }
@@ -337,7 +338,7 @@ impl Threadbear {
             .child(
                 bot_button(
                     SharedString::from(format!("bot-task-open-{id}")),
-                    "Open task",
+                    tr!("Open task"),
                     busy || !self.threads.contains_key(&task_thread),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -351,7 +352,7 @@ impl Threadbear {
             .child(
                 bot_button(
                     SharedString::from(format!("bot-task-origin-{id}")),
-                    "Open original conversation",
+                    tr!("Open original conversation"),
                     busy || !self.threads.contains_key(&origin),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -382,7 +383,7 @@ impl Threadbear {
             controls = controls.child(
                 bot_button(
                     SharedString::from(format!("bot-task-result-{id}")),
-                    "Read task result",
+                    tr!("Read task result"),
                     busy,
                 )
                 .on_click(
@@ -394,7 +395,7 @@ impl Threadbear {
             controls = controls.child(
                 bot_button(
                     SharedString::from(format!("bot-task-retry-{id}")),
-                    "Start another task run",
+                    tr!("Start another task run"),
                     busy,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -413,7 +414,7 @@ impl Threadbear {
                 .child(
                     bot_button(
                         SharedString::from(format!("bot-task-send-{id}")),
-                        "Send instruction",
+                        tr!("Send instruction"),
                         busy,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -423,7 +424,7 @@ impl Threadbear {
                 .child(
                     bot_button(
                         SharedString::from(format!("bot-task-stop-{id}")),
-                        "Stop task",
+                        tr!("Stop task"),
                         busy,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {

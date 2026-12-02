@@ -22,7 +22,7 @@ document.body.toggleAttribute('data-ds-dark-theme', preferences.get('theme') ===
 const root = createRoot(document.getElementById('root'));
 installLocale({
   getLocale: () => ({ active: language }), register: () => {},
-  bind: () => (key, params = {}) => (DICTIONARY[language]?.[key] ?? key)
+  bind: () => (key, params = {}) => (DICTIONARY[language]?.[key] ?? t(key))
     .replace(/\{(\w+)\}/g, (part, name) => Object.hasOwn(params, name) ? String(params[name]) : part),
 });
 

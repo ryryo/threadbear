@@ -369,12 +369,12 @@ impl Threadbear {
             let post = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(2, 8)
-                    .placeholder("Message the Group")
+                    .placeholder(tr!("Message the Group"))
             });
             let search = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, 2)
-                    .placeholder("Search Group history")
+                    .placeholder(tr!("Search Group history"))
             });
             crate::unsent::watch(&post, "a Group message being written", cx);
             cx.subscribe_in(&post, window, |this, _, event: &InputEvent, window, cx| {
@@ -427,7 +427,7 @@ impl Threadbear {
                             groups.roster_session = Some(session);
                             this.refresh_group(cx);
                         }
-                        Err(_) => this.bots.error = Some("Could not read the Groups.".into()),
+                        Err(_) => this.bots.error = Some(tr!("Could not read the Groups.").into()),
                     },
                     Err(error) => this.bots.error = Some(error.message),
                 }
@@ -489,7 +489,9 @@ impl Threadbear {
                     match result {
                         Ok(value) => match serde_json::from_value::<Detail>(value) {
                             Ok(detail) => groups.detail = Some(detail),
-                            Err(_) => this.bots.error = Some("Could not read this Group.".into()),
+                            Err(_) => {
+                                this.bots.error = Some(tr!("Could not read this Group.").into())
+                            }
                         },
                         Err(error) => this.bots.error = Some(error.message),
                     }
@@ -543,7 +545,7 @@ impl Threadbear {
         let title = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 2)
-                .placeholder("Group name")
+                .placeholder(tr!("Group name"))
                 .default_value(old.as_ref().map(|g| g.title.clone()).unwrap_or_default())
         });
         let notice = cx.new(|cx| {
@@ -716,7 +718,7 @@ impl Threadbear {
         let field = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 5)
-                .placeholder("Group note")
+                .placeholder(tr!("Group note"))
                 .default_value(before)
         });
         crate::unsent::watch(&field, "a Group note being reviewed", cx);
@@ -886,7 +888,7 @@ impl Threadbear {
         let groups = &self.bots.groups;
         let disabled = self.bots.busy || groups.draft.is_some() || groups.note.is_some();
         let mut tabs = h_flex().gap(px(6.)).flex_wrap().child(
-            bot_button("bots-new-group", "New group", disabled)
+            bot_button("bots-new-group", tr!("New group"), disabled)
                 .primary()
                 .on_click(cx.listener(|this, _, window, cx| this.edit_group(None, window, cx))),
         );
@@ -921,20 +923,20 @@ impl Threadbear {
             page = page.child(self.render_group_draft(draft, cx));
         } else if let Some((_, field)) = &groups.note {
             page = page
-                .child("Review Group note")
+                .child(tr!("Review Group note"))
                 .child(Textarea::new(field))
                 .child(
                     h_flex()
                         .gap(px(6.))
                         .child(
-                            bot_button("group-note-approve", "Approve note", self.bots.busy)
+                            bot_button("group-note-approve", tr!("Approve note"), self.bots.busy)
                                 .primary()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.save_group_note(window, cx)
                                 })),
                         )
                         .child(
-                            bot_button("group-note-discard", "Discard draft", self.bots.busy)
+                            bot_button("group-note-discard", tr!("Discard draft"), self.bots.busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.bots.groups.note = None;
                                     cx.notify();
@@ -995,14 +997,14 @@ impl Threadbear {
         div()
             .id("group-message-field")
             .test_support()
-            .aria_label("Group message")
+            .aria_label(tr!("Group message"))
             .a11y_role(gpui_kit::Role::GenericContainer)
-            .tip("Group message")
+            .tip(tr!("Group message"))
             .child(Textarea::new(&fields.post))
     }
 
     fn group_post_button(&self, cx: &mut Context<Self>) -> Button {
-        bot_button("group-post", "Post to group", self.bots.busy)
+        bot_button("group-post", tr!("Post to group"), self.bots.busy)
             .primary()
             .on_click(cx.listener(|this, _, window, cx| this.post_to_group(window, cx)))
     }
@@ -1116,14 +1118,14 @@ impl Threadbear {
         }
         for choices in [
             [
-                ("admin", "Notify only admin"),
-                ("everyone", "Notify everyone in order"),
+                ("admin", tr!("Notify only admin")),
+                ("everyone", tr!("Notify everyone in order")),
             ]
             .as_slice(),
             [
-                ("ask", "Ask before edits"),
+                ("ask", tr!("Ask before edits")),
                 ("auto", "Auto"),
-                ("full", "Full access"),
+                ("full", tr!("Full access")),
             ]
             .as_slice(),
         ] {
@@ -1162,7 +1164,7 @@ impl Threadbear {
                 .child(
                     bot_button(
                         "group-save",
-                        "Save group",
+                        tr!("Save group"),
                         busy || draft.picking_folder
                             || draft.members.is_empty()
                             || (draft.admin.is_none() && !optional_admin),
@@ -1171,7 +1173,7 @@ impl Threadbear {
                     .on_click(cx.listener(|this, _, window, cx| this.save_group(window, cx))),
                 )
                 .child(
-                    bot_button("group-cancel", "Cancel", busy).on_click(cx.listener(
+                    bot_button("group-cancel", tr!("Cancel"), busy).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.bots.groups.draft = None;
                             cx.notify();
@@ -1292,19 +1294,19 @@ impl Threadbear {
             page = page.child(
                 div()
                     .text_color(style::secondary_text(cx))
-                    .child(format!("Queued messages: {}", detail.queued)),
+                    .child(trf!("Queued messages: {count}", count = detail.queued)),
             );
         }
         if let Some(round) = &detail.round {
             for slot in &round.slots {
                 let summary = slot.thread_id.as_ref().and_then(|id| self.threads.get(id));
                 let status = match slot.status.as_str() {
-                    "speaking" if summary.is_some_and(|t| t.needs_you) => "Waiting for you",
-                    "speaking" => "Working",
-                    "waiting" => "Queued",
-                    "done" => "Finished",
-                    "failed" => "Failed",
-                    _ => "Stopped",
+                    "speaking" if summary.is_some_and(|t| t.needs_you) => tr!("Waiting for you"),
+                    "speaking" => tr!("Working"),
+                    "waiting" => tr!("Queued"),
+                    "done" => tr!("Finished"),
+                    "failed" => tr!("Failed"),
+                    _ => tr!("Stopped"),
                 };
                 let mut row = h_flex()
                     .gap(px(8.))
@@ -1314,7 +1316,7 @@ impl Threadbear {
                     row = row.child(
                         bot_button(
                             SharedString::from(format!("group-call-{}", slot.call_id)),
-                            "Open thread",
+                            tr!("Open thread"),
                             summary.is_none(),
                         )
                         .on_click(cx.listener(
@@ -1331,11 +1333,11 @@ impl Threadbear {
             let thread = task.thread_id.clone();
             let enabled = self.threads.contains_key(&thread);
             let status = match task.status.as_str() {
-                "reserved" | "queued" => "Queued",
-                "running" | "waiting_work" => "Working",
-                "completed" => "Finished",
-                "failed" => "Failed",
-                _ => "Stopped",
+                "reserved" | "queued" => tr!("Queued"),
+                "running" | "waiting_work" => tr!("Working"),
+                "completed" => tr!("Finished"),
+                "failed" => tr!("Failed"),
+                _ => tr!("Stopped"),
             };
             page = page.child(
                 h_flex()
@@ -1344,7 +1346,7 @@ impl Threadbear {
                     .child(
                         bot_button(
                             SharedString::from(format!("group-task-{}", task.id)),
-                            "Open background task",
+                            tr!("Open background task"),
                             !enabled,
                         )
                         .on_click(cx.listener(
@@ -1376,15 +1378,17 @@ impl Threadbear {
                         div()
                             .id("group-search-field")
                             .test_support()
-                            .aria_label("Search Group history")
+                            .aria_label(tr!("Search Group history"))
                             .a11y_role(gpui_kit::Role::GenericContainer)
-                            .tip("Search Group history")
+                            .tip(tr!("Search Group history"))
                             .child(Textarea::new(&fields.search)),
                     )
                     .child(
-                        bot_button("group-find", "Search history", busy).on_click(cx.listener(
-                            |this, _, _, cx| this.query_group("bots.groups.find", None, None, cx),
-                        )),
+                        bot_button("group-find", tr!("Search history"), busy).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.query_group("bots.groups.find", None, None, cx)
+                            }),
+                        ),
                     )
                     .children(before.map(|before| {
                         bot_button("group-find-more", tr!("Older results"), busy).on_click(
@@ -1544,7 +1548,11 @@ impl Threadbear {
                             .find(|bot| bot.id == id)
                             .map(|bot| bot.name.as_str())
                     })
-                    .unwrap_or(if row.kind == "post" { "You" } else { "Group" });
+                    .unwrap_or(if row.kind == "post" {
+                        tr!("You")
+                    } else {
+                        tr!("Group")
+                    });
                 let seq = row.seq;
                 let expanded = self
                     .bots
@@ -1570,7 +1578,7 @@ impl Threadbear {
                             line.child(
                                 bot_button(
                                     SharedString::from(format!("group-result-{seq}")),
-                                    "Open full result",
+                                    tr!("Open full result"),
                                     busy,
                                 )
                                 .on_click(cx.listener(
@@ -1584,7 +1592,7 @@ impl Threadbear {
                             line.child(
                                 bot_button(
                                     SharedString::from(format!("group-note-{seq}")),
-                                    "Review as note",
+                                    tr!("Review as note"),
                                     busy,
                                 )
                                 .on_click(cx.listener(

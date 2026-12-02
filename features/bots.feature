@@ -877,6 +877,27 @@ Feature: Bot workspace
     And I create and pause a reservation for the workspace Bot
     Then the paused reservation starts a new conversation with "Editor"
 
+  @bots.schedules @bots @web-runtime @settings.language @swift-pending
+  Scenario: The Japanese schedule form shows the Runner time zone in Japanese
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Runner has saved Bot "Editor"
+    When I open Settings
+    And I choose Japanese as the desktop language
+    Then the Settings title is "一般" in "ja"
+    When I open the original workspace schedule list in Japanese
+    Then the daily reservation form shows the Japanese Runner time zone
+
+  @bots.tasks @bots @settings.language @swift-pending
+  Scenario: Bot task management shows the native task controls in Japanese
+    Given the app is connected to an isolated Bot Runner
+    When I open a Bot conversation ready for a background task
+    And I open this Bot's background tasks
+    And I open Settings
+    And I choose Japanese as the desktop language
+    Then the Settings title is "一般" in "ja"
+    And the Bot task controls are available in Japanese
+
   @bots.schedules @bots @web-runtime @swift-pending
   Scenario: The Bot conversation keeps its draft while its original schedule is created, edited and paused
     Given the app is connected to an isolated Bot Runner

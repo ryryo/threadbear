@@ -14,7 +14,7 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use threadbear_core::inbox::ThreadSummary;
-use threadbear_core::tr;
+use threadbear_core::{tr, trf};
 
 mod chief_results;
 mod conversation_memory;
@@ -1351,11 +1351,11 @@ impl Threadbear {
         let mut list = v_flex().gap(px(10.)).max_w(px(640.));
         if detail.bot.archived_at.is_none() && self.bots.schedules_available {
             let target = json!({ "kind": "newConversation", "botId": bot_id });
-            let label = format!("New conversation with {}", detail.bot.name);
+            let label = trf!("New conversation with {name}", name = detail.bot.name);
             list = list.child(
                 bot_button(
                     "schedule-new-bot-conversation",
-                    "Schedule a new conversation",
+                    tr!("Schedule a new conversation"),
                     self.bots.busy,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1459,7 +1459,7 @@ impl Threadbear {
                     .children(scheduled.map(|target| {
                         bot_button(
                             SharedString::from(format!("schedule-bot-conversation-{index}")),
-                            "Schedule this conversation",
+                            tr!("Schedule this conversation"),
                             self.bots.busy,
                         )
                         .on_click(cx.listener(
@@ -2424,7 +2424,7 @@ impl Threadbear {
         let link = thread.bot_link.as_ref()?;
         if let Some(group_id) = link.group_id.clone() {
             return Some(
-                bot_button("thread-bot-group", "Open Bot Group", self.bots.busy)
+                bot_button("thread-bot-group", tr!("Open Bot Group"), self.bots.busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_group_from_thread(group_id.clone(), window, cx);
                     }))

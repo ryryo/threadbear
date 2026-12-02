@@ -3,11 +3,22 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { MemoryPanel } from '../../../src/bots/memory-panel.ts';
+import { memoryRules } from '../../../src/bots/ported/memory-copy.js';
+import { memoryRecall } from '../../../src/bots/ported/memory-recall.js';
 import { PersonalMemory } from '../../../src/bots/ported/personal-memory.js';
 import { ProfilePanelServer } from '../../../src/bots/profile-panel.ts';
 import { tmpDir } from '../../helpers/fakes.ts';
 
 const now = '2026-11-28T00:00:00.000Z';
+
+test('memory guidance points the Bot to the current conversation history tool', () => {
+  const empty = { tag: 'yours', label: 'your memory', mainLimit: 4000, main: '', topics: [] };
+  const texts = [memoryRules(false), memoryRecall([empty], { query: 'headlines' })];
+  for (const text of texts) {
+    assert.match(text, /read_thread without a thread id/);
+    assert.doesNotMatch(text, /read_own_chat|read_group_chat/);
+  }
+});
 
 test('the Memory panel pins and unpins the selected note', () => {
   const own = new PersonalMemory(join(tmpDir(), 'own'));

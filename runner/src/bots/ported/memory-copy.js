@@ -21,7 +21,7 @@ export const memoryRules = review => [
   '- MEMORY.md is read at the start of every conversation, so keep it to what every conversation needs and put details in a topic (bot_remember with topic), listed below as [[topic]]. When it is at its size, its oldest entries move to the topic [[earlier]] by themselves.',
   '- bot_recall with scope set to a Bot\'s name reads what that Bot remembers, when its work bears on yours; a private Bot\'s memory stays with it. Nothing of another Bot\'s comes to you unless you look.',
   '- bot_recall searches every entry and reads a topic whole. Topic entries are not shown below, though some that match what was just said may come with a message: before you answer that you do not know something the user or the team may have saved, call bot_recall.',
-  '- An entry below ends with its id and the day it was saved; bot_remember with replace and bot_forget also take the id. bot_recall shows where it came from, as source: …: a part anchor such as part 2 #1234 opens with read_own_chat around, in your own chat, or, when the entry has by: and a Bot\'s name, in that Bot\'s chat, which you can ask about with message_bot. A group anchor such as group "Launch" #88 opens with read_group_chat seq, for its members.',
+  '- An entry below ends with its id and the day it was saved; bot_remember with replace and bot_forget also take the id. bot_recall may include a source reference. Use read_thread without a thread id for recent messages in this conversation. If the reference names another Bot, ask that Bot with message_bot when available. A Group reference identifies the Group and the message in its conversation.',
 ].join('\n')
 
 export const teamRule = (main, writer, privateBot) => (main

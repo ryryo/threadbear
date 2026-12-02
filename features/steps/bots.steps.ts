@@ -2509,6 +2509,28 @@ When('I open the original workspace schedule list', async function (this: BotWor
   await waitForOriginalMemory(this, '.tb-conversation-schedules', 'No scheduled tasks yet.');
 });
 
+When('I open the original workspace schedule list in Japanese', async function (this: BotWorld) {
+  await this.app.do({ cmd: 'settings', close: true });
+  await click(this, 'Bots: assistants with their own settings and notes');
+  await click(this, 'Botの予約');
+  this.profileUrl = await this.until('the Japanese workspace schedule list to load', dump =>
+    profilePages(dump).find(page => page.key.includes('/conversation-schedules?lang=ja') && !page.hidden && page.loading === false)?.key,
+  75_000);
+  await waitForOriginalMemory(this, '.tb-conversation-schedules', '定期タスクはまだありません。');
+});
+
+Then('the daily reservation form shows the Japanese Runner time zone', async function (this: BotWorld) {
+  await clickProfileSetting(this, '新しいタスク');
+  await clickProfileSetting(this, '毎日');
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(\'input[placeholder="Runnerのタイムゾーン"]\'))');
+});
+
+Then('the Bot task controls are available in Japanese', async function (this: BotWorld) {
+  await this.app.do({ cmd: 'settings', close: true });
+  await click(this, 'タスク一覧を更新');
+  assert.match(await this.app.do({ cmd: 'a11y', label: '新しいバックグラウンドタスク' }), /^ok /);
+});
+
 When('I create and pause a reservation for the workspace Bot', async function (this: BotWorld) {
   await clickProfileSetting(this, 'New task');
   await setProfileField(this, 'Name', 'Read the workspace draft');

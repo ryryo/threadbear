@@ -1,3 +1,4 @@
+import { t as panelText } from './avatar-i18n.mjs';
 import { createElement as h, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CreateBot } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/create-bot.js';
@@ -12,7 +13,7 @@ document.body.toggleAttribute('data-ds-dark-theme', preferences.get('theme') ===
 installLocale({
   getLocale: () => ({ active: language }),
   register: () => {},
-  bind: () => (key, params = {}) => (DICTIONARY[language]?.[key] ?? key)
+  bind: () => (key, params = {}) => (DICTIONARY[language]?.[key] ?? panelText(key))
     .replace(/\{(\w+)\}/g, (part, name) => Object.hasOwn(params, name) ? String(params[name]) : part),
 });
 
