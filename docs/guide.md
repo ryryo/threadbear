@@ -2526,10 +2526,10 @@ themselves so it stays true.
 
 ### Bots
 
-Open **Bots** from the iPhone Inbox menu or the Web sidebar. Select a Bot's
-**Conversations** to continue an existing conversation. Open a Group to read
-and post messages, or find its background work under **Work** on iPhone and
-below the Groups on Web. **Bot schedules** shows the timing, next run and
+Open **Bots** from the Web sidebar. Select a Bot's **Conversations** to
+continue an existing conversation. Open a Group to read and post messages.
+Find background tasks below the Groups. **Bot schedules** shows the timing,
+next run and
 status of synced Bot and Group reservations. Edit them from Bots on the
 owning Mac.
 

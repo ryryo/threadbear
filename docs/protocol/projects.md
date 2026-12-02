@@ -411,7 +411,7 @@ requires an interval-aware Runner for claims and saves. A move to another
 Runner waits until interval schedules are removed or changed to supported
 time-of-day rules.
 
-Paired iOS and Web clients on API 133 can read public Bot and Group
+Paired Web clients on API 133 can read public Bot and Group
 schedules through `phone:botSchedules`. The read takes the active Runner ID,
 workspace ID and epoch from `phone:botWorkspaces` and returns a title,
 target name, timing, next run and state. Schedule messages and settings stay
