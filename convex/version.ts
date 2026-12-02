@@ -580,4 +580,5 @@
 // 129: retired Bot workspace sources must acknowledge local copies of note erasures.
 // 130: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
 // 131: page-comment display ranges in messages and desktop relay sends.
-export const API_VERSION = 131;
+// 132: elapsed Bot schedules and capability checks for their saves and claims.
+export const API_VERSION = 132;

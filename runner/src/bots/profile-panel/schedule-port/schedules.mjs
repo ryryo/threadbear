@@ -123,7 +123,7 @@ function createCatalog(actions) {
 export function createScheduleViews({
   React, BotAvatar, RoomAvatar, ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon,
   Segmented = 'div', t = key => key, dateLocale = () => 'en-US', hostText = text => text,
-  tip = title => ({ title }), localZone = localZoneOf, now = Date.now, supportsIntervals = true,
+  tip = title => ({ title }), localZone = localZoneOf, now = Date.now, supportsIntervals = true, wallTimeStep = 1,
 }) {
   const { createElement: h, Fragment, useEffect, useRef, useState } = React;
   const sources = new WeakMap();
@@ -366,7 +366,7 @@ export function createScheduleViews({
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t(name))), body);
     const targetGroup = (label, group) => group.length ? h('optgroup', { label: t(label) }, group.map(option => h('option', { key: option.id, value: option.id }, option.name))) : null;
     const editing = base?.kind === 'cron' || base?.kind === 'rrule';
-    const supportedKinds = supportsIntervals ? KINDS : KINDS.filter(([id]) => id !== 'every');
+    const supportedKinds = supportsIntervals || base?.kind === 'every' ? KINDS : KINDS.filter(([id]) => id !== 'every');
     const kinds = editing || kind === 'cron' || kind === 'rrule' ? [...supportedKinds, [kind === 'rrule' || base?.kind === 'rrule' ? 'rrule' : 'cron', 'Custom schedule']] : supportedKinds;
     const warning = stale ? latestTask ? t('This task changed while you were editing.') : t('This task no longer exists.') : '';
     const submitLabel = base ? busy ? 'Saving…' : 'Save task' : busy ? 'Creating…' : 'Create task';
@@ -387,7 +387,7 @@ export function createScheduleViews({
           kind === 'weekly' ? h('div', { className: 'bt-task-days', role: 'group', 'aria-label': t('Days') }, DAYS.map(day => h('button', {
             key: day, type: 'button', className: 'bt-task-day', disabled: busy, 'aria-pressed': weekdays.includes(day), 'aria-label': weekday(day, 'long'), ...tip(weekday(day, 'long')), onClick: () => toggleDay(day),
           }, weekday(day, 'narrow')))) : null,
-          kind === 'daily' || kind === 'weekly' ? h('input', { className: 'bt-input bt-task-time', type: 'time', step: supportsIntervals ? 1 : 60, ...field('Time'), value: time, onChange: onChange('time') }) : null,
+          kind === 'daily' || kind === 'weekly' ? h('input', { className: 'bt-input bt-task-time', type: 'time', step: wallTimeStep, ...field('Time'), value: time, onChange: onChange('time') }) : null,
           kind === 'cron' ? h('input', { className: 'bt-input bt-task-time', ...field('Schedule'), value: expression, onChange: onChange('expression') }) : null,
           ['daily', 'weekly', 'cron'].includes(kind) ? h('input', { className: 'bt-input', ...field('Time zone'), placeholder: t('Runner time zone'), value: timeZone, onChange: onChange('timeZone') }) : null,
           kind === 'every' ? h(Fragment, null,

@@ -178,7 +178,8 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 131;
+export const BACKEND_API_VERSION = 132;
+export const BOT_SCHEDULE_INTERVAL_API_VERSION = 132;
 // From this one project tasks live in Convex (project-tasks-store.ts).
 export const PROJECT_TASKS_API_VERSION = 122;
 // Schedule saves, deletes, run requests and claims compare execution
@@ -1871,6 +1872,10 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
     if (apiVersion < BOT_SCHEDULE_API_VERSION) throw new Error('This backend cannot store Bot schedule targets.');
     out.botTarget = s.botTarget;
     out.botCeiling = s.botCeiling;
+  }
+  if (s.botTiming) {
+    if (apiVersion < BOT_SCHEDULE_INTERVAL_API_VERSION) throw new Error('This backend cannot store elapsed Bot schedule timing.');
+    out.botTiming = s.botTiming;
   }
   if (s.modelFallback && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = true;
   if (s.lastRun) {
@@ -5718,8 +5723,11 @@ export class ConvexSync {
     const holder = `${runnerId}:${process.pid}:${this.deps.startedAt}`;
     const call = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.backend(kind, fn, { key, ...args });
     const supportsBotTargets = () => (this.backendApiVersion ?? 0) >= BOT_SCHEDULE_API_VERSION;
+    const supportsBotIntervals = () => (this.backendApiVersion ?? 0) >= BOT_SCHEDULE_INTERVAL_API_VERSION;
+    const intervalGuard = () => supportsBotIntervals() ? { intervalGuard: 1 } : {};
     this.schedulesTable = {
       get supportsBotTargets() { return supportsBotTargets(); },
+      get supportsBotIntervals() { return supportsBotIntervals(); },
       subscribe: (onRows, onError) => {
         if (!this.subscriber) {
           onError(new Error('sync is off'));
@@ -5736,13 +5744,17 @@ export class ConvexSync {
         if (sc.modelFallback && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
           throw new Error('The backend needs an update before this schedule can fall back to another model.');
         }
-        await call('mutation', 'sync:saveSchedule', { schedule: toOwnedScheduleDoc(sc, this.backendApiVersion ?? 0), ...(expectedAuthority !== undefined ? { expectedAuthority } : {}), ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
+        await call('mutation', 'sync:saveSchedule', { ...intervalGuard(), schedule: toOwnedScheduleDoc(sc, this.backendApiVersion ?? 0), ...(expectedAuthority !== undefined ? { expectedAuthority } : {}), ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
       },
       remove: async (scheduleId, expectedAuthority, expectedUpdatedAt) => {
         if (expectedAuthority !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_AUTHORITY_API_VERSION) throw new Error('The backend needs an update before restricted schedule deletes are safe.');
-        await call('mutation', 'sync:deleteSchedule', { scheduleId, ...(expectedAuthority !== undefined ? { expectedAuthority } : {}), ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
+        await call('mutation', 'sync:deleteSchedule', { ...intervalGuard(), scheduleId, ...(expectedAuthority !== undefined ? { expectedAuthority } : {}), ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
       },
       adopt: async (rows) => {
+        if (!supportsBotIntervals()) {
+          const held = rows.filter(row => row.botTiming).map(row => ({ id: row.id, why: 'The backend needs an update to store elapsed Bot schedules.' }));
+          if (held.length) return { held };
+        }
         if ((this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
           const held = rows.filter((row) => row.modelFallback).map((row) => ({
             id: row.id,
@@ -5750,9 +5762,9 @@ export class ConvexSync {
           }));
           if (held.length) return { held };
         }
-        return (await call('mutation', 'sync:adoptSchedules', { runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendApiVersion ?? 0)) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
+        return (await call('mutation', 'sync:adoptSchedules', { ...intervalGuard(), runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendApiVersion ?? 0)) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
       },
-      claim: async (scheduleId, kind, expect) => (await call('mutation', 'sync:claimSchedule', { runnerId, scheduleId, holder, kind, expect, ...((this.backendApiVersion ?? 0) >= SCHEDULE_AUTHORITY_API_VERSION ? { authorityGuard: 1 } : {}) })) === true,
+      claim: async (scheduleId, kind, expect) => (await call('mutation', 'sync:claimSchedule', { ...intervalGuard(), runnerId, scheduleId, holder, kind, expect, ...((this.backendApiVersion ?? 0) >= SCHEDULE_AUTHORITY_API_VERSION ? { authorityGuard: 1 } : {}) })) === true,
       release: async (scheduleId) => {
         await call('mutation', 'sync:releaseSchedule', { scheduleId, holder });
       },

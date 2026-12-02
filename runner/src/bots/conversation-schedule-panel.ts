@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { ErrorCode, RpcError, type BotScheduleTarget, type Schedule } from '../protocol.ts';
 import type { Scheduler } from '../schedules.ts';
 
+import { botIntervalInput } from './schedule-rpc.ts';
+
 const id = z.uuid();
 const newDestination = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('newConversation'), botId: id }),
@@ -13,6 +15,7 @@ export const schedulePanelTarget = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workspace') }),
 ]);
 const timing = {
+  botTiming: botIntervalInput.optional(),
   at: z.iso.datetime().optional(),
   cron: z.string().trim().min(1).max(256).optional(),
   timezone: z.string().trim().min(1).max(128).optional(),
@@ -32,7 +35,7 @@ export const schedulePanelAction = z.discriminatedUnion('action', [
 
 type Target = z.infer<typeof schedulePanelTarget>;
 type Action = z.infer<typeof schedulePanelAction>;
-type ScheduleStore = Pick<Scheduler, 'botScheduleList' | 'find' | 'create' | 'update' | 'delete' | 'runNow'>;
+type ScheduleStore = Pick<Scheduler, 'botScheduleList' | 'find' | 'create' | 'update' | 'delete' | 'runNow' | 'elapsedSchedulesAvailable'>;
 
 type Destination = z.infer<typeof newDestination>;
 type RosterItem = { id: string; name: string };
@@ -44,9 +47,9 @@ type WorkspaceScheduleCatalog = {
 type WorkspaceSchedules = { catalog: () => WorkspaceScheduleCatalog; label: (target: BotScheduleTarget) => string };
 
 function scheduleRow(row: Schedule, target: BotScheduleTarget, name: string) {
-  const { id, title, text, at, cron, timezone, paused, finishedAt, nextRunAt, updatedAt, runs, lastRun, runRequestedAt } = row;
+  const { id, title, text, at, cron, timezone, botTiming, paused, finishedAt, nextRunAt, updatedAt, runs, lastRun, runRequestedAt } = row;
   return {
-    id, title, text, at, cron, timezone, paused, finishedAt, nextRunAt, updatedAt, runs, runRequestedAt, botTarget: target,
+    id, title, text, at, cron, timezone, botTiming, paused, finishedAt, nextRunAt, updatedAt, runs, runRequestedAt, botTarget: target,
     botTargetLabel: name, lastRun: lastRun && { at: lastRun.at, outcome: lastRun.outcome, note: lastRun.note },
   };
 }
@@ -83,7 +86,7 @@ export function conversationSchedulePanel(scheduler: ScheduleStore, target: Targ
       const { action } = input;
       switch (action) {
         case 'list':
-          return { name: owner.name, target, schedules: scheduler.botScheduleList().filter(belongs).map(view),
+          return { name: owner.name, target, supportsIntervals: scheduler.elapsedSchedulesAvailable(), schedules: scheduler.botScheduleList().filter(belongs).map(view),
             ...(workspace && { catalog: workspace.catalog() }) };
         case 'create': {
           const { action: _action, botTarget, ...draft } = input;

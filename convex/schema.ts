@@ -6,7 +6,7 @@
 import { pageComments } from './pageComments';
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
-import { botScheduleRevision, botScheduleTarget } from './botScheduleValues';
+import { botScheduleInterval, botScheduleRevision, botScheduleTarget } from './botScheduleValues';
 import { botNoteReceipt, botWorkspaceProjection } from './botWorkspaceValues';
 import { botWorkerGrant, botWorkerResult } from './botWorkerValues';
 import { machineTimers } from '@convex-dev/state-machines';
@@ -1403,6 +1403,7 @@ export const appSchema = defineSchema({
     // out, a run being sent (`claim`, which lapses at `until`), and a
     // schedules.run made on another runner (`runRequestedAt`).
     botTarget: v.optional(botScheduleTarget),
+    botTiming: v.optional(botScheduleInterval),
     botCeiling: v.optional(v.string()),
     owned: v.optional(v.boolean()),
     effort: v.optional(v.string()),

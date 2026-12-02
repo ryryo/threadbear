@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData } from '../../../src/bots/format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CREATION_FORMAT, BOT_ELAPSED_SCHEDULE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_REQUEST_FORMAT, BOT_TRANSFER_FORMAT, checkBotDataFormat, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData } from '../../../src/bots/format.ts';
 import { test, type TestContext } from 'node:test';
 
 const launch = await import(pathToFileURL(join(import.meta.dirname, '../../../launch.mjs')).href);
@@ -228,4 +228,11 @@ process.disconnect();
   assert.equal(checkBotDataFormat(home), true);
   assert.equal(launch.releaseCanUseBotData(dir, 'current'), true);
   assert.throws(() => launch.pointCurrent(dir, 'previous'), /Bot data format/);
+});
+
+test('elapsed reservation data requires the new compatible format', t => {
+  const { home, marker } = fixture(t);
+  writeFileSync(marker, JSON.stringify(BOT_ELAPSED_SCHEDULE_FORMAT));
+  assert.throws(() => checkBotDataFormat(home, 17), /Bot data format/);
+  assert.equal(checkBotDataFormat(home), true);
 });

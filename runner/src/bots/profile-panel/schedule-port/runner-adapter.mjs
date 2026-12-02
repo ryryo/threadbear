@@ -8,7 +8,7 @@ const MAX_TITLE = 120;
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const pad = number => String(number).padStart(2, '0');
 
-// Use the current Scheduler's one-time and wall-clock representations.
+// Convert the form into the Runner's timing input.
 export function runnerTiming(when, now = Date.now()) {
   switch (when?.kind) {
     case 'at': {
@@ -16,6 +16,13 @@ export function runnerTiming(when, now = Date.now()) {
       if (!Number.isFinite(at.getTime())) throw new Error('Pick a date and time');
       if (at.getTime() <= now) throw new Error('Pick a time in the future');
       return { at: at.toISOString() };
+    }
+    case 'every': {
+      const { minutes } = when;
+      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 10_080) {
+        throw new Error('Repeat every 1 minute to 7 days');
+      }
+      return { botTiming: { kind: 'every', everySeconds: minutes * 60 } };
     }
     case 'daily':
     case 'weekly': {
@@ -54,6 +61,7 @@ function runnerZone(value) {
 // Preserve everything else as cron. Never infer an elapsed interval from cron.
 function projectedTiming(row) {
   if (row.at !== undefined) return { kind: 'at' };
+  if (row.botTiming?.kind === 'every') return { kind: 'every', everySeconds: row.botTiming.everySeconds };
   if (typeof row.cron !== 'string') return { kind: 'rrule' };
   const m = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\*|1-5|[0-7](?:,[0-7])*)$/.exec(row.cron.trim());
   if (m && Number(m[1]) < 60 && Number(m[2]) < 24) {

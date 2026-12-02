@@ -2495,7 +2495,7 @@ async function setProfileField(world: BotWorld, label: string, text: string) {
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")?.set;
     if (!setter) return false;
     setter.call(field, ${JSON.stringify(text)});
-    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
     return true;
   })()`);
 }
@@ -2529,6 +2529,74 @@ Then('the Bot task controls are available in Japanese', async function (this: Bo
   await this.app.do({ cmd: 'settings', close: true });
   await click(this, 'タスク一覧を更新');
   assert.match(await this.app.do({ cmd: 'a11y', label: '新しいバックグラウンドタスク' }), /^ok /);
+});
+
+const elapsedReservationTitle = 'Review the elapsed reservation';
+
+When('I create a reservation that repeats every seven minutes', async function (this: BotWorld) {
+  await clickProfileSetting(this, 'New task');
+  await setProfileField(this, 'Name', elapsedReservationTitle);
+  await setProfileField(this, 'What to do', 'Prepare a short summary');
+  await clickProfileSetting(this, 'Repeat');
+  await setProfileField(this, 'Unit', 'minutes');
+  await setProfileField(this, 'How many', '7');
+  await clickProfileSetting(this, 'Create task');
+  await waitForOriginalMemory(this, '.bt-task-copy', 'Every 7 minutes');
+});
+
+async function elapsedReservation(world: BotWorld) {
+  assert.ok(world.app instanceof GpuiDriver);
+  const { schedules } = await world.app.withManagedRunner(client => client.call<{ schedules: import('../../runner/src/protocol.ts').Schedule[] }>('bots.schedules.list', {}));
+  return schedules.find(row => row.title === elapsedReservationTitle);
+}
+
+Then('the saved reservation has the workspace Bot as its destination', async function (this: BotWorld) {
+  const row = await elapsedReservation(this);
+  assert.equal(row?.botTarget?.kind, 'newConversation');
+  assert.equal(row?.botTiming?.everySeconds, 420);
+  assert.equal(row?.botTiming?.firstRunAt, row?.nextRunAt);
+});
+
+Then('the saved reservation belongs to the current Bot conversation', async function (this: BotWorld) {
+  const row = await elapsedReservation(this);
+  assert.equal(row?.botTarget?.kind, 'conversation');
+  assert.equal(row?.botTarget?.threadId, (await this.app.dump()).selection?.id);
+  assert.equal(row?.botTiming?.everySeconds, 420);
+});
+
+Then('the saved reservation belongs to the Group', async function (this: BotWorld) {
+  const row = await elapsedReservation(this);
+  assert.equal(row?.botTarget?.kind, 'group');
+  assert.equal(row?.botTiming?.everySeconds, 420);
+});
+
+When('I reopen the workspace list for the elapsed reservation', async function (this: BotWorld) {
+  await click(this, 'Teams');
+  await click(this, 'Bot schedules');
+  this.profileUrl = await this.until('the workspace schedule list to reopen', dump =>
+    profilePages(dump).find(page => page.key.includes('/conversation-schedules?lang=') && !page.hidden && page.loading === false)?.key,
+  75_000);
+  await waitForOriginalMemory(this, '.bt-task-copy', 'Every 7 minutes');
+});
+
+When('I edit, pause and delete the elapsed reservation', async function (this: BotWorld) {
+  await clickProfileSetting(this, 'Edit task');
+  await setProfileField(this, 'How many', '11');
+  await clickProfileSetting(this, 'Save task');
+  await waitForOriginalMemory(this, '.bt-task-copy', 'Every 11 minutes');
+  await clickProfileSetting(this, 'Pause task');
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(`button[aria-label="Resume task"]`))');
+  const paused = await elapsedReservation(this);
+  assert.equal(paused?.paused, true);
+  assert.equal(paused.botTiming?.everySeconds, 660);
+  assert.equal(paused.nextRunAt, undefined);
+  await clickProfileSetting(this, 'Delete task');
+  await clickProfileSetting(this, 'Click again to delete');
+  await waitForOriginalMemory(this, '.tb-conversation-schedules', 'No scheduled tasks yet.');
+});
+
+Then('the elapsed reservation is removed from the Runner', async function (this: BotWorld) {
+  assert.equal(await elapsedReservation(this), undefined);
 });
 
 When('I create and pause a reservation for the workspace Bot', async function (this: BotWorld) {

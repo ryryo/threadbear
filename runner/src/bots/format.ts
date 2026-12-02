@@ -22,6 +22,8 @@ export const BOT_ROSTER_FLAGS_FORMAT = 15;
 export const BOT_OPTIONAL_GROUP_ADMIN_FORMAT = 16;
 export const BOT_CHIEF_PROFILE_FORMAT = 17;
 
+export const BOT_ELAPSED_SCHEDULE_FORMAT = 18;
+
 export function hasChiefCreationData(home: string): boolean {
   return (readFormatRequirement(home) ?? 0) >= BOT_CHIEF_CREATION_FORMAT;
 }

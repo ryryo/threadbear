@@ -6,12 +6,13 @@ import { createRunnerScheduleActions, sameScheduleTarget } from './runner-adapte
 import { createScheduleViews } from './schedules.mjs';
 
 const { createElement: h, useMemo } = React;
-const { SchedulesPage } = createScheduleViews({
-  React, Segmented, ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon, t, dateLocale, hostText, supportsIntervals: false,
-});
+const options = { React, Segmented, ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon, t, dateLocale, hostText, wallTimeStep: 60 };
+const clockSchedules = createScheduleViews({ ...options, supportsIntervals: false });
+const intervalSchedules = createScheduleViews(options);
 
 export function ConversationSchedules({ initial, request }) {
-  const { name, target, catalog } = initial;
+  const { name, target, catalog, supportsIntervals } = initial;
+  const { SchedulesPage } = supportsIntervals ? intervalSchedules : clockSchedules;
   const workspace = target.kind === 'workspace';
   const actions = useMemo(() => createRunnerScheduleActions({
     list: () => request({ action: 'list' }),
