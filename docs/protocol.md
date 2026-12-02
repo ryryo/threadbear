@@ -55,6 +55,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [bots.md](protocol/bots.md) | Bot conversations, Memory in a Bot or Group conversation, Bot memory update notifications, Creation with an initial conversation, Bot memory review and visibility, Requests between Bot conversations, Background Bot tasks, Teams and Chiefs, Groups and rounds, Scheduled Bot work, Connected devices, Workers on another Runner, Workspace moves |
 | [browser-control.md](protocol/browser-control.md) | Direct control of embedded Browser tabs, Browser site and OS permissions, Browser HTTP authentication, Transient highlight and ref legend (OBS-06 draft), Page annotation drawings in drafts |
+| [trust-shared.md](protocol/trust-shared.md) | What a trusted patch shares |
 <!-- /sections -->
 
 ## Ordering and reconnects

@@ -46,6 +46,9 @@ pub(crate) const ADDRESS_ROW_HEIGHT: f32 = 36.;
 /// How often tabs.json and the profiles' pages are looked at: a second's lag
 /// is fine, it's for which pages a thread has and what the agent's doing.
 const POLL: Duration = Duration::from_millis(750);
+/// How often it looks while BrowserBear isn't running (no socket, no
+/// pages): only to notice it start, so an idle app isn't woken for nothing.
+const POLL_ABSENT: Duration = Duration::from_secs(5);
 /// A row's still is asked for this often while it's on show; BrowserBear
 /// decides how fresh it can be.
 const STILL_EVERY: Duration = Duration::from_secs(3);
@@ -506,9 +509,9 @@ pub(crate) fn pending_key(cmd: &str, tab: &AgentTab) -> String {
 impl AgentBrowser {
     fn new(cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| loop {
-            let Ok(last) = this.update(cx, |b, cx| {
+            let Ok((last, absent)) = this.update(cx, |b, cx| {
                 b.read(cx);
-                b.last.clone()
+                (b.last.clone(), b.absent())
             }) else {
                 break;
             };
@@ -528,7 +531,8 @@ impl AgentBrowser {
                     }
                 }
             }
-            cx.background_executor().timer(POLL).await;
+            let wait = if absent { POLL_ABSENT } else { POLL };
+            cx.background_executor().timer(wait).await;
         });
         AgentBrowser {
             tabs: vec![],
@@ -553,6 +557,16 @@ impl AgentBrowser {
             showing: None,
             _poll: poll,
         }
+    }
+
+    /// BrowserBear isn't running here: no socket, no connection, no pages
+    /// and nothing asked of it, so the poll can slow down.
+    fn absent(&self) -> bool {
+        !self.socket_there
+            && self.port == 0
+            && self.pipe.is_none()
+            && self.tabs.is_empty()
+            && self.pending.is_empty()
     }
 
     /// BrowserBear is on this Mac: the rail's Browser button shows.

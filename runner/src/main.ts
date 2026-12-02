@@ -3,6 +3,9 @@
 // THREADBEAR_PORT pointing at temp places.
 // First, so every process the runner starts on Windows has no console window.
 import './win32-hide.ts';
+// Before any patch can run: patch trust reads files through its own copy of
+// node:fs, taken here (trusted-fs.ts, Daybreak 220).
+import './trusted-fs.ts';
 import { onYearToken } from './year-token.ts';
 import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
@@ -102,7 +105,8 @@ import { connectNativeWorkspaceRunner, workspaceMoveInput, workspaceMovePreviewI
 import { backupMemoryCreateInput, backupMemoryPreviewInput, backupMemoryRestoreInput } from './bots/managed-memory-restore.ts';
 import { workspaceMemoryProjects } from './bots/workspace-projects.ts';
 import { botConversationSchedules, botScheduleMethods } from './bots/schedule-rpc.ts';
-import { isDirectory, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
+import { guardRunnerPaths, isDirectory, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
+import { protectedRunnerPaths } from './secrets-guard.ts';
 import { Models } from './models/index.ts';
 import { SettingsService, modelMethods, settingsMethods } from './settings.ts';
 import { SelfProfiler, profileMethods, watchStalls } from './self-profile.ts';
@@ -308,6 +312,7 @@ async function main(): Promise<void> {
   // threads/ (potentially thousands of subfolders) sweeps asynchronously once
   // the server is listening so startup doesn't stall on it.
   removeTempFiles(cfg.home, paths.run(cfg.home));
+  guardRunnerPaths(protectedRunnerPaths(cfg.home));
 
   const registry = new ProcessRegistry(paths.run(cfg.home), log);
   const registryKey = readRegistryKey(cfg.home);
@@ -808,7 +813,7 @@ async function main(): Promise<void> {
         memoryVault.importLegacyOnce({
           home: os.homedir(),
           claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
-          projects: projects.list({ archived: true }),
+          projects: projects.forVault(),
         }),
       // The global rules by exactly one route per provider, topics whole for Codex and the injected ones (vault-rules.ts).
       rules: (rec) =>
@@ -926,6 +931,9 @@ async function main(): Promise<void> {
   // Before any queue is started: a reminder an older release queued goes by
   // its schedule's ceiling, Ask until the Scheduler is up (runner/ceiling.ts).
   runner.scheduleCeiling = (id) => (scheduler ? scheduler.ceilingById(id) : 'ask');
+  // A thread a draining runner keeps, starting one here (create_thread from
+  // its kept turn): its mode as that runner says it.
+  runner.modeElsewhere = (id) => peers.find(id)?.permissionMode;
   // Load shared project memory before recovery can dispatch a coordinator.
   projects.start(runner);
   const coordinators = new Coordinators({ home: cfg.home, host: runner, projects, clock: realClock, log, enabled: () => !box && experimentOn(cfg.home, 'coordinators'), elsewhere: (id) => peers.find(id) });
@@ -1025,7 +1033,7 @@ async function main(): Promise<void> {
     memoryVault.importLegacyOnce({
       home: os.homedir(),
       claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
-      projects: projects.list({ archived: true }),
+      projects: projects.forVault(),
     });
   // The librarian needs both the loaded projects and the recovered threads.
   const librarian = new Librarian({
@@ -1301,7 +1309,7 @@ async function main(): Promise<void> {
         memoryVault.importLegacyOnce({
           home: os.homedir(),
           claudeDirs: runner.safeAccounts().filter((a) => a.provider === 'claude').map((a) => a.configDir),
-          projects: projects.list({ archived: true }),
+          projects: projects.forVault(),
         });
         const files = memoryVault.scanForSync();
         // RULES.md as last approved, never left out (and so gone) for being unreadable now (vault-rules.ts).
@@ -1326,7 +1334,9 @@ async function main(): Promise<void> {
   // Keep each project's vault mirror in step (including clears/archives) whenever projects.json changes.
   runner.onNotification((n) => {
     if (n.method !== 'projects.updated' || !vaultOn()) return;
-    for (const p of projects.list({ archived: true })) memoryVault.syncProject(p);
+    // As Full threads are told it (projects.ts, Brief ceilings): every
+    // session of the vault's reads these.
+    for (const p of projects.forVault()) memoryVault.syncProject(p);
   });
   // Made once the fixers are (below); the first heartbeats can come before.
   // Off with followMain, like the rest of following main.
@@ -2292,6 +2302,7 @@ async function main(): Promise<void> {
   setInterval(() => void farReports.tick(), FAR_TICK_MS).unref();
   const cross = new CrossRunner({
     self: () => ({ id: syncRunnerId, name: cfg.sync.name ?? defaultRunnerName() }),
+    savedMode: (id) => (runner.has(id) ? runner.authoritySaved(id).mode : peers.find(id)?.permissionMode),
     backend: () => sync,
     runners: async () => (await scheduler.runners()).map((r) => ({ id: r.id, name: r.name, self: r.self, online: r.online })),
     createHere: async (p) => {

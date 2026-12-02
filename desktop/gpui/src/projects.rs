@@ -863,6 +863,8 @@ impl Threadbear {
             (Some(b), Some(a)) => self.pending_updates.begin(b, a, false),
             _ => None,
         };
+        // Its settling is timed by the sidebar's tick.
+        self.sidebar.wake_tick();
         if token.is_some() {
             self.notify_panes_summary(thread, cx);
         }
@@ -926,6 +928,8 @@ impl Threadbear {
                                 }
                             }
                         }
+                        // A confirmed change settles on the sidebar's tick.
+                        this.sidebar.wake_tick();
                     }
                     Err(e) => {
                         if let Some(tok) = token {

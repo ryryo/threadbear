@@ -30,7 +30,9 @@ use threadbear_core::reducer::{
 use threadbear_core::thread_load::{Event as LoadEvent, Then as LoadThen, ThreadLoad, View};
 
 /// Streamed text arrives faster than it's worth drawing: flushed at most this
-/// often, as ThreadSession does (30 Hz).
+/// often, as ThreadSession does (30 Hz). Leading and trailing: news after a
+/// quiet interval is drawn at once (a reply's first word isn't held back),
+/// and what comes inside the interval waits for its end (`schedule_flush`).
 const FLUSH_EVERY: Duration = Duration::from_millis(33);
 /// How long a thread sits idle with a message still queued before it's taken
 /// for lost (`AppModel.queuedGrace`).
@@ -384,6 +386,8 @@ pub struct ThreadPane {
     pub(crate) open_rows: HashSet<String>,
     pub(crate) chosen: HashMap<String, HashMap<usize, Vec<String>>>,
     flush_queued: bool,
+    /// When `feed.flush` last ran, for `schedule_flush`'s leading edge.
+    flushed_at: Option<std::time::Instant>,
     /// Paging older history in above its rows (older_pages.rs).
     older: OlderPages,
     /// In a panel of its own whose tab is behind another: not in front of
@@ -440,6 +444,7 @@ impl ThreadPane {
             open_rows: HashSet::new(),
             chosen: HashMap::new(),
             flush_queued: false,
+            flushed_at: None,
             older: OlderPages::default(),
             behind: false,
             timing: LoadTiming::default(),
@@ -489,6 +494,7 @@ impl ThreadPane {
             open_rows: HashSet::new(),
             chosen: HashMap::new(),
             flush_queued: false,
+            flushed_at: None,
             older: OlderPages::default(),
             behind: false,
             timing: LoadTiming::default(),
@@ -1324,16 +1330,34 @@ impl ThreadPane {
             return;
         }
         self.flush_queued = true;
+        let wait = self.flushed_at.map_or(Duration::ZERO, |at| {
+            FLUSH_EVERY.saturating_sub(at.elapsed())
+        });
+        if wait.is_zero() {
+            // Quiet for an interval: drawn now, once this update is done, so
+            // a batch of events handled together is still one flush.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.flush(cx)).ok();
+            });
+            return;
+        }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FLUSH_EVERY).await;
-            this.update(cx, |this, cx| {
-                this.flush_queued = false;
-                let change = this.feed.flush();
-                this.apply(change, cx);
-            })
-            .ok();
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.flush(cx)).ok();
         })
         .detach();
+    }
+
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.flush_queued = false;
+        // Only a flush that had news counts: one left over from before a
+        // reload mustn't hold back the subscribe's first page.
+        if self.feed.has_pending() {
+            self.flushed_at = Some(std::time::Instant::now());
+        }
+        let change = self.feed.flush();
+        self.apply(change, cx);
     }
 
     fn catch_up(&mut self, after_seq: i64, cx: &mut Context<Self>) {
