@@ -611,7 +611,7 @@
   "No projects match that.": "一致するプロジェクトはありません。",
   "No projects yet.": "プロジェクトはまだありません。",
   "No projects yet. The librarian makes them as threads run, or you can make one.": "プロジェクトがまだありません。スレッドを実行すると自動で作成されます。手動でも作成できます。",
-  "No providers — add one or reset to default": "プロバイダがありません。追加するかデフォルトに戻してください。",
+  "No providers. Add one or reset to the default.": "プロバイダがありません。追加するかデフォルトに戻してください。",
   "No recipes yet. Write one with New recipe.": "レシピはまだありません。「新しいレシピ」から作成できます。",
   "No requests from this conversation yet.": "この会話からのリクエストはまだありません。",
   "No reviewers, and no other login to add": "レビュー担当がなく、追加できるログインもありません",
