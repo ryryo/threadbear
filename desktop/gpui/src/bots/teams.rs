@@ -47,7 +47,7 @@ struct TeamChange {
 fn team_card(title: impl Into<SharedString>, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
     let mut card = v_flex()
         .w_full()
-        .rounded(px(12.))
+        .rounded(px(10.))
         .border_1()
         .border_color(style::card_border(cx))
         .bg(style::card_background(cx));
@@ -65,7 +65,12 @@ fn team_card(title: impl Into<SharedString>, rows: Vec<AnyElement>, cx: &App) ->
     }
     v_flex()
         .gap(px(6.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
         .child(card)
         .into_any_element()
 }
@@ -228,20 +233,28 @@ impl Threadbear {
     }
 
     pub(super) fn render_bot_teams(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut page = v_flex().gap(px(12.)).max_w(px(720.)).child(
-            div()
-                .text_size(px(24.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr!("Bot teams")),
-        );
         let disabled = self.bots.busy || self.bots.editor.is_some() || !self.bot_teams_ready();
-        let mut tabs = h_flex().gap(px(6.)).flex_wrap().child(
-            bot_button("bots-new-team", tr!("New team"), disabled)
-                .primary()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.edit_bot(Edit::NewTeam(Vec::new()), String::new(), window, cx)
-                })),
+        let mut page = v_flex().gap(px(12.)).max_w(px(720.)).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr!("Bot teams")),
+                )
+                .child(
+                    bot_button("bots-new-team", tr!("New team"), disabled)
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.edit_bot(Edit::NewTeam(Vec::new()), String::new(), window, cx)
+                        })),
+                ),
         );
+        let mut tabs = h_flex().gap(px(6.)).flex_wrap();
         for team in &self.bots.teams {
             let id = team.id.clone();
             tabs = tabs.child(
@@ -259,7 +272,9 @@ impl Threadbear {
                 })),
             );
         }
-        page = page.child(tabs);
+        if !self.bots.teams.is_empty() {
+            page = page.child(tabs);
+        }
         if !self.bot_teams_ready() {
             page = if self.bots.teams_request.is_some() {
                 page.child(tr!("Waiting for the Runner…"))
@@ -467,6 +482,8 @@ impl Threadbear {
     ) -> AnyElement {
         let mut row = h_flex()
             .gap(px(10.))
+            .justify_between()
+            .items_center()
             .flex_wrap()
             .child(team_bot_identity(bot, cx));
         if team.chief_ids.contains(&bot.id) {
@@ -508,7 +525,7 @@ impl Threadbear {
             } else {
                 (tr!("Chief tools are off"), tr!("Turn on Chief tools"))
             };
-            rows.push(h_flex().gap(px(10.)).justify_between().flex_wrap()
+            rows.push(h_flex().gap(px(10.)).justify_between().items_center().flex_wrap()
                 .child(state)
                 .child(self.team_action(
                     "bot-chief-enable",
@@ -525,6 +542,8 @@ impl Threadbear {
                 rows.push(
                     h_flex()
                         .gap(px(10.))
+                        .justify_between()
+                        .items_center()
                         .flex_wrap()
                         .child(team_bot_identity(bot, cx))
                         .when(primary, |row| {
@@ -545,6 +564,8 @@ impl Threadbear {
             rows.push(
                 h_flex()
                     .gap(px(10.))
+                    .justify_between()
+                    .items_center()
                     .flex_wrap()
                     .child(team_bot_identity(bot, cx))
                     .child(self.render_chief_tools(team, bot, cx))
@@ -680,7 +701,12 @@ impl Threadbear {
             history.push(
                 v_flex()
                     .gap(px(4.))
-                    .child(div().text_color(style::secondary_text(cx)).child(line))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(style::secondary_text(cx))
+                            .child(line),
+                    )
                     .children(
                         event
                             .reason

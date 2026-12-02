@@ -1011,26 +1011,35 @@ impl Threadbear {
 
     fn render_group_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.bots.busy;
-        let mut page = v_flex().gap(px(8.)).child(Textarea::new(&draft.title));
-        if self.bots.groups.settings_available {
+        let settings_available = self.bots.groups.settings_available;
+        let mut page = v_flex().gap(px(12.)).child(group_card(
+            Some(tr!("Group name").into()),
+            vec![div().child(Textarea::new(&draft.title)).into_any_element()],
+            cx,
+        ));
+        if settings_available {
             page = page
-                .child(div().child(tr!("Shared instructions")))
-                .child(
-                    div()
+                .child(group_card(
+                    Some(tr!("Shared instructions").into()),
+                    vec![div()
                         .id("group-shared-instructions")
                         .test_support()
                         .tip(tr!("Shared instructions"))
                         .aria_label(tr!("Shared instructions"))
                         .a11y_role(gpui_kit::Role::GenericContainer)
-                        .child(Textarea::new(&draft.notice)),
-                )
-                .child(
-                    h_flex()
+                        .child(Textarea::new(&draft.notice))
+                        .into_any_element()],
+                    cx,
+                ))
+                .child(group_card(
+                    Some(tr!("Working folder").into()),
+                    vec![h_flex()
                         .id("group-work-folder")
                         .gap(px(6.))
                         .flex_wrap()
+                        .items_center()
                         .child(
-                            div().child(
+                            div().min_w_0().flex_1().text_ellipsis().child(
                                 draft
                                     .work_folder
                                     .clone()
@@ -1063,10 +1072,13 @@ impl Threadbear {
                                     },
                                 )),
                             )
-                        }),
-                )
-                .child(
-                    bot_button(
+                        })
+                        .into_any_element()],
+                    cx,
+                ))
+                .child(group_card(
+                    None,
+                    vec![bot_button(
                         "group-auto-memory",
                         if draft.auto_memory {
                             tr!("Automatic memory is on")
@@ -1081,10 +1093,13 @@ impl Threadbear {
                             draft.auto_memory = !draft.auto_memory;
                         }
                         cx.notify();
-                    })),
-                );
+                    }))
+                    .into_any_element()],
+                    cx,
+                ));
         }
         if let Some(roster) = &self.bots.groups.roster {
+            let mut members: Vec<AnyElement> = Vec::new();
             let mut teams = h_flex().gap(px(6.)).flex_wrap();
             for team in &roster.teams {
                 let id = team.id.clone();
@@ -1105,17 +1120,19 @@ impl Threadbear {
                     })),
                 );
             }
-            page = page.child(teams);
+            members.push(teams.into_any_element());
             if let Some(team) = roster.teams.iter().find(|team| team.id == draft.team_id) {
                 for bot in self.bots.list.iter().filter(|bot| {
                     team.member_ids.contains(&bot.id)
                         && bot.privacy.is_none()
                         && bot.archived_at.is_none()
                 }) {
-                    page = page.child(self.render_group_member(draft, bot, cx));
+                    members.push(self.render_group_member(draft, bot, cx));
                 }
             }
+            page = page.child(group_card(None, members, cx));
         }
+        let mut choices_card: Vec<AnyElement> = Vec::new();
         for choices in [
             [
                 ("admin", tr!("Notify only admin")),
@@ -1152,11 +1169,17 @@ impl Threadbear {
                     })),
                 );
             }
-            page = page.child(row);
+            choices_card.push(row.into_any_element());
         }
+        page = page.child(group_card(None, choices_card, cx));
         let optional_admin = self.can_clear_group_admin(draft);
         page.when(optional_admin && draft.admin.is_none(), |page| {
-            page.child(div().child(tr!("With no admin, members reply in order.")))
+            page.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(style::secondary_text(cx))
+                    .child(tr!("With no admin, members reply in order.")),
+            )
         })
         .child(
             h_flex()
@@ -1206,16 +1229,37 @@ impl Threadbear {
         let is_admin = draft.admin.as_ref() == Some(&id);
         let busy = self.bots.busy;
         let optional_admin = self.can_clear_group_admin(draft);
+        let avatar = marks::picture(
+            &bot.pictures,
+            &bot.avatar,
+            bot.roster_mark.as_ref(),
+            cx.theme().mode.is_dark(),
+            24.,
+        );
+        let member_label = if present {
+            threadbear_core::trf!("Remove {name}", name = bot.name)
+        } else {
+            threadbear_core::trf!("Add {name}", name = bot.name)
+        };
         h_flex()
-            .gap(px(6.))
+            .gap(px(10.))
+            .items_center()
             .flex_wrap()
-            .child(div().min_w(px(112.)).child(bot.name.clone()))
+            .child(div().size(px(24.)).flex_none().children(avatar))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .text_ellipsis()
+                    .child(bot.name.clone()),
+            )
             .child(
                 bot_button(
                     SharedString::from(format!("group-member-{id}")),
-                    format!("{} {}", if present { "Remove" } else { "Add" }, bot.name),
+                    member_label,
                     busy || (!present && draft.members.len() == 12),
                 )
+                .when(present, |button| button.ghost())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(draft) = &mut this.bots.groups.draft {
                         if present {
@@ -1250,6 +1294,7 @@ impl Threadbear {
                         },
                         busy || (is_admin && !optional_admin),
                     )
+                    .ghost()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(draft) = &mut this.bots.groups.draft {
                             draft.admin = (!is_admin).then(|| admin.clone());
@@ -1263,99 +1308,19 @@ impl Threadbear {
 
     fn render_group_detail(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let group = &detail.group;
-        let busy = self.bots.busy;
         let has_memory = group.archived_at.is_none()
             && self.bots.conversation_memory.group_available
             && self.can_open_conversation_memory(cx);
-        let update = has_memory
-            .then(|| self.recent_memory_update(Some(&group.id), &group.member_ids))
-            .flatten();
-        let mut page = v_flex().gap(px(10.)).child(
-            h_flex()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(group.title.clone()),
-                )
-                .children(update.map(|target| {
-                    bot_button("group-memory-updated", tr!("Memory updated"), busy).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.open_conversation_memory(target.clone(), window, cx);
-                        }),
-                    )
-                })),
-        );
-        if group.archived_at.is_none() {
-            page = page.child(self.render_group_detail_actions(detail, has_memory, cx));
-        }
-        if detail.queued != 0 {
-            page = page.child(
-                div()
-                    .text_color(style::secondary_text(cx))
-                    .child(trf!("Queued messages: {count}", count = detail.queued)),
-            );
-        }
+        let mut page = v_flex()
+            .gap(px(14.))
+            .child(self.render_group_header(detail, has_memory, cx));
         if let Some(round) = &detail.round {
-            for slot in &round.slots {
-                let summary = slot.thread_id.as_ref().and_then(|id| self.threads.get(id));
-                let status = match slot.status.as_str() {
-                    "speaking" if summary.is_some_and(|t| t.needs_you) => tr!("Waiting for you"),
-                    "speaking" => tr!("Working"),
-                    "waiting" => tr!("Queued"),
-                    "done" => tr!("Finished"),
-                    "failed" => tr!("Failed"),
-                    _ => tr!("Stopped"),
-                };
-                let mut row = h_flex()
-                    .gap(px(8.))
-                    .child(format!("{} · {status}", slot.name));
-                if let Some(id) = &slot.thread_id {
-                    let thread = id.clone();
-                    row = row.child(
-                        bot_button(
-                            SharedString::from(format!("group-call-{}", slot.call_id)),
-                            tr!("Open thread"),
-                            summary.is_none(),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_thread_from_page(thread.clone(), window, cx)
-                            },
-                        )),
-                    );
-                }
-                page = page.child(row);
+            if !round.slots.is_empty() {
+                page = page.child(self.render_group_round(round, cx));
             }
         }
-        for task in &detail.tasks {
-            let thread = task.thread_id.clone();
-            let enabled = self.threads.contains_key(&thread);
-            let status = match task.status.as_str() {
-                "reserved" | "queued" => tr!("Queued"),
-                "running" | "waiting_work" => tr!("Working"),
-                "completed" => tr!("Finished"),
-                "failed" => tr!("Failed"),
-                _ => tr!("Stopped"),
-            };
-            page = page.child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(format!("{} · {status}", task.title))
-                    .child(
-                        bot_button(
-                            SharedString::from(format!("group-task-{}", task.id)),
-                            tr!("Open background task"),
-                            !enabled,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_thread_from_page(thread.clone(), window, cx)
-                            },
-                        )),
-                    ),
-            );
+        if !detail.tasks.is_empty() {
+            page = page.child(self.render_group_tasks(detail, cx));
         }
         if let Some(fields) = &self.bots.groups.fields {
             let before = self
@@ -1365,42 +1330,251 @@ impl Threadbear {
                 .as_ref()
                 .filter(|found| found.page.has_more)
                 .and_then(|found| found.page.events.last().map(|row| row.seq));
-            if group.archived_at.is_none() && !self.direct_group_is_open() {
-                page = page
-                    .child(self.group_post_field(fields))
-                    .child(self.group_post_button(cx));
-            }
-            page = page.child(
-                h_flex()
+            page = page.child(group_card(
+                Some(tr!("Search Group history").into()),
+                vec![h_flex()
                     .gap(px(6.))
                     .flex_wrap()
                     .child(
                         div()
                             .id("group-search-field")
                             .test_support()
+                            .flex_1()
+                            .min_w(px(220.))
                             .aria_label(tr!("Search Group history"))
                             .a11y_role(gpui_kit::Role::GenericContainer)
                             .tip(tr!("Search Group history"))
                             .child(Textarea::new(&fields.search)),
                     )
                     .child(
-                        bot_button("group-find", tr!("Search history"), busy).on_click(
+                        bot_button("group-find", tr!("Search history"), self.bots.busy).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.query_group("bots.groups.find", None, None, cx)
                             }),
                         ),
                     )
                     .children(before.map(|before| {
-                        bot_button("group-find-more", tr!("Older results"), busy).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        bot_button("group-find-more", tr!("Older results"), self.bots.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.query_group("bots.groups.find", None, Some(before), cx)
+                            }))
+                    }))
+                    .into_any_element()],
+                cx,
+            ));
+        }
+        page = page.child(self.render_group_rows(detail, cx));
+        if let Some(fields) = &self.bots.groups.fields {
+            if group.archived_at.is_none() && !self.direct_group_is_open() {
+                page = page.child(group_card(
+                    None,
+                    vec![h_flex()
+                        .gap(px(8.))
+                        .items_end()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.group_post_field(fields)),
+                        )
+                        .child(self.group_post_button(cx).flex_none())
+                        .into_any_element()],
+                    cx,
+                ));
+            }
+        }
+        page.into_any_element()
+    }
+
+    fn render_group_header(
+        &self,
+        detail: &Detail,
+        has_memory: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = &detail.group;
+        let busy = self.bots.busy;
+        let update = has_memory
+            .then(|| self.recent_memory_update(Some(&group.id), &group.member_ids))
+            .flatten();
+        let mut marks = h_flex().gap(px(2.)).flex_none();
+        for member in group
+            .member_ids
+            .iter()
+            .filter_map(|id| self.bots.list.iter().find(|bot| bot.id == *id))
+            .take(4)
+        {
+            marks = marks.children(marks::picture(
+                &member.pictures,
+                &member.avatar,
+                member.roster_mark.as_ref(),
+                cx.theme().mode.is_dark(),
+                22.,
+            ));
+        }
+        let mut meta: Vec<String> = Vec::new();
+        if detail.frozen {
+            meta.push(tr!("Stopped").to_owned());
+        }
+        if detail.queued != 0 {
+            meta.push(trf!("Queued messages: {count}", count = detail.queued));
+        }
+        if group.archived_at.is_some() {
+            meta.push(tr!("Archived").to_owned());
+        }
+        let mut card = v_flex()
+            .w_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(style::card_border(cx))
+            .bg(style::card_background(cx))
+            .p(px(12.))
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(marks)
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(group.title.clone()),
+                            )
+                            .when(!meta.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(style::secondary_text(cx))
+                                        .child(meta.join(" · ")),
+                                )
+                            }),
+                    )
+                    .children(update.map(|target| {
+                        bot_button("group-memory-updated", tr!("Memory updated"), busy).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_conversation_memory(target.clone(), window, cx);
                             }),
                         )
                     })),
             );
+        if group.archived_at.is_none() {
+            card = card
+                .child(div().h(px(1.)).bg(style::hairline(cx)))
+                .child(self.render_group_detail_actions(detail, has_memory, cx));
         }
-        page.child(self.render_group_rows(detail, cx))
-            .into_any_element()
+        card.into_any_element()
+    }
+
+    fn render_group_round(&self, round: &Round, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = Vec::new();
+        for slot in &round.slots {
+            let summary = slot.thread_id.as_ref().and_then(|id| self.threads.get(id));
+            let (label, color) = self.group_slot_status(slot, summary.map(|v| &**v), cx);
+            let mut row = h_flex()
+                .gap(px(10.))
+                .items_center()
+                .flex_wrap()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_ellipsis()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(slot.name.clone()),
+                )
+                .child(group_status_chip(label, color, cx));
+            if let Some(id) = &slot.thread_id {
+                let thread = id.clone();
+                row = row.child(
+                    bot_button(
+                        SharedString::from(format!("group-call-{}", slot.call_id)),
+                        tr!("Open thread"),
+                        summary.is_none(),
+                    )
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_thread_from_page(thread.clone(), window, cx)
+                    })),
+                );
+            }
+            rows.push(row.into_any_element());
+        }
+        group_card(None, rows, cx)
+    }
+
+    fn render_group_tasks(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = Vec::new();
+        for task in &detail.tasks {
+            let thread = task.thread_id.clone();
+            let enabled = self.threads.contains_key(&thread);
+            let (label, color) = self.group_task_status(&task.status, cx);
+            rows.push(
+                h_flex()
+                    .gap(px(10.))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_ellipsis()
+                            .child(task.title.clone()),
+                    )
+                    .child(group_status_chip(label, color, cx))
+                    .child(
+                        bot_button(
+                            SharedString::from(format!("group-task-{}", task.id)),
+                            tr!("Open background task"),
+                            !enabled,
+                        )
+                        .ghost()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_thread_from_page(thread.clone(), window, cx)
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        group_card(Some(tr!("Background tasks").into()), rows, cx)
+    }
+
+    fn group_slot_status(
+        &self,
+        slot: &Slot,
+        summary: Option<&ThreadSummary>,
+        cx: &App,
+    ) -> (SharedString, Hsla) {
+        let (label, color) = match slot.status.as_str() {
+            "speaking" if summary.is_some_and(|t| t.needs_you) => {
+                (tr!("Waiting for you"), style::needs_you(cx))
+            }
+            "speaking" => (tr!("Working"), style::status_progress(cx)),
+            "waiting" => (tr!("Queued"), style::faint_text(cx)),
+            "done" => (tr!("Finished"), style::tick_green(cx)),
+            "failed" => (tr!("Failed"), style::status_failed(cx)),
+            _ => (tr!("Stopped"), style::faint_text(cx)),
+        };
+        (SharedString::from(label), color)
+    }
+
+    fn group_task_status(&self, status: &str, cx: &App) -> (SharedString, Hsla) {
+        let (label, color) = match status {
+            "reserved" | "queued" => (tr!("Queued"), style::faint_text(cx)),
+            "running" | "waiting_work" => (tr!("Working"), style::status_progress(cx)),
+            "completed" => (tr!("Finished"), style::tick_green(cx)),
+            "failed" => (tr!("Failed"), style::status_failed(cx)),
+            _ => (tr!("Stopped"), style::faint_text(cx)),
+        };
+        (SharedString::from(label), color)
     }
 
     fn render_group_detail_actions(
@@ -1431,108 +1605,113 @@ impl Threadbear {
             tr!("Schedule a Group post")
         };
         let archive = json!({ "groupId": group.id, "expectedRevision": group.revision, "optionalAdmin": true });
-        h_flex()
-            .gap(px(6.))
-            .flex_wrap()
-            .children(
-                (has_memory && self.can_open_conversation_tasks(cx)).then(|| {
-                    bot_button("group-background-tasks", tr!("Background tasks"), busy).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.open_conversation_tasks(
-                                conversation_memory::Target::Group(task_group.clone()),
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                }),
-            )
-            .child(
-                bot_button("group-settings", tr!("Group settings"), busy).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        if original {
-                            this.open_original_group(previous.id.clone(), false, cx);
-                        } else {
-                            this.edit_group(Some(previous.clone()), window, cx);
-                        }
-                    },
-                )),
-            )
-            .when(original, |row| {
-                row.child(
-                    bot_button("group-details", tr!("Group details"), busy).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.open_original_group(details_group.clone(), true, cx)
-                        },
-                    )),
-                )
-            })
-            .child(
-                bot_button(
-                    "group-stop-resume",
-                    if detail.frozen {
-                        tr!("Resume")
-                    } else {
-                        tr!("Stop work")
-                    },
-                    busy,
-                )
+
+        let mut primary = h_flex().gap(px(6.)).flex_wrap().child(
+            bot_button("group-settings", tr!("Group settings"), busy)
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.group_action(pause, params.clone(), window, cx)
+                    if original {
+                        this.open_original_group(previous.id.clone(), false, cx);
+                    } else {
+                        this.edit_group(Some(previous.clone()), window, cx);
+                    }
                 })),
-            )
-            .when(has_memory, |row| {
-                row.child(
-                    bot_button("group-open-memory", tr!("Memory"), busy).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.open_conversation_memory(
-                                super::conversation_memory::Target::Group(memory_group.clone()),
+        );
+        if has_memory && self.can_open_conversation_tasks(cx) {
+            primary = primary.child(
+                bot_button("group-background-tasks", tr!("Background tasks"), busy)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_conversation_tasks(
+                            conversation_memory::Target::Group(task_group.clone()),
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        }
+        if has_memory {
+            primary = primary.child(
+                bot_button("group-open-memory", tr!("Memory"), busy)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_conversation_memory(
+                            super::conversation_memory::Target::Group(memory_group.clone()),
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        }
+        if self.bots.schedules_available {
+            primary = primary.child(
+                bot_button("group-schedule", schedule_action, busy)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.can_open_conversation_schedules(cx) {
+                            this.open_conversation_schedules(
+                                conversation_memory::Target::Group(schedule_group.clone()),
                                 window,
                                 cx,
                             );
-                        },
-                    )),
-                )
-            })
-            .when(self.bots.schedules_available, |row| {
-                row.child(
-                    bot_button("group-schedule", schedule_action, busy).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            if this.can_open_conversation_schedules(cx) {
-                                this.open_conversation_schedules(
-                                    conversation_memory::Target::Group(schedule_group.clone()),
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                this.edit_bot_schedule(
-                                    scheduled.clone(),
-                                    schedule_title.clone(),
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        },
-                    )),
-                )
-            })
-            .when(!original, |row| {
-                row.child(
-                    bot_button("group-archive", tr!("Archive group"), busy).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.group_action("bots.groups.archive", archive.clone(), window, cx)
-                        },
-                    )),
-                )
-            })
+                        } else {
+                            this.edit_bot_schedule(
+                                scheduled.clone(),
+                                schedule_title.clone(),
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    })),
+            );
+        }
+        primary = primary.child(
+            bot_button(
+                "group-stop-resume",
+                if detail.frozen {
+                    tr!("Resume")
+                } else {
+                    tr!("Stop work")
+                },
+                busy,
+            )
+            .ghost()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.group_action(pause, params.clone(), window, cx)
+            })),
+        );
+
+        let mut management = h_flex().gap(px(6.)).flex_wrap();
+        if original {
+            management = management.child(
+                bot_button("group-details", tr!("Group details"), busy)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_original_group(details_group.clone(), true, cx)
+                    })),
+            );
+        } else {
+            management = management.child(
+                bot_button("group-archive", tr!("Archive group"), busy)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.group_action("bots.groups.archive", archive.clone(), window, cx)
+                    })),
+            );
+        }
+
+        v_flex()
+            .gap(px(6.))
+            .child(primary)
+            .child(management)
             .into_any_element()
     }
 
     fn render_group_rows(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let group = &detail.group;
         let busy = self.bots.busy;
-        let mut page = v_flex().gap(px(10.));
+        let mut page = v_flex().gap(px(8.));
         let search = self.bots.groups.found.as_ref();
         let rows = search.map_or(&detail.events, |found| &found.page.events);
         for row in rows {
@@ -1565,43 +1744,74 @@ impl Threadbear {
                 let reply = row.result.is_some();
                 page = page.child(
                     v_flex()
-                        .gap(px(3.))
+                        .gap(px(4.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(style::card_border(cx))
+                        .bg(style::card_background(cx))
+                        .p(px(10.))
                         .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(author.to_owned()),
+                            h_flex()
+                                .gap(px(8.))
+                                .items_center()
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(author.to_owned()),
+                                )
+                                .when(row.kind == "say", |line| {
+                                    line.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(style::secondary_text(cx))
+                                            .child(tr!("Working update")),
+                                    )
+                                })
+                                .child(div().flex_1())
+                                .when(reply && expanded.is_none(), |line| {
+                                    line.child(
+                                        bot_button(
+                                            SharedString::from(format!("group-result-{seq}")),
+                                            tr!("Open full result"),
+                                            busy,
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.query_group(
+                                                    "bots.groups.result",
+                                                    Some(seq),
+                                                    None,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(reply && group.archived_at.is_none(), |line| {
+                                    line.child(
+                                        bot_button(
+                                            SharedString::from(format!("group-note-{seq}")),
+                                            tr!("Review as note"),
+                                            busy,
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.review_group_note(
+                                                    seq,
+                                                    note.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                }),
                         )
-                        .when(row.kind == "say", |line| {
-                            line.child(div().text_sm().child(tr!("Working update")))
-                        })
-                        .when(reply && expanded.is_none(), |line| {
-                            line.child(
-                                bot_button(
-                                    SharedString::from(format!("group-result-{seq}")),
-                                    tr!("Open full result"),
-                                    busy,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.query_group("bots.groups.result", Some(seq), None, cx)
-                                    },
-                                )),
-                            )
-                        })
-                        .when(reply && group.archived_at.is_none(), |line| {
-                            line.child(
-                                bot_button(
-                                    SharedString::from(format!("group-note-{seq}")),
-                                    tr!("Review as note"),
-                                    busy,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.review_group_note(seq, note.clone(), window, cx)
-                                    },
-                                )),
-                            )
-                        })
                         .child(
                             div()
                                 .id(SharedString::from(format!("group-event-{seq}")))
@@ -1615,4 +1825,47 @@ impl Threadbear {
         }
         page.into_any_element()
     }
+}
+
+fn group_card(title: Option<SharedString>, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    let card = v_flex()
+        .w_full()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(style::card_border(cx))
+        .bg(style::card_background(cx))
+        .p(px(12.))
+        .gap(px(8.))
+        .children(rows);
+    match title {
+        Some(title) => v_flex()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(card)
+            .into_any_element(),
+        None => card.into_any_element(),
+    }
+}
+
+fn group_status_chip(label: SharedString, color: Hsla, cx: &App) -> AnyElement {
+    h_flex()
+        .flex_none()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(style::chip_fill(cx))
+        .child(div().size(px(6.)).rounded_full().bg(color))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(style::secondary_text(cx))
+                .child(label),
+        )
+        .into_any_element()
 }

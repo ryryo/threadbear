@@ -183,14 +183,23 @@ impl Threadbear {
     pub(super) fn render_workspace_move(&self, cx: &mut Context<Self>) -> AnyElement {
         let transfer = &self.bots.workspace_move;
         let busy = self.bots.busy;
-        let mut page = v_flex()
-            .gap(px(12.))
-            .max_w(px(720.))
-            .child(div().text_size(px(24.)).child(tr!("Move Bot workspace")))
-            .child(
-                bot_button("bot-move-refresh", tr!("Refresh transfer status"), busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_workspace_move(cx))),
-            );
+        let mut page = v_flex().gap(px(12.)).max_w(px(720.)).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .flex_wrap()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr!("Move Bot workspace")),
+                )
+                .child(
+                    bot_button("bot-move-refresh", tr!("Refresh transfer status"), busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_workspace_move(cx))),
+                ),
+        );
         if let Some(status) = &transfer.status {
             let label = status.state.label();
             page = page.child(
@@ -240,7 +249,14 @@ impl Threadbear {
                 ),
             );
         }
-        page = page.child(tr!("Choose a Runner")).child(targets);
+        page = page
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr!("Choose a Runner")),
+            )
+            .child(targets);
         if let Some(projects) = &preview.destination_projects {
             for source in &preview.projects {
                 page = page.child(self.render_workspace_project(source, projects, cx));
@@ -296,49 +312,66 @@ impl Threadbear {
             project = &source.title
         );
         let entity = cx.entity().downgrade();
-        h_flex()
-            .gap(px(8.))
-            .child(source.title.clone())
+        div()
+            .w_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(style::card_border(cx))
+            .bg(style::card_background(cx))
+            .p(px(12.))
             .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "bot-move-project-picker-{source_id}"
-                    )))
-                    .test_support()
-                    .a11y_role(Role::GenericContainer)
-                    .aria_label(tip.clone())
+                h_flex()
+                    .gap(px(8.))
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .child(source.title.clone())
                     .child(
-                        Button::new(SharedString::from(format!("bot-move-project-{source_id}")))
-                            .label(label)
-                            .small()
-                            .outline()
-                            .dropdown_caret(true)
-                            .tooltip(tip)
-                            .disabled(self.bots.busy)
-                            .dropdown_menu(move |menu: PopupMenu, _, _| {
-                                options.iter().fold(menu, |menu, (id, name, checked)| {
-                                    let source = source_id.clone();
-                                    let target = id.clone();
-                                    let entity = entity.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(name.clone())
-                                            .checked(*checked)
-                                            .on_click(move |_, _, cx| {
-                                                entity
-                                                    .update(cx, |this, cx| {
-                                                        let transfer =
-                                                            &mut this.bots.workspace_move;
-                                                        transfer
-                                                            .choices
-                                                            .insert(source.clone(), target.clone());
-                                                        transfer.move_id = None;
-                                                        cx.notify();
-                                                    })
-                                                    .ok();
-                                            }),
-                                    )
-                                })
-                            }),
+                        div()
+                            .id(SharedString::from(format!(
+                                "bot-move-project-picker-{source_id}"
+                            )))
+                            .test_support()
+                            .a11y_role(Role::GenericContainer)
+                            .aria_label(tip.clone())
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "bot-move-project-{source_id}"
+                                )))
+                                .label(label)
+                                .small()
+                                .outline()
+                                .dropdown_caret(true)
+                                .tooltip(tip)
+                                .disabled(self.bots.busy)
+                                .dropdown_menu(
+                                    move |menu: PopupMenu, _, _| {
+                                        options.iter().fold(menu, |menu, (id, name, checked)| {
+                                            let source = source_id.clone();
+                                            let target = id.clone();
+                                            let entity = entity.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(name.clone())
+                                                    .checked(*checked)
+                                                    .on_click(move |_, _, cx| {
+                                                        entity
+                                                            .update(cx, |this, cx| {
+                                                                let transfer =
+                                                                    &mut this.bots.workspace_move;
+                                                                transfer.choices.insert(
+                                                                    source.clone(),
+                                                                    target.clone(),
+                                                                );
+                                                                transfer.move_id = None;
+                                                                cx.notify();
+                                                            })
+                                                            .ok();
+                                                    }),
+                                            )
+                                        })
+                                    },
+                                ),
+                            ),
                     ),
             )
             .into_any_element()

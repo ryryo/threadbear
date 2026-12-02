@@ -330,44 +330,53 @@ impl Threadbear {
     }
 
     fn render_workspace_management(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .gap(px(4.))
-            .flex_wrap()
-            .children(self.bots.teams_available.then(|| {
-                bot_button("bot-teams", tr!("Teams"), disabled)
-                    .ghost()
-                    .selected(self.bots.show_teams)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.remember_workspace_conversation();
-                        this.set_mode(SidebarMode::Bots, cx);
-                        this.open_bot_teams(cx);
+        v_flex()
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(style::hairline(cx))
+            .pt(px(10.))
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .flex_wrap()
+                    .children(self.bots.teams_available.then(|| {
+                        bot_button("bot-teams", tr!("Teams"), disabled)
+                            .ghost()
+                            .selected(self.bots.show_teams)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remember_workspace_conversation();
+                                this.set_mode(SidebarMode::Bots, cx);
+                                this.open_bot_teams(cx);
+                            }))
                     }))
-            }))
-            .children(self.bots.groups.available.then(|| {
-                bot_button("bot-groups", tr!("Groups"), disabled)
-                    .ghost()
-                    .selected(self.bots.groups.visible && !self.direct_group_is_open())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_bot_groups(window, cx)))
-            }))
-            .children(self.bots.schedules_available.then(|| {
-                bot_button("bot-schedules", tr!("Bot schedules"), disabled)
-                    .ghost()
-                    .selected(self.bots.show_schedules)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.remember_workspace_conversation();
-                        this.set_mode(SidebarMode::Bots, cx);
-                        this.open_bot_schedules(cx);
+                    .children(self.bots.groups.available.then(|| {
+                        bot_button("bot-groups", tr!("Groups"), disabled)
+                            .ghost()
+                            .selected(self.bots.groups.visible && !self.direct_group_is_open())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_bot_groups(window, cx)),
+                            )
                     }))
-            }))
-            .children(self.bots.workspace_move.available.then(|| {
-                bot_button("move-bot-workspace", tr!("Move Bot workspace"), disabled)
-                    .ghost()
-                    .selected(self.bots.workspace_move.visible)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_mode(SidebarMode::Bots, cx);
-                        this.open_workspace_move(cx);
+                    .children(self.bots.schedules_available.then(|| {
+                        bot_button("bot-schedules", tr!("Bot schedules"), disabled)
+                            .ghost()
+                            .selected(self.bots.show_schedules)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remember_workspace_conversation();
+                                this.set_mode(SidebarMode::Bots, cx);
+                                this.open_bot_schedules(cx);
+                            }))
                     }))
-            }))
+                    .children(self.bots.workspace_move.available.then(|| {
+                        bot_button("move-bot-workspace", tr!("Move Bot workspace"), disabled)
+                            .ghost()
+                            .selected(self.bots.workspace_move.visible)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_mode(SidebarMode::Bots, cx);
+                                this.open_workspace_move(cx);
+                            }))
+                    })),
+            )
             .into_any_element()
     }
 }

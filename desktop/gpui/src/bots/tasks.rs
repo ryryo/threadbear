@@ -252,63 +252,68 @@ impl Threadbear {
         let mut page = v_flex().gap(px(12.)).max_w(px(680.));
         if details.conversations.is_empty() {
             return page
-                .child(tr!(
-                    "Start a conversation before starting a background task."
-                ))
+                .child(bot_card(cx).child(bot_meta(
+                    tr!("Start a conversation before starting a background task."),
+                    cx,
+                )))
                 .into_any_element();
         }
-        page = page
-            .child(
-                h_flex().gap(px(6.)).flex_wrap().children(
-                    details
-                        .conversations
-                        .iter()
-                        .enumerate()
-                        .map(|(index, row)| {
-                            let source = row.thread_id.clone();
-                            let chosen = self.bots.source.as_ref() == Some(&source);
-                            let title =
-                                self.bot_conversation_title(index, &source, &details.bot.name);
+        page = page.child(
+            bot_card(cx)
+                .child(bot_section_heading(tr!("Background tasks")))
+                .child(self.render_bot_source_picker(details, Tab::Tasks, "bot-task-source-", cx))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(
                             bot_button(
-                                SharedString::from(format!("bot-task-source-{source}")),
-                                title,
-                                busy,
+                                "bot-start-task",
+                                tr!("New background task"),
+                                busy || details.bot.archived_at.is_some(),
                             )
-                            .when(chosen, |button| button.primary())
+                            .primary()
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.bots.source = Some(source.clone());
-                                    cx.notify();
+                                |this, _, window, cx| {
+                                    this.edit_bot(Edit::TaskStart, String::new(), window, cx)
                                 },
-                            ))
-                        }),
-                ),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        bot_button(
-                            "bot-start-task",
-                            tr!("New background task"),
-                            busy || details.bot.archived_at.is_some(),
+                            )),
                         )
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_bot(Edit::TaskStart, String::new(), window, cx)
-                        })),
-                    )
-                    .child(
-                        bot_button("bot-refresh-tasks", tr!("Refresh tasks"), busy)
-                            .loading(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.load_bot_tasks(false, cx))),
-                    ),
-            );
+                        .children(self.bot_conversation_panel_button(details, true, cx))
+                        .child(
+                            bot_button("bot-refresh-tasks", tr!("Refresh tasks"), busy)
+                                .ghost()
+                                .loading(busy)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.load_bot_tasks(false, cx)),
+                                ),
+                        ),
+                ),
+        );
         if self.bots.tasks.is_empty() && !busy {
-            page = page.child(tr!("No background tasks yet."));
+            page = page.child(bot_card(cx).child(bot_meta(tr!("No background tasks yet."), cx)));
         }
-        for task in &self.bots.tasks {
-            page = page.child(self.render_background_bot_task_card(task, cx));
+        let (active, finished): (Vec<_>, Vec<_>) = self
+            .bots
+            .tasks
+            .iter()
+            .partition(|task| task.state.outcome.is_none());
+        for (label, tasks) in [
+            (tr!("Active tasks"), active),
+            (tr!("Finished tasks"), finished),
+        ] {
+            if !tasks.is_empty() {
+                page = page.child(
+                    v_flex()
+                        .gap(px(8.))
+                        .child(bot_section_heading(label))
+                        .children(
+                            tasks
+                                .into_iter()
+                                .map(|task| self.render_background_bot_task_card(task, cx)),
+                        ),
+                );
+            }
         }
         if self.bots.task_more.is_some() {
             page = page.child(
@@ -341,6 +346,7 @@ impl Threadbear {
                     tr!("Open task"),
                     busy || !self.threads.contains_key(&task_thread),
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.workspace_task_card(&open_id, &task_thread, &open_origin) {
                         this.open(task_thread.clone(), window, cx);
@@ -355,6 +361,7 @@ impl Threadbear {
                     tr!("Open original conversation"),
                     busy || !self.threads.contains_key(&origin),
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.workspace_task_card(&return_id, &return_task, &origin) {
                         this.open_workspace_thread(origin.clone(), window, cx);
@@ -363,21 +370,13 @@ impl Threadbear {
                     }
                 })),
             );
-        let mut row = v_flex()
-            .gap(px(7.))
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(style::primary_opacity(cx, 0.04))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(task.title.clone()),
-            )
-            .child(
-                div()
-                    .text_color(style::secondary_text(cx))
-                    .child(task.state.label()),
-            );
+        let mut row = bot_card(cx).child(
+            h_flex()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(bot_section_heading(task.title.clone()))
+                .child(bot_status_chip(task.state.label(), cx)),
+        );
         if task.state.outcome.is_some() {
             let result_id = id.clone();
             controls = controls.child(
@@ -386,6 +385,7 @@ impl Threadbear {
                     tr!("Read task result"),
                     busy,
                 )
+                .ghost()
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.load_task_result(result_id.clone(), cx)),
                 ),
@@ -398,6 +398,7 @@ impl Threadbear {
                     tr!("Start another task run"),
                     busy,
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.edit_bot(
                         Edit::TaskRetry(retry_id.clone(), revision),
@@ -417,6 +418,7 @@ impl Threadbear {
                         tr!("Send instruction"),
                         busy,
                     )
+                    .ghost()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_bot(Edit::TaskWrite(to.clone()), String::new(), window, cx)
                     })),
@@ -427,6 +429,7 @@ impl Threadbear {
                         tr!("Stop task"),
                         busy,
                     )
+                    .ghost()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.bot_write("bots.tasks.cancel", stop.clone(), After::Tasks, window, cx)
                     })),
@@ -448,11 +451,11 @@ impl Threadbear {
                     .child(result.text.clone()),
             );
             if !result.whole {
-                row = row.child(tr!("The full result is unavailable."));
+                row = row.child(bot_meta(tr!("The full result is unavailable."), cx));
             }
         } else if let Some(outcome) = &task.state.outcome {
             if !outcome.summary.is_empty() {
-                row = row.child(outcome.summary.clone());
+                row = row.child(bot_meta(outcome.summary.clone(), cx));
             }
         }
         row.into_any_element()

@@ -8,7 +8,9 @@ use crate::{call, now_ms};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::Deserialize;
@@ -907,6 +909,38 @@ fn bot_button(id: impl Into<ElementId>, label: impl Into<SharedString>, busy: bo
         .disabled(busy)
 }
 
+fn bot_card(cx: &App) -> Div {
+    v_flex()
+        .gap(px(8.))
+        .bg(style::card_background(cx))
+        .border_1()
+        .border_color(style::card_border(cx))
+        .rounded(px(10.))
+        .p(px(12.))
+}
+
+fn bot_section_heading(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
+}
+
+fn bot_meta(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(style::secondary_text(cx))
+        .child(label.into())
+}
+
+fn bot_status_chip(label: impl Into<SharedString>, cx: &App) -> Div {
+    bot_meta(label, cx)
+        .bg(style::chip_fill(cx))
+        .rounded_full()
+        .px(px(8.))
+        .py(px(2.))
+}
+
 impl Threadbear {
     pub(crate) fn render_bots_page(
         &mut self,
@@ -1011,19 +1045,7 @@ impl Threadbear {
             return page.child(prompt).into_any_element();
         };
         page = page
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(detail.bot.name.clone()),
-            )
-            .when(detail.bot.archived_at.is_some(), |page| {
-                page.child(
-                    div()
-                        .text_color(style::secondary_text(cx))
-                        .child(tr!("Archived")),
-                )
-            })
+            .child(self.render_bot_detail_header(detail, cx))
             .child(self.render_bot_tabs(&detail.capabilities, cx));
         if let Some(editor) = editor {
             page = page.child(self.render_bot_editor(editor, cx));
@@ -1040,11 +1062,119 @@ impl Threadbear {
         page.into_any_element()
     }
 
+    fn render_bot_detail_header(&self, detail: &Details, cx: &mut Context<Self>) -> Div {
+        let bot = &detail.bot;
+        let avatar = marks::picture(
+            &bot.pictures,
+            &bot.avatar,
+            bot.roster_mark.as_ref(),
+            cx.theme().mode.is_dark(),
+            48.,
+        );
+        let identity = h_flex()
+            .w_full()
+            .gap(px(12.))
+            .child(
+                h_flex()
+                    .size(px(48.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(style::chip_fill(cx))
+                    .child(avatar.unwrap_or_else(|| {
+                        crate::icons::symbol("person.fill")
+                            .with_size(px(22.))
+                            .text_color(style::secondary_text(cx))
+                            .into_any_element()
+                    })),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(bot.name.clone()),
+                    )
+                    .when(!bot.role.is_empty(), |identity| {
+                        identity.child(bot_meta(bot.role.clone(), cx))
+                    })
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .flex_wrap()
+                            .children(
+                                bot.archived_at
+                                    .as_ref()
+                                    .map(|_| bot_status_chip(tr!("Archived"), cx)),
+                            )
+                            .children(bot.privacy.as_ref().map(|privacy| {
+                                bot_status_chip(
+                                    if privacy.moving.is_some() {
+                                        tr!("Moving to a private work folder")
+                                    } else {
+                                        tr!("Private work folder")
+                                    },
+                                    cx,
+                                )
+                            })),
+                    ),
+            );
+        let mut header = v_flex().gap(px(12.)).child(identity);
+        if bot.archived_at.is_none() {
+            let busy = self.bots.busy || self.bots.editor.is_some();
+            let bot_id = bot.id.clone();
+            let mut actions = h_flex().gap(px(8.)).flex_wrap().child(
+                bot_button("bot-new-conversation", tr!("New conversation"), busy)
+                    .primary()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_bot_conversation(bot_id.clone(), window, cx)
+                    })),
+            );
+            if self.bots.schedules_available {
+                let target = json!({ "kind": "newConversation", "botId": bot.id });
+                let label = trf!("New conversation with {name}", name = bot.name);
+                actions = actions.child(
+                    bot_button(
+                        "schedule-new-bot-conversation",
+                        tr!("Schedule a new conversation"),
+                        busy,
+                    )
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_bot_schedule(target.clone(), label.clone(), None, window, cx)
+                    })),
+                );
+            }
+            if self.bots.tab == Tab::Conversations
+                && self.bots.roster.available
+                && bot.privacy.is_none()
+                && self.bots.editor.is_none()
+            {
+                actions = actions.child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .child(self.render_attachment(bot, cx)),
+                );
+            }
+            header = header.child(actions);
+        }
+        header
+    }
+
     fn render_bot_tabs(&self, capabilities: &Capabilities, cx: &mut Context<Self>) -> AnyElement {
         let disabled = self.bots.busy || self.bots.editor.is_some();
         h_flex()
-            .gap(px(8.))
+            .gap(px(4.))
             .flex_wrap()
+            .border_b_1()
+            .border_color(style::hairline(cx))
+            .pb(px(8.))
             .children(
                 [
                     (
@@ -1067,7 +1197,9 @@ impl Threadbear {
                 })
                 .map(|(tab, id, label)| {
                     bot_button(id, label, disabled)
-                        .when(self.bots.tab == tab, |button| button.primary())
+                        .ghost()
+                        .selected(self.bots.tab == tab)
+                        .toggled(self.bots.tab == tab)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.bots.tab = tab;
                             this.bots.error = None;
@@ -1089,38 +1221,170 @@ impl Threadbear {
             .into_any_element()
     }
 
+    fn render_bot_source_picker(
+        &self,
+        detail: &Details,
+        tab: Tab,
+        prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        v_flex()
+            .gap(px(4.))
+            .child(bot_meta(
+                if tab == Tab::Tasks {
+                    tr!("Conversation for new tasks")
+                } else {
+                    tr!("Source conversation")
+                },
+                cx,
+            ))
+            .child(h_flex().gap(px(4.)).flex_wrap().children(
+                detail.conversations.iter().enumerate().map(|(index, row)| {
+                    let id = row.thread_id.clone();
+                    let selected = self.bots.source.as_ref() == Some(&id);
+                    let title = self.bot_conversation_title(index, &id, &detail.bot.name);
+                    bot_button(
+                        SharedString::from(format!("{prefix}{id}")),
+                        title,
+                        self.bots.busy,
+                    )
+                    .ghost()
+                    .selected(selected)
+                    .toggled(selected)
+                    .min_w_0()
+                    .max_w_full()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.bots.source = Some(id.clone());
+                        match tab {
+                            Tab::Memory => this.load_bot_memory(false, cx),
+                            Tab::Reviews => this.load_bot_reviews(cx),
+                            Tab::Requests => this.load_bot_requests(cx),
+                            _ => cx.notify(),
+                        }
+                    }))
+                }),
+            ))
+    }
+
+    fn bot_conversation_panel_available(
+        &self,
+        bot: &Profile,
+        thread: &str,
+        tasks: bool,
+        cx: &App,
+    ) -> bool {
+        let panel_ready = if tasks {
+            self.can_open_conversation_tasks(cx)
+        } else {
+            self.can_open_conversation_memory(cx)
+        };
+        panel_ready
+            && bot.archived_at.is_none()
+            && !bot
+                .privacy
+                .as_ref()
+                .is_some_and(|privacy| privacy.moving.is_some())
+            && self.client.connected_session().is_some()
+            && !self.has_thread_panel(thread, cx)
+            && self.coordinator_project_for_thread(thread).is_none()
+            && self
+                .threads
+                .get(thread)
+                .and_then(|row| workspace::personal_bot(row))
+                == Some(bot.id.as_str())
+    }
+
+    fn bot_conversation_panel_button(
+        &self,
+        detail: &Details,
+        tasks: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Button> {
+        let thread = self.bots.source.as_ref()?.clone();
+        if !self.bot_conversation_panel_available(&detail.bot, &thread, tasks, cx) {
+            return None;
+        }
+        let tab = if tasks { Tab::Tasks } else { Tab::Memory };
+        let (id, label) = if tasks {
+            (
+                "bot-open-conversation-tasks",
+                tr!("Open tasks for this conversation"),
+            )
+        } else {
+            ("bot-open-conversation-memory", tr!("Open Bot memory"))
+        };
+        let bot_id = detail.bot.id.clone();
+        Some(
+            bot_button(id, label, self.bots.busy)
+                .ghost()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if window.window_handle() != this.main_window
+                        || this.bots.busy
+                        || this.bots.tab != tab
+                        || (!tasks && this.bots.scope.is_some())
+                        || this.bots.source.as_ref() != Some(&thread)
+                        || !this.bots.detail.as_ref().is_some_and(|detail| {
+                            detail.bot.id == bot_id
+                                && this.bot_conversation_panel_available(
+                                    &detail.bot,
+                                    &thread,
+                                    tasks,
+                                    cx,
+                                )
+                        })
+                    {
+                        return;
+                    }
+                    this.open_workspace_thread(thread.clone(), window, cx);
+                    if !this.can_open_current_bot_memory(&thread, cx) {
+                        return;
+                    }
+                    if tasks {
+                        this.open_conversation_tasks(
+                            conversation_memory::Target::Bot(bot_id.clone()),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.open_current_bot_memory(&thread, window, cx);
+                    }
+                })),
+        )
+    }
+
     fn render_bot_requests(&self, detail: &Details, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.bots.busy;
         let mut page = v_flex().gap(px(12.)).max_w(px(680.));
         if detail.conversations.is_empty() {
             return page
-                .child(tr!("Start a conversation to see its requests."))
+                .child(bot_card(cx).child(bot_meta(
+                    tr!("Start a conversation to see its requests."),
+                    cx,
+                )))
                 .into_any_element();
         }
-        page = page.child(h_flex().gap(px(6.)).flex_wrap().children(
-            detail.conversations.iter().enumerate().map(|(index, row)| {
-                let id = row.thread_id.clone();
-                let selected = self.bots.source.as_ref() == Some(&id);
-                let title = self.bot_conversation_title(index, &id, &detail.bot.name);
-                bot_button(
-                    SharedString::from(format!("bot-request-source-{id}")),
-                    title,
-                    busy,
-                )
-                .when(selected, |button| button.primary())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.bots.source = Some(id.clone());
-                    this.load_bot_requests(cx);
-                }))
-            }),
-        ));
         page = page.child(
-            bot_button("bot-refresh-requests", tr!("Refresh requests"), busy)
-                .loading(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.load_bot_requests(cx))),
+            bot_card(cx)
+                .child(bot_section_heading(tr!("Requests")))
+                .child(self.render_bot_source_picker(
+                    detail,
+                    Tab::Requests,
+                    "bot-request-source-",
+                    cx,
+                ))
+                .child(
+                    h_flex().child(
+                        bot_button("bot-refresh-requests", tr!("Refresh requests"), busy)
+                            .ghost()
+                            .loading(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_bot_requests(cx))),
+                    ),
+                ),
         );
         if self.bots.requests.is_empty() && !busy {
-            page = page.child(tr!("No requests from this conversation yet."));
+            page = page.child(
+                bot_card(cx).child(bot_meta(tr!("No requests from this conversation yet."), cx)),
+            );
         }
         for request in self.bots.requests.iter().rev() {
             page = page.child(self.render_bot_request_card(request, cx));
@@ -1145,34 +1409,25 @@ impl Threadbear {
         } else {
             tr!("Queued for the conversation")
         };
-        let mut row = v_flex()
-            .gap(px(7.))
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(style::primary_opacity(cx, 0.04))
+        let mut row = bot_card(cx)
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{name} · {}", request.state.label())),
+                h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(bot_section_heading(name.to_owned()))
+                    .child(bot_status_chip(request.state.label(), cx)),
             )
-            .child(
-                div()
-                    .text_color(style::secondary_text(cx))
-                    .child(presentation),
-            );
+            .child(bot_meta(presentation, cx));
         if let Some(reason) = &request.state.reason {
-            row = row.child(
-                div()
-                    .text_color(style::secondary_text(cx))
-                    .child(reason.clone()),
-            );
+            row = row.child(bot_meta(reason.clone(), cx));
         }
-        row = row.child(
+        let mut controls = h_flex().gap(px(4.)).flex_wrap().child(
             bot_button(
                 SharedString::from(format!("bot-request-recipient-{id}")),
                 tr!("Open recipient"),
                 busy || !self.threads.contains_key(&target),
             )
+            .ghost()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_thread_from_page(target.clone(), window, cx)
             })),
@@ -1182,12 +1437,13 @@ impl Threadbear {
             "admitted" | "queued" | "running" | "returning" | "uncertain"
         ) {
             let params = payload.clone();
-            row = row.child(
+            controls = controls.child(
                 bot_button(
                     SharedString::from(format!("bot-request-cancel-{id}")),
                     tr!("Cancel request"),
                     busy,
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.bot_write(
                         "bots.requests.cancel",
@@ -1204,12 +1460,13 @@ impl Threadbear {
             && matches!(status, "admitted" | "queued" | "running")
         {
             let params = payload.clone();
-            row = row.child(
+            controls = controls.child(
                 bot_button(
                     SharedString::from(format!("bot-request-abandon-{id}")),
                     tr!("Give up waiting"),
                     busy,
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.bot_write(
                         "bots.requests.abandon",
@@ -1222,12 +1479,13 @@ impl Threadbear {
             );
         }
         if matches!(status, "returning" | "uncertain") {
-            row = row.child(
+            controls = controls.child(
                 bot_button(
                     SharedString::from(format!("bot-request-check-{id}")),
                     tr!("Check delivery"),
                     busy,
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.bot_write(
                         "bots.requests.retry",
@@ -1242,12 +1500,13 @@ impl Threadbear {
         if matches!(status, "failed" | "cancelled" | "uncertain") || request.state.failed {
             let request_id = id.clone();
             let revision = request.revision;
-            row = row.child(
+            controls = controls.child(
                 bot_button(
                     SharedString::from(format!("bot-request-rerun-{id}")),
                     tr!("Start another run"),
                     busy,
                 )
+                .ghost()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.edit_bot(
                         Edit::RequestRerun(request_id.clone(), revision),
@@ -1285,19 +1544,20 @@ impl Threadbear {
                 }
             } else {
                 let reply = id.clone();
-                row = row.child(
+                controls = controls.child(
                     bot_button(
                         SharedString::from(format!("bot-request-result-{id}")),
                         tr!("Read result"),
                         busy,
                     )
+                    .ghost()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.load_bot_request_result(reply.clone(), cx)
                     })),
                 );
             }
         }
-        row.into_any_element()
+        row.child(controls).into_any_element()
     }
 
     fn render_bot_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
@@ -1348,40 +1608,9 @@ impl Threadbear {
 
     fn render_bot_conversations(&self, detail: &Details, cx: &mut Context<Self>) -> AnyElement {
         let bot_id = detail.bot.id.clone();
-        let mut list = v_flex().gap(px(10.)).max_w(px(640.));
-        if detail.bot.archived_at.is_none() && self.bots.schedules_available {
-            let target = json!({ "kind": "newConversation", "botId": bot_id });
-            let label = trf!("New conversation with {name}", name = detail.bot.name);
-            list = list.child(
-                bot_button(
-                    "schedule-new-bot-conversation",
-                    tr!("Schedule a new conversation"),
-                    self.bots.busy,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.edit_bot_schedule(target.clone(), label.clone(), None, window, cx)
-                })),
-            );
-        }
-        if detail.bot.archived_at.is_none() {
-            let create_bot_id = bot_id.clone();
-            list = list.child(
-                bot_button(
-                    "bot-new-conversation",
-                    tr!("New conversation"),
-                    self.bots.busy,
-                )
-                .primary()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.new_bot_conversation(create_bot_id.clone(), window, cx)
-                })),
-            );
-        }
-        if self.bots.roster.available
-            && detail.bot.archived_at.is_none()
-            && detail.bot.privacy.is_none()
-        {
-            list = list.child(self.render_attachment(&detail.bot, cx));
+        let mut list = v_flex().gap(px(8.)).max_w(px(800.));
+        if detail.conversations.is_empty() {
+            list = list.child(bot_card(cx).child(bot_meta(tr!("No conversations yet."), cx)));
         }
         for (index, row) in detail.conversations.iter().enumerate().rev() {
             let title = self.bot_conversation_title(index, &row.thread_id, &detail.bot.name);
@@ -1397,41 +1626,69 @@ impl Threadbear {
                 && !missing
                 && detail.bot.privacy.is_none()
                 && detail.bot.archived_at.is_none();
-            list = list.child(
+            let open = bot_button(
+                SharedString::from(format!("bot-conversation-{thread}")),
+                title,
+                missing || self.bots.busy,
+            )
+            .ghost()
+            .min_w_0()
+            .max_w_full()
+            .font_weight(FontWeight::SEMIBOLD)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_workspace_thread(thread.clone(), window, cx)
+            }));
+            let actions = h_flex()
+                .gap(px(4.))
+                .flex_wrap()
+                .child(
+                    bot_button(
+                        SharedString::from(format!("bot-notes-from-{source}")),
+                        tr!("Notes"),
+                        missing || self.bots.busy,
+                    )
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.bots.tab = Tab::Memory;
+                        this.bots.source = Some(source.clone());
+                        this.bots.scope = None;
+                        this.load_bot_memory(false, cx);
+                    })),
+                )
+                .children(scheduled.map(|target| {
+                    bot_button(
+                        SharedString::from(format!("schedule-bot-conversation-{index}")),
+                        tr!("Schedule this conversation"),
+                        self.bots.busy,
+                    )
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_bot_schedule(
+                            target.clone(),
+                            schedule_title.clone(),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }))
+                }));
+            let worker_actions = worker.then(|| {
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .flex_wrap()
+                    .border_t_1()
+                    .border_color(style::hairline(cx))
+                    .pt(px(4.))
                     .child(
-                        bot_button(
-                            SharedString::from(format!("bot-conversation-{thread}")),
-                            title,
-                            missing || self.bots.busy,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_workspace_thread(thread.clone(), window, cx)
-                            },
-                        )),
-                    )
-                    .child(
-                        bot_button(
-                            SharedString::from(format!("bot-notes-from-{source}")),
-                            tr!("Notes"),
-                            missing || self.bots.busy,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.bots.tab = Tab::Memory;
-                            this.bots.source = Some(source.clone());
-                            this.bots.scope = None;
-                            this.load_bot_memory(false, cx);
-                        })),
-                    )
-                    .children(worker.then(|| {
                         bot_button(
                             SharedString::from(format!("bot-worker-{index}")),
                             tr!("Run on another Runner"),
                             self.bots.busy,
                         )
+                        .ghost()
+                        .compact()
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.bot_write(
@@ -1442,40 +1699,38 @@ impl Threadbear {
                                     cx,
                                 );
                             },
-                        ))
-                    }))
-                    .children(worker.then(|| {
+                        )),
+                    )
+                    .child(
                         bot_button(
                             SharedString::from(format!("bot-worker-history-{index}")),
                             tr!("Worker requests"),
                             self.bots.busy,
                         )
+                        .ghost()
+                        .compact()
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.load_bot_worker_history(history_source.clone(), window, cx);
                             },
-                        ))
-                    }))
-                    .children(scheduled.map(|target| {
-                        bot_button(
-                            SharedString::from(format!("schedule-bot-conversation-{index}")),
-                            tr!("Schedule this conversation"),
-                            self.bots.busy,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.edit_bot_schedule(
-                                    target.clone(),
-                                    schedule_title.clone(),
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            },
-                        ))
-                    })),
+                        )),
+                    )
+            });
+            list = list.child(
+                bot_card(cx)
+                    .gap(px(4.))
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .justify_between()
+                            .flex_wrap()
+                            .child(open)
+                            .child(actions),
+                    )
+                    .children(worker_actions),
             );
         }
+
         if let Some((source, runners)) = self.bots.worker_choices.as_ref().filter(|(source, _)| {
             detail
                 .conversations
@@ -1550,7 +1805,7 @@ impl Threadbear {
             .get(id)
             .filter(|thread| !thread.title.is_empty() && thread.title != bot_name)
             .map_or_else(
-                || format!("Conversation {}", index + 1),
+                || trf!("Conversation {number}", number = index + 1),
                 |thread| thread.title.clone(),
             )
     }
@@ -1578,19 +1833,23 @@ impl Threadbear {
             let before = text.clone();
             let label = edit.label();
             section = section.child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                bot_card(cx)
+                    .child(bot_section_heading(label))
                     .child(div().child(if text.is_empty() {
                         tr!("None").into()
                     } else {
                         text.clone()
                     }))
                     .child(
-                        bot_button(id, format!("Edit {}", label.to_lowercase()), disabled)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit_bot(edit.clone(), before.clone(), window, cx)
-                            })),
+                        h_flex().child(
+                            bot_button(id, tr!("Edit"), disabled)
+                                .ghost()
+                                .accessibility_label(trf!("Edit {field}", field = label))
+                                .tooltip(trf!("Edit {field}", field = label))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_bot(edit.clone(), before.clone(), window, cx)
+                                })),
+                        ),
                     ),
             );
         }
@@ -1848,13 +2107,14 @@ impl Threadbear {
         let scope = self.bots.scope.as_ref();
         let disabled = self.bots.busy
             || scope.map_or(detail.bot.archived_at.is_some(), |scope| scope.archived);
+        let mut management = bot_card(cx).child(bot_section_heading(tr!("Memory")));
         if detail.capabilities.scoped_memory {
             let options = self
                 .bots
                 .scopes
                 .iter()
                 .filter(|scope| scope.kind != "bot" || scope.id == detail.bot.id);
-            section = section.child(
+            management = management.child(
                 h_flex()
                     .flex_wrap()
                     .gap(px(6.))
@@ -1864,7 +2124,9 @@ impl Threadbear {
                             tr!("Conversation notes"),
                             self.bots.busy || self.bots.source.is_none(),
                         )
-                        .when(scope.is_none(), |button| button.primary())
+                        .ghost()
+                        .selected(scope.is_none())
+                        .toggled(scope.is_none())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.bots.scope = None;
                             this.load_bot_memory(false, cx);
@@ -1875,8 +2137,8 @@ impl Threadbear {
                             scope.id == option.id && scope.kind == option.kind
                         });
                         let label = match option.kind.as_str() {
-                            "project" => format!("Project: {}", option.title),
-                            "bot" => format!("Bot: {}", option.title),
+                            "project" => trf!("Project: {name}", name = option.title),
+                            "bot" => trf!("Bot: {name}", name = option.title),
                             _ => option.title.clone(),
                         };
                         let option = option.clone();
@@ -1888,7 +2150,11 @@ impl Threadbear {
                             label,
                             self.bots.busy,
                         )
-                        .when(selected, |button| button.primary())
+                        .ghost()
+                        .selected(selected)
+                        .toggled(selected)
+                        .min_w_0()
+                        .max_w_full()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.bots.scope = Some(option.clone());
                             this.load_bot_memory(false, cx);
@@ -1896,51 +2162,44 @@ impl Threadbear {
                     })),
             );
         }
-        if let Some(scope) = scope.filter(|scope| {
-            self.bots.restore.available
-                && !scope.archived
-                && matches!(scope.kind.as_str(), "bot" | "group")
-        }) {
-            section = section.child(self.render_backup_restore(scope, cx));
+        if scope.is_none() && !detail.conversations.is_empty() {
+            management = management.child(self.render_bot_source_picker(
+                detail,
+                Tab::Memory,
+                "bot-memory-source-",
+                cx,
+            ));
         }
-        let (target, caption) = if let Some(scope) = scope {
-            (
-                json!({ "scope": scope.target(), "expectedRevision": self.bots.memory_revision }),
-                scope.title.clone(),
-            )
+        let target = if let Some(scope) = scope {
+            management = management.child(bot_meta(scope.title.clone(), cx));
+            json!({ "scope": scope.target(), "expectedRevision": self.bots.memory_revision })
         } else if let Some(source) = self.bots.source.as_ref() {
-            let index = detail
-                .conversations
-                .iter()
-                .position(|row| row.thread_id == *source)
-                .unwrap_or(0);
-            (
-                json!({ "botId": detail.bot.id, "threadId": source }),
-                format!(
-                    "New notes are filed from {}.",
-                    self.bot_conversation_title(index, source, &detail.bot.name)
-                ),
-            )
+            json!({ "botId": detail.bot.id, "threadId": source })
         } else {
             return section
-                .child(tr!("Start a conversation to file notes from it."))
+                .child(management.child(bot_meta(
+                    tr!("Start a conversation to file notes from it."),
+                    cx,
+                )))
                 .into_any_element();
         };
-        section = section
-            .child(div().text_color(style::secondary_text(cx)).child(caption))
-            .child(
-                bot_button("bot-add-note", tr!("Add note"), disabled)
-                    .primary()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.edit_bot(Edit::Note(None), String::new(), window, cx)
-                    })),
-            );
+        let mut controls = h_flex().gap(px(6.)).flex_wrap().child(
+            bot_button("bot-add-note", tr!("Add note"), disabled)
+                .primary()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.edit_bot(Edit::Note(None), String::new(), window, cx)
+                })),
+        );
+        if scope.is_none() {
+            controls = controls.children(self.bot_conversation_panel_button(detail, false, cx));
+        }
         if scope.is_some() && detail.bot.model_binding.is_some() && !self.bots.notes.is_empty() {
             let mut tidy = target.clone();
             tidy["botId"] = json!(detail.bot.id);
-            section = section.child(
-                bot_button("bot-tidy-scope", tr!("Tidy this memory"), disabled).on_click(
-                    cx.listener(move |this, _, window, cx| {
+            controls = controls.child(
+                bot_button("bot-tidy-scope", tr!("Tidy this memory"), disabled)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.bot_write(
                             "bots.memory.scope.tidy",
                             tidy.clone(),
@@ -1948,12 +2207,19 @@ impl Threadbear {
                             window,
                             cx,
                         )
-                    }),
-                ),
+                    })),
             );
         }
+        section = section.child(management.child(controls));
+        if let Some(scope) = scope.filter(|scope| {
+            self.bots.restore.available
+                && !scope.archived
+                && matches!(scope.kind.as_str(), "bot" | "group")
+        }) {
+            section = section.child(self.render_backup_restore(scope, cx));
+        }
         if self.bots.notes.is_empty() && !self.bots.busy {
-            section = section.child(div().child(tr!("No saved notes.")));
+            section = section.child(bot_card(cx).child(bot_meta(tr!("No saved notes."), cx)));
         }
         for note in &self.bots.notes {
             section = section.child(self.render_bot_note(note, &target, disabled, cx));
@@ -1973,7 +2239,7 @@ impl Threadbear {
         let settings =
             json!({ "botId": bot.id, "expectedRevision": bot.revision, "enabled": !enabled });
         let mut section = v_flex().gap(px(12.)).max_w(px(680.));
-        section = section.child(
+        let mut controls = h_flex().gap(px(6.)).flex_wrap().child(
             bot_button(
                 "bot-review-toggle",
                 if enabled {
@@ -1983,6 +2249,7 @@ impl Threadbear {
                 },
                 disabled || (!enabled && no_model),
             )
+            .ghost()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.bot_write(
                     "bots.settings.automaticReview",
@@ -1995,7 +2262,7 @@ impl Threadbear {
         );
         let tidy_settings =
             json!({ "botId": bot.id, "expectedRevision": bot.revision, "enabled": !tidy });
-        section = section.child(
+        controls = controls.child(
             bot_button(
                 "bot-tidy-toggle",
                 if tidy {
@@ -2005,6 +2272,7 @@ impl Threadbear {
                 },
                 disabled || (!tidy && no_model),
             )
+            .ghost()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.bot_write(
                     "bots.settings.automaticTidy",
@@ -2015,45 +2283,62 @@ impl Threadbear {
                 )
             })),
         );
+        let mut settings = bot_card(cx)
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(bot_section_heading(tr!("Memory review")))
+                    .child(bot_status_chip(
+                        if enabled {
+                            tr!("Automatic review on")
+                        } else {
+                            tr!("Automatic review off")
+                        },
+                        cx,
+                    )),
+            )
+            .child(controls);
         if let Some(reason) = self.bots.review_unavailable.clone().or_else(|| {
             bot.model_binding.is_none().then(|| {
                 tr!("Choose a conversation’s login and model in Bot settings first.").to_owned()
             })
         }) {
-            section = section.child(div().text_color(style::secondary_text(cx)).child(reason));
+            settings = settings.child(bot_meta(reason, cx));
         }
+        section = section.child(settings);
         if detail.conversations.is_empty() {
             return section
-                .child(tr!("Start a conversation to see its memory reviews."))
+                .child(bot_card(cx).child(bot_meta(
+                    tr!("Start a conversation to see its memory reviews."),
+                    cx,
+                )))
                 .into_any_element();
         }
-        section = section.child(h_flex().flex_wrap().gap(px(6.)).children(
-            detail.conversations.iter().enumerate().map(|(index, row)| {
-                let thread_id = row.thread_id.clone();
-                let selected = self.bots.source.as_ref() == Some(&thread_id);
-                let title = self.bot_conversation_title(index, &thread_id, &bot.name);
-                bot_button(
-                    SharedString::from(format!("bot-review-conversation-{thread_id}")),
-                    title,
-                    self.bots.busy,
-                )
-                .when(selected, |button| button.primary())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.bots.source = Some(thread_id.clone());
-                    this.load_bot_reviews(cx);
-                }))
-            }),
-        ));
         section = section.child(
-            bot_button(
-                "bot-refresh-reviews",
-                tr!("Refresh reviews"),
-                self.bots.busy,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.load_bot_reviews(cx))),
+            bot_card(cx)
+                .child(self.render_bot_source_picker(
+                    detail,
+                    Tab::Reviews,
+                    "bot-review-conversation-",
+                    cx,
+                ))
+                .child(
+                    h_flex().child(
+                        bot_button(
+                            "bot-refresh-reviews",
+                            tr!("Refresh reviews"),
+                            self.bots.busy,
+                        )
+                        .ghost()
+                        .loading(self.bots.busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.load_bot_reviews(cx))),
+                    ),
+                ),
         );
         if self.bots.reports.is_empty() && !self.bots.busy {
-            section = section.child(tr!("No memory reviews yet."));
+            section =
+                section.child(bot_card(cx).child(bot_meta(tr!("No memory reviews yet."), cx)));
         }
         section
             .children(
@@ -2073,15 +2358,12 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let source = &report.source;
-        let mut row = v_flex()
-            .gap(px(7.))
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(style::primary_opacity(cx, 0.04))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "{} · Events {}–{}",
-                source.model, source.first, source.through
-            )));
+        let mut row = bot_card(cx).child(bot_section_heading(trf!(
+            "{model} · Events {first}–{last}",
+            model = source.model,
+            first = source.first,
+            last = source.through
+        )));
         if let Some(usage) = &report.usage {
             let tokens = usage
                 .input_tokens
@@ -2091,11 +2373,16 @@ impl Threadbear {
                 .notional_usd
                 .map(|cost| format!(" Estimated API cost ${cost:.4}."));
             if tokens.is_some() || cost.is_some() {
-                row = row.child(div().text_color(style::secondary_text(cx)).child(format!(
-                    "{}{}",
-                    tokens.unwrap_or_default(),
-                    cost.unwrap_or_default()
-                )));
+                row = row.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(style::secondary_text(cx))
+                        .child(format!(
+                            "{}{}",
+                            tokens.unwrap_or_default(),
+                            cost.unwrap_or_default()
+                        )),
+                );
             }
         }
         if report.diagnostic.is_some() {
@@ -2144,7 +2431,16 @@ impl Threadbear {
             };
             let mut item = v_flex()
                 .gap(px(5.))
-                .child(div().child(format!("{status} · {action}")))
+                .border_t_1()
+                .border_color(style::hairline(cx))
+                .pt(px(8.))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(bot_status_chip(status, cx))
+                        .child(bot_meta(action, cx)),
+                )
                 .child(div().child(proposal.clone()));
             if change.op == "edit" {
                 if let Some(previous) = &change.before {
@@ -2161,6 +2457,7 @@ impl Threadbear {
                 let report_id = report.id.clone();
                 let mut buttons = h_flex()
                     .gap(px(6.))
+                    .flex_wrap()
                     .child(
                         bot_button(
                             SharedString::from(format!("bot-review-approve-{}-{index}", report.id)),
@@ -2246,11 +2543,7 @@ impl Threadbear {
         };
         let topic = note.topic.as_ref().map(|topic| format!("Topic: {topic}"));
         let erase = self.note_erase_button(&note.id, &note.text, &note.id, cx);
-        v_flex()
-            .gap(px(7.))
-            .p(px(12.))
-            .rounded(px(8.))
-            .bg(style::primary_opacity(cx, 0.04))
+        bot_card(cx)
             .child(
                 div()
                     .id(SharedString::from(format!("bot-note-{note_id}")))
@@ -2260,14 +2553,13 @@ impl Threadbear {
                     .child(note.text.clone()),
             )
             .when(!timing.is_empty(), |row| {
-                row.child(div().text_color(style::secondary_text(cx)).child(timing))
+                row.child(h_flex().child(bot_status_chip(timing, cx)))
             })
-            .when_some(topic, |row, topic| {
-                row.child(div().text_color(style::secondary_text(cx)).child(topic))
-            })
+            .when_some(topic, |row, topic| row.child(bot_meta(topic, cx)))
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(6.))
+                    .flex_wrap()
                     .child(
                         bot_button(
                             SharedString::from(format!("bot-edit-note-{note_id}")),
@@ -2308,11 +2600,7 @@ impl Threadbear {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut history = v_flex().mt(px(8.)).gap(px(8.)).child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr!("History")),
-        );
+        let mut history = bot_card(cx).child(bot_section_heading(tr!("History")));
         if self.bots.changes.is_empty() && !self.bots.busy {
             history = history.child(
                 div()
@@ -2363,12 +2651,17 @@ impl Threadbear {
             });
             history = history.child(
                 h_flex()
-                    .gap(px(10.))
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .border_t_1()
+                    .border_color(style::hairline(cx))
+                    .pt(px(8.))
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w(px(120.))
                             .gap(px(2.))
-                            .child(div().text_color(style::secondary_text(cx)).child(caption))
+                            .child(bot_meta(caption, cx))
                             .when(!text.is_empty(), |row| {
                                 row.child(div().child(text.to_owned()))
                             })
