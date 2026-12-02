@@ -637,12 +637,29 @@ a.lab-review-head:hover { color: var(--muted); }
   min-height: 0;
 }
 
-.bot-device-page { max-width: 48rem; margin: 0 auto; padding: 1.5rem; }
-.bot-device-profile + .bot-device-profile { border-top: 1px solid currentColor; margin-top: 1.5rem; }
-.bot-device-profile form, .bot-device-profile label { display: grid; gap: .4rem; }
-.bot-device-profile form { gap: .75rem; }
-.bot-device-profile input, .bot-device-profile textarea { width: 100%; font: inherit; padding: .45rem; }
-.bot-device-profile button { justify-self: start; }
+.bot-device-page { max-width: 48rem; margin: 0 auto; padding: clamp(1rem, 4vw, 2rem); }
+.bot-device-header { margin-bottom: 1.5rem; }
+.bot-device-header h1 { margin: .4rem 0 0; }
+.bot-device-workspace, .bot-device-section { display: grid; gap: .75rem; min-width: 0; }
+.bot-device-workspace + .bot-device-workspace { margin-top: 2rem; }
+.bot-device-section { border-top: 1px solid var(--line); padding-top: 1rem; }
+.bot-device-section h2 { margin: 0; font-size: 1.1rem; }
+.bot-device-card, .bot-device-list { border: 1px solid var(--line); border-radius: .65rem; background: var(--raised); }
+.bot-device-card { padding: .85rem 1rem; }
+.bot-device-card h3 { margin: 0 0 .6rem; overflow-wrap: anywhere; }
+.bot-device-card details + form, .bot-device-card form + details { margin-top: 1rem; }
+.bot-device-card summary { cursor: pointer; font-weight: 600; }
+.bot-device-card form, .bot-device-card label { display: grid; gap: .4rem; }
+.bot-device-card form { gap: .75rem; }
+.bot-device-card input, .bot-device-card textarea { box-sizing: border-box; min-width: 0; width: 100%; font: inherit; padding: .45rem; }
+.bot-device-card button { justify-self: start; }
+.bot-device-start { margin-bottom: .65rem; }
+.bot-device-meta { color: var(--muted); }
+.bot-device-list { margin: 0; padding: 0; list-style: none; }
+.bot-device-row { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; padding: .65rem 1rem; }
+.bot-device-row + .bot-device-row { border-top: 1px solid var(--line); }
+.bot-device-row > a { min-width: 0; overflow-wrap: anywhere; }
+.bot-device-status { border-radius: .4rem; background: var(--fill); color: var(--muted); font-size: .8rem; padding: .15rem .45rem; }
 
 /* ------------------------------------------------------------ the review board
    A design review as the Mac's comparison board (review-board.tsx), over the

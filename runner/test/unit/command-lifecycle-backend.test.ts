@@ -637,6 +637,53 @@ test('two paired devices keep a note deletion receipt through a lost reply and a
   assert.deepEqual(memory.list(h.runner.isoNow().slice(0, 10)), []);
 });
 
+test('paired Web starts one public Bot conversation and opens only its published Thread', async t => {
+  const s = await setup();
+  const h = makeHarness(tmpDir());
+  const repo = new BotRepository(path.join(h.home, 'bots'), MINI);
+  const bot = repo.create({ name: 'Editor' });
+  const runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => MINI, guarded: () => true,
+    owns: () => true, canChangePrivacy: () => true });
+  const devices = new DeviceBotWorkspace(repo, () => true, () => {});
+  t.mock.method(runtime, 'devices', () => devices);
+  const workspace = devices.snapshot(String);
+  const ref = { workspaceId: workspace.workspaceId, epoch: workspace.epoch };
+  const input = { ...ref, operationId: 'web-new-conversation', action: { kind: 'conversation.start', botId: bot.id } };
+  const publish = (value: object) => call(s.ctx, sync.setBotWorkspace, { key: MINI_KEY, runnerId: MINI, startedAt: 'x', workspace: value });
+  const queue = (overrides = input, token = TOKEN) => call(s.ctx, phone.actOnBotWorkspace, { token, runnerId: MINI, input: overrides });
+  await publish(workspace);
+  assert.equal(await outcome(queue()), 'unavailable');
+  await publish({ ...workspace, canStartConversations: true });
+  assert.equal(await outcome(queue(input, 'invalid')), 'auth');
+  assert.equal(await outcome(queue({ ...input, epoch: ref.epoch + 1 })), 'notFound');
+  assert.equal(await outcome(queue({ ...input, action: { ...input.action, botId: 'absent' } })), 'notFound');
+  const commandId = await queue();
+  assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId, attempt: ATTEMPT }), true);
+  const created = await runtime.applyDeviceAction(s.row(commandId).args, String);
+  assert.equal(created.outcome, 'created');
+  assert.ok(created.threadId);
+  assert.deepEqual(await runtime.applyDeviceAction(input, String), created);
+  const thread = h.runner.get(created.threadId!);
+  assert.equal(thread.botLink?.botId, bot.id);
+  assert.equal(thread.status, 'idle');
+  assert.equal(h.runner.list().length, 1);
+  await call(s.ctx, sync.upsertThreads, { key: MINI_KEY, threads: [{
+    ...THREAD_BASICS, threadId: thread.id, runnerId: MINI, title: 'Editor', view: 'inbox',
+    needsYou: false, botLink: thread.botLink,
+  }] });
+  const wrong = await queue();
+  await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: wrong, attempt: ATTEMPT });
+  await call(s.ctx, sync.finishCommand, { key: MINI_KEY, commandId: wrong, ok: true, resultThreadId: 'B' });
+  assert.deepEqual(await s.seen(wrong), { state: 'failed' });
+  await call(s.ctx, sync.finishCommand, { key: MINI_KEY, commandId, ok: true, resultThreadId: thread.id });
+  assert.deepEqual(await s.seen(commandId), { state: 'done', threadId: thread.id });
+  // A paired browser's cached profile cannot make an archived Bot available.
+  runtime.methods['bots.archive']({ botId: bot.id, expectedRevision: bot.revision });
+  await assert.rejects(runtime.applyDeviceAction(input, String), /unavailable/);
+  await publish({ ...workspace, profiles: [], canStartConversations: true });
+  assert.deepEqual(await s.seen(commandId), { state: 'done' });
+});
+
 test('the mirror keeps a scoped erasure through stale projections, paired edits and Runner handover', async () => {
   const s = await setup();
   const note = { id: 'abcd', text: '削除する合成覚書', pinned: false };

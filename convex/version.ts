@@ -582,4 +582,5 @@
 // 131: page-comment display ranges in messages and desktop relay sends.
 // 132: elapsed Bot schedules and capability checks for their saves and claims.
 // 133: Bot conversation links and read-only Bot schedules for paired devices.
-export const API_VERSION = 133;
+// 134: paired Web can start an empty Bot conversation on its owning Runner.
+export const API_VERSION = 134;

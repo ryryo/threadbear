@@ -95,7 +95,7 @@ function ProfileEditor({ token, workspaceId, runnerId, epoch, profile, children 
   }
 
   return <article className="bot-device-profile">
-    <h2>{profile.name}</h2>
+    <h3>{profile.name}</h3>
     {children}
     <form onSubmit={e => { e.preventDefault(); void save(); }}>
       <label>{labels.name}<input value={settings.name} onChange={e => edit('name', e.target.value)} disabled={waiting} required /></label>
@@ -128,6 +128,36 @@ function workspaceRef(workspace: Workspace) {
   return { runnerId: workspace.ownerRunnerId, workspaceId: workspace.workspaceId, epoch: workspace.epoch };
 }
 
+function BotThreadLink({ threadId, children }: { threadId: string; children: ReactNode }) {
+  const href = threadPath(threadId);
+  return <a href={href} onClick={event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    go(href);
+  }}>{children}</a>;
+}
+
+function StartConversation({ token, workspace, botId }: { token: string; workspace: Workspace; botId: string }) {
+  const mutate = useMutation(api.phone.actOnBotWorkspace);
+  const command = useCommand(token);
+  const operationId = useRef<string | undefined>(undefined);
+  const threadId = command.state.kind === 'done' ? command.state.threadId : undefined;
+  useEffect(() => {
+    if (threadId) go(threadPath(threadId));
+  }, [threadId]);
+  return <div className="bot-device-start">
+    <button type="button" disabled={command.busy} onClick={() => {
+      const id = operationId.current ??= crypto.randomUUID();
+      void command.run(() => mutate({ token, runnerId: workspace.ownerRunnerId, input: {
+        workspaceId: workspace.workspaceId, epoch: workspace.epoch, operationId: id,
+        action: { kind: 'conversation.start', botId },
+      } }), undefined);
+    }}>{command.busy ? <T>Opening conversation…</T> : <T>New conversation</T>}</button>
+    {command.state.kind === 'done' && !threadId
+      ? <p role="status"><T>The new Bot conversation is unavailable.</T></p> : <CommandNote command={command} />}
+  </div>;
+}
+
 function BotConversations({ token, workspace, botId }: { token: string; workspace: Workspace; botId: string }) {
   const [open, setOpen] = useState(false);
   const rows = useLiveQuery(api.phone.botConversations, open ? { token, ...workspaceRef(workspace), botId } : 'skip');
@@ -135,7 +165,7 @@ function BotConversations({ token, workspace, botId }: { token: string; workspac
     <summary><T>Conversations</T></summary>
     {rows === undefined ? <p role="status"><T>Loading…</T></p> : rows.length === 0
       ? <p><T>No Bot conversations yet.</T></p>
-      : <ul>{rows.map(row => <li key={row.id}><a href={threadPath(row.id)}>{row.title}</a></li>)}</ul>}
+      : <ul>{rows.map(row => <li key={row.id}><BotThreadLink threadId={row.id}>{row.title}</BotThreadLink></li>)}</ul>}
   </details>;
 }
 
@@ -359,9 +389,9 @@ function GroupView({ token, workspace, group, checkErasure, registerDrafts }: {
   const text = action.draft?.kind === 'group.post' ? action.draft.text : '';
   const saved = action.result?.outcome === 'saved';
   const scope = workspace.notes.find(row => row.scope === 'group' && row.scopeId === group.id);
-  return <details className="bot-device-profile">
+  return <details className="bot-device-card">
     <summary>{group.title}</summary>
-    <p>{group.status}{group.queued ? <> · {translate(msg('{count} queued'), { count: group.queued })}</> : null}</p>
+    <p className="bot-device-meta"><BotWorkStatus status={group.status} />{group.queued ? <> · {translate(msg('{count} queued'), { count: group.queued })}</> : null}</p>
     {group.events.map(row => <p key={row.id}>{row.text}</p>)}
     {scope ? <Notes token={token} workspace={workspace} scope={scope} checkErasure={checkErasure} registerDrafts={registerDrafts} /> : null}
     <form onSubmit={event => { event.preventDefault(); if (text.trim() && !saved) void action.submit(); }}>
@@ -376,16 +406,41 @@ function GroupView({ token, workspace, group, checkErasure, registerDrafts }: {
   </details>;
 }
 
+const workStatus = new Map<string, ReactNode>([
+  ['idle', <T>Idle</T>],
+  ['reserved', <T>Reserved</T>],
+  ['admitted', <T>Accepted</T>],
+  ['queued', <T>Queued</T>],
+  ['running', <T>Running</T>],
+  ['waiting_work', <T>Waiting for replies</T>],
+  ['finalizing', <T>Finishing</T>],
+  ['done', <T>Done</T>],
+  ['completed', <T>Done</T>],
+  ['failed', <T>Failed</T>],
+  ['interrupted', <T>Interrupted</T>],
+  ['stopped', <T>Stopped</T>],
+  ['returning', <T>Returning result</T>],
+  ['returned', <T>Result returned</T>],
+  ['uncertain', <T>Needs review</T>],
+  ['cancelled', <T>Cancelled</T>],
+  ['abandoned', <T>Wait ended</T>],
+]);
+
+function BotWorkStatus({ status }: { status: string }) {
+  return <span className="bot-device-status">{workStatus.get(status) ?? <T>Unknown status</T>}</span>;
+}
+
 function TaskView({ token, workspace, task }: { token: string; workspace: Workspace; task: Workspace['tasks'][number] }) {
   const action = useWorkspaceAction(token, workspace);
   const busy = ['reserved', 'queued', 'running', 'waiting_work'].includes(task.status);
-  return <div>
-    <a href={threadPath(task.threadId)}>{task.title}</a> · {task.status}
+  return <li className="bot-device-row">
+    <BotThreadLink threadId={task.threadId}>{task.title}</BotThreadLink>
+    <BotWorkStatus status={task.status} />
     {busy ? <button disabled={action.command.busy} onClick={() => void action.send({
       kind: 'task.stop', taskId: task.id, expectedRevision: task.revision,
     })}><T>Stop task</T></button> : null}
     <CommandNote command={action.command} />
-  </div>;
+  </li>;
 }
 
 function StoredNoteSweep({ token }: { token: string }) {
@@ -465,25 +520,44 @@ export default function BotsPage({ token }: { token: string }) {
   const activityAvailable = (me?.apiVersion ?? 0) >= 133;
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
-    <a href="/" onClick={e => { e.preventDefault(); go('/'); }}><T>Threads</T></a>
-    <h1><T>Bots</T></h1>
+    <header className="bot-device-header">
+      <a href="/" onClick={e => { e.preventDefault(); go('/'); }}><T>Threads</T></a>
+      <h1><T>Bots</T></h1>
+    </header>
     {checkErasure ? <StoredNoteSweep token={token} /> : null}
     {registerDrafts && navigator.locks ? <ManagedNoteSweep token={token} /> : null}
     {me && !capable ? <p><T>This backend needs an update to show Bots.</T></p> : null}
     {capable && workspaces === undefined ? <p><T>Loading Bots…</T></p> : null}
     {workspaces?.length === 0 ? <p><T>No Bot workspace is available on this device.</T></p> : null}
-    {workspaces?.map(workspace => <section key={workspace.workspaceId}>
-      {activityAvailable ? <BotSchedules token={token} workspace={workspace} /> : null}
-      {workspace.profiles.map(profile => <div key={`${workspace.epoch}:${profile.id}`}>
-        <ProfileEditor token={token} workspaceId={workspace.workspaceId} runnerId={workspace.ownerRunnerId} epoch={workspace.epoch} profile={profile}>
-          {activityAvailable ? <BotConversations token={token} workspace={workspace} botId={profile.id} /> : null}
-        </ProfileEditor>
-        {workspace.notes.filter(scope => scope.scope === 'bot' && scope.scopeId === profile.id)
-          .map(scope => <Notes key={scope.scopeId} token={token} workspace={workspace} scope={scope} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
-      </div>)}
-      {workspace.groups.map(group => <GroupView key={`${workspace.ownerRunnerId}:${workspace.epoch}:${group.id}`} token={token} workspace={workspace} group={group} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
-      {workspace.tasks.map(task => <TaskView key={task.id} token={token} workspace={workspace} task={task} />)}
-      {workspace.requests.map(request => <p key={request.id}><a href={threadPath(request.targetThreadId)}><T>Bot request</T></a> · {request.status}</p>)}
-    </section>)}
+    {workspaces?.map(workspace => <div className="bot-device-workspace" key={`${workspace.ownerRunnerId}:${workspace.workspaceId}:${workspace.epoch}`}>
+      {activityAvailable ? <div className="bot-device-card"><BotSchedules token={token} workspace={workspace} /></div> : null}
+      <section className="bot-device-section">
+        <h2><T>Bot profiles</T></h2>
+        {workspace.profiles.length === 0 ? <p className="bot-device-meta"><T>No Bots available.</T></p> : null}
+        {workspace.profiles.map(profile => <div className="bot-device-card" key={profile.id}>
+          <ProfileEditor token={token} workspaceId={workspace.workspaceId} runnerId={workspace.ownerRunnerId} epoch={workspace.epoch} profile={profile}>
+            {workspace.canStartConversations ? <StartConversation token={token} workspace={workspace} botId={profile.id} /> : null}
+            {activityAvailable ? <BotConversations token={token} workspace={workspace} botId={profile.id} /> : null}
+          </ProfileEditor>
+          {workspace.notes.filter(scope => scope.scope === 'bot' && scope.scopeId === profile.id)
+            .map(scope => <Notes key={scope.scopeId} token={token} workspace={workspace} scope={scope} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
+        </div>)}
+      </section>
+      {workspace.groups.length > 0 ? <section className="bot-device-section">
+        <h2><T>Groups</T></h2>
+        {workspace.groups.map(group => <GroupView key={group.id} token={token} workspace={workspace} group={group} checkErasure={checkErasure} registerDrafts={registerDrafts} />)}
+      </section> : null}
+      {workspace.tasks.length > 0 ? <section className="bot-device-section">
+        <h2><T>Tasks</T></h2>
+        <ul className="bot-device-list">{workspace.tasks.map(task => <TaskView key={task.id} token={token} workspace={workspace} task={task} />)}</ul>
+      </section> : null}
+      {workspace.requests.length > 0 ? <section className="bot-device-section">
+        <h2><T>Requests</T></h2>
+        <ul className="bot-device-list">{workspace.requests.map(request => <li className="bot-device-row" key={request.id}>
+          <BotThreadLink threadId={request.targetThreadId}><T>Bot request</T></BotThreadLink>
+          <BotWorkStatus status={request.status} />
+        </li>)}</ul>
+      </section> : null}
+    </div>)}
   </main>;
 }

@@ -9,7 +9,7 @@ import { pageComments, pageCommentsInText } from './pageComments';
 import { ConvexError, v } from 'convex/values';
 import { botScheduleInterval, botScheduleTarget } from './botScheduleValues';
 import { botNoteScope, botWorkspaceProjection } from './botWorkspaceValues';
-import { botNoteCommand, botNoteErasure, botSchedulesFrozen, botWorkspaceOwner, erasedBotNoteCommand, pendingBotNoteDrafts, requireBotRunnerProcess, requireBotWorkspaceWrite, retiredBotSourcesErased, safeBotNoteResult, withoutErasedBotNotes } from './botWorkspaceAuthority';
+import { botConversationStart, botNoteCommand, botNoteErasure, botSchedulesFrozen, botWorkspaceOwner, erasedBotNoteCommand, pendingBotNoteDrafts, requireBotRunnerProcess, requireBotWorkspaceWrite, retiredBotSourcesErased, safeBotNoteResult, visibleStartedConversation, withoutErasedBotNotes } from './botWorkspaceAuthority';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { internal } from './_generated/api';
@@ -3774,6 +3774,7 @@ export const takeCommand = mutation({
     if (attempt !== undefined && !ATTEMPT.test(attempt)) throw new ConvexError({ kind: 'badArgs', message: 'attempt must be 8 to 64 letters, digits, - or _' });
     const c = await ctx.db.get(commandId);
     if (!c) return false;
+    if (caller.box && c.kind === 'botDeviceAction' && botConversationStart(c.args)) throw forbidden('start a Bot conversation');
     if (Array.isArray(c.args?.videos) && c.args.videos.length > 0 && videos !== true) return false;
     // This same take, asked again: it committed, but its answer never reached
     // the runner (a dropped connection), which would otherwise drop the
@@ -3838,6 +3839,8 @@ export const finishCommand = mutation({
     // already done or failed (finished before, cancelled, expired) stays as
     // it ended, and null is all a runner ever got back.
     if (c.commandState.kind !== 'taken' && c.commandState.kind !== 'lapsed') return null;
+    const botChat = c.kind === 'botDeviceAction' ? botConversationStart(c.args) : undefined;
+    if (botChat && caller.box) throw forbidden('finish starting a Bot conversation');
     const erasedNote = await erasedBotNoteCommand(ctx, c);
     if (erasedNote) {
       ok = false;
@@ -3848,7 +3851,7 @@ export const finishCommand = mutation({
     // And (API 77; effort from API 112) a login, model or effort change's:
     // what that runner applied, which may not be what was asked for.
     const settings = c.kind === 'update' && (c.args?.accountId !== undefined || c.args?.model !== undefined || c.args?.effort !== undefined);
-    let kept = ok && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
+    let kept = ok && !botChat && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
     if (kept !== undefined && c.kind === 'designReviews') {
       try { if (!boundedReviewResult(JSON.parse(kept))) kept = undefined; }
       catch { kept = undefined; }
@@ -3863,6 +3866,10 @@ export const finishCommand = mutation({
     // before finishing): never another runner's id, which the main Mac would
     // then open as this runner's new thread.
     let made: string | undefined;
+    if (ok && botChat) {
+      made = resultThreadId && await visibleStartedConversation(ctx, c.runnerId, resultThreadId, botChat) || undefined;
+      ok = made !== undefined;
+    }
     // A press (API 59) names the thread its button started or messaged, also the runner's own.
     if (resultThreadId && (c.kind === 'create' || c.kind === 'press')) {
       const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', resultThreadId)).unique();
@@ -3877,7 +3884,7 @@ export const finishCommand = mutation({
     // Its words, and a secret's sealed answer (docs/protocol/threads.md, "Secrets"), have
     // done their job: see finishedArgs.
     const botNote = c.kind === 'botDeviceAction' && !c.botDeviceReceiptVersion ? botNoteCommand(c.args) : undefined;
-    await ctx.db.patch(commandId, { args: finishedArgs(c.args), ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
+    await ctx.db.patch(commandId, { args: made && botChat ? botChat : finishedArgs(c.args), ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
     // The runner has its copy of the phone's photos by now, and images are
     // meant to live on the Mac. A failed send keeps its photos on the phone,
     // which uploads them again.
@@ -3937,7 +3944,8 @@ export const commandEnded = internalMutation({
     if (why === 'lapsed' && c.commandState.kind !== 'lapsed') return null;
     const note = why === 'lapsed' ? LAPSED_NOTE : c.takenAt !== undefined ? 'Its runner never finished it.' : 'No runner took it in time.';
     const botNote = c.kind === 'botDeviceAction' && !c.botDeviceReceiptVersion ? botNoteCommand(c.args) : undefined;
-    await ctx.db.patch(commandId, { args: why === 'lapsed' ? lapsedArgs(c.args) : finishedArgs(c.args),
+    const botChat = c.kind === 'botDeviceAction' && why === 'lapsed' ? botConversationStart(c.args) : undefined;
+    await ctx.db.patch(commandId, { args: botChat ?? (why === 'lapsed' ? lapsedArgs(c.args) : finishedArgs(c.args)),
       note, ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
     await endCommandFiles(ctx, commandId);
     for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);

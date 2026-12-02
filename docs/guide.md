@@ -2526,8 +2526,9 @@ themselves so it stays true.
 
 ### Bots
 
-Open **Bots** from the Web sidebar. Select a Bot's **Conversations** to
-continue an existing conversation. Open a Group to read and post messages.
+Open **Bots** from the Web sidebar. Select **New conversation** to start a
+conversation with that Bot, or **Conversations** to continue an existing one.
+Open a Group to read and post messages.
 Find background tasks below the Groups. **Bot schedules** shows the timing,
 next run and
 status of synced Bot and Group reservations. Edit them from Bots on the

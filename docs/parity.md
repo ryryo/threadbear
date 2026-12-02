@@ -51,6 +51,10 @@ and "iPhone" read every thread through Convex, with the same functions (convex/p
 | Saving a design review | `reviews.save` | No: Reviews open in the Mac app from that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Cancelling a design review | `reviews.cancel` | No: Reviews open in the Mac app from that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 
+Starting a Bot conversation is a workspace action. The local Mac uses
+`bots.conversations.create`; Web uses `phone:actOnBotWorkspace`
+with `conversation.start`.
+
 # What each app draws
 
 Made from `runner/src/draw-parity.ts` with the table above. `runner/test/unit/draw-parity.test.ts`

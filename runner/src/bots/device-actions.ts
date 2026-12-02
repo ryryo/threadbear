@@ -5,6 +5,7 @@ const scope = z.object({ kind: z.enum(['bot', 'group']), id: z.uuid() });
 const note = z.string().trim().min(1).max(300);
 const revision = z.int().positive();
 const draft = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('conversation.start'), botId: z.uuid() }),
   z.object({ kind: z.literal('note.add'), scope, expectedRevision: z.string().min(1).max(128), text: note }),
   z.object({ kind: z.literal('note.edit'), scope, expectedRevision: z.string().min(1).max(128), text: note, entryId: z.string().min(1).max(128) }),
   z.object({ kind: z.literal('note.remove'), scope, expectedRevision: z.string().min(1).max(128), entryId: z.string().min(1).max(128) }),

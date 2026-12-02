@@ -94,6 +94,10 @@ export function parityDoc(): string {
     '|---|---|---|---|---|---|',
     ...rows.map(([method, r]) => `| ${r.what} | \`${method}\` | ${cell(r.relay)} | ${cell(r.phone)} | ${ios(r)} | ${android(r)} |`),
     '',
+    'Starting a Bot conversation is a workspace action. The local Mac uses',
+    '`bots.conversations.create`; Web uses `phone:actOnBotWorkspace`',
+    'with `conversation.start`.',
+    '',
     drawParityDoc(),
   ].join('\n');
 }

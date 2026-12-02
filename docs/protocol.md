@@ -50,7 +50,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [coordinators.md](protocol/coordinators.md) | Project coordinators, Tasks and work items, Handing a project to its coordinator |
 | [runners.md](protocol/runners.md) | Other runners' threads, Other runners' threads through the backend, Asking another runner, Sharing |
 | [moves.md](protocol/moves.md) | Moving a thread to another runner, Sync, Devices |
-| [keys.md](protocol/keys.md) | Runner keys, Virtual runners |
+| [keys.md](protocol/keys.md) | Runner keys, Bot conversations on paired Web, Virtual runners |
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [bots.md](protocol/bots.md) | Bot conversations, Memory in a Bot or Group conversation, Bot memory update notifications, Creation with an initial conversation, Bot memory review and visibility, Requests between Bot conversations, Background Bot tasks, Teams and Chiefs, Groups and rounds, Scheduled Bot work, Connected devices, Workers on another Runner, Workspace moves |

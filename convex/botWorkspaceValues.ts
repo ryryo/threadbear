@@ -6,6 +6,7 @@ const botProfile = v.object({
 
 export const botWorkspaceProjection = v.object({
   ownerRunnerId: v.string(), workspaceId: v.string(), epoch: v.number(), profiles: v.array(botProfile),
+  canStartConversations: v.optional(v.literal(true)),
   notes: v.array(v.object({
     scope: v.union(v.literal('bot'), v.literal('group')), scopeId: v.string(), revision: v.string(),
     rows: v.array(v.object({ id: v.string(), text: v.string(), pinned: v.boolean() })),
@@ -30,6 +31,7 @@ const noteChange = { scope: botNoteScope, expectedRevision: v.string() };
 export const botDeviceAction = v.object({
   workspaceId: v.string(), epoch: v.number(), operationId: v.string(),
   action: v.union(
+    v.object({ kind: v.literal('conversation.start'), botId: v.string() }),
     v.object({ kind: v.literal('note.add'), ...noteChange, text: v.string() }),
     v.object({ kind: v.literal('note.edit'), ...noteChange, text: v.string(), entryId: v.string() }),
     v.object({ kind: v.literal('note.remove'), ...noteChange, entryId: v.string() }),

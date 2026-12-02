@@ -1178,6 +1178,11 @@ export class BotRuntime {
       return !group.archivedAt && group.memberIds.every(publicBot);
     };
     const unavailable = () => new RpcError(ErrorCode.notAllowed, 'This Bot work is unavailable on the connected device.');
+    if (action.kind === 'conversation.start') {
+      if (!publicBot(action.botId)) throw unavailable();
+      const conversation = conversations.create(action.botId, operationId);
+      return { outcome: 'created' as const, threadId: conversation.threadId };
+    }
     if (action.kind === 'group.post') {
       if (!publicGroup(action.groupId)) throw unavailable();
       const post = this.groups().post(action.groupId, operationId, action.text);

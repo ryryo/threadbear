@@ -14,7 +14,7 @@ import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredMod
 import { API_VERSION } from './version';
 import { pushLocale } from './pushText';
 import { botDeviceAction, botNoteTarget, botProfileEdit, botWorkspaceProjection } from './botWorkspaceValues';
-import { botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, safeBotNoteResult } from './botWorkspaceAuthority';
+import { botConversationStart, botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, safeBotNoteResult, visibleBotWorkspace, visibleStartedConversation } from './botWorkspaceAuthority';
 import { pushOff } from './pushHealth';
 import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { commandStorageIds, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, MAX_FILES_PER_COMMAND, readEventBody } from './sync';
@@ -602,7 +602,10 @@ export const command = query({
       }
     }
     const note = c.note && await erasedBotNoteCommand(ctx, c) ? 'This Bot memory note was permanently erased.' : c.note;
-    return { state: c.state, ...(note ? { note } : {}), ...(c.resultThreadId ? { threadId: c.resultThreadId } : {}), ...(result !== undefined ? { result } : {}) };
+    const start = c.kind === 'botDeviceAction' ? botConversationStart(c.args) : undefined;
+    const threadId = start && c.resultThreadId
+      ? await visibleStartedConversation(ctx, c.runnerId, c.resultThreadId, start) : c.resultThreadId;
+    return { state: c.state, ...(note ? { note } : {}), ...(threadId ? { threadId } : {}), ...(result !== undefined ? { result } : {}) };
   },
 });
 
@@ -779,16 +782,6 @@ export const botWorkspaces = query({
 
 const botWorkspaceRef = { runnerId: v.string(), workspaceId: v.string(), epoch: v.number() };
 
-async function visibleBotWorkspace(ctx: QueryCtx, { runnerId, workspaceId, epoch }: {
-  runnerId: string; workspaceId: string; epoch: number;
-}) {
-  const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
-  const workspace = row?.workspace;
-  if (!workspace || workspace.workspaceId !== workspaceId || workspace.epoch !== epoch) return undefined;
-  const owner = await botWorkspaceOwner(ctx, workspaceId);
-  return owner && owner.ownerRunnerId === runnerId && owner.epoch === epoch ? workspace : undefined;
-}
-
 export const botConversations = query({
   args: { token: v.string(), ...botWorkspaceRef, botId: v.string() },
   returns: v.array(v.object({ id: v.string(), title: v.string() })),
@@ -934,12 +927,25 @@ export const actOnBotWorkspace = mutation({
   returns: v.id('commands'),
   handler: async (ctx, { token, runnerId, input }) => {
     await checkPhoneToken(ctx, token);
+    const action = input.action;
+    if (action.kind === 'conversation.start') {
+      const workspace = await visibleBotWorkspace(ctx, { runnerId, workspaceId: input.workspaceId, epoch: input.epoch });
+      if (!workspace?.profiles.some(bot => bot.id === action.botId)) {
+        throw new ConvexError({ kind: 'notFound', message: 'That Bot is unavailable on this device.' });
+      }
+      if (!workspace.canStartConversations) {
+        throw new ConvexError({ kind: 'unavailable', message: 'The owning Runner needs an update to start Bot conversations.' });
+      }
+      if (input.operationId.length === 0 || input.operationId.length > 128) {
+        throw new ConvexError({ kind: 'badArgs', message: 'Invalid Bot operation ID.' });
+      }
+      return queue(ctx, runnerId, 'botDeviceAction', undefined, input);
+    }
     const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
     const workspace = row?.workspace;
     if (!workspace || workspace.workspaceId !== input.workspaceId || workspace.epoch !== input.epoch) {
       throw new ConvexError({ kind: 'notFound', message: 'The Bot workspace changed. Reload it before sending.' });
     }
-    const action = input.action;
     const visible = action.kind === 'group.post' ? workspace.groups.some(group => group.id === action.groupId)
       : action.kind === 'task.stop' ? workspace.tasks.some(task => task.id === action.taskId)
       : workspace.notes.some(note => note.scopeId === action.scope.id && note.scope === action.scope.kind);

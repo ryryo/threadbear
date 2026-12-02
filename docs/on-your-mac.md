@@ -1024,18 +1024,24 @@ output cannot renew image work. Rejected oversized output imports no images.
   as context. A Bot's own note adds its Bot, Thread, turn and input event to
   the memory journal. The owning Runner writes the notes files. It can mirror
   public Bot profiles, visible notes and work status to paired devices
-  through Convex. The old process forwards active Bot tool calls to the
+  through Convex. Paired Web browsers can open or start an empty conversation
+  for a public Bot and read synced Bot and Group reservation timing. The old
+  process forwards active Bot tool calls to the
   primary during a handover. Creating a backup writes a private, local file
   named `<home>/bot-backups/<backup ID>.pack` with the chosen scope's current
   notes and erasure IDs. Recovery reads these packs and checks their workspace and deletion
   records through the existing sync connection before updating the note’s
   journal. Selecting an existing Thread to attach updates its saved Bot link.
   The primary records and applies the operations.
-  Opening the profile editor starts a Runner listener on a temporary
-  `127.0.0.1` port. The owning desktop connection grants that view short-lived
-  access to three profile fields and the note count on the selected Bot. The
-  Manage button asks that same desktop connection to open the Bot's Memory tab. The listener serves the
-  bundled DS-Bot view without contacting another service for its assets.
+  Opening a Bot panel starts a Runner listener on a temporary `127.0.0.1`
+  port. The owning desktop connection grants short-lived access to the
+  selected view and its Bot, Group, conversation or workspace. Panels cover
+  Bot creation and settings, Group settings and details, notes and their
+  review, background tasks, reservations and Chief permissions. Bot settings
+  include the avatar, profile, model and effort, work folder, privacy,
+  permission limit and roster controls. The app chooses folders through its
+  own picker. Closing or changing the view ends its lease. The listener
+  serves bundled DS-Bot assets locally.
   The avatar library keeps its index and content-addressed raster files under
   `<home>/avatars/`. A Bot's chosen photo is part of its own profile.
   Its request journal and receipt store under `<home>/bots/` keep the original
@@ -1067,6 +1073,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   Giving up a delegated wait records the parent notification and any later
   reply reference in the request journal. Such records require format 10 and
   a compatible destination Runner when the workspace moves.
+  Later formats cover note erasure (11), Bot and Chief creation receipts
+  (12–13), note moves (14), Pin and Hide (15), optional Group administrators
+  (16), and Chief-managed profile fields (17). A Bot reservation that repeats
+  by elapsed time raises the required format to 18 before writing its
+  interval and first-run time. A synced store needs Convex API 132 or later.
 - **Presence** (`runner/src/presence.ts`): reads how long the keyboard and
   mouse have been idle (`ioreg`), so your phone knows whether you're at
   the Mac. A runner that signs releases with a Touch ID key also reads

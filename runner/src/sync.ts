@@ -179,7 +179,7 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 133;
+export const BACKEND_API_VERSION = 134;
 export const BOT_SCHEDULE_INTERVAL_API_VERSION = 132;
 // From this one project tasks live in Convex (project-tasks-store.ts).
 export const PROJECT_TASKS_API_VERSION = 122;
@@ -198,6 +198,7 @@ const ARTIFACT_DATA_API_VERSION = 123;
 
 export const BOT_SCHEDULE_API_VERSION = 125;
 export const BOT_WORKSPACE_API_VERSION = 126;
+const BOT_CONVERSATION_START_API_VERSION = 134;
 export const BOT_WORKER_API_VERSION = 127;
 export const BOT_NOTE_ERASURE_API_VERSION = 128;
 const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 129;
@@ -6272,7 +6273,9 @@ export class ConvexSync {
 
   private async writeBotWorkspace(): Promise<void> {
     if (!this.running) throw new Error('The Runner must reach sync to withdraw the shared Bot profile.');
-    const visible = this.deps.botWorkspace?.(text => this.scrubber.safeText(text), new Set(this.botProfilesWithdrawing.keys())) ?? null;
+    const snapshot = this.deps.botWorkspace?.(text => this.scrubber.safeText(text), new Set(this.botProfilesWithdrawing.keys())) ?? null;
+    const visible = snapshot && (this.backendApiVersion ?? 0) >= BOT_CONVERSATION_START_API_VERSION
+      ? { ...snapshot, canStartConversations: true } : snapshot;
     const signature = JSON.stringify(visible);
     if (signature === this.botProjection) return;
     await this.post('mutation', 'sync:setBotWorkspace', {
@@ -6420,6 +6423,10 @@ export class ConvexSync {
         if (!apply) throw new Error('This Runner does not support editing Bots from a connected device.');
         const result = await apply(a, value => this.scrubber.safeText(value));
         this.publishBotWorkspace();
+        if (c.kind === 'botDeviceAction' && result && typeof result === 'object' &&
+            'outcome' in result && result.outcome === 'created' && 'threadId' in result && typeof result.threadId === 'string') {
+          return { threadId: result.threadId };
+        }
         return { result };
       }
       case 'send': {

@@ -383,6 +383,16 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   "Trusting the key"; Other runners' threads). Those pins now guard
   against the owner key or the backend itself, not every runner.
 
+### Bot conversations on paired Web
+
+| Path | Who | Scope |
+|---|---|---|
+| `phone:actOnBotWorkspace`, `conversation.start` (API 134) | Paired owner token | The workspace ID, owning Runner and epoch must match. The Runner must advertise support and the Bot must be visible in that workspace. |
+| `sync:finishCommand` and `phone:command` | Owning Runner and paired owner, respectively | The owning primary creates an empty conversation with the Bot's settings via the same path as the Mac. Retries with the same operation ID reuse it. The receipt opens only that Bot's published Thread while the Bot remains visible. |
+
+The start action takes just the Bot ID inside the existing workspace envelope
+and uses the existing Bot conversation storage. It does not run a model.
+
 Who may call each function in `convex/sync.ts`. "Owner only" is the owner
 key; "its own" is any key for its own runner's rows (the owner for
 anyone's); "any runner" is any good key. Anything not sorted is owner only.
