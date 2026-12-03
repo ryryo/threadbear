@@ -640,6 +640,26 @@ Process replacement, multiple recipients, or a nonmatching installed build
 makes the feature unavailable. The phone, web, Swift, other runners and Box
 do not register as a Browser command recipient.
 
+## Page comments in a message
+
+The desktop browser attaches a page comment as an inline reference in the
+originating thread's unsent draft. A sent comment is ordinary readable
+`text` and, when available, an entry in the existing `images` list. Neither
+older clients nor the agent need to understand a special marker to read it.
+
+The owner's `threads.send` and `threads.edit` may also carry `pageComments`.
+The matching `user.message` retains this optional display information. Each
+entry has `block`, `title`, `url`, `target`, and `comment` as pairs of
+zero-based UTF-8 byte offsets, start inclusive and end exclusive, into the
+exact `text` sent. `block` is the full fallback text for that comment. The
+other pairs lie inside it, in order. `image`, when given, is a zero-based
+index in `images`. The records are in text order and do not overlap.
+Only the supported ranges and image index are projected, with no extra text,
+paths or other fields. Invalid ranges, or versions that do not support the
+display information, leave the original readable text and images in place.
+Relay projects ranges only while it can preserve the text and the image
+index. Thread-scoped RPC keys cannot set the field.
+
 ### Page annotation drawings in drafts
 
 The embedded Browser's note workflow keeps its cropped PNG in the draft as

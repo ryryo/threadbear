@@ -86,7 +86,7 @@ The first implementation used a screenshot for selection and queried the live DO
 - The runner still receives readable words and the same picture references.
   Its optional page-comment ranges let a new desktop render the same inline
   details after sending. Without those ranges a client shows the original
-  words and pictures. See [the protocol](protocol/threads.md#page-comments-in-a-message).
+  words and pictures. See [the protocol](protocol/browser-control.md#page-comments-in-a-message).
 - Keep investigation of agent access to the actual embedded tab, exclusive
   input handoff, and the local versus streamed runtime on record. BrowserBear
   login handoff continues on its existing route.
