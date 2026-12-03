@@ -5,9 +5,13 @@
 //! catalog's lease. It keeps no tab list: `release_tab` asks the catalog which
 //! profiles still have a tab, so there is not a second browser registry here.
 //!
-//! - The existing `Kind::Browser` context is passed in as
-//!   [`BrowserContexts::default_shared`] and is never created or replaced here.
-//!   That keeps today's process-local, in-memory context and its behaviour.
+//! - The existing agent-created ordinary `Kind::Browser` context is passed in
+//!   as [`BrowserContexts::default_shared`] and is never created or replaced
+//!   here. That keeps its process-local, in-memory context and behaviour.
+//! - The built-in default profile has its own persistent context here for a
+//!   person-created ordinary macOS Browser tab. Its cache path is the derived
+//!   `default` storage component directly under the canonical root, never the
+//!   root itself or the global `panels` path.
 //! - A named context is for one persistent custom profile. It shares only by
 //!   the catalog's app-owned profile identity, or by the same private
 //!   profile/owner pair. The cache path is one safe component under the
@@ -95,7 +99,6 @@ pub(crate) enum ContextError {
     NotIsolated,
     NotIsolatedTab,
     OwnerMismatch,
-    LauncherIsDefaultOnly,
     ContextIdentityChanged,
     Path(PathError),
     CreateFailed,
@@ -189,8 +192,8 @@ impl ContextRoot {
 
     /// Resolves one app-owned storage component under the canonical root.
     /// Existing entries are canonicalized as well, so a symlink that leads
-    /// outside the root is refused. A missing entry is allowed: CEF and the
-    /// parent decide when it may be created, after the real test.
+    /// outside the root is refused. A missing entry is allowed: CEF creates
+    /// it only for a checked persistent context.
     pub(crate) fn named_path(&self, storage: &StorageId) -> Result<PathBuf, PathError> {
         let root_now =
             std::fs::canonicalize(&self.canonical).map_err(|_| PathError::RootUnavailable)?;
@@ -319,11 +322,10 @@ impl<F: ContextFactory> BrowserContexts<F> {
         existing.clone()
     }
 
-    /// The context a current lease selects: an app-owned named profile or a
-    /// temporary context for its own isolated tab. The launcher profile is
-    /// refused here; its existing in-memory context stays outside this seam.
-    /// A named context comes with its shared readiness; a temporary one is
-    /// already usable, so its readiness is immediate.
+    /// The context a current lease selects: a persistent named/default profile
+    /// or a temporary context for its own isolated tab. A persistent context
+    /// comes with its shared readiness; a temporary one is already usable, so
+    /// its readiness is immediate.
     pub(crate) fn for_lease(
         &mut self,
         catalog: &ProfileCatalog,
@@ -336,8 +338,9 @@ impl<F: ContextFactory> BrowserContexts<F> {
             .profile(lease.profile())
             .ok_or(ContextError::UnknownProfile)?;
         match profile.storage() {
-            Some(PersistentStorage::AppOwned(_)) => self.named_ready(catalog, lease),
-            Some(PersistentStorage::Launcher) => Err(ContextError::LauncherIsDefaultOnly),
+            Some(PersistentStorage::AppOwned(_)) | Some(PersistentStorage::Launcher) => {
+                self.named_ready(catalog, lease)
+            }
             None => self
                 .temporary(catalog, lease)
                 .map(|handle| (handle, ContextReady::ready())),
@@ -374,12 +377,14 @@ impl<F: ContextFactory> BrowserContexts<F> {
             return Err(ContextError::NotPersistent);
         }
         let storage = match profile.storage() {
-            Some(PersistentStorage::AppOwned(storage)) => storage,
-            Some(PersistentStorage::Launcher) => return Err(ContextError::LauncherIsDefaultOnly),
+            Some(PersistentStorage::AppOwned(storage)) => storage.clone(),
+            // The human default is persistent in exactly one validated child
+            // of the canonical root. It is not the root or global panels path.
+            Some(PersistentStorage::Launcher) => StorageId::for_profile(profile.id()),
             None => return Err(ContextError::NotPersistent),
         };
         let key = NamedContextKey::for_lease(catalog, lease)?;
-        let path = self.root.named_path(storage)?;
+        let path = self.root.named_path(&storage)?;
 
         if let Some(slot) = self.named.get_mut(&key) {
             if slot.path != path {
@@ -468,9 +473,9 @@ impl<F: ContextFactory> BrowserContexts<F> {
         released
     }
 
-    /// Drops every named and temporary handle. The existing default context
-    /// is not stored here and is unaffected. Call after closing pages and
-    /// before CEF shutdown.
+    /// Drops every persistent and temporary handle held here. The separate
+    /// agent ordinary in-memory context is not stored here and is unaffected.
+    /// Call after closing pages and before CEF shutdown.
     pub(crate) fn release_all(&mut self) -> usize {
         let released = self.named.len() + self.temporary.len();
         self.named.clear();
@@ -588,6 +593,7 @@ mod tests {
         fail_named: bool,
         fail_temporary: bool,
         live: Rc<Cell<usize>>,
+        named_paths: Rc<std::cell::RefCell<Vec<PathBuf>>>,
     }
 
     impl FakeFactory {
@@ -599,6 +605,7 @@ mod tests {
                 fail_named: false,
                 fail_temporary: false,
                 live: Rc::new(Cell::new(0)),
+                named_paths: Rc::new(std::cell::RefCell::new(Vec::new())),
             }
         }
     }
@@ -606,11 +613,12 @@ mod tests {
     impl ContextFactory for FakeFactory {
         type Handle = FakeHandle;
 
-        fn create_named(&mut self, _cache_path: &Path) -> Option<(Self::Handle, ContextReady)> {
+        fn create_named(&mut self, cache_path: &Path) -> Option<(Self::Handle, ContextReady)> {
             if self.fail_named {
                 return None;
             }
             self.named_created += 1;
+            self.named_paths.borrow_mut().push(cache_path.to_path_buf());
             let id = self.next;
             self.next += 1;
             Some((FakeHandle::new(id, &self.live), ContextReady::ready()))
@@ -850,6 +858,32 @@ mod tests {
     }
 
     #[test]
+    fn the_human_default_has_one_persistent_child_context() {
+        let root = TempRoot::new("human-default");
+        let mut catalog = ProfileCatalog::new();
+        let default = ProfileId::default_profile();
+        let first = catalog
+            .assign_tab(tab("tab-first"), owner("thread-a"), &default)
+            .unwrap();
+        let second = catalog
+            .assign_tab(tab("tab-second"), owner("thread-b"), &default)
+            .unwrap();
+        let factory = FakeFactory::new();
+        let paths = factory.named_paths.clone();
+        let mut contexts = BrowserContexts::new(ContextRoot::new(root.path()).unwrap(), factory);
+
+        let a = contexts.named(&catalog, &first).unwrap();
+        let b = contexts.named(&catalog, &second).unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(contexts.named_len(), 1);
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let expected = canonical.join(StorageId::for_profile(&default).as_str());
+        assert_eq!(paths.borrow().as_slice(), std::slice::from_ref(&expected));
+        assert_ne!(expected, canonical);
+        assert_eq!(expected.parent(), Some(canonical.as_path()));
+    }
+
+    #[test]
     fn named_and_temporary_do_not_cross_profile_kinds() {
         let root = TempRoot::new("kinds");
         let mut catalog = ProfileCatalog::new();
@@ -868,10 +902,7 @@ mod tests {
         let factory = FakeFactory::new();
         let mut contexts = BrowserContexts::new(ContextRoot::new(root.path()).unwrap(), factory);
 
-        assert_eq!(
-            contexts.named(&catalog, &launcher_lease).unwrap_err(),
-            ContextError::LauncherIsDefaultOnly
-        );
+        assert!(contexts.named(&catalog, &launcher_lease).is_ok());
         assert_eq!(
             contexts.temporary(&catalog, &work_lease).unwrap_err(),
             ContextError::NotIsolated

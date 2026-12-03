@@ -849,6 +849,8 @@ impl AgentBrowser {
 struct ClosedTab {
     url: String,
     #[cfg(target_os = "macos")]
+    agent_ephemeral: bool,
+    #[cfg(target_os = "macos")]
     binding: Option<crate::web_panels::named_profiles::NamedBinding>,
 }
 
@@ -1025,6 +1027,8 @@ impl BrowserPaneState {
         }
         let closed = self.closed.entry(thread.to_owned()).or_default();
         closed.push(ClosedTab {
+            #[cfg(target_os = "macos")]
+            agent_ephemeral: tab.agent_ephemeral,
             url: page
                 .map(|p| p.address())
                 .filter(|url| !url.is_empty())
@@ -2162,7 +2166,7 @@ impl SidePane {
 
     /// A new empty tab, its address bar ready to type in. A conversation's
     /// explicit default profile is used when it has one; otherwise this is the
-    /// existing normal tab. No existing tab changes context.
+    /// person's ordinary tab. No existing tab changes context.
     fn browser_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
@@ -2193,8 +2197,8 @@ impl SidePane {
         self.browser_new_normal_tab(window, cx);
     }
 
-    /// The explicit Normal tab entry always uses the existing normal context,
-    /// whatever the conversation's named default is.
+    /// The explicit Normal tab entry always uses the person's ordinary
+    /// profile, whatever the conversation's named default is.
     fn browser_new_normal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.thread(cx) else {
             return;
@@ -2228,8 +2232,16 @@ impl SidePane {
             .unwrap_or(tab.url);
         #[cfg(target_os = "macos")]
         let opened = match tab.binding.clone() {
-            Some(binding) => crate::web_panels::browser_add_named(thread, &url, binding, cx),
-            None => crate::web_panels::browser_add_mode(thread, &url, tab.isolated, cx),
+            Some(binding) if !binding.profile().is_default() => {
+                crate::web_panels::browser_add_named(thread, &url, binding, cx)
+            }
+            _ => crate::web_panels::browser_add_mode_origin(
+                thread,
+                &url,
+                tab.isolated,
+                tab.agent_ephemeral,
+                cx,
+            ),
         };
         #[cfg(not(target_os = "macos"))]
         let opened = crate::web_panels::browser_add_mode(thread, &url, tab.isolated, cx);
@@ -2260,10 +2272,16 @@ impl SidePane {
         };
         #[cfg(target_os = "macos")]
         let opened = match closed.binding.clone() {
-            Some(binding) => {
+            Some(binding) if !binding.profile().is_default() => {
                 crate::web_panels::browser_add_named(&thread.id, &closed.url, binding, cx)
             }
-            None => crate::web_panels::browser_add(&thread.id, &closed.url, cx),
+            _ => crate::web_panels::browser_add_mode_origin(
+                &thread.id,
+                &closed.url,
+                false,
+                closed.agent_ephemeral,
+                cx,
+            ),
         };
         #[cfg(not(target_os = "macos"))]
         let opened = crate::web_panels::browser_add(&thread.id, &closed.url, cx);

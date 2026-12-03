@@ -36,6 +36,25 @@ Feature: Named Browser profiles in the Browser pane
     When I open a named Browser tab in "Work notes"
     Then the selected named tab can load a page
 
+
+  # Signed fixture only: synthetic loopback storage and cookies, including a
+  # session-only cookie. The human tab is driven through the person's UI path;
+  # agent commands must neither list nor read it. No real profile or login is used.
+  @browser.profiles @browser.default_profile @panel.web @web-runtime @web-runtime-fresh
+  Scenario: The human normal profile survives restart and stays private from agents
+    When I open the conversation "Morning brief" in its Browser
+    And I open a fresh normal Browser tab at the home fixture
+    And I seed human default sign-in data as "human-login"
+    Then the selected Browser tab has human default sign-in data "human-login"
+    And the agent cannot list or read the remembered human default tab
+    When the agent opens an ordinary Browser tab at the home fixture
+    Then the agent ordinary Browser tab cannot read human default sign-in data
+    When the app is quit and opened again
+    And I show the restored embedded Browser pane
+    Then the restored agent ordinary tab cannot read human default sign-in data
+    And the restored human default tab has sign-in data "human-login"
+    And the agent cannot list or read the remembered human default tab
+
   @browser.profiles @panel.web @web-runtime @web-runtime-fresh
   Scenario: Rename a named profile, choose it for new tabs, and remove it after confirming
     Given the Browser has two live tabs in this thread

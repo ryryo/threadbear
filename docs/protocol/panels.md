@@ -309,8 +309,35 @@ plaintext state is part of the named-profile contract.
 
 The app keeps one named-profile controller, lazily initialized from the
 canonical Browser profile root. It restores the named catalog without opening
-every context. The launcher/default context and temporary (`isolated`) tabs
-keep their existing behavior; a named request never falls back to either.
+every context. Temporary (`isolated`) tabs keep their existing in-memory
+behavior; a named request never falls back to them or to another context.
+
+On macOS, a person-created ordinary Browser tab uses the one device-local
+persistent default Browser profile. Its CEF cache path is the single validated
+app-owned component derived from the built-in `default` profile directly under
+the canonical Browser profile root. It is never the root itself, never the
+global or `panels` context, and a context-startup or path failure leaves the
+tab unopened rather than falling back. Session cookies persist with the rest
+of that profile. No data is migrated: ordinary tabs before this change had an
+in-memory context with nothing on disk to copy.
+
+An agent-created ordinary Browser tab keeps the pre-existing process-local,
+in-memory ordinary context, shared only with other agent-created ordinary
+tabs. Agent-created ordinary tabs keep that provenance when duplicated,
+reopened or restored. Saved ordinary tabs from before provenance existed are
+person-created ordinary tabs on restore, because their old context was memory
+only. The durable marker is only `agentEphemeral: true`; its absence means the
+person's private default, never the reverse. A named profile remains the only
+explicit profile-sharing route.
+
+The person's persistent default is private from Browser agent commands. List
+filters it before returning page data, and a direct command naming its tab is
+refused as unavailable before the page is fetched or read. This includes URL,
+title, snapshot, screenshot, diagnostics, environment, attachment, download
+and every action. The boundary does not depend on selection, visibility,
+focus or the current control handoff. An agent cannot address the persistent
+default with `profileId` or implicitly by opening an ordinary tab. Human use,
+annotation, restore and the explicit named override are unchanged.
 
 - A conversation sees only named persistent profiles owned by `app` or by
   that conversation. They are ordered by exact display label, then stable id.
@@ -330,8 +357,9 @@ keep their existing behavior; a named request never falls back to either.
   tabs, marked with a star in the Profiles menu. It is not a global default,
   not inferred from the last used tab, and never rebinds an existing tab. The
   Normal tab entry and the adjacent plus button still exist: Normal always
-  opens the existing normal context, and plus uses the named default only when
-  the conversation explicitly set one.
+  opens the person's persistent ordinary profile, and plus uses the named
+  default only when the conversation explicitly set one. A corrupted named
+  selection is still a refusal, never a silent persistent-default open.
 - Renaming changes exactly one bounded display label in the catalog and its
   metadata file. The app-minted id, its derived storage name and all site data
   stay unchanged, so open and saved tab references keep working.

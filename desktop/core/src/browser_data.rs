@@ -6,8 +6,10 @@
 //! credential store; this module only gives it typed identities and the
 //! checks that keep those things apart:
 //!
-//! - The launcher's existing profile (`Layout::profile`) is the one default.
-//!   It is never deleted or renamed by this module.
+//! - The built-in default profile is never deleted or renamed by this module.
+//!   On macOS its human Browser context uses one derived child of the
+//!   canonical profile root; agent-created ordinary tabs keep their separate
+//!   in-memory context outside this profile seam.
 //! - Custom persistent profiles get a stable, app-owned [`StorageId`]. The
 //!   parent joins it under its own profiles root; a client-supplied id is
 //!   never a path.
@@ -222,10 +224,10 @@ impl DocumentId {
     }
 }
 
-/// A stable, app-owned directory name for a custom persistent profile.
-/// It is derived from the profile id, never accepted as a path, and always a
-/// single ordinary component. The launcher profile is not represented by one:
-/// it keeps using `web_runtime::Layout::profile()`.
+/// A stable, app-owned directory name for a persistent profile. It is derived
+/// from the profile id, never accepted as a path, and always a single ordinary
+/// component. For the built-in default it names the human persistent context's
+/// dedicated child of the canonical root, not the root itself.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StorageId(String);
 
@@ -329,8 +331,9 @@ pub struct PersistentProfile {
 }
 
 impl PersistentProfile {
-    /// `default` is the existing launcher profile; every other id gets a new
-    /// app-owned storage name.
+    /// `default` keeps the launcher storage kind; its macOS human Browser
+    /// context derives the same narrow storage name at the CEF seam. Every
+    /// other id gets a new app-owned storage name.
     pub fn new(id: ProfileId, label: ProfileLabel) -> Self {
         let storage = if id.is_default() {
             PersistentStorage::Launcher

@@ -139,8 +139,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   folders (Preview or Markdown, list or icons, the sort, hidden files) in
   `desktop-files.json`, the section and file or folder each thread's pane
   was left on (its last 300 threads) in `desktop-pane.json`, the Browser
-  tabs each thread had open (order, selected tab, pins and safe addresses,
-  never query strings, fragments, page contents, element references or agent
+  tabs each thread had open (order, selected tab, pins, safe addresses and
+  the narrow `agentEphemeral` marker for an agent-created ordinary tab, never
+  query strings, fragments, page contents, element references, cookies or agent
   control state) in `desktop-browser-tabs.json`, and the deployment each Convex panel shows in
   `desktop-web-panels.json`. Every file it writes there (those, and its
   drafts, review drafts, crash and hang records) is readable by your account

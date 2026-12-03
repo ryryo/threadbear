@@ -89,6 +89,10 @@ pub(crate) struct BrowserTab {
     pub(crate) url: String,
     pub(crate) control: Rc<crate::browser_direct::TabControl>,
     pub(crate) isolated: bool,
+    /// Whether this ordinary tab came from an agent Browser open. Only that
+    /// provenance uses the process-local agent context; a person-created
+    /// ordinary tab is the private persistent default on macOS.
+    pub(crate) agent_ephemeral: bool,
     /// The named profile this tab opened with. A tab never changes it.
     #[cfg(target_os = "macos")]
     pub(crate) profile: Option<ProfileId>,
@@ -101,6 +105,20 @@ pub(crate) struct BrowserTab {
 }
 
 impl BrowserTab {
+    /// The person-created ordinary profile is private from Browser agent
+    /// commands. This is provenance and profile shape only: never focus,
+    /// selection, visibility or the current control handoff.
+    pub(crate) fn agent_private(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            !self.isolated && self.profile.is_none() && !self.agent_ephemeral
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn profile_id(&self) -> Option<&ProfileId> {
         #[cfg(target_os = "macos")]
         {
@@ -253,6 +271,7 @@ impl BrowserTabs {
             url: url.to_owned(),
             control: Rc::default(),
             isolated: false,
+            agent_ephemeral: false,
             #[cfg(target_os = "macos")]
             profile: None,
             #[cfg(target_os = "macos")]
@@ -1052,7 +1071,7 @@ impl WebPanels {
         #[cfg(target_os = "macos")]
         let opened = match self.named_tab(&key) {
             Some((thread, id, Some(binding))) => {
-                match self.prepare_named_page(&thread, &id, &binding, file_host) {
+                match self.prepare_named_page(&thread, &id, &binding, file_host, cx) {
                     Ok(prepared) => match prepared.ready_now() {
                         Some(Ok(())) => prepared.open(parent, &url).map_err(named_host_error),
                         Some(Err(error)) => Err(named_host_error(error)),
@@ -1141,14 +1160,27 @@ impl WebPanels {
 
     #[cfg(target_os = "macos")]
     fn prepare_named_page(
-        &self,
+        &mut self,
         thread: &str,
         id: &str,
         binding: &named_profiles::NamedBinding,
         file_host: Option<Arc<dyn threadbear_web::FileAttachmentHost>>,
+        cx: &App,
     ) -> Result<PreparedPage, String> {
         let owner = OwnerId::parse(thread).map_err(|_| named_stage_error())?;
         let tab = TabId::parse(id).map_err(|_| named_stage_error())?;
+        let root = web_runtime::runtime(cx)
+            .and_then(|runtime| {
+                runtime
+                    .read(cx)
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.profile())
+            })
+            .ok_or_else(named_stage_error)?;
+        self.named_profiles
+            .ensure_host(&root)
+            .map_err(|_| named_stage_error())?;
         self.named_profiles
             .prepare_page_with_file_host(&owner, binding, tab, file_host)
             .map_err(named_profile_error)
@@ -1311,7 +1343,7 @@ impl WebPanels {
     ) -> Option<(String, String, Option<named_profiles::NamedBinding>)> {
         let (thread, id) = key.strip_prefix("browser:")?.rsplit_once(':')?;
         let tab = self.browser_tabs.get(thread, id)?;
-        tab.profile
+        tab.binding
             .as_ref()
             .map(|_| (thread.to_owned(), id.to_owned(), tab.binding.clone()))
     }
@@ -2086,31 +2118,51 @@ pub(crate) fn restore_browser_lifetime_named(
         let mut restored = p
             .browser_tabs
             .restore_lifetime_with(record, |profile| available.contains(profile));
-        let Some(owner) = owner else {
-            return restored;
-        };
         let ids = restored.ids.clone();
         let profiles = restored.profiles.clone();
         let mut invalid = HashSet::new();
-        for (id, saved) in ids.iter().zip(profiles.iter()) {
-            let Some(saved) = saved.as_deref() else {
-                continue;
-            };
-            match p.named_profiles.restore_reference(&owner, saved) {
-                Ok(binding) => {
-                    let Some(tab) = p
-                        .browser_tabs
-                        .tabs
-                        .get_mut(&record.thread)
-                        .and_then(|tabs| tabs.iter_mut().find(|tab| &tab.id == id))
-                    else {
+        if let Some(owner) = owner {
+            for (id, saved) in ids.iter().zip(profiles.iter()) {
+                let binding = match saved.as_deref() {
+                    Some(saved) => p.named_profiles.restore_reference(&owner, saved),
+                    None => {
+                        let agent_ephemeral = p
+                            .browser_tabs
+                            .get(&record.thread, id)
+                            .is_some_and(|tab| tab.agent_ephemeral);
+                        if agent_ephemeral {
+                            continue;
+                        }
+                        p.named_profiles.human_default_reference(&owner)
+                    }
+                };
+                match binding {
+                    Ok(binding) => {
+                        let Some(tab) = p
+                            .browser_tabs
+                            .tabs
+                            .get_mut(&record.thread)
+                            .and_then(|tabs| tabs.iter_mut().find(|tab| &tab.id == id))
+                        else {
+                            invalid.insert(id.clone());
+                            continue;
+                        };
+                        if saved.is_some() {
+                            tab.profile = Some(binding.profile().clone());
+                        }
+                        tab.binding = Some(binding);
+                    }
+                    Err(_) => {
                         invalid.insert(id.clone());
-                        continue;
-                    };
-                    tab.profile = Some(binding.profile().clone());
-                    tab.binding = Some(binding);
+                    }
                 }
-                Err(_) => {
+            }
+        } else {
+            for id in &ids {
+                if p.browser_tabs
+                    .get(&record.thread, id)
+                    .is_some_and(|tab| !tab.agent_ephemeral)
+                {
                     invalid.insert(id.clone());
                 }
             }
@@ -2219,12 +2271,47 @@ pub(crate) fn browser_add_mode(
     isolated: bool,
     cx: &mut App,
 ) -> Option<BrowserTab> {
+    browser_add_mode_origin(thread, url, isolated, false, cx)
+}
+
+pub(crate) fn browser_add_agent_mode(
+    thread: &str,
+    url: &str,
+    isolated: bool,
+    cx: &mut App,
+) -> Option<BrowserTab> {
+    browser_add_mode_origin(thread, url, isolated, true, cx)
+}
+
+pub(crate) fn browser_add_mode_origin(
+    thread: &str,
+    url: &str,
+    isolated: bool,
+    agent_ephemeral: bool,
+    cx: &mut App,
+) -> Option<BrowserTab> {
     panels(cx)?.update(cx, |p, cx| {
+        #[cfg(target_os = "macos")]
+        let human_default = if !isolated && !agent_ephemeral {
+            let owner = OwnerId::parse(thread).ok()?;
+            Some(p.named_profiles.human_default_reference(&owner).ok()?)
+        } else {
+            None
+        };
         let mut tab = p.browser_tabs.add(thread, url)?;
-        if isolated {
+        {
             let stored = p.browser_tabs.tabs.get_mut(thread)?.last_mut()?;
-            stored.isolated = true;
-            tab.isolated = true;
+            stored.agent_ephemeral = agent_ephemeral;
+            tab.agent_ephemeral = agent_ephemeral;
+            if isolated {
+                stored.isolated = true;
+                tab.isolated = true;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(binding) = human_default {
+                stored.binding = Some(binding.clone());
+                tab.binding = Some(binding);
+            }
         }
         cx.notify();
         Some(tab)
@@ -3376,8 +3463,8 @@ pub(crate) fn open_background_browser(
     }
     let parent = native_view(window).ok_or("The Browser's window has no native view.")?;
     let panels = panels(cx).ok_or("The web runtime is unavailable.")?;
-    let tab =
-        browser_add_mode(thread, url, isolated, cx).ok_or("Could not allocate a Browser tab.")?;
+    let tab = browser_add_agent_mode(thread, url, isolated, cx)
+        .ok_or("Could not allocate a Browser tab.")?;
     let key = browser_key(thread, &tab.id);
     let made = panels.update(cx, |p, cx| {
         p.making.insert(key.clone());
@@ -5563,5 +5650,32 @@ mod keyboard_tests {
         for holder in [KeyboardHolder::App, KeyboardHolder::Page] {
             assert!(!super::reclaim_keyboard(holder));
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod browser_privacy_tests {
+    use super::*;
+    use threadbear_core::browser_data::ProfileId;
+
+    fn tab(isolated: bool, named: bool, agent_ephemeral: bool) -> BrowserTab {
+        BrowserTab {
+            id: "tab-test".to_owned(),
+            url: "https://fixture.test/".to_owned(),
+            control: Rc::default(),
+            isolated,
+            agent_ephemeral,
+            profile: named.then(|| ProfileId::parse("work").unwrap()),
+            binding: None,
+            file_host: BrowserFileHostSlot::new("thread-test", "tab-test"),
+        }
+    }
+
+    #[test]
+    fn only_the_human_persistent_ordinary_tab_is_private_from_agents() {
+        assert!(tab(false, false, false).agent_private());
+        assert!(!tab(false, false, true).agent_private());
+        assert!(!tab(true, false, false).agent_private());
+        assert!(!tab(false, true, false).agent_private());
     }
 }

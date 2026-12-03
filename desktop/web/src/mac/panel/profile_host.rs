@@ -8,11 +8,13 @@
 //! from `Drop`, after `PanelPage` has ended its CEF browser.
 //!
 //! Only the Browser tab uses this seam. [`PanelPage::open`] with
-//! `Kind::Browser` keeps its existing process-local, in-memory context; a page
-//! opened here must select a persistent app-owned profile or an isolated
-//! profile for this tab. A launcher profile is refused, so there is no second
-//! default context. Patch pages, the Convex dashboard and sealed previews stay
-//! in their existing code paths and cannot be given one of these contexts.
+//! `Kind::Browser` keeps its existing process-local, in-memory context for an
+//! agent-created ordinary tab; a page opened here selects a persistent
+//! app-owned profile, the one persistent human default profile, or an isolated
+//! profile for this tab. The human default gets its own validated persistent
+//! child under the canonical root. Patch pages, the Convex dashboard and
+//! sealed previews stay in their existing code paths and cannot be given one
+//! of these contexts.
 //!
 //! A selected profile must exist in this catalog, belong to the app or to the
 //! same owner as the tab, and its lease must be the tab's current binding. A
@@ -25,9 +27,8 @@
 //! `mac/host.rs` also passes to CEF as `root_cache_path`. The existing
 //! owner-only profile directory setup is reused; this module does not create,
 //! delete or inspect user data, cookies, credentials or ordinary browser
-//! files. Until a real signed CEF test with disposable roots proves named
-//! profile isolation, callers must not enable this product path against the
-//! user's real profile.
+//! files. Signed coverage uses disposable loopback roots, never the user's
+//! real browser profile or credentials.
 //!
 //! Named profiles persist only as an app-minted id, bounded label and owner in
 //! `browser_profile_catalog_file`'s one versioned owner-only file. The launcher
@@ -46,8 +47,8 @@ use cef::RequestContext;
 use futures::channel::mpsc;
 use threadbear_core::browser_data::{
     BrowserProfile, Capability, DataRefusal, DataRequest, DataTarget, Grant, Origin, OwnerId,
-    PersistentStorage, Principal, ProfileCatalog, ProfileError, ProfileId, ProfileLabel,
-    ProfileLease, SiteDataClearPlan, SiteDataType, TabId,
+    Principal, ProfileCatalog, ProfileError, ProfileId, ProfileLabel, ProfileLease,
+    SiteDataClearPlan, SiteDataType, TabId,
 };
 use threadbear_core::browser_profile_catalog_file::{self, CatalogFileError};
 
@@ -108,7 +109,10 @@ impl fmt::Display for ProfileHostError {
             Self::UnknownProfile => write!(f, "the selected browser profile is not known"),
             Self::NotOwner => write!(f, "the selected browser profile belongs to another owner"),
             Self::DefaultProfile => {
-                write!(f, "the default Browser profile keeps its existing context")
+                write!(
+                    f,
+                    "the default Browser profile is not available for that use"
+                )
             }
             Self::TabInUse => write!(f, "the Browser tab already has a profile"),
             Self::LeaseStale => write!(f, "the Browser tab's profile binding is stale"),
@@ -261,8 +265,8 @@ impl ProfileHost {
     }
 
     /// Reconstructs the named profiles from the versioned owner-only file
-    /// under this host's canonical root. The default and any isolated
-    /// profiles stay as they are; no CEF context is opened. Call this once at
+    /// under this host's canonical root. Isolated profiles stay as they are;
+    /// no CEF context is opened. Call this once at
     /// startup, before Browser tabs are bound.
     pub fn load_named_profiles(&self) -> Result<usize, ProfileHostError> {
         let root = self
@@ -295,7 +299,7 @@ impl ProfileHost {
 
     /// Opens a Browser page in `parent` with the selected named or isolated
     /// context. The returned page owns the context lease and releases it when
-    /// the page is dropped. This never uses the default Browser context.
+    /// the page is dropped. This never falls back to another Browser context.
     ///
     /// A named context that CEF has not initialized yet is refused with
     /// [`ProfileHostError::ContextNotReady`]: callers that can wait use
@@ -372,9 +376,9 @@ impl ProfileHost {
         })
     }
 
-    /// Drops every named and temporary context. Call after the Browser pages
-    /// have been dropped and before CEF shutdown. The launcher and sealed
-    /// contexts are not held here and are untouched.
+    /// Drops every persistent-profile and temporary context held here. Call
+    /// after the Browser pages have been dropped and before CEF shutdown. The
+    /// separate agent ordinary and sealed contexts are not held here.
     pub fn release_all(&self) -> usize {
         self.state.borrow_mut().contexts.release_all()
     }
@@ -384,16 +388,9 @@ impl ProfileHost {
         selection: &ProfileSelection,
     ) -> Result<(ProfileContext, ContextReady), ProfileHostError> {
         let mut state = self.state.borrow_mut();
-        let is_default = {
-            let profile = state
-                .catalog
-                .profile(&selection.profile)
-                .ok_or(ProfileHostError::UnknownProfile)?;
-            matches!(profile.storage(), Some(PersistentStorage::Launcher))
-        };
-        if is_default {
-            return Err(ProfileHostError::DefaultProfile);
-        }
+        // The built-in default is allowed only as the app-owned persistent
+        // human profile. It is never returned as a fallback: the selection
+        // must name it exactly, and the owner check below still applies.
         let owner = state
             .catalog
             .profile_owner(&selection.profile)
@@ -535,7 +532,6 @@ impl ProfileHostError {
             ContextError::StaleLease => Self::LeaseStale,
             ContextError::NotIsolatedTab => Self::IsolatedTabMismatch,
             ContextError::OwnerMismatch => Self::NotOwner,
-            ContextError::LauncherIsDefaultOnly => Self::DefaultProfile,
             ContextError::NotPersistent
             | ContextError::NotIsolated
             | ContextError::ContextIdentityChanged

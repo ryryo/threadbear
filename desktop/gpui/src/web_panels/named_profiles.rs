@@ -586,6 +586,22 @@ impl NamedProfiles {
         })
     }
 
+    /// A fresh reference to the built-in persistent default for a person's
+    /// ordinary tab. It is not a named profile, is never listed or restored
+    /// from agent input, and carries no saved metadata. The host still checks
+    /// owner, lease and context readiness before opening a page.
+    pub(crate) fn human_default_reference(
+        &mut self,
+        conversation: &OwnerId,
+    ) -> Result<NamedBinding, NamedProfileError> {
+        let generation = self.next_generation()?;
+        Ok(NamedBinding {
+            owner: conversation.clone(),
+            profile: ProfileId::default_profile(),
+            generation,
+        })
+    }
+
     #[allow(
         dead_code,
         reason = "the parent's named-profile selector reads this API; core state paths are tested"
@@ -725,7 +741,9 @@ impl NamedProfiles {
         if &binding.owner != conversation {
             return Err(NamedProfileError::WrongBinding);
         }
-        self.verify(conversation, &binding.profile)?;
+        if !binding.profile.is_default() {
+            self.verify(conversation, &binding.profile)?;
+        }
         let host = self.require_host()?;
         host.prepare_page_with_file_host(binding.selection(tab), file_host)
             .map_err(NamedProfileError::Host)
@@ -746,7 +764,9 @@ impl NamedProfiles {
         if &binding.owner != conversation {
             return Err(NamedProfileError::WrongBinding);
         }
-        self.verify(conversation, &binding.profile)?;
+        if !binding.profile.is_default() {
+            self.verify(conversation, &binding.profile)?;
+        }
         let host = self.require_host()?;
         host.open_page(parent, url, binding.selection(tab))
             .map_err(NamedProfileError::Host)

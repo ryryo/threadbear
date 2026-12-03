@@ -22,6 +22,10 @@ type ProfileWorld = ThreadbearWorld & {
   cloneSourceUrl?: string;
   cloneDraft?: string;
   siteTabs?: Record<string, string>;
+  humanDefaultTab?: string;
+  humanDefaultUrl?: string;
+  agentOrdinaryTab?: string;
+  agentOrdinaryUrl?: string;
 };
 
 const browserTabs = (d: Dump): BrowserTab[] =>
@@ -43,6 +47,30 @@ async function evalSelected(world: ProfileWorld, js: string): Promise<unknown> {
   }));
   return (JSON.parse(raw) as { value?: unknown }).value;
 }
+
+async function evalTab(world: ProfileWorld, id: string, js: string): Promise<unknown> {
+  assert.ok(world.directThread, 'the Browser was not opened for a thread');
+  const raw = okValue(await world.app.do({
+    cmd: 'webPanel',
+    do: 'eval',
+    key: `browser:${world.directThread}:${id}`,
+    js,
+  }));
+  return (JSON.parse(raw) as { value?: unknown }).value;
+}
+
+async function agentDirect(world: ProfileWorld, command: Record<string, unknown>): Promise<Record<string, unknown>> {
+  assert.ok(world.directThread, 'the Browser was not opened for a thread');
+  return JSON.parse(okValue(await world.app.do({
+    cmd: 'mock', method: 'browserDirect', params: { threadId: world.directThread, command },
+  }))) as Record<string, unknown>;
+}
+
+const humanDataScript = `({
+  local: localStorage.getItem('tb-human-login'),
+  persistentCookie: document.cookie.split('; ').find(part => part.startsWith('tb-human-persistent=')) ?? null,
+  sessionCookie: document.cookie.split('; ').find(part => part.startsWith('tb-human-session=')) ?? null
+})`;
 
 async function ensureBrowser(world: ProfileWorld, title: string): Promise<void> {
   // A profile menu from the conversation we are leaving is not this one's.
@@ -619,4 +647,137 @@ Then('the Browser reset notice names the selected origin', async function (this:
   assert.ok(tab?.url, 'the selected Browser tab has an origin');
   const origin = new URL(tab.url).origin;
   await waitForSiteDataNotice(this, `Reset site data for ${origin}`);
+});
+
+
+When('I open a fresh normal Browser tab at the home fixture', async function (this: ProfileWorld) {
+  await openProfileMenu(this);
+  const before = browserTabs(await this.app.dump() as BrowserDump).length;
+  await this.app.do({ cmd: 'click', title: 'Normal tab' });
+  await this.until('a fresh normal Browser tab', d => {
+    const tab = selectedTab(d);
+    return tab && browserTabs(d).length > before && !tab.profile ? d : undefined;
+  });
+  const url = new URL(sites().home).href;
+  await this.app.do({ cmd: 'type', text: url, here: true });
+  await this.app.do({ cmd: 'return' });
+  await this.until('the normal Browser tab at the home fixture', d => {
+    const tab = selectedTab(d);
+    return tab?.url === url && tab.title === 'Panel home' && tab.loading === false ? d : undefined;
+  }, 25_000);
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the fresh normal Browser tab is selected');
+  this.humanDefaultTab = tab.id;
+  this.humanDefaultUrl = url;
+});
+
+When('I seed human default sign-in data as {string}', async function (this: ProfileWorld, value: string) {
+  await evalSelected(this, `(() => {
+    const value = ${JSON.stringify(value)};
+    localStorage.setItem('tb-human-login', value);
+    document.cookie = 'tb-human-persistent=' + encodeURIComponent(value) + '; Path=/; Max-Age=3600';
+    document.cookie = 'tb-human-session=' + encodeURIComponent(value) + '; Path=/';
+    return true;
+  })()`);
+});
+
+Then('the selected Browser tab has human default sign-in data {string}', async function (this: ProfileWorld, value: string) {
+  assert.deepEqual(await evalSelected(this, humanDataScript), {
+    local: value,
+    persistentCookie: `tb-human-persistent=${encodeURIComponent(value)}`,
+    sessionCookie: `tb-human-session=${encodeURIComponent(value)}`,
+  });
+});
+
+Then('the agent cannot list or read the remembered human default tab', async function (this: ProfileWorld) {
+  const id = this.humanDefaultTab;
+  assert.ok(id, 'the human default tab was not remembered');
+  const listed = await agentDirect(this, { action: 'list' });
+  assert.equal(listed.status, 'done');
+  assert.ok(!((listed.tabs as { id: string }[] | undefined) ?? []).some(tab => tab.id === id),
+    'the private human tab appeared in the agent list');
+  for (const action of ['snapshot', 'screenshot', 'diagnostics']) {
+    const result = await agentDirect(this, { action, tab: id });
+    assert.notEqual(result.status, 'done', `${action} read the private human tab: ${JSON.stringify(result)}`);
+  }
+});
+
+When('the agent opens an ordinary Browser tab at the home fixture', async function (this: ProfileWorld) {
+  const base = this.humanDefaultUrl ?? new URL(sites().home).href;
+  const url = new URL('/second', base).href;
+  const opened = await agentDirect(this, { action: 'open', url });
+  assert.equal(opened.status, 'done', JSON.stringify(opened));
+  this.agentOrdinaryTab = String(opened.tab);
+  this.agentOrdinaryUrl = url;
+  await this.until('the agent ordinary Browser tab loaded', d => {
+    const tabs = browserTabs(d);
+    return tabs.some(tab => tab.id === this.agentOrdinaryTab && tab.loading === false) ? d : undefined;
+  }, 25_000);
+  await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Second page' });
+  await this.until('the agent ordinary Browser tab selected', d => {
+    const tab = browserTabs(d).find(candidate => candidate.id === this.agentOrdinaryTab);
+    return tab?.selected && tab.loading === false ? d : undefined;
+  }, 25_000);
+});
+
+Then('the agent ordinary Browser tab cannot read human default sign-in data', async function (this: ProfileWorld) {
+  const id = this.agentOrdinaryTab;
+  assert.ok(id, 'the agent ordinary tab was not opened');
+  assert.deepEqual(await evalTab(this, id, humanDataScript), {
+    local: null,
+    persistentCookie: null,
+    sessionCookie: null,
+  });
+});
+
+Then('the restored human default tab has sign-in data {string}', async function (this: ProfileWorld, value: string) {
+  const old = this.humanDefaultTab;
+  const url = this.humanDefaultUrl;
+  assert.ok(old && url, 'the human default tab was not remembered');
+  const before = await this.until('the restored human default tab entry', d => {
+    const tab = browserTabs(d).find(candidate =>
+      candidate.id !== old && !candidate.profile && candidate.url === url);
+    return tab ? d : undefined;
+  }, 25_000);
+  const restored = browserTabs(before).find(candidate =>
+    candidate.id !== old && !candidate.profile && candidate.url === url);
+  assert.ok(restored, 'the restored human default tab is present');
+  if (!restored.selected) {
+    await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
+  }
+  const found = await this.until('the restored human default tab loaded', d => {
+    const tab = browserTabs(d).find(candidate =>
+      candidate.id !== old && !candidate.profile && candidate.url === url && candidate.loading === false);
+    return tab ? d : undefined;
+  }, 25_000);
+  const tab = browserTabs(found).find(candidate =>
+    candidate.id !== old && !candidate.profile && candidate.url === url);
+  assert.ok(tab, 'the restored human default tab loaded');
+  this.humanDefaultTab = tab.id;
+  assert.deepEqual(await evalTab(this, tab.id, humanDataScript), {
+    local: value,
+    persistentCookie: `tb-human-persistent=${encodeURIComponent(value)}`,
+    sessionCookie: `tb-human-session=${encodeURIComponent(value)}`,
+  });
+});
+
+
+Then('the restored agent ordinary tab cannot read human default sign-in data', async function (this: ProfileWorld) {
+  const oldAgent = this.agentOrdinaryTab;
+  const human = this.humanDefaultTab;
+  const url = this.humanDefaultUrl;
+  const agentUrl = this.agentOrdinaryUrl;
+  assert.ok(oldAgent && human && url && agentUrl, 'the ordinary tabs were not remembered');
+  const tab = browserTabs(await this.app.dump() as BrowserDump).find(candidate =>
+    candidate.id !== oldAgent && candidate.id !== human && !candidate.profile && candidate.url === agentUrl);
+  assert.ok(tab, 'the restored agent ordinary tab is present');
+  this.agentOrdinaryTab = tab.id;
+  assert.deepEqual(await evalTab(this, tab.id, humanDataScript), {
+    local: null,
+    persistentCookie: null,
+    sessionCookie: null,
+  });
+  const listed = await agentDirect(this, { action: 'list' });
+  assert.ok(((listed.tabs as { id: string }[] | undefined) ?? []).some(entry => entry.id === tab.id),
+    'the restored agent ordinary tab is absent from the agent list');
 });

@@ -714,7 +714,11 @@ async fn execute_without_tab(
         Command::List => {
             Some(cx.update(|cx| {
                 let tabs: Vec<_> = web_panels::browser_tabs(&request.thread, cx)
-                    .iter().map(|tab| {
+                    .iter()
+                    // The person's persistent ordinary profile is filtered
+                    // before any page is fetched or any URL/title is exposed.
+                    .filter(|tab| !tab.agent_private())
+                    .map(|tab| {
                         let page = web_panels::browser_tab_page(&request.thread, &tab.id, cx);
                         json!({
                             "id": tab.id, "url": display_url(page.as_ref().map(|p| p.address()).filter(|a| !a.is_empty()).as_deref().unwrap_or(&tab.url)),
@@ -723,6 +727,10 @@ async fn execute_without_tab(
                         })
                     }).collect();
                 let visible = web_panels::browser_selected(&request.thread, cx)
+                    .filter(|id| {
+                        web_panels::browser_tab(&request.thread, id, cx)
+                            .is_some_and(|tab| !tab.agent_private())
+                    })
                     .filter(|id| web_panels::browser_tab_page(&request.thread, id, cx).is_some_and(|page| !page.hidden()));
                 json!({"status":"done", "visibleTab": visible, "tabs": tabs})
             }))
@@ -753,12 +761,16 @@ async fn execute(request: &Request, window: AnyWindowHandle, cx: &mut AsyncApp) 
     let Some(tab_id) = request.tab.as_deref() else {
         return denied("Specify an embedded tab ID.");
     };
-    let Some((tab, page)) = cx.update(|cx| {
-        Some((
-            web_panels::browser_tab(&request.thread, tab_id, cx)?,
-            web_panels::browser_tab_page(&request.thread, tab_id, cx)?,
-        ))
-    }) else {
+    let Some(tab) = cx.update(|cx| web_panels::browser_tab(&request.thread, tab_id, cx)) else {
+        return denied("That embedded tab is unavailable.");
+    };
+    // Provenance, not focus or handoff, decides this boundary. Refuse before
+    // fetching the page so no private persistent-default data is read.
+    if tab.agent_private() {
+        return denied("That embedded tab is unavailable.");
+    }
+    let Some(page) = cx.update(|cx| web_panels::browser_tab_page(&request.thread, tab_id, cx))
+    else {
         return denied("That embedded tab is unavailable.");
     };
 

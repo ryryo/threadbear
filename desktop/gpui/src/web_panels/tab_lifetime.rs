@@ -55,6 +55,10 @@ pub(crate) const IDLE_AFTER_MS: u64 = 4 * 60 * 60 * 1_000;
 #[allow(dead_code, reason = "used by the TAB-08 lease policy")]
 const MAX_LEASES: usize = 64;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// One tab in the durable record. No id: restart mints a new one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -65,6 +69,10 @@ pub(crate) struct SavedTab {
     /// W07's narrow profile identifier, only when this app owns its storage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) profile: Option<String>,
+    /// True only for an agent-created ordinary tab. Absence is the person's
+    /// ordinary persistent default; there is no second aliasing marker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) agent_ephemeral: bool,
 }
 
 /// One thread's durable Browser tabs, in the strip's exact order. Duplicate
@@ -375,6 +383,7 @@ pub(crate) fn record_tabs_with(
             url,
             pinned: pinned.contains(&tab.id),
             profile,
+            agent_ephemeral: tab.agent_ephemeral,
         });
         if is_selected {
             selected_index = Some(saved.len() - 1);
@@ -449,9 +458,17 @@ impl super::BrowserTabs {
                     continue;
                 }
             }
-            let Some(tab) = self.add(&thread, &url) else {
+            let Some(mut tab) = self.add(&thread, &url) else {
                 break;
             };
+            tab.agent_ephemeral = saved.agent_ephemeral;
+            if let Some(stored) = self
+                .tabs
+                .get_mut(&thread)
+                .and_then(|tabs| tabs.iter_mut().find(|candidate| candidate.id == tab.id))
+            {
+                stored.agent_ephemeral = saved.agent_ephemeral;
+            }
             if index == selected_at {
                 selected = Some(tab.id.clone());
             }
@@ -668,6 +685,7 @@ mod tests {
             url: url.to_owned(),
             pinned,
             profile: profile.map(str::to_owned),
+            agent_ephemeral: false,
         }
     }
 
@@ -946,6 +964,45 @@ mod tests {
         let again = tabs.restore_lifetime(&record);
         assert!(again.ids.is_empty());
         assert_eq!(tabs.tabs["thread-1"].len(), 3);
+    }
+
+    #[test]
+    fn agent_ephemeral_provenance_is_recorded_and_restored_exactly() {
+        let mut registry = super::super::BrowserTabs::default();
+        let human = registry.add("thread", "https://human.test/").unwrap();
+        let mut agent = registry.add("thread", "https://agent.test/").unwrap();
+        agent.agent_ephemeral = true;
+        let record = record_tabs("thread", &[human, agent], None, &HashSet::new(), 1).unwrap();
+        assert!(!record.tabs[0].agent_ephemeral);
+        assert!(record.tabs[1].agent_ephemeral);
+
+        let mut restored_registry = super::super::BrowserTabs::default();
+        let restored = restored_registry.restore_lifetime(&record);
+        let live = &restored_registry.tabs["thread"];
+        assert!(!live[0].agent_ephemeral);
+        assert!(live[1].agent_ephemeral);
+        assert_eq!(restored.ids.len(), 2);
+    }
+
+    #[test]
+    fn missing_provenance_defaults_to_the_human_persistent_default() {
+        let saved: SavedTab = serde_json::from_str(r#"{"url":"https://old.test/"}"#).unwrap();
+        assert!(!saved.agent_ephemeral);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert!(json.get("agentEphemeral").is_none());
+        let mut restored_registry = super::super::BrowserTabs::default();
+        restored_registry.restore_lifetime(&ThreadTabs {
+            thread: "thread".to_owned(),
+            tabs: vec![saved.clone()],
+            ..Default::default()
+        });
+        assert!(!restored_registry.tabs["thread"][0].agent_ephemeral);
+        let mut agent = saved.clone();
+        agent.agent_ephemeral = true;
+        assert_eq!(
+            serde_json::to_value(&agent).unwrap()["agentEphemeral"],
+            serde_json::json!(true)
+        );
     }
 
     #[test]

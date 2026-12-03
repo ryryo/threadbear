@@ -500,7 +500,14 @@ tab to reorder it, or right-click it to pin, duplicate, move or close other
 tabs. The arrow beside the plus button also reopens closed tabs.
 
 On Mac, the arrow beside the plus button opens a normal, temporary or named
-tab. The current profile appears beside the address. A named profile belongs
+tab. The current profile appears beside the address. On a Mac, a normal tab
+keeps its sign-ins and site storage on this Mac across app restarts. That
+normal profile is private to you: an agent's ordinary new tab still uses its
+own temporary in-memory profile, and an agent cannot read or act in your
+normal tabs. Use a named profile when you deliberately want to share a
+signed-in Browser profile with an agent. A temporary tab is the opposite of
+the normal tab: its site data stays in memory and disappears when it closes
+or the app restarts. A named profile belongs
 to its conversation and keeps its own site data. Choose **New named profile…** to create one and open a tab in it.
 **Manage named profiles** renames a profile, marks one with a star as the
 conversation's choice for new tabs, or removes an unused one after you
@@ -509,7 +516,9 @@ one, and a normal tab otherwise. **Normal tab** always opens a normal tab.
 
 Removing a profile takes it off your list but keeps its site data on disk, so
 cookies and sign-ins aren't deleted. Close its tabs and stop using it for new
-tabs first. Renaming doesn't move or delete any site data.
+tabs first. Renaming doesn't move or delete any site data. To sign out of a
+site in a normal or named tab, use that site's own sign-out; Threadbear does
+not yet have a cookie reset for the normal profile.
 
 **Reset site data for this page** in **More Browser actions** clears one page's origin
 in its own temporary tab or in a profile with only that tab open. It asks first and

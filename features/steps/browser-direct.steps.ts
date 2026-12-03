@@ -9,7 +9,12 @@ import { coloursIn, decodePng } from '../support/png.ts';
 
 type FileChooserState = { event?: string; callback?: string; decision?: string; slot?: string };
 type Page = { key: string; hidden: boolean; muted: boolean; loading: boolean; address: string; loads: number; focusEvents?: number; inputBlocked?: boolean; fileChooser?: FileChooserState; frame: [number, number, number, number] };
-type BrowserDump = Dump & { keyboard?: string; webPanels?: { pages: Page[] }; webRuntime?: { engine: string } };
+type BrowserDump = Dump & {
+  keyboard?: string;
+  panels?: { browser?: { tabs?: { id: string; title?: string }[] } };
+  webPanels?: { pages: Page[] };
+  webRuntime?: { engine: string };
+};
 type FileProbeResult = {
   status: 'verified' | 'refused' | 'failed';
   reason?: string;
@@ -248,11 +253,24 @@ async function resolved(world: Fixture, label: string) {
 
 async function openVisibleTab(world: Fixture, address: string) {
   const url = new URL(address).href;
-  await world.app.do({ cmd: 'click', tipPrefix: 'New Browser tab' });
-  await world.app.do({ cmd: 'type', text: url, here: true });
-  await world.app.do({ cmd: 'return' });
+  // These specs exercise agent control. Create the fixture tab through the
+  // agent route, then show that existing tab through the ordinary UI entry
+  // point. A UI-created normal tab is deliberately private from the agent.
+  const opened = await done(world, { action: 'open', url });
+  const id = String(opened.tab);
+  await world.until(`agent embedded tab at ${url}`, d => {
+    const current = page(world, d, id);
+    return current?.address === url && current.hidden && !current.loading ? d : undefined;
+  }, 25000);
+  const titled = await world.until(`agent embedded tab ${id} titled`, d => {
+    const entry = (d as BrowserDump).panels?.browser?.tabs?.find(tab => tab.id === id);
+    return entry?.title ? d : undefined;
+  }, 25000) as BrowserDump;
+  const title = titled.panels?.browser?.tabs?.find(tab => tab.id === id)?.title;
+  assert.ok(title, `the agent tab ${id} is listed for showing`);
+  await world.app.do({ cmd: 'click', tipPrefix: `Show Browser tab ${title}` });
   return world.until(`visible embedded tab at ${url}`, d =>
-    pages(d).find(p => p.key.startsWith(`browser:${world.directThread}:`) &&
+    pages(d).find(p => p.key === key(world, id) &&
       p.address === url && !p.hidden && !p.loading), 25000);
 }
 
