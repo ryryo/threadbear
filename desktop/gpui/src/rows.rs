@@ -30,8 +30,9 @@ use crate::style::px;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use threadbear_core::reducer::{
-    cost_text, duration, short_tokens, AgentHeader, Pending, PlanEntry, PlanStatus, PlanSummary,
-    Row, RowContent, TextItem, TurnCompletion, TurnErrorKind, TurnOutcome, TurnTokens, UserMessage,
+    cost_text, duration, output_rate_number, short_tokens, AgentHeader, Pending, PlanEntry,
+    PlanStatus, PlanSummary, Row, RowContent, TextItem, TurnCompletion, TurnErrorKind, TurnOutcome,
+    TurnTokens, UserMessage,
 };
 
 /// A `thread:` link was clicked: the app opens that thread.
@@ -1001,7 +1002,7 @@ impl ThreadPane {
                     .id(SharedString::from(format!("footer-{}", done.turn_id)))
                     .min_w_0()
                     .child(words),
-                tokens.tip(done.cost_usd),
+                footer_tip(done, tokens),
                 gpui_kit::Role::GenericContainer,
             )
             .into_any_element(),
@@ -1485,7 +1486,29 @@ fn error_advice(kind: TurnErrorKind) -> Option<&'static str> {
     }
 }
 
-/// `footerText`: "12s · 1.7k out · 381k in".
+/// The footer's average output rate. It only joins the line when the token
+/// count itself is there: a lone rate without the count it came from reads as
+/// a different measurement.
+fn footer_rate_text(done: &TurnCompletion) -> Option<String> {
+    TurnTokens::from_usage(done.usage.as_ref())?;
+    let rate = output_rate_number(done.output_rate()?)?;
+    Some(threadbear_core::trf!("~{rate} tok/s", rate = rate))
+}
+
+/// `footerTip`: the token breakdown, and what the rate means when there is
+/// one. Kept as one tip so hovering any of the footer's words explains both.
+fn footer_tip(done: &TurnCompletion, tokens: TurnTokens) -> String {
+    let mut tip = tokens.tip(done.cost_usd);
+    if footer_rate_text(done).is_some() {
+        tip.push_str("\n\n");
+        tip.push_str(threadbear_core::tr!(
+            "The rate averages the output tokens over the full measured elapsed time of the turn, including waits for tools. The token count may include output not shown in the transcript."
+        ));
+    }
+    tip
+}
+
+/// `footerText`: "12s · 1.7k out · 381k in · ~21 tok/s".
 fn footer_text(done: &TurnCompletion) -> String {
     let mut parts = vec![match done.outcome {
         TurnOutcome::Completed => duration(done.duration_ms),
@@ -1498,6 +1521,9 @@ fn footer_text(done: &TurnCompletion) -> String {
             short_tokens(tokens.output),
             short_tokens(tokens.read())
         ));
+        if let Some(rate) = footer_rate_text(done) {
+            parts.push(rate);
+        }
     } else if let Some(cost) = cost_text(done.cost_usd) {
         parts.push(cost);
     }
@@ -1511,6 +1537,81 @@ fn footer_text(done: &TurnCompletion) -> String {
         text.push_str(error.lines().next().unwrap_or(""));
     }
     text
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::{footer_rate_text, footer_text, footer_tip};
+    use serde_json::json;
+    use threadbear_core::reducer::{TurnCompletion, TurnOutcome, TurnTokens};
+
+    fn completion(duration_ms: f64, usage: serde_json::Value) -> TurnCompletion {
+        TurnCompletion {
+            turn_id: "t1".into(),
+            duration_ms,
+            usage: Some(usage),
+            ..TurnCompletion::default()
+        }
+    }
+
+    #[test]
+    fn the_footer_appends_the_average_output_rate_to_the_counts_it_uses() {
+        let done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
+        assert_eq!(footer_text(&done), "12s · 310 out · 1k in · ~26 tok/s");
+        assert_eq!(footer_rate_text(&done).as_deref(), Some("~26 tok/s"));
+    }
+
+    #[test]
+    fn the_footer_rate_is_deliberately_the_partial_turns_average_too() {
+        let mut done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
+        done.outcome = TurnOutcome::Interrupted;
+        assert_eq!(
+            footer_text(&done),
+            "Stopped after 12s · 310 out · 1k in · ~26 tok/s"
+        );
+        done.outcome = TurnOutcome::Failed;
+        assert_eq!(
+            footer_text(&done),
+            "Failed after 12s · 310 out · 1k in · ~26 tok/s"
+        );
+    }
+
+    #[test]
+    fn the_footer_rate_steps_out_for_missing_invalid_or_incomplete_data() {
+        for (duration_ms, usage) in [
+            (12_000.0, json!({"inputTokens": 1_000})),
+            (
+                12_000.0,
+                json!({"inputTokens": 1_000, "outputTokens": 310.5}),
+            ),
+            (12_000.0, json!({"inputTokens": 1_000, "outputTokens": -1})),
+            (0.0, json!({"inputTokens": 1_000, "outputTokens": 310})),
+        ] {
+            let done = completion(duration_ms, usage);
+            assert!(!footer_text(&done).contains("tok/s"), "{done:?}");
+        }
+        let mut done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
+        done.output_rate_incomplete = true;
+        assert!(!footer_text(&done).contains("tok/s"));
+    }
+
+    #[test]
+    fn the_footer_tip_keeps_the_token_breakdown_and_explains_the_rate() {
+        let done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
+        let Some(tokens) = TurnTokens::from_usage(done.usage.as_ref()) else {
+            panic!("tokens")
+        };
+        let tip = footer_tip(&done, tokens);
+        assert!(tip.starts_with("310 tokens out, 1k in."), "{tip}");
+        assert!(
+            tip.contains("full measured elapsed time of the turn, including waits for tools"),
+            "{tip}"
+        );
+        assert!(
+            tip.contains("may include output not shown in the transcript"),
+            "{tip}"
+        );
+    }
 }
 
 /// How long a lit step stays lit, its fade included (`light`: 2.5 s, then 0.8).

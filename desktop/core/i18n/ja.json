@@ -1142,6 +1142,7 @@
   "The page moved. Choose the area again.": "ページが移動しました。範囲を選び直してください。",
   "The page only gets this text when you add it.": "文字は追加したときにだけページに渡ります。",
   "The picture-in-picture window could not open.": "ピクチャーインピクチャーのウィンドウを開けませんでした。",
+  "The rate averages the output tokens over the full measured elapsed time of the turn, including waits for tools. The token count may include output not shown in the transcript.": "この tok/s は、ツールの待ち時間を含む、測定されたターン全体の経過時間で出力トークン数を割った平均です。トークン数には、やり取りに表示されない出力が含まれる場合があります。",
   "The reset for {origin} was sent but couldn't be confirmed. Reload the page to check; don't assume it was cleared.": "{origin}のリセットは送信されましたが、確認できませんでした。ページを再読み込みして確認してください。消去されたと決めつけないでください。",
   "The runner didn't say what thread it made.": "ランナーが作成したスレッドを特定できませんでした。",
   "The runner gave no pairing link back.": "ランナーからペアリング用のリンクが返りませんでした。",
@@ -1401,6 +1402,7 @@
   "{usage} left": "残り {usage}",
   "{verb} {file}": "{verb}：{file}",
   "{window} {percent}": "{window} {percent}",
+  "~{rate} tok/s": "約{rate} tok/s",
   "★ {label}": "★ {label}",
   "✓ Something else": "✓ 自分で回答"
 }

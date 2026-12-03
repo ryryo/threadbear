@@ -325,8 +325,50 @@ fn testTokenLineForDebugInfo() {
     );
     assert_eq!(
         RowDebug::text(&footer),
-        "12s, 24,177 in (12,032 cached), 310 out, 120 reasoning"
+        "12s, 24,177 in (12,032 cached), 310 out, 120 reasoning, ~26 tok/s"
     );
+}
+
+#[test]
+fn testOutputRateReadsExistingCompletedEventsWhateverTheirOutcome() {
+    for outcome in ["completed", "interrupted", "failed"] {
+        let ev = event(
+            9,
+            "turn.completed",
+            json!({
+                "turnId": "t1",
+                "outcome": outcome,
+                "durationMs": 12_000,
+                "usage": {"inputTokens": 100, "outputTokens": 300},
+            }),
+        );
+        let EventPayload::TurnCompleted(done) = ev.payload else {
+            panic!("a completion")
+        };
+        let Some(rate) = done.output_rate() else {
+            panic!("a rate")
+        };
+        assert!((rate - 25.0).abs() < 0.000001, "{outcome}: {rate}");
+        assert!(!done.output_rate_incomplete);
+    }
+}
+
+#[test]
+fn testOutputRateIsMissingForLegacyOrInvalidCompletionData() {
+    for fields in [
+        json!({"turnId": "t1", "outcome": "completed", "durationMs": 12_000}),
+        json!({"turnId": "t1", "outcome": "completed", "usage": {"outputTokens": 300}}),
+        json!({"turnId": "t1", "outcome": "completed", "durationMs": 12_000, "usage": {"inputTokens": 100}}),
+        json!({"turnId": "t1", "outcome": "completed", "durationMs": "12000", "usage": {"outputTokens": 300}}),
+        json!({"turnId": "t1", "outcome": "completed", "durationMs": 0, "usage": {"outputTokens": 300}}),
+        json!({"turnId": "t1", "outcome": "completed", "durationMs": 12_000, "usage": {"outputTokens": 300.5}}),
+    ] {
+        let ev = event(9, "turn.completed", fields.clone());
+        let EventPayload::TurnCompleted(done) = ev.payload else {
+            panic!("a completion")
+        };
+        assert_eq!(done.output_rate(), None, "{fields}");
+    }
 }
 
 #[test]

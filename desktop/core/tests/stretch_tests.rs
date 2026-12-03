@@ -96,8 +96,9 @@ fn edit(seq: i64, item: &str, path: &str) -> Event {
 }
 
 /// Mike's message, a turn that merges and waits for the app, the restart
-/// note, and the runner's turn that checks it.
-fn restart_check() -> Vec<Event> {
+/// note, and the runner's turn that checks it, with those turns' completions
+/// filled in by the test.
+fn restart_check_with_completions(first_done: Event, second_done: Event) -> Vec<Event> {
     vec![
         mike(1, "Say Archived", "t1"),
         note(2, "Put in Threadbear by the librarian."),
@@ -111,7 +112,7 @@ fn restart_check() -> Vec<Event> {
             "- Merged; I'll check it after the restart.",
             "t1",
         ),
-        done_turn(8, "t1"),
+        first_done,
         note(9, "Threadbear app restarted: 3929d8e to c95c95a"),
         runner(10, "The Threadbear app has restarted onto c95c95a.", "t2"),
         call_input(11, "c3", json!({"command": "cat build.json"})).with_turn("t2"),
@@ -122,8 +123,20 @@ fn restart_check() -> Vec<Event> {
             "- Renamed it; [checks pass](work:./check.sh --app); it's live.",
             "t2",
         ),
-        done_turn(14, "t2"),
+        second_done,
     ]
+}
+
+fn restart_check() -> Vec<Event> {
+    restart_check_with_completions(done_turn(8, "t1"), done_turn(14, "t2"))
+}
+
+fn completion(seq: i64, turn: &str, duration_ms: f64, usage: Option<Value>) -> Event {
+    let mut fields = json!({"turnId": turn, "outcome": "completed", "durationMs": duration_ms});
+    if let Some(usage) = usage {
+        fields["usage"] = usage;
+    }
+    event_turn(seq, "turn.completed", fields, Some(turn))
 }
 
 #[test]
@@ -148,6 +161,100 @@ fn testTheRunnersTurnJoinsTheTurnBeforeIt() {
         model.row("cf:t2").is_none(),
         "a summarized stretch has no changes card"
     );
+}
+
+#[test]
+fn testAJoinedFootersRateIsSumOfOutputsOverSumOfMatchingDurations() {
+    let first = completion(
+        8,
+        "t1",
+        4_000.0,
+        Some(json!({"inputTokens": 50, "outputTokens": 100})),
+    );
+    let second = completion(
+        14,
+        "t2",
+        6_000.0,
+        Some(json!({"inputTokens": 70, "outputTokens": 200})),
+    );
+    let model = from_events(restart_check_with_completions(first, second));
+    let Some(RowContent::Footer(footer)) = model.row("f:t2").map(|r| &r.content) else {
+        panic!("a footer")
+    };
+    assert_eq!(footer.duration_ms, 10_000.0);
+    assert!(!footer.output_rate_incomplete);
+    let Some(rate) = footer.output_rate() else {
+        panic!("a rate")
+    };
+    assert!(
+        (rate - 30.0).abs() < 0.000001,
+        "300 output tokens over 10s: {rate}"
+    );
+    let Some(tokens) = TurnTokens::from_usage(footer.usage.as_ref()) else {
+        panic!("tokens")
+    };
+    assert_eq!(tokens.output, 300);
+}
+
+#[test]
+fn testAJoinedFooterOmitsItsRateWhenAnyTurnsCoverageIsIncomplete() {
+    let first = completion(
+        8,
+        "t1",
+        4_000.0,
+        Some(json!({"inputTokens": 50, "outputTokens": 100})),
+    );
+    let cases = [
+        ("no usage", completion(14, "t2", 6_000.0, None), 10_000.0),
+        (
+            "no outputTokens",
+            completion(14, "t2", 6_000.0, Some(json!({"inputTokens": 70}))),
+            10_000.0,
+        ),
+        (
+            "fractional outputTokens",
+            completion(
+                14,
+                "t2",
+                6_000.0,
+                Some(json!({"inputTokens": 70, "outputTokens": 212.5})),
+            ),
+            10_000.0,
+        ),
+        (
+            "negative outputTokens",
+            completion(
+                14,
+                "t2",
+                6_000.0,
+                Some(json!({"inputTokens": 70, "outputTokens": -1})),
+            ),
+            10_000.0,
+        ),
+        (
+            "zero duration",
+            completion(
+                14,
+                "t2",
+                0.0,
+                Some(json!({"inputTokens": 70, "outputTokens": 200})),
+            ),
+            4_000.0,
+        ),
+    ];
+    for (case, second, expected_ms) in cases {
+        let model = from_events(restart_check_with_completions(first.clone(), second));
+        let Some(RowContent::Footer(footer)) = model.row("f:t2").map(|r| &r.content) else {
+            panic!("a footer")
+        };
+        assert_eq!(footer.duration_ms, expected_ms, "{case}");
+        assert!(
+            footer.usage.is_some(),
+            "{case}: the partial token totals stay"
+        );
+        assert!(footer.output_rate_incomplete, "{case}");
+        assert_eq!(footer.output_rate(), None, "{case}");
+    }
 }
 
 /// A background job ended after the agent had replied, and the CLI woke it

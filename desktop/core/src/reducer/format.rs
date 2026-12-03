@@ -60,6 +60,64 @@ pub fn cost_text(cost: Option<f64>) -> Option<String> {
     }
 }
 
+/// `usage.outputTokens` when it can be a provider token count: a whole,
+/// finite number in the range JavaScript counts exactly. The footer's token
+/// line stays lenient about what it draws; a bad count only has no rate.
+pub fn output_token_count(usage: Option<&Value>) -> Option<i64> {
+    whole_count(usage?.get("outputTokens")?.as_f64()?, MAX_SAFE_INTEGER)
+}
+
+/// Output tokens per second over the turn's whole measured elapsed time,
+/// tool waits included. Both sides have to be usable: a positive finite
+/// duration and a provider output count. A positive count divided down to
+/// zero, or up to a non-finite rate, is left out rather than drawn as fact.
+pub fn output_rate(duration_ms: f64, usage: Option<&Value>) -> Option<f64> {
+    let output = output_token_count(usage)?;
+    if !duration_ms.is_finite() || duration_ms <= 0.0 {
+        return None;
+    }
+    let seconds = duration_ms / 1000.0;
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return None;
+    }
+    let rate = output as f64 / seconds;
+    if rate.is_finite() && (output == 0 || rate > 0.0) {
+        Some(rate)
+    } else {
+        None
+    }
+}
+
+/// The number part of the footer's rate, compact in the same shape as the
+/// token counts: whole over 10, one decimal under it, and two under 1. A
+/// positive rate that would round all the way to "0" is None: drawing it as
+/// zero would say the model wrote nothing when it did.
+pub fn output_rate_number(rate: f64) -> Option<String> {
+    if !rate.is_finite() || rate < 0.0 {
+        return None;
+    }
+    if rate == 0.0 {
+        return Some("0".to_string());
+    }
+    let trim = |mut text: String| {
+        while text.contains('.') && text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+        text
+    };
+    if rate >= 10.0 {
+        Some(int_checked(rate.round())?.to_string())
+    } else if rate >= 1.0 {
+        Some(trim(format!("{rate:.1}")))
+    } else {
+        let text = trim(format!("{rate:.2}"));
+        (text != "0").then_some(text)
+    }
+}
+
 /// `TurnTokens`, as far as the footer rows need: a stretch's footer adds up
 /// its turns' tokens, and shows them as Claude's `usage` shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -263,5 +321,64 @@ mod tip_tests {
             "40 tokens out, 900 in.",
             "one kind of input isn't broken out"
         );
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn output_rate_divides_raw_output_tokens_by_elapsed_seconds() {
+        let usage = json!({"inputTokens": 900, "outputTokens": 300});
+        assert_eq!(output_rate(12_000.0, Some(&usage)), Some(25.0));
+        assert_eq!(output_rate(1_500.0, Some(&usage)), Some(200.0));
+        let silent = json!({"outputTokens": 0});
+        assert_eq!(output_rate(12_000.0, Some(&silent)), Some(0.0));
+    }
+
+    #[test]
+    fn output_rate_needs_a_strictly_counted_output_token_count() {
+        assert_eq!(
+            output_token_count(Some(&json!({"outputTokens": 310}))),
+            Some(310)
+        );
+        for usage in [
+            json!({}),
+            json!({"outputTokens": null}),
+            json!({"outputTokens": true}),
+            json!({"outputTokens": "310"}),
+            json!({"outputTokens": -1}),
+            json!({"outputTokens": 310.5}),
+            json!({"outputTokens": 1e16}),
+        ] {
+            assert_eq!(output_token_count(Some(&usage)), None, "{usage}");
+            assert_eq!(output_rate(1_000.0, Some(&usage)), None, "{usage}");
+        }
+    }
+
+    #[test]
+    fn output_rate_rejects_unusable_durations_and_rates() {
+        let usage = json!({"outputTokens": 100});
+        for duration in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(output_rate(duration, Some(&usage)), None, "{duration}");
+        }
+        let most = json!({"outputTokens": MAX_SAFE_INTEGER});
+        assert_eq!(output_rate(1e-300, Some(&most)), None);
+    }
+
+    #[test]
+    fn output_rate_numbers_stay_compact_without_rounding_life_down_to_zero() {
+        assert_eq!(output_rate_number(25.8).as_deref(), Some("26"));
+        assert_eq!(output_rate_number(9.94).as_deref(), Some("9.9"));
+        assert_eq!(output_rate_number(1.0).as_deref(), Some("1"));
+        assert_eq!(output_rate_number(0.249).as_deref(), Some("0.25"));
+        assert_eq!(output_rate_number(0.2).as_deref(), Some("0.2"));
+        assert_eq!(output_rate_number(0.0).as_deref(), Some("0"));
+        assert_eq!(output_rate_number(0.004), None);
+        assert_eq!(output_rate_number(-0.1), None);
+        assert_eq!(output_rate_number(f64::NAN), None);
+        assert_eq!(output_rate_number(f64::INFINITY), None);
     }
 }

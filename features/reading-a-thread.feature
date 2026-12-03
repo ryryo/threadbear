@@ -29,6 +29,11 @@ Feature: Reading a thread
     When I open the thread "Make uploads resume after a crash"
     Then a turn ends with a line saying "2m 14s, $0.38"
 
+  @transcript.turnfooter
+  Scenario: A finished turn with token counts says its average output rate
+    When I open the thread "Make a poster for the meetup"
+    Then a turn ends with a line saying "48s, 38,412 in (29,184 cached), 2,906 out, 1,120 reasoning, ~60 tok/s"
+
   @transcript.workedfor @transcript.turnfooter
   Scenario: A turn that edited files keeps its edits folded with no changes card
     When I open the thread "Make uploads resume after a crash"

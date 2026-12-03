@@ -1769,6 +1769,11 @@ pub struct TurnCompletion {
     pub cost_usd: Option<f64>,
     /// Token counts by name (`usage`), as sent.
     pub usage: Option<Value>,
+    /// A stretch's merged footer keeps partial token totals for display. This
+    /// marks that at least one turn's output count or usable duration was
+    /// missing, so the summed tokens and time don't cover the same work and
+    /// no average rate can be drawn from them.
+    pub output_rate_incomplete: bool,
     pub error: Option<String>,
     /// None when unknown, including a kind this app doesn't know yet.
     pub error_kind: Option<TurnErrorKind>,
@@ -1791,6 +1796,18 @@ pub struct TurnCompletion {
 }
 
 impl TurnCompletion {
+    /// The average output rate this footer can honestly draw, whatever the
+    /// turn's outcome: the same measured time and provider output count the
+    /// footer already shows. None when either side is missing or unusable,
+    /// or when a merged stretch footer knows its sums don't cover the same
+    /// turns.
+    pub fn output_rate(&self) -> Option<f64> {
+        if self.output_rate_incomplete {
+            return None;
+        }
+        super::format::output_rate(self.duration_ms, self.usage.as_ref())
+    }
+
     fn decode(c: &Object) -> TurnCompletion {
         // `error` may be a string or an object depending on the runner version.
         let error = match c.get("error") {
@@ -1822,6 +1839,7 @@ impl TurnCompletion {
             duration_ms: number(c, "durationMs").unwrap_or(0.0),
             cost_usd: number(c, "costUsd"),
             usage: any(c, "usage"),
+            output_rate_incomplete: false,
             error,
             error_kind: string(c, "errorKind").and_then(|k| TurnErrorKind::from_raw(&k)),
             repairable_bot_kickoff: matches!(

@@ -29,7 +29,10 @@ pub use card_text::{ApprovalText, PlanCardText, PlanSummary};
 pub use diff::{DiffBuilder, DiffDisplayLine, DiffLineKind};
 pub use event::*;
 pub use feed::{FeedAction, ThreadFeed};
-pub use format::{cost_text, duration, short_tokens, token_line, TurnTokens};
+pub use format::{
+    cost_text, duration, output_rate, output_rate_number, output_token_count, short_tokens,
+    token_line, TurnTokens,
+};
 pub use groups::{BackgroundWork, DiffPreview, WorkSummary};
 pub use model::{PrependResult, TranscriptChange, TranscriptModel};
 pub use pending::PendingMessage;

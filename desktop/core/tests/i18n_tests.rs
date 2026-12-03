@@ -55,3 +55,20 @@ fn japanese_catalog_resolves_context_and_unmarked_input_can_stay_english() {
     );
     assert_eq!(Locale::Japanese.message("Close", "Close"), "Close");
 }
+
+#[test]
+fn japanese_output_rate_copy_keeps_the_number_slot_and_explains_the_average() {
+    let rate_key = "~{rate} tok/s";
+    assert_eq!(
+        interpolate(
+            Locale::Japanese.message(rate_key, rate_key),
+            &[("rate", &"21")]
+        ),
+        "約21 tok/s"
+    );
+    let tip_key = "The rate averages the output tokens over the full measured elapsed time of the turn, including waits for tools. The token count may include output not shown in the transcript.";
+    let tip = Locale::Japanese.message(tip_key, tip_key);
+    assert!(tip.contains("ターン全体の経過時間"), "{tip}");
+    assert!(tip.contains("ツールの待ち時間"), "{tip}");
+    assert!(tip.contains("表示されない出力"), "{tip}");
+}

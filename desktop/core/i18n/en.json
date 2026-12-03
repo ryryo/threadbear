@@ -1142,6 +1142,7 @@
   "The page moved. Choose the area again.": "The page moved. Choose the area again.",
   "The page only gets this text when you add it.": "The page only gets this text when you add it.",
   "The picture-in-picture window could not open.": "The picture-in-picture window could not open.",
+  "The rate averages the output tokens over the full measured elapsed time of the turn, including waits for tools. The token count may include output not shown in the transcript.": "The rate averages the output tokens over the full measured elapsed time of the turn, including waits for tools. The token count may include output not shown in the transcript.",
   "The reset for {origin} was sent but couldn't be confirmed. Reload the page to check; don't assume it was cleared.": "The reset for {origin} was sent but couldn't be confirmed. Reload the page to check; don't assume it was cleared.",
   "The runner didn't say what thread it made.": "The runner didn't say what thread it made.",
   "The runner gave no pairing link back.": "The runner gave no pairing link back.",
@@ -1401,6 +1402,7 @@
   "{usage} left": "{usage} left",
   "{verb} {file}": "{verb} {file}",
   "{window} {percent}": "{window} {percent}",
+  "~{rate} tok/s": "~{rate} tok/s",
   "★ {label}": "★ {label}",
   "✓ Something else": "✓ Something else"
 }
