@@ -1513,16 +1513,19 @@ fn slot(scope: Slot<'_>, kind: impl FnOnce() -> PanelKind, cx: &mut App) -> AnyE
         open,
     } = scope;
     if let Some(drawn) = panels.update(cx, |p, _| p.touch(key)) {
-        let cached = key.starts_with("browser:");
         return canvas(
             move |bounds, window, _| {
-                drawn.set((frame_now(), bounds));
-                // The dock can replay the Browser pane from cache. Keep its
-                // native page in that layout even when no panel code runs.
-                if cached {
-                    let drawn = Rc::clone(&drawn);
-                    window.on_prepaint_replay(move || drawn.set((frame_now(), bounds)));
+                // A drag ghost is just a visual copy, and a native page
+                // can't fade with its surrounding panel.
+                if MAIN.with(|main| main.get().ghost) || window.element_opacity() < 0.999 {
+                    return;
                 }
+                let drawn = Rc::clone(&drawn);
+                let place = move || drawn.set((frame_now(), bounds));
+                place();
+                // A cached GPUI pane can replay its layout without running
+                // this canvas again. Its native page is still in that frame.
+                window.on_prepaint_replay(place);
             },
             |_, _, _, _| {},
         )
@@ -1898,9 +1901,8 @@ struct Opener {
     tip: String,
 }
 
-/// A panel's section in the pane, drawn here rather than by the side pane so
-/// its page is placed every frame (the side pane is a cached view, redrawn
-/// only when it changes). None for a panel that isn't a page.
+/// A panel's web section for a pane that hosts it. None for a panel that
+/// isn't a page.
 /// `pinned`: drawn in a pinned copy of the panel (pinned_panels.rs), with a
 /// page of its own.
 pub(crate) fn section(

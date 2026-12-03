@@ -366,6 +366,18 @@ Feature: Bot workspace
       | light      |
       | dark       |
 
+  @bots.profile_panel @bots @web-runtime @swift-pending
+  Scenario: Bot settings stay visible when the main panel reuses its layout
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And the isolated Runner has saved Bot "Editor"
+    When I open the saved Bot "Editor" from the Bots workspace
+    And I open the original Bot profile editor
+    Then the original profile cards show the Bot "Editor"
+    And Bot settings stay visible across shell redraws
+    When I close the original Bot profile editor
+    Then the old profile view cannot read the Bot
+
   @bots.profile_panel @bots.creation_models @bots @web-runtime @swift-pending
   Scenario: The original profile editor saves one Bot and its lease closes with the view
     Given the app is connected to an isolated Bot Runner
