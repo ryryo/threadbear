@@ -997,7 +997,7 @@ mod tests {
             ..Default::default()
         });
         assert!(!restored_registry.tabs["thread"][0].agent_ephemeral);
-        let mut agent = saved.clone();
+        let mut agent = saved;
         agent.agent_ephemeral = true;
         assert_eq!(
             serde_json::to_value(&agent).unwrap()["agentEphemeral"],

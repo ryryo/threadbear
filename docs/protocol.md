@@ -45,7 +45,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [threads.md](protocol/threads.md) | Pictures in a message, Videos from the phone, Queued calls, Plan first, Slash commands, Context breakdown, Editing a message, Who started a thread, Who archived a thread, Search, Searching Agent Archive, What Mike last asked, What Mike first asked (taken out), Loose ends, Nested threads, A quiet inbox, Inbox guess, Secrets |
 | [patches.md](protocol/patches.md) | Patches, The Convex panel |
 | [trust.md](protocol/trust.md) | Trusting a repo's patches, What changed, Trusting a folder's Claude Code hooks, Git used for worktrees and deployment |
-| [panels.md](protocol/panels.md) | Highlights, Worktrees, Showing panels, The Browser panel, Named Browser profiles, Resetting one Browser origin's site data, Human inspection of a Browser page, Picture in picture of a Browser page, Pull requests, Connectors |
+| [panels.md](protocol/panels.md) | Highlights, Worktrees, Showing panels, The Browser panel, Named Browser profiles, Browser login popups on macOS, Resetting one Browser origin's site data, Human inspection of a Browser page, Picture in picture of a Browser page, Pull requests, Connectors |
 | [projects.md](protocol/projects.md) | Projects, Tasks, Schedules, Recipes, Habits |
 | [coordinators.md](protocol/coordinators.md) | Project coordinators, Tasks and work items, Handing a project to its coordinator |
 | [runners.md](protocol/runners.md) | Other runners' threads, Other runners' threads through the backend, Asking another runner, Sharing |
