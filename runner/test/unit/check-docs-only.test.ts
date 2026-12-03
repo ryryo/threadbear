@@ -34,7 +34,6 @@ function checkout() {
     `});\n`;
 
   copy('check.sh', 0o755);
-  copy('scripts/swift-freeze.sh', 0o755);
   copy('runner/scripts/find-node.sh');
   copy('scripts/limit-step.mjs');
   copy('runner/test/helpers/failed-files-reporter.mjs');
@@ -59,7 +58,6 @@ function checkout() {
     },
   }));
   put('node_modules/.keep', '');
-  put('app/Tools/ok.mjs', '');
   put('mock-runner/ok.mjs', '');
   put('mock-runner/node_modules/.keep', '');
   put('site/scripts/build.mjs', `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(ranLog)}, 'site-build\\n');\n`);
@@ -124,7 +122,7 @@ test('skill-only and plain root doc changes skip heavy code checks and runner un
       const r = run(c, changed);
       assert.equal(r.status, 0, `${changed.join(',')}: ${r.out}`);
       assert.deepEqual(r.ran, [], `${changed.join(',')}: expected no heavy step to execute`);
-      for (const name of ['runner typecheck', 'app tools parse', 'convex typecheck', 'web typecheck', 'web tests', 'runner unit tests']) {
+      for (const name of ['runner typecheck', 'convex typecheck', 'web typecheck', 'web tests', 'runner unit tests']) {
         assert.match(stepLine(r.out, name) ?? '', /^skip .*only skills or docs changed/, `${name}: ${r.out}`);
       }
     }
