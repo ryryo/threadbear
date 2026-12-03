@@ -637,7 +637,7 @@ pub fn breakdown(sum: &Hour) -> String {
 /// enough of them, as the week's average hides a busy day.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pace {
-    /// Percentage points a day (weekly) or an hour (5-hour) at this rate.
+    /// Percentage points a day (weekly) or an hour (short windows) at this rate.
     pub rate: f64,
     /// When it runs out at this rate, if that's before the reset.
     pub runs_out_at: Option<i64>,
@@ -670,6 +670,7 @@ impl Pace {
         let reset = window.resets_at.filter(|r| *r > now)?;
         let span = match window.kind.as_str() {
             "five_hour" => 5 * HOUR,
+            "daily" => DAY,
             // A model's own week ("Weekly Fable") goes like the main one.
             "weekly" | "weekly_model" => 7 * DAY,
             _ => return None,
@@ -745,7 +746,7 @@ impl Pace {
         };
         format!(
             "{value}{}",
-            if kind == "five_hour" {
+            if kind == "five_hour" || kind == "daily" {
                 "% an hour"
             } else {
                 "% a day"
@@ -1056,11 +1057,11 @@ pub fn midnights<Tz: TimeZone>(from: i64, to: i64, zone: &Tz) -> Vec<i64> {
 
 // ---- Windows in words (AccountUsageText) ----
 
-/// The 5-hour and weekly windows, the two that decide whether there's room.
-/// Codex Pro Lite and Claude Max (since the end of Oct 2026) have only the
-/// weekly one.
+/// The short and weekly windows that decide whether there's room: 5-hour,
+/// daily and weekly. Codex Pro Lite and Claude Max (since the end of Oct
+/// 2026) have only the weekly one; Devin has daily and weekly ones.
 pub fn main_windows(usage: &Usage) -> Vec<&Window> {
-    ["five_hour", "weekly"]
+    ["five_hour", "daily", "weekly"]
         .iter()
         .filter_map(|kind| usage.windows.iter().find(|w| w.kind == *kind))
         .collect()
@@ -1119,7 +1120,7 @@ pub fn tightest(usage: &Usage) -> Option<&Window> {
     })
 }
 
-/// The room left: the tighter of the 5-hour and weekly windows.
+/// The room left: the tighter of the short and weekly windows.
 pub fn room(usage: &Usage) -> Option<f64> {
     tightest(usage).map(|w| w.remaining)
 }
@@ -1503,7 +1504,7 @@ fn is_short_block(u: &Usage) -> bool {
     let windows = main_windows(u);
     windows
         .iter()
-        .any(|w| w.kind == "five_hour" && w.remaining < 1.)
+        .any(|w| (w.kind == "five_hour" || w.kind == "daily") && w.remaining < 1.)
         && windows
             .iter()
             .any(|w| w.kind == "weekly" && w.remaining >= 1.)
@@ -1602,7 +1603,7 @@ fn tooltip_line<Tz: TimeZone>(
 
 // ---- The honey pot (HoneyLevel) ----
 
-/// One login's fill level, 0 to 1: the tighter of its 5-hour and weekly
+/// One login's fill level, 0 to 1: the tighter of its short and weekly
 /// windows. A pool averages its main logins for the selected provider.
 /// Unknown or at its limit is an empty pot; the tooltip and the panel say
 /// the rest.
@@ -2167,7 +2168,7 @@ pub struct LoginRow {
     /// The one line under its name: "Used up, back 8 am" in red rather than
     /// "Limit reached" over it (Mike, 17 Nov), else the week's verdict.
     pub headline: Option<Verdict>,
-    /// The 5-hour window, as a chip at the card's foot.
+    /// The short window (5-hour, or daily without one), as a chip at the card's foot.
     pub five_hour: Option<Chip>,
     /// No reading: why, in place of "Nothing known yet".
     pub unknown: Option<Unknown>,
@@ -2649,6 +2650,10 @@ pub fn unknown_reason(provider: &str, provider_name: &str) -> Unknown {
             "Threadbear reads your Cursor plan every 10 minutes with a Cursor user API key saved as cursor-api-key in its secrets folder. The guide's Usage section says how".to_owned(),
         ),
         "opencode" => ("No OpenCode usage yet".to_owned(), "Shows OpenCode Go limits when signed into Go, or estimated API spend once OpenCode models run".to_owned()),
+        "devin" => (
+            "No Devin quota yet".to_owned(),
+            "Threadbear checks Devin's daily and weekly quota every 10 minutes and after each Devin turn. Nothing appears while signed out, before the first check, or on a plan without quota windows".to_owned(),
+        ),
         _ => (format!("{provider_name} doesn't report its limit"), "Threadbear reads each login's limit from what its turns report".to_owned()),
     };
     Unknown { text, tip }
@@ -2676,7 +2681,7 @@ fn headline(status: Option<LoginStatus>, meters: &[Meter]) -> Option<Verdict> {
     }
     let main: Vec<&Meter> = meters
         .iter()
-        .filter(|m| m.kind == "five_hour" || m.kind == "weekly")
+        .filter(|m| m.kind == "five_hour" || m.kind == "daily" || m.kind == "weekly")
         .collect();
     let monthly: Vec<&Meter> = meters.iter().filter(|m| m.kind == "monthly").collect();
     if let Some(v) = main
@@ -2711,7 +2716,7 @@ fn ring(meters: &[Meter]) -> Option<f64> {
     let main = || {
         meters
             .iter()
-            .filter(|m| m.kind == "five_hour" || m.kind == "weekly")
+            .filter(|m| m.kind == "five_hour" || m.kind == "daily" || m.kind == "weekly")
     };
     main()
         .find(|m| m.kind == "weekly")
@@ -2721,7 +2726,10 @@ fn ring(meters: &[Meter]) -> Option<f64> {
 }
 
 fn five_hour_chip(meters: &[Meter]) -> Option<Chip> {
-    let m = meters.iter().find(|m| m.kind == "five_hour")?;
+    let m = meters
+        .iter()
+        .find(|m| m.kind == "five_hour")
+        .or_else(|| meters.iter().find(|m| m.kind == "daily"))?;
     let tone = if m.remaining < 1. {
         Tone::Out
     } else if m.short || m.verdict.as_ref().is_some_and(|v| v.tone == Tone::Short) {
@@ -4780,6 +4788,12 @@ mod tests {
             Some("No OpenCode usage yet".into())
         );
         assert_eq!(
+            row_for(bare("devin-main", "devin"), now)
+                .unknown
+                .map(|u| u.text),
+            Some("No Devin quota yet".into())
+        );
+        assert_eq!(
             row_for(bare("cursor-main", "cursor"), now)
                 .unknown
                 .map(|u| u.text),
@@ -5040,6 +5054,17 @@ mod tests {
             verdict(&w, Some(&pace), false, now, &z).map(|v| v.tone),
             Some(Tone::Short)
         );
+    }
+
+    #[test]
+    fn a_daily_pace_is_spoken_of_by_the_hour() {
+        let now = at(12, 0);
+        let w = window("daily", "Daily", 50., Some(now + 12 * HOUR));
+        let pace = Pace::of(&w, &[], now).unwrap();
+        assert!((pace.rate - 50. / 12.).abs() < 0.0001);
+        assert_eq!(pace.rate_text("daily"), "4% an hour");
+        assert_eq!(pace.rate_text("five_hour"), "4% an hour");
+        assert_eq!(pace.rate_text("weekly"), "4% a day");
     }
 
     #[test]
@@ -5307,6 +5332,84 @@ mod tests {
         assert!(!spend.has_paid());
         assert_eq!(spend.week_total, "$0");
         assert!(spend.breakdown.iter().any(|r| r.provider == "Free models"));
+    }
+
+    fn devin_account(id: &str, daily: f64, weekly_left: f64, blocked: bool, now: i64) -> Account {
+        Account {
+            id: id.into(),
+            provider: "devin".into(),
+            title: "Devin".into(),
+            usage: Some(json!({
+                "windows": [
+                    { "kind": "daily", "title": "Daily", "remainingPercent": daily, "resetsAt": iso_time(now + 2 * HOUR) },
+                    { "kind": "weekly", "title": "Weekly", "remainingPercent": weekly_left, "resetsAt": iso_time(now + 3 * DAY) },
+                ],
+                "blocked": blocked,
+                "readAt": iso_time(now),
+                "source": "live",
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn devin_daily_and_weekly_are_both_main_meters_without_extra_lines() {
+        let now = at(13, 0);
+        let row = row_for(devin_account("devin-main", 100., 92., false, now), now);
+        assert_eq!(
+            row.meters
+                .iter()
+                .map(|m| (m.kind.as_str(), m.left.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("daily", "100% left"), ("weekly", "92% left")]
+        );
+        assert_eq!(row.ring, Some(92.), "the ring prefers the week");
+        assert_eq!(
+            row.five_hour.as_ref().map(|c| (c.text.as_str(), c.tone)),
+            Some(("Daily 100%", Tone::Fine)),
+            "without a 5-hour window the short chip is the daily one"
+        );
+        assert!(
+            !row.more.iter().any(|line| line.contains("Daily")),
+            "the daily meter is not repeated in the quiet lines: {:?}",
+            row.more
+        );
+    }
+
+    #[test]
+    fn devin_daily_out_blocks_now_while_the_week_stays_in_the_ring() {
+        let now = at(13, 0);
+        let account = devin_account("devin-main", 0., 80., true, now);
+        let row = row_for(account.clone(), now);
+        assert_eq!(row.ring, Some(80.));
+        assert_eq!(
+            row.headline,
+            Some(Verdict {
+                text: "Used up, back 3 pm".into(),
+                tone: Tone::Out,
+            })
+        );
+        assert_eq!(row.five_hour.as_ref().map(|c| c.tone), Some(Tone::Out));
+        let tip = icon_tooltip(&groups(&[], &[account]), now, &zone());
+        assert!(
+            tip.contains("Devin: 0% now, back 3 pm (80% this week)"),
+            "{tip}"
+        );
+    }
+
+    #[test]
+    fn devin_weekly_out_rings_zero_and_headlines_out() {
+        let now = at(13, 0);
+        let row = row_for(devin_account("devin-main", 80., 0., true, now), now);
+        assert_eq!(row.ring, Some(0.));
+        assert_eq!(row.headline.as_ref().map(|v| v.tone), Some(Tone::Out));
+        assert!(
+            row.headline
+                .as_ref()
+                .is_some_and(|v| v.text.starts_with("Used up, back ")),
+            "{:?}",
+            row.headline
+        );
     }
 
     #[test]

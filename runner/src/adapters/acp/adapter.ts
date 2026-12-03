@@ -425,8 +425,9 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   // A login's limits from the provider's own service (Cursor's dashboard,
-  // cursor-usage.ts), with a key the user gave Threadbear. No key is no
-  // reading and nothing logged; a failed read is logged and no reading.
+  // cursor-usage.ts; Cognition's seat management, devin-usage.ts), with a key
+  // the user or the agent's own CLI login gave. No key is no reading and
+  // nothing logged; a failed read is logged and no reading.
   private async serviceNow(limits: Extract<NonNullable<AcpAgent['limits']>, { fetch: unknown }>): Promise<Limits | null> {
     try {
       return (await limits.fetch({ ...(this.deps.dataDir ? { dataDir: this.deps.dataDir } : {}), env: this.deps.env ?? process.env })) ?? null;

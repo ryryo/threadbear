@@ -2221,8 +2221,8 @@ test("Antigravity: an answer that doesn't read is no reading at all, not even th
   assert.equal(await r.adapter.readLimits!(r.account), null);
 });
 
-test('agents without a usage command have no readLimits, so nothing polls them', () => {
-  const r = rig({ agent: ACP_AGENTS.devin });
+test('an agent without a usage read has no readLimits, so nothing polls it', () => {
+  const r = rig({ agent: { ...ACP_AGENTS.devin, limits: undefined } });
   assert.equal(r.adapter.readLimits, undefined);
   assert.equal(r.adapter.limitsPollMs, undefined);
 });
@@ -2236,6 +2236,13 @@ test("Cursor's plan is polled from Cursor's dashboard, and with no API key it's 
 
 test("OpenCode Go's plan is polled from OpenCode's usage service, and with no Go key it's no reading and nothing starts", async () => {
   const r = rig({ agent: ACP_AGENTS.opencode });
+  assert.equal(r.adapter.limitsPollMs, LIMITS_POLL_MS);
+  assert.equal(await r.adapter.readLimits!(r.account), null);
+  assert.deepEqual(r.log(), [], 'no agent process for it');
+});
+
+test("Devin's plan is polled from Cognition's usage service, and with no Devin credentials it's no reading and nothing starts", async () => {
+  const r = rig({ agent: ACP_AGENTS.devin });
   assert.equal(r.adapter.limitsPollMs, LIMITS_POLL_MS);
   assert.equal(await r.adapter.readLimits!(r.account), null);
   assert.deepEqual(r.log(), [], 'no agent process for it');

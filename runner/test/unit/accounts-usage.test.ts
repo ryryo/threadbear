@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Account, AccountUsage, UsageWindow } from '../../src/protocol.ts';
+import type { Account, AccountUsage, Provider, UsageWindow } from '../../src/protocol.ts';
 import { AccountRegistry, discoverAccounts, readCodexConfig } from '../../src/accounts.ts';
 import { UsageStore, accountRoom, parseLimitsJson, samePathKey, pickAccount, resetTime, usageLine } from '../../src/usage.ts';
 import { ClaudeNormalizer, rateLimitReading } from '../../src/adapters/claude/normalize.ts';
@@ -26,7 +26,7 @@ const GENERATED = Date.parse('2026-10-27T03:53:19Z');
 type Case = {
   name: string;
   lastUsedId: string | null;
-  accounts: { id: string; provider: 'claude' | 'codex'; note?: string; blocked?: boolean; windows?: [UsageWindow['kind'], number][] }[];
+  accounts: { id: string; provider: Provider; note?: string; blocked?: boolean; windows?: [UsageWindow['kind'], number][] }[];
   expected: string | null;
 };
 
@@ -51,11 +51,19 @@ for (const c of CASES) {
   });
 }
 
-test('accountRoom: tighter of 5-hour and weekly, or the only one', () => {
+test('accountRoom: tighter of 5-hour, daily and weekly, or the only one', () => {
   assert.equal(accountRoom(caseAccount({ id: 'a', provider: 'claude', windows: [['five_hour', 89], ['weekly', 78], ['weekly_model', 2]] })), 78);
+  assert.equal(accountRoom(caseAccount({ id: 'a', provider: 'devin', windows: [['daily', 0], ['weekly', 92]] })), 0);
+  assert.equal(accountRoom(caseAccount({ id: 'a', provider: 'devin', windows: [['daily', 100], ['weekly', 92]] })), 92);
   assert.equal(accountRoom(caseAccount({ id: 'a', provider: 'codex', windows: [['weekly', 93]] })), 93);
   assert.equal(accountRoom(caseAccount({ id: 'a', provider: 'claude', windows: [['allowance', 50]] })), undefined);
   assert.equal(accountRoom(caseAccount({ id: 'a', provider: 'claude' })), undefined);
+});
+
+test('usageLine names a daily window among the main ones', () => {
+  const u = caseAccount({ id: 'a', provider: 'devin', windows: [['daily', 100], ['weekly', 92]] }).usage;
+  assert.match(usageLine(u, Date.parse('2026-10-27T08:00:00.000Z')), /daily 100% left/);
+  assert.match(usageLine(u, Date.parse('2026-10-27T08:00:00.000Z')), /weekly 92% left/);
 });
 
 // ---- limits.json ----

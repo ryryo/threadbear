@@ -13,6 +13,7 @@ import { grokGuardDir, grokTrusts, guardPluginName } from './grok-guard.ts';
 import { GROK_BILLING_METHOD, grokLimits } from './grok-billing.ts';
 import { agyLimits } from './agy-usage.ts';
 import { readCursorUsage } from './cursor-usage.ts';
+import { readDevinUsage } from './devin-usage.ts';
 import { readOpencodeUsage } from './opencode-usage.ts';
 import type { AdapterOutput } from '../types.ts';
 
@@ -118,10 +119,11 @@ export type AcpAgent = {
   // session/new's result. That one's turns carry no reading, so the runner
   // reads it in a short-lived process every few minutes and soon after each
   // of its turns (AcpAdapter.limitsPollMs, limit-recheck.ts).
-  // Or, for an agent that can't say at all (Cursor), a read of the
-  // provider's own service with a key the user gave Threadbear
-  // (cursor-usage.ts): no process, polled like the slash command. undefined
-  // with no key; it throws when the service can't be read.
+  // Or, for an agent that can't say at all (Cursor, Devin), a read of the
+  // provider's own service with a key the user gave Threadbear or the agent's
+  // own CLI login (cursor-usage.ts, devin-usage.ts): no process, polled like
+  // the slash command. undefined with no key; it throws when the service
+  // can't be read.
   limits?:
     | { method: string; read(result: unknown): AcpLimits | undefined }
     | { command: string; read(text: string, session: unknown): AcpLimits | undefined }
@@ -521,6 +523,9 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     env: () => ({ DEVIN_PERMISSION_MODE: 'auto', DEVIN_MODEL: undefined }),
     identifies: (init) => init.authMethods?.some((method) => method.id === 'devin-browser') === true,
     modeFor: (mode) => (mode === 'full' ? 'accept-edits' : mode === 'plan' ? 'plan' : 'ask'),
+    // Its sessions offer no usage command, so the plan is read from
+    // Cognition's seat management service with the Devin CLI's own login.
+    limits: { fetch: readDevinUsage },
     mcpConfigFiles: (home, cwd) => [
       path.join(devinConfigDir(home), 'mcp_config.json'),
       path.join(devinConfigDir(home), 'config.json'),

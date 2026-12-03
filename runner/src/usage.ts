@@ -592,11 +592,11 @@ export function resetTime(iso: string, now: number): string {
   return `${d.getDate()} ${d.toLocaleDateString('en-AU', { month: 'short' })} ${clock}`;
 }
 
-// The two windows that decide the room: 5-hour and weekly. Codex Pro Lite
+// The windows that decide the room: 5-hour, daily and weekly. Codex Pro Lite
 // and Claude's Max plans (since the end of Oct 2026) have only the weekly
-// one; Claude Team still has both.
+// one; Devin has daily and weekly ones.
 function mainWindows(u: AccountUsage): UsageWindow[] {
-  return u.windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
+  return u.windows.filter((w) => w.kind === 'five_hour' || w.kind === 'daily' || w.kind === 'weekly');
 }
 
 // "5-hour 89% left, weekly 78% left, resets Thu 1 pm", for list_accounts
@@ -613,7 +613,7 @@ export function usageLine(u: AccountUsage | undefined, now: number = Date.now())
   } else if (!shown.length) {
     line = 'usage unknown';
   } else {
-    const parts = shown.map((w) => `${w.kind === 'five_hour' ? '5-hour' : w.kind === 'weekly' ? 'weekly' : w.title} ${Math.round(w.remainingPercent)}% left`);
+    const parts = shown.map((w) => `${w.kind === 'five_hour' ? '5-hour' : w.kind === 'weekly' ? 'weekly' : w.kind === 'daily' ? 'daily' : w.title} ${Math.round(w.remainingPercent)}% left`);
     line = parts.join(', ') + (tight.resetsAt ? `, resets ${resetTime(tight.resetsAt, now)}` : '');
   }
   if (u.stale) line += ` (as of ${resetTime(u.readAt, now)})`;
@@ -630,8 +630,8 @@ export function usageLine(u: AccountUsage | undefined, now: number = Date.now())
 // Nov 2026: it was 10%, and that 10% was going to waste on each login.
 export const MIN_ROOM_PERCENT = 1;
 
-// The tighter of the 5-hour and weekly windows, or the only one there is.
-// undefined when neither is known.
+// The tighter of the 5-hour, daily and weekly windows, or the only one there
+// is. undefined when none is known.
 export function accountRoom(account: Account): number | undefined {
   const main = account.usage ? mainWindows(account.usage) : [];
   if (!main.length) return undefined;

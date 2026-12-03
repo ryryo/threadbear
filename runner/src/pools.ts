@@ -301,7 +301,7 @@ export function roomWait(
 }
 
 function mainWindows(a: Account): UsageWindow[] {
-  return (a.usage?.windows ?? []).filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
+  return (a.usage?.windows ?? []).filter((w) => w.kind === 'five_hour' || w.kind === 'daily' || w.kind === 'weekly');
 }
 
 // The window that stops a login: one at its limit, else the tightest.
@@ -383,7 +383,7 @@ export function limitWhy(a: Account, now: number, hit = false): string {
   // Its last reading's reset would promise room that isn't coming.
   if (a.planEnded) return "has no paid plan any more";
   const w = limitWindow(a);
-  const name = w ? (w.kind === 'five_hour' ? '5-hour' : 'weekly') : 'usage';
+  const name = w ? (w.kind === 'five_hour' ? '5-hour' : w.kind === 'daily' ? 'daily' : w.kind === 'weekly' ? 'weekly' : w.title) : 'usage';
   const at = w?.resetsAt && Date.parse(w.resetsAt) > now ? resetTime(w.resetsAt, now) : undefined;
   if (hit || a.usage?.blocked || !w || w.remainingPercent < 1) return `hit its ${name} limit${at ? `, back at ${at}` : ''}`;
   return `is down to ${Math.round(w.remainingPercent)}% of its ${name} limit${at ? `, which resets ${at}` : ''}`;

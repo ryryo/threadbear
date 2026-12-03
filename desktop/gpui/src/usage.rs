@@ -483,8 +483,8 @@ impl Threadbear {
                     "today": l.today.as_ref().map(|t| &t.0),
                     "status": l.status.map(LoginStatus::words),
                     // What the card draws: its logo, the one line under its
-                    // name, the ring's number, the 5-hour chip and, with no
-                    // reading, why.
+                    // name, the ring's number, the short-window chip and,
+                    // with no reading, why.
                     "logo": l.provider,
                     "line": l.headline.as_ref().map(|v| &v.text).or_else(|| l.spend.as_ref().map(|s| &s.line)),
                     "ring": l.ring.map(|r| r.round() as i64),
@@ -1690,6 +1690,11 @@ fn login_row(
             .filter(|m| m.kind != "weekly" && m.kind != "five_hour")
             .cloned()
             .collect();
+        // A daily window stands in for the 5-hour chip when there is none,
+        // but expanded it already has its own meter in `others`: don't draw
+        // the same window twice there.
+        let chip_is_daily_meter = !login.meters.iter().any(|m| m.kind == "five_hour")
+            && others.iter().any(|m| m.kind == "daily");
         let others = (!others.is_empty()).then(|| {
             meters_layout(
                 &id(""),
@@ -1700,29 +1705,33 @@ fn login_row(
                 p,
             )
         });
-        let chip = login.five_hour.as_ref().map(|c| {
-            let text = match c.tone {
-                Tone::Out => p.red,
-                Tone::Short => p.orange,
-                _ => p.secondary,
-            };
-            crate::highlights::tipped_as(
-                div()
-                    .id(id("five-hour"))
-                    .flex_none()
-                    .px(px(7.))
-                    .py(px(1.))
-                    .rounded(px(8.))
-                    .bg(p.bar_track)
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .font_features(tabular())
-                    .text_color(text),
-                c.tip.clone(),
-                gpui_kit::Role::GenericContainer,
-            )
-            .child(c.text.clone())
-        });
+        let chip = login
+            .five_hour
+            .as_ref()
+            .filter(|_| !chip_is_daily_meter)
+            .map(|c| {
+                let text = match c.tone {
+                    Tone::Out => p.red,
+                    Tone::Short => p.orange,
+                    _ => p.secondary,
+                };
+                crate::highlights::tipped_as(
+                    div()
+                        .id(id("five-hour"))
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(8.))
+                        .bg(p.bar_track)
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .font_features(tabular())
+                        .text_color(text),
+                    c.tip.clone(),
+                    gpui_kit::Role::GenericContainer,
+                )
+                .child(c.text.clone())
+            });
         // Find work for it, on a week that will go partly unused (option C
         // of Mike's 18 Nov review). It spins until the runner answers, then
         // the thread opens, and takes no clicks while it's on its way.
@@ -2223,8 +2232,8 @@ fn meters_layout(
         .into_any_element()
 }
 
-/// `WindowMeter`: its name and what's left, a bar (the 5-hour) or a chart of
-/// the week, and what to do about it. Colour only where there's something to
+/// `WindowMeter`: its name and what's left, a bar (short and monthly windows)
+/// or a chart of the week, and what to do about it. Colour only where there's something to
 /// do: red used up, orange runs out early, green room going spare.
 fn window_meter(key: &str, meter: &Meter, colour: Hsla, now: i64, p: &Palette) -> AnyElement {
     let fill = if meter.remaining < 1. {
@@ -2256,8 +2265,8 @@ fn window_meter(key: &str, meter: &Meter, colour: Hsla, now: i64, p: &Palette) -
                 .text_color(if meter.short { fill } else { p.fg })
                 .child(meter.left.clone()),
         );
-    // The weekly chart already shows what's left (its line ends at it), so
-    // only the 5-hour window gets a bar. A model's own week is charted too.
+    // The weekly chart already shows what's left (its line ends at it); the
+    // short and monthly windows get bars. A model's own week is charted too.
     let picture: AnyElement = if meter.is_week() {
         let chart = meter.week_chart(now, &Local);
         let (grid, plot, labels, orange) = (p.grid, p.plot, p.secondary, p.orange);

@@ -2136,8 +2136,9 @@ never that Mac's.
 Usage, the honey pot near the bottom of the left-hand rail (it's filled to the
 average room left across the open thread provider's main logins in its pool,
 or its own login if pinned; other screens show the active/default pool), shows how much room each login
-has left before it hits its limits: the weekly one, and the 5-hour one for
-logins that still have it (Claude Team does, Max plans don't any more).
+has left before it hits its limits: the weekly one, and the short one for
+logins that have it (a 5-hour window on Claude Team and some other plans, or
+a daily one on Devin).
 In Settings > Pools, each included login has a Backup checkbox. Grok and
 OpenCode start as backups; you can change that per pool. Backups stay out of
 the pot, and OpenCode always gets its own pay-as-you-go line. A thread running
@@ -2173,7 +2174,8 @@ Click a row to open it. Under it is a small chart of the last seven days,
 rolling, with the days along the bottom: last week's readings stay on it
 after a reset, and your current pace is dashed on to the next reset. Then
 the 5-hour window as a small chip, where the login has one, and the
-login's buttons. Hover the ring, the chart or the chip for its rate. In a
+login's buttons; a daily quota gets its own meter, as a monthly allowance
+does. Hover the ring, the chart, a meter or the chip for its rate. In a
 week's first half day the pace is the week before's, as a busy first hour
 says little; with no week before to go by, the line just says when it
 resets. If a login's last two weeks of tokens show its weekends are quiet
@@ -2199,6 +2201,12 @@ Threadbear's data folder (`~/Library/Application Support/Threadbear/secrets/`
 on a Mac), readable only by you. Threadbear only uses it to read your usage.
 Without one, the Cursor row says "Needs a Cursor API key".
 
+A Devin login on a quota plan shows its daily and weekly remaining quota,
+with the weekly quota in the ring. Threadbear reads them through the Devin
+CLI's own `credentials.toml` every 10 minutes and after each Devin turn.
+A plan that hides a quota window, or one without quota windows, doesn't
+show that meter.
+
 An OpenCode login with an OpenCode Go subscription, with its key in
 OpenCode's `auth.json` as `opencode-go` or in `OPENCODE_GO_API_KEY`, shows
 the subscription's 5-hour, weekly and monthly allowance as its remaining
@@ -2218,8 +2226,9 @@ OpenCode and free models).
 A login with no number yet says why on its row, with a dashed ring: a
 Claude login that hasn't run a turn here yet; a Codex or Grok login
 Threadbear hasn't read yet (it reads one a minute after it starts); Gemini,
-before its first reading; Cursor, with no API key; or OpenCode, before any
-spend or subscription reading is recorded.
+before its first reading; Cursor, with no API key; OpenCode, before any
+spend or subscription reading is recorded; or Devin, signed out, before its
+first check or on a plan without quota windows.
 
 A Claude login with a limit of its own on Fable shows that week too,
 "Weekly Fable", with its own chart beside the others, as Claude Code's
