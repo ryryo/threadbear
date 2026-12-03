@@ -56,9 +56,10 @@ const ask = (method, params) =>
 
 const GROK = AGENT === 'Grok';
 const AGY = AGENT === 'Antigravity';
+const DEVIN = AGENT === 'Devin';
 const OPENCODE_EFFORTS = !GROK && !AGY && Boolean(env.FAKE_ACP_OPENCODE_EFFORTS);
 const sessions = new Map();
-let mode = AGENT === 'Antigravity' ? 'default' : 'build';
+let mode = AGY ? 'default' : DEVIN ? 'accept-edits' : 'build';
 let model = GROK ? 'grok-4.7' : AGENT === 'Antigravity' ? 'gemini-3.8-flash' : 'fake/one';
 let effort = OPENCODE_EFFORTS ? 'default' : 'high';
 const agyThinkingOptions = () =>
@@ -74,7 +75,12 @@ const opencodeEffortOption = () => {
   return [{ id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: effort, options: opts }];
 };
 const configOptions = () =>
-  AGY
+  DEVIN
+    ? [
+        { id: 'model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'swe-2-1-medium', name: 'SWE-2.1' }] },
+        { id: 'mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'accept-edits' }, { value: 'ask' }, { value: 'plan' }] },
+      ]
+    : AGY
     ? [
         { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
         { id: 'thinking_level', name: 'Thinking Level', category: 'thought_level', type: 'select', currentValue: effort, options: agyThinkingOptions() },
@@ -917,7 +923,9 @@ const handlers = {
     {
     ...(env.FAKE_ACP_VERSION === 'none' ? {} : { protocolVersion: env.FAKE_ACP_VERSION ? Number(env.FAKE_ACP_VERSION) : 1 }),
     agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { image: true }, sessionCapabilities: env.FAKE_ACP_NO_RESUME ? { close: {} } : { resume: {}, close: {} } },
-    ...(AGY
+    ...(DEVIN
+      ? { authMethods: [{ id: 'devin-browser', name: 'Log in with browser' }], agentInfo: { name: 'affogato', title: 'Devin Agent', version: '0.0.0-dev' } }
+      : AGY
       ? { authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }], agentInfo: { name: 'antigravity-acp', title: 'Google Antigravity', version: '1.4.5' } }
       : GROK
       ? { authMethods: [{ id: 'cached_token', name: 'cached_token' }, { id: 'grok.com', name: 'Grok' }], _meta: { grokShell: true, agentVersion: '1.0.77' } }

@@ -500,6 +500,7 @@ pub fn provider_title(id: &str) -> String {
         "codex" => "Codex".to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "antigravity" => "Gemini".to_owned(),
+        "devin" => "Devin".to_owned(),
         other => {
             let mut chars = other.chars();
             chars

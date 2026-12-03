@@ -15,7 +15,7 @@ import { agyLimits } from './agy-usage.ts';
 import { readCursorUsage } from './cursor-usage.ts';
 import type { AdapterOutput } from '../types.ts';
 
-export type AcpProvider = Extract<Provider, 'cursor' | 'opencode' | 'grok' | 'antigravity'>;
+export type AcpProvider = Extract<Provider, 'cursor' | 'opencode' | 'grok' | 'antigravity' | 'devin'>;
 type AcpLimits = Extract<AdapterOutput, { kind: 'limits' }>;
 
 // What a process is started for: the runner's data dir (where Grok's hook
@@ -495,7 +495,35 @@ export function cursorMcpToolName(call: AcpToolCall): string | undefined {
   return server && server.trim() ? `${server}__${tool}` : undefined;
 }
 
+function devinConfigDir(home: string): string {
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'devin');
+}
+
 export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
+  devin: {
+    provider: 'devin',
+    accountId: 'devin-main',
+    title: 'Devin',
+    configDir: devinConfigDir,
+    loggedIn: (home) => fs.existsSync(path.join(process.env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'devin', 'credentials.toml')),
+    findBinary({ explicit, home, pathEnv }) {
+      if (explicit) return path.isAbsolute(explicit) && isExecutableFile(explicit) ? explicit : undefined;
+      const installed = path.join(home, '.local', 'bin', process.platform === 'win32' ? 'devin.exe' : 'devin');
+      return isExecutableFile(installed) ? installed : onPath('devin', pathEnv);
+    },
+    args: () => ['acp'],
+    updateArgs: ['update'],
+    // The session gets its mode from Threadbear before the first prompt.
+    env: () => ({ DEVIN_PERMISSION_MODE: 'auto', DEVIN_MODEL: undefined }),
+    identifies: (init) => init.authMethods?.some((method) => method.id === 'devin-browser') === true,
+    modeFor: (mode) => (mode === 'full' ? 'accept-edits' : mode === 'plan' ? 'plan' : 'ask'),
+    mcpConfigFiles: (home, cwd) => [
+      path.join(devinConfigDir(home), 'mcp_config.json'),
+      path.join(devinConfigDir(home), 'config.json'),
+      path.join(cwd, '.devin', 'mcp_config.json'),
+      path.join(cwd, '.devin', 'config.json'),
+    ],
+  },
   opencode: {
     provider: 'opencode',
     accountId: 'opencode-main',

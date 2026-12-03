@@ -1951,7 +1951,7 @@ to continue, with the conversation carried across. It pins the thread to
 that Codex login. Anything you've typed in the message field stays there.
 The switch happens only when you click.
 
-OpenCode, Cursor and Grok, and other agent CLIs that speak the Agent Client
+OpenCode, Cursor, Grok, Devin and other agent CLIs that speak the Agent Client
 Protocol, get threads of their own too. If one is installed and logged in
 it turns up as a login and a pool, with its models in the picker. In the model picker, pools sit across the top, the chosen pool's providers down
 the left, and that provider's models on the right (search looks across
@@ -1966,6 +1966,12 @@ directly to it (or choose a specific login from the inline pills at the foot,
 which stay on one row with `+N` to expand when a pool has many logins). OpenCode's
 free models work with no login; Cursor needs `agent login` first, and Grok
 `grok login`.
+Devin runs through the installed Devin CLI. Sign in with `devin auth login`
+and pick **Devin** and a model such as **SWE-2.1** in the model picker.
+If the runner cannot find the CLI, set its absolute path in `devinPath` in
+`runner.json`. Ask and Auto use Devin's Ask mode, and Plan first uses
+Devin's Plan mode. Full access uses Devin's Code mode. Project coordinators
+stay in Devin's read-only Ask mode.
 Gemini on a Google AI plan (Pro or Ultra) runs through Google's own
 Antigravity agent, the way T3 Code does: download `agy_acp_server.par` for
 your Mac from the [ACP Registry](https://agentclientprotocol.com) (version

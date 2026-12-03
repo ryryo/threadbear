@@ -365,6 +365,34 @@ test('Cursor fails closed if it can\'t be put in a read-only mode', async () => 
   assert.match(String(r.exitError()), /ask mode/);
 });
 
+test('Devin lists its models and applies a selected model in the read-only Ask mode', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' }, opts: { model: 'swe-2-1-medium' } });
+  assert.deepEqual(await r.adapter.models(r.account), [{ id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' }]);
+  r.start();
+  await until(() => r.outputs.some((o) => o.kind === 'session'));
+  assert.deepEqual(r.log().flatMap((entry) => entry.set ? [entry.set] : []), [{ mode: 'ask' }, { model: 'swe-2-1-medium' }]);
+});
+
+test('Devin keeps a Full access coordinator in Ask mode', async () => {
+  const r = rig({
+    agent: ACP_AGENTS.devin,
+    env: { FAKE_ACP_NAME: 'Devin' },
+    mode: 'full',
+    opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } },
+  });
+  r.start();
+  await until(() => r.outputs.some((o) => o.kind === 'session'));
+  assert.deepEqual(r.log().flatMap((entry) => entry.set ? [entry.set] : []), [{ mode: 'ask' }]);
+});
+
+test('Devin does not start an Ask thread if it cannot switch off Code mode', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_NO_SET_MODE: '1' } });
+  r.start();
+  await r.exited();
+  assert.match(String(r.exitError()), /Couldn't put Devin in its ask mode/);
+  assert(!r.outputs.some((o) => o.kind === 'session'));
+});
+
 test('Cursor runs Ask threads in its read-only mode', async () => {
   const r = rig({ mode: 'ask', env: { FAKE_ACP_NAME: 'Cursor' }, agent: ACP_AGENTS.cursor });
   const s = r.start();

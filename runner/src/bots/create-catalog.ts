@@ -6,7 +6,7 @@ import { effortTitle } from '../runner/models.ts';
 import type { Bot } from './repository.ts';
 
 const originalCliBrand: Record<Provider, string> = {
-  claude: 'claude-code', codex: 'codex-cli', cursor: 'cursor-cli', opencode: 'opencode', grok: 'grok-cli', antigravity: 'antigravity',
+  claude: 'claude-code', codex: 'codex-cli', cursor: 'cursor-cli', opencode: 'opencode', grok: 'grok-cli', antigravity: 'antigravity', devin: 'devin-cli',
 };
 
 /** One catalog per local create view. The client never supplies an account ID. */

@@ -602,9 +602,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   up to 5 seconds between tries while you're looking at that thread. It
   stops retrying when you leave or the request goes away.
 - **When OpenCode, Cursor or Grok's CLI is installed and logged in** it also starts the
-  `opencode acp`, Cursor's `agent acp` and `grok agent --no-leader stdio` CLIs for threads on them, runs each
+  `opencode acp`, Cursor's `agent acp`, `devin acp` and `grok agent --no-leader stdio` CLIs for threads on them, runs each
   with `--version` when the runner starts, and runs its own updater
-  (`opencode upgrade`, `agent update`, `grok update`) only when you press Update in the app, and each
+  (`opencode upgrade`, `agent update`, `devin update`, `grok update`) only when you press Update in the app, and each
   live thread on one has a listener on `127.0.0.1` on a port the system picks,
   serving that thread's Threadbear tools, needing a random token made for it.
   Grok is started with `--plugin-dir <data dir>/grok-guard/threadbear-<random>`:
@@ -1146,6 +1146,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   is used; a Grok thread asks its own process the same after a turn that
   ran out, and at most every 5 minutes after others. No session is opened
   and no tokens are spent (`runner/src/adapters/acp/grok-billing.ts`).
+- Whether `devin` is installed (`~/.local/bin`, PATH or `devinPath`), and
+  whether `$XDG_DATA_HOME/devin/credentials.toml` exists (never opened).
+  Devin handles its own sign-in and workspace trust. The runner calls it
+  `devin-main` and reads model ids and names from `session/new`. When a Devin
+  thread starts, the runner checks Devin’s user and workspace MCP config for
+  a server named `threadbear`.
 - Whether `~/.opencode/bin/opencode`, an
   `opencode` or `cursor-agent` on your PATH, `~/.local/bin/cursor-agent` and
   `~/.local/bin/agent` exist and where they really lead, and whether
@@ -1278,6 +1284,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 | downloads.claude.ai, registry.npmjs.org | Anthropic, npm | CLI version checks and installs; `npm ci` |
 | Anthropic, OpenAI | yours | Your threads, through the official CLIs on your own logins, and small jobs' text (titles, summaries, the librarian and fuzzy Wake when…) on whichever pool and provider order you pick in Settings > Models (Claude first, then Codex by default, using isolated `codex exec` with tools disabled). An approval card in a thread on Auto, with the thread's first and latest messages, goes to Opus through the same CLI so it can decide in your place. With Settings > General > Quiet inbox (`"quietInbox": true`, off by default) on, when one of your own threads finishes with nothing for you, your last message to it and the agent's reply go to Opus (or Codex when the pool's Claude logins are out of room) through the same CLI to guess whether you needed to see it (not for a thread in a private folder). Unless you turn off Settings > General > Code review (`"labReview": false`), a thread's code change, with your message and the agent's reply, goes to your other provider's CLI as a review thread, as if you'd started one (or a fresh session of the same provider, with no other login). After a turn fails because the API couldn't be reached, the runner itself opens (and straight away closes) a connection to api.anthropic.com or chatgpt.com on port 443, at most once a minute, until one opens and the thread carries on. Nothing is sent over it (`runner/src/net-probe.ts`). |
 | OpenCode's Zen (opencode.ai), models.dev, and whichever providers you've logged it into | theirs | Only with a thread on OpenCode: that thread's prompts and tool output, through the official CLI, and small jobs' text when a pool with OpenCode logins is picked for them in Settings (according to your provider order, or when earlier providers in the pool are out of room) |
+| Cognition | theirs | Devin thread prompts and tool output through the installed Devin CLI on your own login. The runner gets model names through the CLI, and probes `api.devin.ai` after a Devin turn loses its network connection. |
 | Cursor (api2.cursor.sh) | theirs | Only with a thread on Cursor: the same, on your own login. Only if you've saved a Cursor user API key as `<data dir>/secrets/cursor-api-key` (or set `CURSOR_API_KEY` for the runner), every 10 minutes and soon after each Cursor turn: the key traded for an access token (`/auth/exchange_user_api_key`), then that token asks Cursor's dashboard for the share of your plan used, your plan's name and your account's email (`GetCurrentPeriodUsage`, `GetPlanInfo`, `GetMe`). Nothing else is sent, the token isn't kept, and with no key nothing goes (`runner/src/adapters/acp/cursor-usage.ts`). |
 | xAI (cli-chat-proxy.grok.com and Grok's other services) | theirs | Only with a thread on Grok: the same, on your own login, and small jobs' text when a pool with Grok logins is picked for them in Settings (according to your provider order, or when earlier providers in the pool are out of room). After a Grok turn fails because the API couldn't be reached, the runner opens (and closes) a connection to cli-chat-proxy.grok.com as it does for the others |
 | Google (cloudcode-pa.googleapis.com and Antigravity's other services) | theirs | With a thread on Gemini: the same, on your own Google login. When Gemini is set up, also its every-10-minute `/usage` read, which asks Google for your plan's quota. After a Gemini turn fails because the API couldn't be reached, the runner opens (and closes) a connection to cloudcode-pa.googleapis.com as it does for the others |

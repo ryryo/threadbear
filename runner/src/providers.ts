@@ -77,6 +77,17 @@ export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
     // Its plan's weekly share, from _x.ai/billing (adapters/acp/grok-billing.ts).
     usageReadings: true,
   },
+  devin: {
+    id: 'devin',
+    name: 'Devin',
+    cliName: 'Devin CLI',
+    loginCommand: 'devin auth login',
+    effort: 'none',
+    autoMode: 'asks',
+    rewind: false,
+    smallJobs: false,
+    usageReadings: false,
+  },
   // Gemini on a Google plan, through Google's antigravity-acp. It has no
   // sign-in command of its own (it signs in over ACP's authenticate).
   antigravity: {

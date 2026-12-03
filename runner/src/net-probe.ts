@@ -25,6 +25,7 @@ const HOSTS: Record<Provider, string> = {
   grok: 'cli-chat-proxy.grok.com',
   // Gemini on a Google plan goes through Google's Code Assist service.
   antigravity: 'cloudcode-pa.googleapis.com',
+  devin: 'api.devin.ai',
 };
 
 // How long a probe may take in all, whatever arrives meanwhile: a proxy

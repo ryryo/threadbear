@@ -5,9 +5,9 @@ Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules fo
 ## Types
 
 ```ts
-// cursor, opencode, grok and antigravity (Gemini on a Google plan): ACP
+// cursor, opencode, grok, antigravity (Gemini on a Google plan) and devin: ACP
 // agents, where their CLIs are installed and logged in (see "ACP agents")
-type Provider = "claude" | "codex" | "cursor" | "opencode" | "grok" | "antigravity"
+type Provider = "claude" | "codex" | "cursor" | "opencode" | "grok" | "antigravity" | "devin"
 
 // What a provider is called and can do, from `hello`. A client asks this
 // rather than comparing provider names, so a provider it has never heard of

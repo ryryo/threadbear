@@ -8,8 +8,8 @@ Agents that speak the [Agent Client Protocol](https://agentclientprotocol.com)
 (runner/src/adapters/acp/) run as one process per live thread, over stdio.
 Where one's CLI isn't installed and logged in, no account or pool of its
 appears. `runner.json`'s `cursorPath`,
-`opencodePath`, `grokPath` and `antigravityPath` set a binary by hand; otherwise each is found
-where it installs (Antigravity: an `agy_acp_server.par` on the PATH).
+`opencodePath`, `grokPath`, `antigravityPath` and `devinPath` set a binary by hand; otherwise each is found
+where it installs (Antigravity: an `agy_acp_server.par` on the PATH). See [Devin in the guide](../guide.md#accounts-pools-and-usage) for its modes.
 
 - **One login each**, per machine, ids `opencode-main`, `cursor-main`,
   `grok-main` (signed in: `~/.grok/auth.json` exists, never opened) and

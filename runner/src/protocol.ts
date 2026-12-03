@@ -6,10 +6,10 @@ import type { WaitState } from './wait-state.ts';
 
 export const PROTOCOL_VERSION = 1;
 
-// cursor, opencode and grok run over ACP (adapters/acp/); each turns up as a
+// Cursor, OpenCode, Grok, Gemini and Devin run over ACP. Each turns up as a
 // login only where its CLI is installed and logged in (adapters/acp/agents.ts).
-export type Provider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'grok' | 'antigravity';
-export const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity'];
+export type Provider = 'claude' | 'codex' | 'cursor' | 'opencode' | 'grok' | 'antigravity' | 'devin';
+export const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity', 'devin'];
 
 // What a provider is called and can do (providers.ts holds the table). `id`
 // is a plain string as a client can be sent one it has never heard of.
