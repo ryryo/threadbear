@@ -63,6 +63,7 @@ const sessions = new Map();
 let mode = AGY ? 'default' : DEVIN ? 'accept-edits' : 'build';
 let model = GROK ? 'grok-4.7' : AGENT === 'Antigravity' ? 'gemini-3.8-flash' : 'fake/one';
 if (DEVIN_EFFORTS) model = env.FAKE_ACP_DEVIN_MODEL ?? 'swe-2-high';
+let devinReportModel;
 const devinModelInfo = {
   'swe-2-1-medium': { name: 'SWE-2.1', levels: ['low', 'medium', 'high', 'xhigh', 'max'], own: 'medium' },
   'swe-2-high': { name: 'SWE-2', levels: ['medium', 'high', 'max'], own: 'high' },
@@ -73,9 +74,12 @@ let effort = OPENCODE_EFFORTS ? 'default' : DEVIN_EFFORTS ? devinInfo(model).own
 if (DEVIN_EFFORTS && env.FAKE_ACP_DEVIN_STORED_EFFORT) effort = env.FAKE_ACP_DEVIN_STORED_EFFORT;
 const devinModels = [{ value: 'swe-2-1-medium', name: 'SWE-2.1' }];
 if (DEVIN_EFFORTS) devinModels.push({ value: 'swe-2-high', name: 'SWE-2' }, { value: 'gpt-5-4-none', name: 'GPT-5.4' });
+const devinSkipThoughtOnce = new Set((env.FAKE_ACP_DEVIN_SKIP_THOUGHT_ONCE_FOR ?? '').split(',').filter(Boolean));
 const devinEffortOption = () => {
   if (!DEVIN_EFFORTS) return [];
-  return [{ id: 'thought_level', category: 'thought_level', type: 'select', currentValue: effort, options: devinInfo(model).levels.map((value) => ({ value })) }];
+  if (devinSkipThoughtOnce.delete(model)) return [];
+  const values = env.FAKE_ACP_DEVIN_THOUGHT_OPTIONS_EMPTY ? [] : devinInfo(model).levels.map((value) => ({ value }));
+  return [{ id: 'thought_level', category: 'thought_level', type: 'select', currentValue: effort, options: values }];
 };
 const agyThinkingOptions = () =>
   model === 'gemini-4-neon'
@@ -92,7 +96,7 @@ const opencodeEffortOption = () => {
 const configOptions = () =>
   DEVIN
     ? [
-        { id: 'model', category: 'model', type: 'select', currentValue: model, options: devinModels },
+        { id: 'model', category: 'model', type: 'select', currentValue: devinReportModel ?? model, options: devinModels },
         { id: 'mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'accept-edits' }, { value: 'ask' }, { value: 'plan' }] },
         ...devinEffortOption(),
       ]
@@ -1005,6 +1009,7 @@ const handlers = {
     if (env.FAKE_ACP_REFUSE_MODEL === p.value && p.configId === 'model') throw new Error('model refused');
     if (p.configId === 'mode' && !env.FAKE_ACP_IGNORE_MODE) mode = p.value;
     if (p.configId === 'model') {
+      if (DEVIN_EFFORTS && env.FAKE_ACP_REPORT_MODEL_ON_SET) devinReportModel = env.FAKE_ACP_REPORT_MODEL_ON_SET;
       if (DEVIN_EFFORTS && env.FAKE_ACP_EXIT_ON_MODEL === p.value) process.exit(1);
       if (!(DEVIN_EFFORTS && env.FAKE_ACP_DEVIN_MODEL_STUCK)) {
         model = p.value;

@@ -1059,6 +1059,7 @@ export class Runner {
   // Accounts whose CLI has been asked for its models (or is being asked).
   probed = new Set<string>();
   private modelProbes = new Map<string, Promise<void>>();
+  private modelProbeFailures = new Map<string, number>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
   liveTimer?: TimerHandle;
@@ -1366,8 +1367,19 @@ export class Runner {
           }, adapter.modelListTimeoutMs ?? MODEL_LIST_TIMEOUT_MS);
         });
         const list = await Promise.race([models(account, abort.signal), deadline]);
+        this.modelProbeFailures.delete(account.id);
         this.learnAccount(account.id, { models: list });
       } catch (e) {
+        // A temporary read failure isn't a permanent fact about the login:
+        // the next account rescan or login recheck may try it once more.
+        // After that it stays probed, so a CLI that keeps failing can't start
+        // a full Devin probe on every ten-second account rescan; an explicit
+        // model-named create can still ask again.
+        if (account.provider === 'devin') {
+          const count = (this.modelProbeFailures.get(account.id) ?? 0) + 1;
+          this.modelProbeFailures.set(account.id, count);
+          if (count === 1) this.probed.delete(account.id);
+        }
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
       } finally {
         timer?.cancel();

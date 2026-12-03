@@ -1128,6 +1128,32 @@ test('model probes run independently, release a hung login at the deadline, and 
   assert.deepEqual(h.runner.hello().accounts.find((a) => a.id === 'claude-main')?.models, [opus]);
 });
 
+test('a failed Devin model probe gets one automatic retry when accounts are rescanned', async () => {
+  const devin = new FakeAdapter('devin');
+  let calls = 0;
+  devin.models = async () => {
+    calls++;
+    if (calls < 3) throw new Error('temporary probe failure');
+    return [{ id: 'opus', model: 'claude-opus-4-6', title: 'Opus' }];
+  };
+  const h = makeHarness(undefined, {}, {
+    adapters: { devin },
+    accounts: new FakeAccounts([{ id: 'devin-main', provider: 'devin', title: 'Devin', configDir: '/tmp/devin' }]),
+  });
+  await h.runner.probeModels();
+  assert.equal(calls, 1);
+  assert.equal(h.runner.hello().accounts[0]?.models, undefined);
+  h.runner.rescanAccounts();
+  await tick(6);
+  assert.equal(calls, 2, 'the first failure is retried once');
+  h.runner.rescanAccounts();
+  await tick(6);
+  assert.equal(calls, 2, 'a second failure does not keep reprobing every rescan');
+  await h.runner.probeModels();
+  assert.equal(calls, 3, 'an explicit probe can still ask again');
+  assert.deepEqual(h.runner.hello().accounts[0]?.models, [{ id: 'opus', model: 'claude-opus-4-6', title: 'Opus' }]);
+});
+
 test('a model probe uses the adapter’s own longer deadline when it has one', async () => {
   const claude = new FakeAdapter();
   claude.modelListTimeoutMs = MODEL_LIST_TIMEOUT_MS + 10_000;

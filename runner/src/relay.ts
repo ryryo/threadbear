@@ -2253,10 +2253,14 @@ export class Relay {
     // and one this runner doesn't know is refused (remoteCreateMode).
     Object.assign(args, remoteCreateMode(p.permissionMode));
     const started = this.deps.clock.now();
-    // With pictures, the fetch is part of the wait: whatever's left of REPLY_BUDGET_MS.
+    // With pictures, the fetch is part of the wait. Even without them, a
+    // create can wait on the other runner's model list (Devin's bounded full
+    // probe is most of a minute), and an answer that gives up early can't
+    // call the command back: a retry would start a second thread. The app's
+    // own longer send budget is the outer bound here too.
     const done = await this.withPictures(runnerId, p.images, started, (images) => {
       beforeSend?.();
-      return this.command(runnerId, undefined, 'create', { ...args, ...(images.length ? { images } : {}) }, images.length ? { done: true, ms: REPLY_BUDGET_MS, settleBy: started + REPLY_BUDGET_MS } : { done: true, ms: CALL_MS });
+      return this.command(runnerId, undefined, 'create', { ...args, ...(images.length ? { images } : {}) }, { done: true, ms: REPLY_BUDGET_MS, settleBy: started + REPLY_BUDGET_MS });
     });
     if (!done.threadId) throw new RpcError(ErrorCode.other, `${this.runnerName(runnerId)} didn't say which thread it made.`);
     const now = new Date(this.deps.clock.now()).toISOString();

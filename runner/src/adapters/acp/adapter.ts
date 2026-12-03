@@ -182,7 +182,7 @@ function optionValues(options: unknown[] | undefined): string[] {
 
 type EffortInfo = { levels: EffortLevel[]; defaultEffort?: EffortLevel; nativeDefault?: string };
 
-function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels: EffortLevel[]; defaultEffort?: EffortLevel; hasDefault: boolean; current?: string } | undefined {
+function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels: EffortLevel[]; defaultEffort?: EffortLevel; hasDefault: boolean; current?: string; currentOffered: boolean } | undefined {
   const opt = options?.find((o) => o.category === 'thought_level');
   if (!opt) return undefined;
   const values = optionValues(opt.options);
@@ -190,7 +190,8 @@ function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels:
   const hasDefault = values.includes('default');
   const defaultEffort = isEffortLevel(opt.currentValue) && levels.includes(opt.currentValue) ? opt.currentValue : undefined;
   const current = typeof opt.currentValue === 'string' && opt.currentValue ? opt.currentValue : undefined;
-  return { levels, ...(defaultEffort ? { defaultEffort } : {}), hasDefault, ...(current ? { current } : {}) };
+  const currentOffered = current !== undefined && values.includes(current);
+  return { levels, ...(defaultEffort ? { defaultEffort } : {}), hasDefault, ...(current ? { current } : {}), currentOffered };
 }
 
 // The effort levels each model lists, those that are Threadbear's own, and
@@ -1045,6 +1046,16 @@ export class AcpSession implements AgentSession {
     if (!option?.id) return;
     try {
       const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: model });
+      if (this.deps.agent.provider === 'devin') {
+        const answered = r?.configOptions?.find((o) => o.category === 'model')?.currentValue;
+        if (answered !== model) {
+          // Even a mismatched answer is the session's real state. Keep it so
+          // the turn doesn't carry on showing the old config, but never record
+          // the other model's level as this model's default.
+          this.noteOptions(r ?? {});
+          throw new Error(`Devin's model pick answered as ${typeof answered === 'string' ? answered : 'no model'}.`);
+        }
+      }
       // A model pick answers with that model's own level before the thread's
       // effort is put over it later in startup or this turn.
       this.rememberEffortDefault(model, r?.configOptions);
@@ -1061,7 +1072,7 @@ export class AcpSession implements AgentSession {
   private rememberEffortDefault(model: string | undefined, options: ConfigOption[] | null | undefined): void {
     if (!model || this.deps.agent.provider !== 'devin') return;
     const tl = thoughtLevelInfo(options);
-    if (!tl?.current) return;
+    if (!tl?.current || !tl.currentOffered || !tl.levels.length) return;
     const was = this.ownEfforts.get(model);
     const levels = tl.levels.length ? tl.levels : (was?.levels ?? []);
     const defaultEffort = isEffortLevel(tl.current) && levels.includes(tl.current) ? tl.current : was?.defaultEffort;
@@ -1071,11 +1082,21 @@ export class AcpSession implements AgentSession {
   // A resumed Devin session can already be on the user's High, so its current
   // value says nothing about the model's own. Reselecting the same model is
   // Devin's reliable reset to that level (SWE-2.1 medium, GPT-5.4 none), and
-  // its answer then gives the value back to remember.
+  // its answer then gives the value back to remember. A valid High answer is
+  // a real default too; what isn't trusted is a mismatched model or an
+  // incomplete thought_level option.
   private async rediscoverDevinDefault(model: string): Promise<string | undefined> {
     const option = this.configOptions.find((o) => o.category === 'model');
     if (!option?.id) return undefined;
     const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: model });
+    const answered = r?.configOptions?.find((o) => o.category === 'model')?.currentValue;
+    if (answered !== model) {
+      this.noteOptions(r ?? {});
+      throw new Error(`Devin's model reset answered as ${typeof answered === 'string' ? answered : 'no model'}.`);
+    }
+    // Only a complete thought_level answer proves a default. A missing or
+    // malformed one leaves the model's own level unknown rather than turning
+    // the session's current (perhaps user-chosen) value into catalog fact.
     this.rememberEffortDefault(model, r?.configOptions);
     this.noteOptions(r ?? {});
     return this.ownEfforts.get(model)?.nativeDefault;
@@ -1091,17 +1112,28 @@ export class AcpSession implements AgentSession {
     const model = this.modelNow();
     const own = model ? this.ownEfforts.get(model) : undefined;
     const catalogDefault = model ? this.opts.account.models?.find((m) => m.id === model)?.defaultEffort : undefined;
-    const modelDefault = this.deps.agent.provider === 'devin' ? (own?.nativeDefault ?? own?.defaultEffort ?? catalogDefault) : (own?.defaultEffort ?? catalogDefault);
+    // Devin's catalog can be stale for a session resumed from before the
+    // list was read. Only a value seen in this session proves the model's own
+    // level; anything else is rediscovered by reselecting the model.
+    const modelDefault = this.deps.agent.provider === 'devin' ? own?.nativeDefault : (own?.defaultEffort ?? catalogDefault);
     let value: string | undefined = effort ?? (optionValues(option.options).includes('default') ? 'default' : modelDefault);
     try {
-      if (effort === undefined && !value && model && this.deps.agent.provider === 'devin') value = await this.rediscoverDevinDefault(model);
+      if (effort === undefined && !value && model && this.deps.agent.provider === 'devin') {
+        value = await this.rediscoverDevinDefault(model);
+        if (!value) {
+          const now = this.configOptions.find((o) => o.category === 'thought_level')?.currentValue;
+          this.sink.output({ kind: 'event', event: { type: 'system.note', text: `The model's own effort couldn't be confirmed, so this turn uses ${typeof now === 'string' && now ? now : "the model's current level"}.` } });
+          return;
+        }
+      }
       const current = this.configOptions.find((o) => o.category === 'thought_level')?.currentValue;
       if (!value || value === current) return;
       const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value });
       this.noteOptions(r ?? {});
     } catch (e) {
       this.deps.log.warn('could not set the effort', { threadId: this.opts.threadId, effort: value, error: String(e) });
-      this.sink.output({ kind: 'event', event: { type: 'system.note', text: `${value} effort couldn't be set, so this turn uses ${String(this.effortNow() ?? "the model's own level")}.` } });
+      const wanted = value ? `${value} effort` : "The model's own effort";
+      this.sink.output({ kind: 'event', event: { type: 'system.note', text: `${wanted} couldn't be set, so this turn uses ${String(this.effortNow() ?? "the model's own level")}.` } });
     }
   }
 

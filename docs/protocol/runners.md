@@ -367,7 +367,9 @@ another runner's accounts or shared pools.
   starts after the first minute and they must all be up by 75 seconds, or
   nothing is queued (the error says so), every wait after that ends by 100
   seconds, and taken and still not done then counts as sent. A new thread
-  with pictures waits for done in the same 100 seconds. So a fetch there
+  waits for done in the same 100 seconds, with pictures or without: its
+  runner may first be reading a slow model list, and an earlier local
+  failure can't call the create back, so a retry could start it twice. So a fetch there
   that fails after 100 seconds (six pictures each taking over 7 seconds to
   download) still looks sent here. A backend before 61 would drop them and send the words
   alone, so this runner says the backend needs updating instead (it updates

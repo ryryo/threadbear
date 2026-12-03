@@ -410,6 +410,20 @@ test('a thread made from here opens before the sidebar lists it', async () => {
   assert.equal(h.relay.owns('fresh'), true);
 });
 
+test('a thread made from here waits past the ordinary call timeout while the other runner probes models', async () => {
+  const h = harness();
+  const made = h.relay.create('mac-mini', { text: 'Start', permissionMode: 'ask' });
+  await new Promise((r) => setImmediate(r));
+  let failed = false;
+  void made.catch(() => (failed = true));
+  h.clock.advance(30_000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(failed, false);
+  h.clock.advance(10_000);
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh-after-probe' });
+  assert.equal(((await made) as { thread: { id: string } }).thread.id, 'fresh-after-probe');
+});
+
 test('the watch stops a minute after nobody is subscribed', async () => {
   const h = harness();
   await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
