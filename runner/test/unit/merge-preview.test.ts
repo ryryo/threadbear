@@ -123,15 +123,18 @@ test('clashes settled before go go in with the merge', () => {
   // GitHub's Windows has core.autocrlf on, which checks b.txt out as new\r\n.
   git(repo, 'config', 'core.autocrlf', 'false');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
+  fs.writeFileSync(path.join(repo, 'gone.txt'), 'base\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'base');
   git(repo, 'branch', '-q', 'release');
   git(repo, 'branch', '-q', 'thread');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'mine\n');
+  fs.writeFileSync(path.join(repo, 'gone.txt'), 'mine\n');
   git(repo, 'commit', '-qam', 'mine');
   git(repo, 'checkout', '-q', 'release');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'theirs\n');
   fs.writeFileSync(path.join(repo, 'b.txt'), 'new\n');
+  fs.rmSync(path.join(repo, 'gone.txt'));
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'theirs');
   const release = git(repo, 'rev-parse', 'HEAD');
@@ -152,7 +155,7 @@ test('clashes settled before go go in with the merge', () => {
   const prep = path.join(root, 'prep');
   const r = preview(prep);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(fs.readFileSync(path.join(prep, 'clashes'), 'utf8'), 'a.txt\n');
+  assert.equal(fs.readFileSync(path.join(prep, 'clashes'), 'utf8'), 'a.txt\ngone.txt\n');
   assert.match(fs.readFileSync(path.join(prep, 'files', 'a.txt'), 'utf8'), /^<<<<<<< [\s\S]*mine[\s\S]*theirs/);
   assert.equal(git(repo, 'status', '--porcelain'), '', 'nothing checked out or changed');
 
@@ -163,6 +166,8 @@ test('clashes settled before go go in with the merge', () => {
   assert.equal(git(repo, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', 'main^'), 'nothing changed');
 
   fs.writeFileSync(path.join(prep, 'files', 'a.txt'), 'mine and theirs\n');
+  // A delete/modify clash settled as deletion has no prepared copy.
+  fs.rmSync(path.join(prep, 'files', 'gone.txt'), { force: true });
   // Main moved on since the preview: the settled files may be stale.
   const main = git(repo, 'rev-parse', 'main');
   git(repo, 'update-ref', 'refs/heads/main', git(repo, 'commit-tree', '-p', main, '-m', 'later', `${main}^{tree}`));
@@ -176,6 +181,7 @@ test('clashes settled before go go in with the merge', () => {
   assert.equal(done.status, 0, done.stderr + done.stdout);
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'mine and theirs\n');
   assert.equal(fs.readFileSync(path.join(repo, 'b.txt'), 'utf8'), 'new\n');
+  assert.ok(!fs.existsSync(path.join(repo, 'gone.txt')), 'the settled deletion stays deleted');
   assert.equal(git(repo, 'rev-parse', 'HEAD^1'), git(repo, 'rev-parse', 'main'));
   assert.equal(git(repo, 'rev-parse', 'HEAD^2'), release);
   assert.equal(git(repo, 'log', '-1', '--format=%s'), 'Bring it in');
