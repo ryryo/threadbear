@@ -247,24 +247,27 @@ function mockUsageStats(days) {
   const tokens = [];
   const limits = [];
   const spend = [];
+  const untracked = accounts.filter((a) => !['claude', 'codex', 'opencode', 'antigravity', 'devin'].includes(a.provider)).map((a) => a.id);
   for (const [i, a] of accounts.entries()) {
     const pace = tokenPace[a.id] ?? 0.2;
     const rand = seeded(17 + i * 101);
-    const hours = [];
-    for (let h = firstHour; h <= now; h += HOUR) {
-      const local = new Date(h).getHours();
-      // A working day: nothing from 1am to 7am, building to mid-afternoon.
-      const shape = local < 7 && local >= 1 ? 0 : Math.max(0, Math.sin(((local - 7 + 24) % 24) / 18 * Math.PI));
-      const busy = shape * pace * (0.4 + rand() * 1.2);
-      if (busy < 0.02) continue;
-      const total = Math.round(busy * 28_000_000);
-      // Mostly cache reads, as real Claude and Codex turns are.
-      const cacheRead = Math.round(total * 0.94);
-      const cacheWrite = a.provider === 'codex' ? 0 : Math.round(total * 0.04);
-      const output = Math.round(total * 0.006);
-      hours.push([h, total - cacheRead - cacheWrite - output, output, cacheRead, cacheWrite]);
+    if (!untracked.includes(a.id)) {
+      const hours = [];
+      for (let h = firstHour; h <= now; h += HOUR) {
+        const local = new Date(h).getHours();
+        // A working day: nothing from 1am to 7am, building to mid-afternoon.
+        const shape = local < 7 && local >= 1 ? 0 : Math.max(0, Math.sin(((local - 7 + 24) % 24) / 18 * Math.PI));
+        const busy = shape * pace * (0.4 + rand() * 1.2);
+        if (busy < 0.02) continue;
+        const total = Math.round(busy * 28_000_000);
+        // Mostly cache reads, as real Claude and Codex turns are.
+        const cacheRead = Math.round(total * 0.94);
+        const cacheWrite = a.provider === 'codex' ? 0 : Math.round(total * 0.04);
+        const output = Math.round(total * 0.006);
+        hours.push([h, total - cacheRead - cacheWrite - output, output, cacheRead, cacheWrite]);
+      }
+      tokens.push({ accountId: a.id, hours });
     }
-    tokens.push({ accountId: a.id, hours });
     if (a.provider === 'opencode') {
       const curHour = Math.floor(now / HOUR) * HOUR;
       const threeDaysAgo = curHour - 3 * 24 * HOUR;
@@ -307,7 +310,7 @@ function mockUsageStats(days) {
       limits.push({ accountId: a.id, kind, ...(kind === 'weekly_model' ? { title: w.title } : {}), samples });
     }
   }
-  return { generatedAt: iso(), ready: true, tokens, limits, ...(spend.length ? { spend } : {}) };
+  return { generatedAt: iso(), ready: true, tokens, limits, ...(spend.length ? { spend } : {}), ...(untracked.length ? { untracked } : {}) };
 }
 // mock.accounts {old: true}: acts like a runner from before step 4, with
 // no Codex accounts, no usage, notes or plans on the rest, and no clis.*

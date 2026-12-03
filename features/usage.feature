@@ -38,6 +38,7 @@ Feature: The Usage panel and its honey pot
     And in the "Not in a pool" card, "Grok" says why: "Not read yet"
     When a Cursor login with no reading is added
     Then in the "Not in a pool" card, "Cursor" says why: "Needs a Cursor API key"
+    And the Usage chart says it does not count "Grok, Cursor"
 
   # Mike's Gemini login showed no figures (23 Nov 2026). The runner reads its
   # Google plan with antigravity-acp's own /usage: the Gemini models' 5-hour

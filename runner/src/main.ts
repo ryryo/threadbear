@@ -84,7 +84,7 @@ import { ExtraUpdates } from './updates/extra.ts';
 import { WebRuntimeUpdates, runtimeInstalled } from './updates/web-runtime.ts';
 import { UsageStore } from './usage.ts';
 import { UsageHistory } from './usage-history.ts';
-import { TokenTally } from './token-tally.ts';
+import { TokenTally, UsageReceipts } from './token-tally.ts';
 import { usageStatsMethods } from './usage-stats.ts';
 import { Relay } from './relay.ts';
 import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } from './login-share.ts';
@@ -355,7 +355,8 @@ async function main(): Promise<void> {
   accounts.signIn = signIn;
   // Year-long token… asked from another Mac (docs/protocol.md, accounts.yearToken).
   const tokenMaker = new YearTokenMaker({ claudePath: cfg.claudePath, env: (a) => cliEnv(a), log });
-  const tally = new TokenTally({ dataDir: cfg.home, clock: realClock, log, accounts: () => accounts.list() });
+  const tally = new TokenTally({ dataDir: cfg.home, clock: realClock, log, accounts: () => accounts.list(), liveReceipts: cfg.tokenTally !== false });
+  const receipts = cfg.tokenTally === false ? undefined : new UsageReceipts(cfg.home, log);
   // Every session gets tools for driving Threadbear itself, bound to its
   // own thread. Sessions only start after the runner exists.
   let runner!: Runner;
@@ -847,6 +848,7 @@ async function main(): Promise<void> {
       record: (accountId, reading) => (draining ? runner.publish({ method: 'drain.usage', params: { accountId, reading } }) : usage.record(accountId, reading)),
       onChange: (fn) => usage.onChange(fn),
     },
+    ...(receipts ? { tokenReceipts: receipts } : {}),
     signIn,
     tokenMaker,
     clock: realClock,
@@ -2921,6 +2923,7 @@ async function main(): Promise<void> {
     moves.close();
     signIn.stop();
     tally.stop();
+    receipts?.close();
     webRuntimeUpdates.stop();
     updates.stop();
     extraUpdates.stop();

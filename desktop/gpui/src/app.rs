@@ -1311,6 +1311,7 @@ impl Threadbear {
                 "accounts.updated" => {
                     let before = std::mem::take(&mut self.logins.accounts);
                     self.logins.set_accounts(&params["accounts"]);
+                    self.usage.refresh = self.usage.refresh.wrapping_add(1);
                     // Year-long token… done: confetti from the login's Usage
                     // row, if it's in sight (confetti.rs).
                     let tokens = self.logins.new_year_tokens(&before);
