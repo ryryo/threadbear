@@ -3024,50 +3024,121 @@ pub(crate) fn is_iwork_package(path: &str) -> bool {
         })
 }
 
+impl SidePane {
+    pub(crate) fn remembered_home_previews(
+        &self,
+        tabs: &crate::pane_store::HomeTabs,
+    ) -> Vec<crate::pane_store::Open> {
+        tabs.panels
+            .iter()
+            .filter_map(|id| {
+                if let Some(meta) = self.file_panels.get(id) {
+                    return Some(crate::pane_store::Open {
+                        path: meta.path.clone(),
+                        folder: false,
+                        title: meta.title.clone(),
+                        from: crate::shell::HIGHLIGHTS.to_owned(),
+                        lines: meta.lines,
+                        live: meta.live,
+                        ..Default::default()
+                    });
+                }
+                let meta = self.folder_panels.get(id)?;
+                let mut open = crate::highlights::remembered_open(&meta.current)?;
+                open.from = crate::shell::HIGHLIGHTS.to_owned();
+                Some(open)
+            })
+            .collect()
+    }
+
+    pub(crate) fn restore_home_preview(
+        &mut self,
+        panel: &str,
+        open: &crate::pane_store::Open,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) {
+        if open.folder {
+            self.open_folder_panel_state(panel, &open.path, Some(open.title.clone()), thread, cx);
+            if let Some(meta) = self.folder_panels.get_mut(panel) {
+                meta.current.back = open
+                    .back
+                    .iter()
+                    .map(|back| crate::highlights::restored_preview(back, panel))
+                    .collect();
+            }
+        } else {
+            self.open_file_state(
+                &open.path,
+                Some(open.title.clone()),
+                open.lines,
+                open.live,
+                thread,
+                cx,
+            );
+        }
+    }
+}
+
 impl Threadbear {
     /// Opens a file or folder path as a normal dock panel beside Highlights
     /// (or `preferred_section` when opened from `Files`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors the open options (title, lines, live, preferred section, thread)"
-    )]
     pub(crate) fn open_preview_panel(
         &mut self,
         path: &str,
         title: Option<String>,
         lines: Option<(usize, usize)>,
         live: bool,
-        preferred_section: Option<&str>,
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
+        self.main_context_maybe_changed(cx);
         let is_folder = self.side.read(cx).files.is_known_folder(path)
             || (!thread.is_remote() && !is_iwork_package(path) && Path::new(path).is_dir());
+        if self
+            .pane_thread()
+            .is_none_or(|current| current.id != thread.id)
+        {
+            // A click can be deferred until after the user moves on.
+            // Its preview still belongs to the thread that supplied the path.
+            let title = title.unwrap_or_else(|| core::last_component(path).to_owned());
+            self.side.update(cx, |side, _| {
+                side.remember_home_preview(
+                    &thread.id,
+                    crate::pane_store::Open {
+                        path: path.to_owned(),
+                        folder: is_folder,
+                        title,
+                        from: crate::shell::HIGHLIGHTS.to_owned(),
+                        lines,
+                        live,
+                        ..Default::default()
+                    },
+                );
+            });
+            return;
+        }
         if is_folder {
-            self.open_folder_panel(path, title, preferred_section, thread, cx);
+            self.open_folder_panel(path, title, thread, cx);
             return;
         }
         let panel = core::file_panel(path);
-        self.side.update(cx, |s, cx| {
-            s.open_file_state(path, title, lines, live, thread, cx);
-        });
-        self.dock_thread_tab(&panel, preferred_section, cx);
-        let layout = self.dock.read(cx).layout().clone();
-        self.save_thread_pane_store(&layout, cx);
-        cx.notify();
-    }
-
-    /// Reopens a previously-tracked file panel when returning to its thread or
-    /// showing hidden panels.
-    pub(crate) fn reopen_file_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
-        if !self.side.read(cx).file_panels.contains_key(panel) {
-            if let (Some(path), Some(thread)) = (core::file_panel_path(panel), self.pane_thread()) {
-                self.side.update(cx, |s, cx| {
-                    s.open_file_state(path, None, None, false, &thread, cx);
-                });
-            }
+        if !self.dock.read(cx).layout().contains(&panel)
+            || self
+                .side
+                .read(cx)
+                .file_panels
+                .get(&panel)
+                .is_none_or(|meta| meta.thread_id == thread.id)
+        {
+            self.side.update(cx, |s, cx| {
+                s.open_file_state(path, title, lines, live, thread, cx);
+            });
         }
-        self.dock_thread_tab(panel, None, cx);
+        self.open_home_tab(&panel, cx);
+        let layout = self.dock.read(cx).layout().clone();
+        self.remember_home_tabs(&layout, cx);
+        cx.notify();
     }
 
     /// Promotes a file panel to a folder panel in place when the runner reports
@@ -3097,15 +3168,8 @@ impl Threadbear {
         self.side.update(cx, |s, cx| {
             s.open_folder_panel_state(&new_panel, &meta.path, Some(meta.title), &thread, cx);
         });
-        if let Some(home) = self.thread_panels.thread_tabs.remove(old_panel) {
-            self.thread_panels
-                .thread_tabs
-                .insert(new_panel.clone(), home);
-        }
         self.dock
             .update(cx, |m, cx| m.rename(old_panel, &new_panel, cx));
-        let layout = self.dock.read(cx).layout().clone();
-        self.save_thread_pane_store(&layout, cx);
         cx.notify();
     }
 
@@ -3113,98 +3177,6 @@ impl Threadbear {
     pub(crate) fn close_preview_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
         if self.dock.read(cx).layout().contains(panel) {
             self.dock.update(cx, |m, cx| m.close(panel, cx));
-        }
-    }
-
-    /// Persists the current thread's un-moved file/folder panels to
-    /// `desktop-pane.json` so they come back after a relaunch.
-    pub(crate) fn save_thread_pane_store(
-        &mut self,
-        layout: &threadbear_dock::DockLayout,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(thread) = self.pane_thread() else {
-            return;
-        };
-        let dock = self.dock.read(cx);
-        let side = self.side.read(cx);
-        let mut panels = Vec::new();
-        let mut selected = None;
-        for id in layout.panels() {
-            if !self.thread_panels.thread_tabs.contains_key(&id) || !core::is_preview_panel(&id) {
-                continue;
-            }
-            if let Some(meta) = side.file_panels.get(&id) {
-                panels.push(crate::pane_store::Open {
-                    path: meta.path.clone(),
-                    folder: false,
-                    title: meta.title.clone(),
-                    from: crate::shell::HIGHLIGHTS.to_owned(),
-                    back: vec![],
-                });
-                if dock.is_showing(&id) {
-                    selected = Some(id);
-                }
-            } else if let Some(meta) = side.folder_panels.get(&id) {
-                if let Some(mut open) = crate::highlights::remembered_open(&meta.current) {
-                    open.from = crate::shell::HIGHLIGHTS.to_owned();
-                    panels.push(open);
-                    if dock.is_showing(&id) {
-                        selected = Some(id);
-                    }
-                }
-            }
-        }
-        self.side.update(cx, |s, _| {
-            s.remember_panels(&thread.id, panels, selected);
-        });
-    }
-
-    /// Restores the open thread's saved file/folder panels from
-    /// `desktop-pane.json` once per launch.
-    pub(crate) fn restore_pane_store_panels(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.pane_thread() else {
-            return;
-        };
-        let saved = self.side.update(cx, |s, _| {
-            if !s.restored.insert(thread.id.clone()) {
-                return None;
-            }
-            s.places.get(&thread.id).cloned()
-        });
-        let Some(place) = saved else {
-            return;
-        };
-        let items: Vec<crate::pane_store::Open> = if !place.panels.is_empty() {
-            place.panels
-        } else {
-            place.open.into_iter().collect()
-        };
-        if items.is_empty() {
-            return;
-        }
-        let mut restored_ids = Vec::new();
-        for open in items {
-            if open.folder {
-                self.open_folder_panel(&open.path, Some(open.title), None, &thread, cx);
-                restored_ids.push(core::folder_panel(&open.path));
-            } else {
-                self.open_preview_panel(
-                    &open.path,
-                    Some(open.title),
-                    None,
-                    false,
-                    None,
-                    &thread,
-                    cx,
-                );
-                restored_ids.push(core::file_panel(&open.path));
-            }
-        }
-        if let Some(sel) = place.selected.or_else(|| restored_ids.last().cloned()) {
-            if self.dock.read(cx).layout().contains(&sel) {
-                self.dock.update(cx, |m, cx| m.select(&sel, cx));
-            }
         }
     }
 
@@ -3406,7 +3378,7 @@ impl Threadbear {
                     "title": self.panel_title(id, cx),
                     "showing": dock.is_showing(id),
                     "floating": dock.layout().is_floating(id),
-                    "perThread": self.thread_panels.thread_tabs.contains_key(id),
+                    "perThread": dock.layout().group_containing(id).is_some_and(|g| g.id == crate::shell::HOME_PANE),
                     "pane": Value::Object(details),
                 }))
             })
@@ -3730,7 +3702,7 @@ pub(crate) fn preview_command(
         }
     } else if let Some(path) = cmd["path"].as_str() {
         app.update(cx, |t, cx| {
-            t.open_preview_panel(path, None, None, false, None, thread, cx)
+            t.open_preview_panel(path, None, None, false, thread, cx)
         });
     } else if let Some(url) = cmd["url"].as_str() {
         side.update(cx, |pane, cx| pane.preview_web_link(url, None, thread, cx));

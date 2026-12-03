@@ -1783,22 +1783,12 @@ impl SidePane {
             self.open_externally(&path, cx);
             return;
         }
-        // Files opened from `Files` or a folder panel open as their own normal
-        // file panel tab beside the folder.
+        // Opening a file from a folder gives it its own home tab.
         if let Some(app) = self.app.upgrade() {
-            let preferred = preview.from.clone();
             let thread = thread.clone();
             cx.defer(move |cx| {
                 app.update(cx, |app, cx| {
-                    app.open_preview_panel(
-                        &path,
-                        Some(name),
-                        None,
-                        false,
-                        Some(&preferred),
-                        &thread,
-                        cx,
-                    )
+                    app.open_preview_panel(&path, Some(name), None, false, &thread, cx)
                 });
             });
         }
@@ -2745,36 +2735,30 @@ impl Render for FolderPanelView {
 }
 
 impl Threadbear {
-    /// Opens a folder as a normal dock panel beside Highlights (or
-    /// `preferred_section`).
+    /// Opens a folder as a normal dock panel in the thread's right group.
     pub(crate) fn open_folder_panel(
         &mut self,
         path: &str,
         title: Option<String>,
-        preferred_section: Option<&str>,
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {
+        self.main_context_maybe_changed(cx);
         let panel = core::folder_panel(path);
-        self.side.update(cx, |s, cx| {
-            s.open_folder_panel_state(&panel, path, title, thread, cx);
-        });
-        self.dock_thread_tab(&panel, preferred_section, cx);
-        let layout = self.dock.read(cx).layout().clone();
-        self.save_thread_pane_store(&layout, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn reopen_folder_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
-        if !self.side.read(cx).folder_panels.contains_key(panel) {
-            if let (Some(path), Some(thread)) = (core::folder_panel_path(panel), self.pane_thread())
-            {
-                self.side.update(cx, |s, cx| {
-                    s.open_folder_panel_state(panel, path, None, &thread, cx);
-                });
-            }
+        if !self.dock.read(cx).layout().contains(&panel)
+            || self
+                .side
+                .read(cx)
+                .folder_panels
+                .get(&panel)
+                .is_none_or(|meta| meta.thread_id == thread.id)
+        {
+            self.side.update(cx, |s, cx| {
+                s.open_folder_panel_state(&panel, path, title, thread, cx);
+            });
         }
-        self.dock_thread_tab(panel, None, cx);
+        self.open_home_tab(&panel, cx);
+        cx.notify();
     }
 
     pub(crate) fn folder_panel_title(&self, panel: &str, cx: &App) -> Option<String> {

@@ -270,6 +270,17 @@ impl DockLayout {
         Self::groups_in(&self.root).into_iter().find(|g| g.id == id)
     }
 
+    /// Changes a group's contents or id in place, keeping its position and share.
+    pub fn replace_group(&mut self, id: &str, replacement: DockGroup) {
+        self.root = Self::map_groups(&self.root, &mut |g| {
+            if g.id == id {
+                replacement.clone()
+            } else {
+                g.clone()
+            }
+        });
+    }
+
     pub fn group_containing(&self, panel: &str) -> Option<DockGroup> {
         Self::groups_in(&self.root)
             .into_iter()

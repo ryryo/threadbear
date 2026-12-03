@@ -1226,6 +1226,12 @@ thread you pick; hover over the tab to see which. That thread's button on
 the rail brings it to the front. Unpin, on the same menu, puts the
 ordinary panel back. Pinned panels are in the new desktop app only.
 
+The right-hand tab group remembers each thread's open tabs and which one
+was in front, including file and folder previews and GitHub pull requests.
+A new thread starts at Highlights. The group keeps its width and stays
+open or closed as you switch threads. Panels you move into another group or
+window stay where you put them.
+
 The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
 Collapse or Expand Threads (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it

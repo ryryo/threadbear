@@ -3757,15 +3757,9 @@ impl crate::app::Threadbear {
         Some((tabs.len(), tabs.iter().any(AgentTab::yours)))
     }
 
-    /// The agent handing a page over is the one time the pane opens by itself,
-    /// and coming back to a thread with a page still Mike's turn opens it
-    /// again: the runner's one-shot show_panel can be cleared by a message,
-    /// and the waiting tab is what counts (`PanelRail`'s onChange and onAppear).
-    pub(crate) fn browser_changed(&mut self, cx: &mut Context<Self>) {
-        // A project's page isn't a thread: coming back from it counts as
-        // coming back to the thread, as Swift's rail appearing again does.
-        if self.projects.open.is_some() {
-            self.browser_handoff_seen = None;
+    /// A new handoff brings Browser forward for the owning thread.
+    pub(crate) fn browser_changed(&mut self, open_hidden: bool, cx: &mut Context<Self>) {
+        if self.projects.open.is_some() || self.shows_home {
             return;
         }
         let Some(thread) = self.pane_thread() else {
@@ -3773,17 +3767,27 @@ impl crate::app::Threadbear {
         };
         let Some(model) = model(cx) else { return };
         let key = bear::handoff_key(&model.read(cx).tabs, &thread.id);
-        if key == self.browser_handoff_seen {
+        let Some(key) = key else {
+            self.browser_handoff_seen.remove(&thread.id);
+            return;
+        };
+        if self.browser_handoff_seen.get(&thread.id) == Some(&key) {
             return;
         }
-        self.browser_handoff_seen = key.clone();
-        if key.is_some() {
-            let (side, id) = (self.side.clone(), thread.id);
-            side.update(cx, |side, cx| {
-                side.browser_show_agents(&id);
-                side.choose_section(&id, BROWSER, cx);
-            });
+        self.browser_handoff_seen.insert(thread.id.clone(), key);
+        let (side, id) = (self.side.clone(), thread.id);
+        side.update(cx, |side, cx| {
+            side.browser_show_agents(&id);
+            side.choose_section(&id, BROWSER, cx);
+        });
+        if open_hidden
+            || crate::thread_panels::showing_home_group(self.dock.read(cx).layout()).is_some()
+        {
             self.show_pane(BROWSER, cx);
+        } else {
+            // On navigation, remember a waiting handoff without opening a
+            // group the user closed. Show Panels will bring Browser up.
+            side.update(cx, |side, _| side.remember_home_section(&id, BROWSER));
         }
     }
 }
