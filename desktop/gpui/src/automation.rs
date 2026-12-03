@@ -1747,21 +1747,33 @@ fn shell_step(
                 .as_str()
                 .ok_or("panel is a panel id")?
                 .to_string();
-            let edge = match cmd["edge"].as_str().unwrap_or("right") {
-                "left" => DockEdge::Left,
-                "right" => DockEdge::Right,
-                "top" => DockEdge::Top,
-                "bottom" => DockEdge::Bottom,
-                _ => return Err("edge is left, right, top or bottom".into()),
-            };
             let panels = app.read(cx).dock.read(cx).layout().panels();
             let panel = panels
                 .into_iter()
                 .find(|p| *p == name || *p == format!("threadbear.{name}"))
                 .ok_or_else(|| format!("{name} isn't in the layout"))?;
+            let drop = if let Some(beside) = cmd["beside"].as_str() {
+                let group = app
+                    .read(cx)
+                    .dock
+                    .read(cx)
+                    .layout()
+                    .group_containing(beside)
+                    .ok_or_else(|| format!("{beside} isn't docked in a group"))?;
+                DockDrop::tab(group.id)
+            } else {
+                let edge = match cmd["edge"].as_str().unwrap_or("right") {
+                    "left" => DockEdge::Left,
+                    "right" => DockEdge::Right,
+                    "top" => DockEdge::Top,
+                    "bottom" => DockEdge::Bottom,
+                    _ => return Err("edge is left, right, top or bottom".into()),
+                };
+                DockDrop::window(edge)
+            };
             let model = app.read(cx).dock.clone();
             model.update(cx, |m, cx| {
-                m.update_controller(cx, |c| c.layout.move_panel(&panel, DockDrop::window(edge)))
+                m.update_controller(cx, |c| c.layout.move_panel(&panel, drop))
             });
             Ok(json!(format!("ok {}", dock_summary(app, cx))))
         }

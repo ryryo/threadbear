@@ -19,7 +19,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
-use threadbear_dock::{DockDrop, DockEdge, DockLayout};
+use threadbear_dock::{DockDrop, DockEdge, DockGroup, DockLayout};
 
 // A thread's own panel's id, the Swift app's, so a saved layout carries over.
 pub(crate) use threadbear_core::thread_panels::{panel as thread_panel, pinned_thread};
@@ -37,7 +37,7 @@ pub(crate) struct ThreadPanels {
     owner: Option<PaneOwner>,
     page_places: HashMap<MainContext, Place>,
     /// Distinguishes closing the last tab from walking away with panels hidden.
-    pub(crate) home_was_open: bool,
+    home_was_open: bool,
     /// PR panel views, by panel id, let go when the panel closes (pr_view.rs).
     pub(crate) pr_views: HashMap<String, Entity<crate::pr_view::PrPanelView>>,
     /// File panel views, by panel id, let go when the panel closes (files.rs).
@@ -73,8 +73,31 @@ fn add_home(layout: &mut DockLayout, panel: &str) {
     }
 }
 
+fn home_tab_or_slot(panel: &str) -> bool {
+    home_local(panel) || panel == HOME_PANE_SLOT
+}
+
+/// A group can still contain independently docked panels when home tabs are hidden.
+pub(crate) fn showing_home_group(layout: &DockLayout) -> Option<DockGroup> {
+    layout
+        .group(HOME_PANE)
+        .filter(|group| group.panels.iter().any(|p| home_tab_or_slot(p)))
+}
+
+fn start_showing_home(layout: &mut DockLayout) {
+    if showing_home_group(layout).is_some() {
+        return;
+    }
+    if layout.group(HOME_PANE).is_some() {
+        // Make the restored local tab the front one after Show Panels.
+        layout.add(HOME_PANE_SLOT, DockDrop::tab(HOME_PANE));
+    } else {
+        add_home(layout, HOME_PANE_SLOT);
+    }
+}
+
 fn home_tabs(layout: &DockLayout) -> Option<HomeTabs> {
-    let group = layout.group(HOME_PANE)?;
+    let group = showing_home_group(layout)?;
     let panels: Vec<_> = group.panels.into_iter().filter(|p| home_local(p)).collect();
     let selected = if panels.contains(&group.selected) {
         group.selected
@@ -91,7 +114,7 @@ fn home_tabs(layout: &DockLayout) -> Option<HomeTabs> {
 /// Replaces only the context's tabs. Existing tabs that live elsewhere
 /// (including float windows) never get moved back by a restore.
 fn apply_home_tabs(layout: &mut DockLayout, saved: &HomeTabs, available: impl Fn(&str) -> bool) {
-    let Some(mut group) = layout.group(HOME_PANE) else {
+    let Some(mut group) = showing_home_group(layout) else {
         return;
     };
     let elsewhere =
@@ -110,15 +133,13 @@ fn apply_home_tabs(layout: &mut DockLayout, saved: &HomeTabs, available: impl Fn
         // folded away on an empty Bot workspace or project page.
         local.insert(0, HIGHLIGHTS.into());
     }
-    let global_selected = !home_local(&group.selected) && group.selected != HOME_PANE_SLOT;
+    let global_selected = !home_tab_or_slot(&group.selected);
     let insert_at = group
         .panels
         .iter()
-        .take_while(|p| !home_local(p) && *p != HOME_PANE_SLOT)
+        .take_while(|p| !home_tab_or_slot(p))
         .count();
-    group
-        .panels
-        .retain(|p| !home_local(p) && p != HOME_PANE_SLOT);
+    group.panels.retain(|p| !home_tab_or_slot(p));
     group.panels.splice(insert_at..insert_at, local);
     if group.panels.is_empty() {
         group.panels.push(HOME_PANE_SLOT.into());
@@ -151,6 +172,23 @@ pub(crate) struct MainContext {
 }
 
 impl ThreadPanels {
+    fn home_tabs_to_save(&mut self, layout: &DockLayout) -> Option<HomeTabs> {
+        let tabs = home_tabs(layout);
+        let was_open = std::mem::replace(&mut self.home_was_open, tabs.is_some());
+        // Closing or moving the last tab clears the saved tabs. Hide Panels
+        // clears the flag first so walking away preserves them.
+        tabs.or_else(|| was_open.then(HomeTabs::default))
+    }
+
+    pub(crate) fn hide_home_tabs(&mut self, layout: &mut DockLayout) {
+        self.home_was_open = false;
+        if let Some(group) = showing_home_group(layout) {
+            for panel in group.panels.iter().filter(|p| home_tab_or_slot(p)) {
+                layout.close(panel);
+            }
+        }
+    }
+
     /// The panes of the threads open in panels of their own.
     pub(crate) fn panes(&self) -> impl Iterator<Item = &Entity<ThreadPane>> {
         self.panes.values().map(|p| &p.pane)
@@ -697,12 +735,8 @@ impl Threadbear {
     /// Saves the current home tabs, using the owner that was on screen when
     /// they were displayed (the sidebar selection may already have moved).
     pub(crate) fn remember_home_tabs(&mut self, layout: &DockLayout, cx: &mut Context<Self>) {
-        let tabs = home_tabs(layout);
-        let was_open = std::mem::replace(&mut self.thread_panels.home_was_open, tabs.is_some());
-        let mut tabs = match tabs {
-            Some(tabs) => tabs,
-            None if was_open => HomeTabs::default(), // last tab explicitly closed or moved
-            None => return,
+        let Some(mut tabs) = self.thread_panels.home_tabs_to_save(layout) else {
+            return;
         };
         tabs.reveal_highlights = self.bots.highlights_requested && layout.contains(HIGHLIGHTS);
         let Some(owner) = &self.thread_panels.owner else {
@@ -772,9 +806,7 @@ impl Threadbear {
     pub(crate) fn show_home_tabs(&mut self, cx: &mut Context<Self>) {
         let place = self.current_place(cx);
         let mut layout = self.dock.read(cx).layout().clone();
-        if layout.group(HOME_PANE).is_none() {
-            add_home(&mut layout, HOME_PANE_SLOT);
-        }
+        start_showing_home(&mut layout);
         self.restore_home_tabs(&mut layout, &place, cx);
         self.dock.update(cx, |m, cx| m.set_layout(layout, cx));
     }
@@ -832,7 +864,7 @@ impl Threadbear {
                 .home
                 .as_ref()
                 .is_some_and(|tabs| tabs.reveal_highlights);
-            if let Some(group) = layout.group(HOME_PANE) {
+            if let Some(group) = showing_home_group(&layout) {
                 // Drop the old previews before opening new ones. Two threads can
                 // use the same path on different machines.
                 let mut without_previews = layout.clone();
@@ -926,9 +958,9 @@ pub(crate) fn automation(
 
 #[cfg(test)]
 mod home_tests {
-    use super::{apply_home_tabs, home_tabs};
+    use super::{apply_home_tabs, home_tabs, start_showing_home, ThreadPanels};
     use crate::pane_store::HomeTabs;
-    use crate::shell::{BROWSER, FILES, HIGHLIGHTS, HOME_PANE};
+    use crate::shell::{BROWSER, FILES, HIGHLIGHTS, HOME_PANE, TERMINAL};
     use threadbear_dock::{DockDrop, DockEdge};
 
     #[test]
@@ -972,6 +1004,42 @@ mod home_tests {
         let closed = layout.clone();
         apply_home_tabs(&mut layout, &missing, |_| true);
         assert_eq!(layout, closed);
+    }
+
+    #[test]
+    fn hiding_home_tabs_keeps_other_tabs_without_saving_over_hidden_threads() {
+        let mut layout = crate::shell::default_layout();
+        let other_thread = super::thread_panel("other-thread");
+        for panel in [TERMINAL, &other_thread, FILES] {
+            layout.add(panel, DockDrop::tab(HOME_PANE));
+        }
+        let mut panels = ThreadPanels::default();
+        let thread_a = panels.home_tabs_to_save(&layout).unwrap();
+        let thread_b = HomeTabs {
+            panels: vec![HIGHLIGHTS.into(), BROWSER.into()],
+            selected: BROWSER.into(),
+            ..Default::default()
+        };
+
+        panels.hide_home_tabs(&mut layout);
+        let hidden = layout.clone();
+        let group = hidden.group(HOME_PANE).unwrap();
+        assert_eq!(group.panels, vec![TERMINAL, other_thread.as_str()]);
+        assert!(panels.home_tabs_to_save(&layout).is_none());
+
+        apply_home_tabs(&mut layout, &thread_b, |_| true);
+        assert_eq!(layout, hidden, "switching with home tabs hidden");
+        assert!(panels.home_tabs_to_save(&layout).is_none());
+
+        start_showing_home(&mut layout);
+        apply_home_tabs(&mut layout, &thread_b, |_| true);
+        assert_eq!(home_tabs(&layout), Some(thread_b));
+        assert_eq!(layout.group(HOME_PANE).unwrap().selected, BROWSER);
+        assert!(layout.contains(TERMINAL) && layout.contains(&other_thread));
+
+        apply_home_tabs(&mut layout, &thread_a, |_| true);
+        assert_eq!(home_tabs(&layout), Some(thread_a));
+        assert_eq!(layout.group(HOME_PANE).unwrap().selected, FILES);
     }
 
     #[test]

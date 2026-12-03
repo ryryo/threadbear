@@ -7,6 +7,7 @@ use crate::app::Threadbear;
 use crate::icons;
 use crate::settings::WindowFrame;
 use crate::style::{self, px};
+use crate::thread_panels::showing_home_group;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1009,7 +1010,7 @@ impl Threadbear {
         self.main_context_maybe_changed(cx);
         let open = self.open_panes(cx);
         if open.is_empty() {
-            if self.hidden_panes.is_empty() || std::mem::take(&mut self.hidden_home) {
+            if std::mem::take(&mut self.hidden_home) || self.hidden_panes.is_empty() {
                 self.bots.highlights_requested = true;
                 self.show_home_tabs(cx);
             }
@@ -1019,7 +1020,7 @@ impl Threadbear {
         } else {
             let mut layout = self.dock.read(cx).layout().clone();
             self.remember_home_tabs(&layout, cx);
-            let home = layout.group(HOME_PANE);
+            let home = showing_home_group(&layout);
             self.hidden_home = home.is_some();
             self.hidden_panes = open
                 .iter()
@@ -1029,10 +1030,8 @@ impl Threadbear {
                 })
                 .cloned()
                 .collect();
-            // Preserve the pane store through Hide Panels, including the
-            // selected tab. Closing a tab individually still saves the edit.
-            self.thread_panels.home_was_open = false;
-            for panel in open.iter().chain(home.iter().flat_map(|g| &g.panels)) {
+            self.thread_panels.hide_home_tabs(&mut layout);
+            for panel in &open {
                 layout.close(panel);
             }
             self.dock.update(cx, |m, cx| m.set_layout(layout, cx));
@@ -1049,7 +1048,7 @@ impl Threadbear {
     /// themselves are written to desktop-pane.json, per thread.
     fn layout_for_save(layout: &DockLayout) -> DockLayout {
         let mut saved = layout.clone();
-        if let Some(mut group) = layout.group(HOME_PANE) {
+        if let Some(mut group) = showing_home_group(layout) {
             group
                 .panels
                 .retain(|p| !Self::is_pane_section(p) && !crate::thread_panels::thread_preview(p));

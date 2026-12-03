@@ -3781,12 +3781,7 @@ impl crate::app::Threadbear {
             side.choose_section(&id, BROWSER, cx);
         });
         if open_hidden
-            || self
-                .dock
-                .read(cx)
-                .layout()
-                .group(crate::shell::HOME_PANE)
-                .is_some()
+            || crate::thread_panels::showing_home_group(self.dock.read(cx).layout()).is_some()
         {
             self.show_pane(BROWSER, cx);
         } else {
