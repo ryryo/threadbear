@@ -9,7 +9,7 @@
 // for 12s" line while a turn runs. Live changes only rebuild `rows` from the
 // first run they touch to the end, which is nearly always the current turn.
 use super::event::*;
-use super::format::{duration, TurnTokens};
+use super::format::{duration, output_rate, TurnTokens};
 use super::groups::*;
 use super::pending::PendingMessage;
 use super::row::*;
@@ -3114,6 +3114,16 @@ impl TranscriptModel {
                     })
                     .collect();
                 let worked: f64 = footers.iter().map(|(_, done)| done.duration_ms).sum();
+                // The merged footer still adds up whichever token counts it
+                // has, as it always has. Its rate is only honest when every
+                // turn in those sums has both sides of the division: a usable
+                // output count and the positive duration it belongs to.
+                let rate_complete = worked.is_finite()
+                    && worked > 0.0
+                    && footers.iter().all(|(_, done)| {
+                        !done.output_rate_incomplete
+                            && output_rate(done.duration_ms, done.usage.as_ref()).is_some()
+                    });
                 let gaps = self.dividers(turn.clone(), &folds);
                 // Another lab's review (the latest in the stretch) is one
                 // quiet line over the reviewed turn's reply (under the line of
@@ -3217,6 +3227,7 @@ impl TranscriptModel {
                         if footers.len() > 1 {
                             let mut done = done.clone();
                             done.duration_ms = worked;
+                            done.output_rate_incomplete = !rate_complete;
                             let costs: Vec<f64> =
                                 footers.iter().filter_map(|(_, d)| d.cost_usd).collect();
                             done.cost_usd = if costs.is_empty() {

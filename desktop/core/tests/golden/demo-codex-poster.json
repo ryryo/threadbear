@@ -46,7 +46,7 @@
       "inGroup" : false,
       "kind" : "footer",
       "seq" : 24,
-      "text" : "48s, 38,412 in (29,184 cached), 2,906 out, 1,120 reasoning",
+      "text" : "48s, 38,412 in (29,184 cached), 2,906 out, 1,120 reasoning, ~60 tok/s",
       "turn" : "turn_1"
     },
     {
@@ -71,7 +71,7 @@
       "inGroup" : false,
       "kind" : "footer",
       "seq" : 30,
-      "text" : "9s, interrupted, 41,020 in (38,016 cached), 212 out, 64 reasoning",
+      "text" : "9s, interrupted, 41,020 in (38,016 cached), 212 out, 64 reasoning, ~23 tok/s",
       "turn" : "turn_2"
     },
     {
@@ -234,7 +234,7 @@
       "inGroup" : false,
       "kind" : "footer",
       "seq" : 24,
-      "text" : "48s, 38,412 in (29,184 cached), 2,906 out, 1,120 reasoning",
+      "text" : "48s, 38,412 in (29,184 cached), 2,906 out, 1,120 reasoning, ~60 tok/s",
       "turn" : "turn_1"
     },
     {
@@ -268,7 +268,7 @@
       "inGroup" : false,
       "kind" : "footer",
       "seq" : 30,
-      "text" : "9s, interrupted, 41,020 in (38,016 cached), 212 out, 64 reasoning",
+      "text" : "9s, interrupted, 41,020 in (38,016 cached), 212 out, 64 reasoning, ~23 tok/s",
       "turn" : "turn_2"
     },
     {

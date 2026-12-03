@@ -1,7 +1,7 @@
 // The row's own words for dumps and golden files: a port of
 // Transcript/RowDebug.swift (`excerpt`, `text` and `TokenText`).
 use super::card_text::PlanCardText;
-use super::format::{cost_text, duration, token_line};
+use super::format::{cost_text, duration, output_rate_number, token_line, TurnTokens};
 use super::groups::BackgroundWork;
 use super::row::{Pending, PlanCardState, Row, RowContent, UserMessage};
 use super::text;
@@ -175,6 +175,17 @@ impl RowDebug {
                 // Codex's footer shows only the time; its tokens are here.
                 if let Some(tokens) = token_line(completion.usage.as_ref()) {
                     words.push_str(&format!(", {tokens}"));
+                }
+                // The dump and feature rows are the footer reduced to English
+                // debugging words, so the same deliberately guarded rate the
+                // GPUI footer draws belongs here too.
+                let rate = if TurnTokens::from_usage(completion.usage.as_ref()).is_some() {
+                    completion.output_rate()
+                } else {
+                    None
+                };
+                if let Some(rate) = rate.and_then(output_rate_number) {
+                    words.push_str(&format!(", ~{rate} tok/s"));
                 }
                 words
             }
