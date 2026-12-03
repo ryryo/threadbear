@@ -832,14 +832,12 @@ impl Threadbear {
                 .home
                 .as_ref()
                 .is_some_and(|tabs| tabs.reveal_highlights);
-            if layout.group(HOME_PANE).is_some() {
+            if let Some(group) = layout.group(HOME_PANE) {
                 // Drop the old previews before opening new ones. Two threads can
                 // use the same path on different machines.
                 let mut without_previews = layout.clone();
-                if let Some(group) = layout.group(HOME_PANE) {
-                    for panel in group.panels.iter().filter(|p| thread_preview(p)) {
-                        without_previews.close(panel);
-                    }
+                for panel in group.panels.iter().filter(|p| thread_preview(p)) {
+                    without_previews.close(panel);
                 }
                 self.prune_preview_panels(&without_previews, cx);
                 self.restore_home_tabs(&mut layout, &place, cx);
@@ -928,9 +926,10 @@ pub(crate) fn automation(
 
 #[cfg(test)]
 mod home_tests {
-    use super::*;
+    use super::{apply_home_tabs, home_tabs};
     use crate::pane_store::HomeTabs;
     use crate::shell::{BROWSER, FILES, HIGHLIGHTS, HOME_PANE};
+    use threadbear_dock::{DockDrop, DockEdge};
 
     #[test]
     fn switching_replaces_only_home_tabs_and_keeps_the_split() {
