@@ -1,13 +1,13 @@
 Feature: Bot workspace
   A Bot keeps notes the owner can see from each of its conversations.
 
-  @bots.new_chat @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.new_chat @bots.creation_models @bots @web-runtime
   Scenario: Start a conversation from the usual Bots add button
     Given the app is connected to an isolated Bot Runner
     When I open New Chat from the Bots add button
     Then New Chat has the recipient search, creation choices and message field
 
-  @bots.new_chat @bots.creation_models @bots @swift-pending
+  @bots.new_chat @bots.creation_models @bots
   Scenario: Send to one exact Bot conversation without using its existing draft
     Given the app is connected to an isolated Bot Runner
     And Writer has two saved conversations for New Chat
@@ -15,7 +15,7 @@ Feature: Bot workspace
     And I use New Chat to send "日本語で見出しをください" to the second Writer conversation
     Then the exact Writer conversation has that message and reply and keeps its earlier draft
 
-  @bots.new_chat @bots.creation_models @bots @swift-pending
+  @bots.new_chat @bots.creation_models @bots
   Scenario: Start a Group from New Chat with a first message
     Given the app is connected to an isolated Bot Runner
     And two Bots are available to start a Group from New Chat
@@ -24,7 +24,7 @@ Feature: Bot workspace
     Then the Group conversation shows the member's reply
     And the new Group has both selected members and one copy of its first message
 
-  @bots.new_chat @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.new_chat @bots.creation_models @bots @web-runtime
   Scenario: Carry a proposed Bot name into the existing creation form and back
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -35,7 +35,7 @@ Feature: Bot workspace
     Then New Chat still offers to create the proposed Bot
     And there is no Bot named "校正係"
 
-  @bots.workspace @bots.creation_models @bots @swift-pending
+  @bots.workspace @bots.creation_models @bots
   Scenario: Switch between Bot and Group conversations from the same list
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Chief" from the Bots page
@@ -64,7 +64,7 @@ Feature: Bot workspace
     When I click the Group's post button
     Then the Group conversation shows the member's reply
 
-  @bots.workspace @bots.creation_models @bots @swift-pending
+  @bots.workspace @bots.creation_models @bots
   Scenario: The shared list shows the appointed Chief and Groups of the open conversation's team
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Chief" from the Bots page
@@ -99,7 +99,7 @@ Feature: Bot workspace
     When I choose "Solo" in the shared Bot list
     Then the shared Bot list shows neither "Draft Desk" nor "Review Desk"
 
-  @bots.chief_creation @bots.creation_models @bots @swift-pending
+  @bots.chief_creation @bots.creation_models @bots
   Scenario: Chief creates two Bots and a Group after the owner approves them
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Chief" from the Bots page
@@ -130,7 +130,7 @@ Feature: Bot workspace
     When I choose "Chief" in the shared Bot list
     Then the same Chief conversation is open with its draft
 
-  @bots.chief_creation @bots.creation_models @bots @swift-pending
+  @bots.chief_creation @bots.creation_models @bots
   Scenario: Denying the first Chief creation leaves the Team as it was
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Chief" from the Bots page
@@ -145,7 +145,7 @@ Feature: Bot workspace
     And I decline the first Chief creation
     Then there is no saved Chief creation
 
-  @bots.home @bots @swift-pending
+  @bots.home @bots
   Scenario: Two conversations share a Bot's notes across a reconnect
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "編集者" from the Bots page
@@ -159,7 +159,7 @@ Feature: Bot workspace
     When I open memory from the current Bot conversation
     Then the Bot's notes show "見出しは短くする"
 
-  @bots.memory_scope_controls @bots @web-runtime @swift-pending
+  @bots.memory_scope_controls @bots @web-runtime
   Scenario: A Bot note can be pinned, moved to Team memory, and used every conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -175,7 +175,7 @@ Feature: Bot workspace
     Then Team memory shows the pinned note "Use a short headline" on every conversation
     When I close the conversation Memory dialog
 
-  @bots.conversation_memory @bots @web-runtime @swift-pending
+  @bots.conversation_memory @bots @web-runtime
   Scenario: The second Bot conversation keeps its draft and keyboard after Memory closes
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -197,7 +197,7 @@ Feature: Bot workspace
     When I close the conversation Memory dialog
     Then the same Bot conversation receives my next keystrokes in its draft
 
-  @bots.conversation_memory @bots @web-runtime @swift-pending
+  @bots.conversation_memory @bots @web-runtime
   Scenario: Group Memory closes back to the same saved reply and message draft
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -213,7 +213,7 @@ Feature: Bot workspace
     Then the Group has the full saved reply
     And the Group composer can post its original draft and my next keystrokes
 
-  @bots.roster_operations @bots @swift-pending
+  @bots.roster_operations @bots
   Scenario: A Bot copy starts with a separate profile and memory
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "編集者" from the Bots page
@@ -224,7 +224,7 @@ Feature: Bot workspace
     Then "編集者 copy" has no conversations or notes
     And "編集者" still has the note "元のBotだけの覚書"
 
-  @bots.profile_panel @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots @web-runtime
   Scenario: New Bot uses the original form and saves its first conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -236,7 +236,7 @@ Feature: Bot workspace
     Then the app is connected again
     And the new Bot "新しい編集者" has its chosen appearance and first conversation
 
-  @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.creation_models @bots @web-runtime
   Scenario: New Bot stores the original form's selected model and effort
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -246,7 +246,7 @@ Feature: Bot workspace
     And I create "Model editor" in the original form
     Then the Bot "Model editor" and its first conversation use Sonnet and High effort
 
-  @bots.execution_settings @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.execution_settings @bots.creation_models @bots @web-runtime
   Scenario: An existing Bot uses its saved model and folder in a new conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -263,7 +263,7 @@ Feature: Bot workspace
     When I send "Write a short headline"
     Then the transcript shows a reply starting "日本語の見出し案。"
 
-  @bots.profile_management @bots @web-runtime @swift-pending
+  @bots.profile_management @bots @web-runtime
   Scenario: One Bot Settings panel changes access, sidebar, and privacy
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -278,7 +278,7 @@ Feature: Bot workspace
     Then the Runner kept the archived Bot settings for "Profile editor"
     And I close the original Bot profile editor
 
-  @bots.kickoff_retry @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.kickoff_retry @bots.creation_models @bots @web-runtime
   Scenario: Retry on the first Bot conversation continues after its usage failure
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -290,7 +290,7 @@ Feature: Bot workspace
     And I retry the Bot greeting after fixing the limit
     Then the Bot greeting replies and has only one saved input
 
-  @bots.initial_model @bots @web-runtime @swift-pending
+  @bots.initial_model @bots @web-runtime
   Scenario Outline: Pick the first Bot model inside its conversation in <appearance> mode
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -314,7 +314,7 @@ Feature: Bot workspace
       | dark       |
       | light      |
 
-  @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.creation_models @bots @web-runtime
   Scenario: New Bot saves the original local CLI and photo choices
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -328,7 +328,7 @@ Feature: Bot workspace
     Then the app is connected again
     And the Bot "Local editor" retains its selected CLI and photo
 
-  @bots.profile_panel @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots @web-runtime
   Scenario: New Bot can choose a photo from the original Library
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -337,7 +337,7 @@ Feature: Bot workspace
     And I create "Library editor" with the current choices
     Then the Bot "Library editor" retains the selected creation photo
 
-  @bots.profile_panel @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots @web-runtime
   Scenario: Cancel leaves the original New Bot draft unsaved
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -348,7 +348,7 @@ Feature: Bot workspace
     When I open the original New Bot form
     Then the original Bot name field is blank
 
-  @bots.profile_panel @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots @web-runtime
   Scenario Outline: Original New Bot accepts a composed name in a narrow <appearance> view
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -366,7 +366,7 @@ Feature: Bot workspace
       | light      |
       | dark       |
 
-  @bots.profile_panel @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots @web-runtime
   Scenario: Bot settings stay visible when the main panel reuses its layout
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -378,7 +378,7 @@ Feature: Bot workspace
     When I close the original Bot profile editor
     Then the old profile view cannot read the Bot
 
-  @bots.profile_panel @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.profile_panel @bots.creation_models @bots @web-runtime
   Scenario: The original profile editor saves one Bot and its lease closes with the view
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -430,7 +430,7 @@ Feature: Bot workspace
     Then the Bot "編集者" still uses the imported photo
     And the Bot "別のBot" retains its recorded avatar
 
-  @bots.roster_operations @bots @swift-pending
+  @bots.roster_operations @bots
   Scenario: The owner can attach an existing conversation without replacing its transcript
     Given the app is connected to an isolated Bot Runner
     And a normal Thread called "既存の編集会議" has a saved reply
@@ -443,7 +443,7 @@ Feature: Bot workspace
     Then the app is connected again
     And I see the existing Thread with its saved reply and new Bot link
 
-  @bots.managed_restore @swift-pending
+  @bots.managed_restore
   Scenario: A managed backup shows an eligible note and restores only the confirmed selection
     Given the app is connected to an isolated Bot Runner
     When I view the backup for the Bot's memory
@@ -453,14 +453,14 @@ Feature: Bot workspace
     Then the Bot's notes show "復元する覚書"
     And the Bot's notes show "現在の覚書"
 
-  @bots.managed_restore @swift-pending
+  @bots.managed_restore
   Scenario: The owner backs up the selected Bot's current notes
     Given the app is connected to an isolated Bot Runner
     When I open the note backups for the Bot
     And I back up the current Bot notes
     Then I can open the newly created backup
 
-  @bots.note_erasure @swift-pending
+  @bots.note_erasure
   Scenario: Permanent erasure needs a confirmation and shows the pending copies in history
     Given the app is connected to an isolated Bot Runner
     When I open the scoped notes for the Editorial Bot
@@ -475,7 +475,7 @@ Feature: Bot workspace
     And the Bot's notes do not show "現在の覚書"
     And the erased note has no undo action
 
-  @bots.scoped_notes @bots @swift-pending
+  @bots.scoped_notes @bots
   Scenario: A workspace note stays in the workspace's memory
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -488,7 +488,7 @@ Feature: Bot workspace
     Then the Bot's notes show "署名は不要"
     And the Bot's notes do not show "見出しに日付を入れる"
 
-  @bots.requests @bots @swift-pending
+  @bots.requests @bots
   Scenario: The original Bot conversation opens its saved request after a reconnect
     Given the app is connected to an isolated Bot Runner
     When I open a Bot conversation with a completed request
@@ -498,7 +498,7 @@ Feature: Bot workspace
     And I read the saved Bot request result
     Then I see the full saved request result
 
-  @bots.requests @bots @swift-pending
+  @bots.requests @bots
   Scenario: The original conversation reads a reply that arrived after cancellation
     Given the app is connected to an isolated Bot Runner
     When I open a Bot conversation with a delegated request still running
@@ -509,14 +509,14 @@ Feature: Bot workspace
     And I read the saved Bot request result
     Then I see the full saved request result
 
-  @bots.abandon @swift-pending
+  @bots.abandon
   Scenario: The owner can give up one Bot request and later read its saved reply
     Given the app is connected to an isolated Bot Runner
     When I open requests in the Bot workspace
     And I give up waiting for a delegated Bot request
     Then I can read the late Bot reply
 
-  @bots.tasks @bots @swift-pending
+  @bots.tasks @bots
   Scenario: A background task keeps its own thread and result after reconnect
     Given the app is connected to an isolated Bot Runner
     When I open a Bot conversation ready for a background task
@@ -531,7 +531,7 @@ Feature: Bot workspace
     And I can return directly to its original conversation
     Then the activity bar's "Threads" button is lit
 
-  @bots.tasks @bots @web-runtime @swift-pending
+  @bots.tasks @bots @web-runtime
   Scenario: Settings, Memory and a task return to the same Bots workspace and draft
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -565,7 +565,7 @@ Feature: Bot workspace
     When I add "、見出し案をください" and send the daily draft
     Then the exact two-line draft and its reply are saved once in the second conversation
 
-  @bots.tasks @bots @web-runtime @swift-pending
+  @bots.tasks @bots @web-runtime
   Scenario: The Task Island opens a result beside the original Bot conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -578,7 +578,7 @@ Feature: Bot workspace
     Then I read the full task reply alongside the same conversation
     When I close the conversation Task Island
 
-  @bots.tasks @bots @web-runtime @swift-pending
+  @bots.tasks @bots @web-runtime
   Scenario: The Task Island approves, sends a follow-up and stops without leaving the conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -592,7 +592,7 @@ Feature: Bot workspace
     Then I can stop the task from the Task Island
     When I close the conversation Task Island
 
-  @bots.tasks @bots @web-runtime @swift-pending
+  @bots.tasks @bots @web-runtime
   Scenario: The Group Task Island reads its member’s result without leaving the Group
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -605,7 +605,7 @@ Feature: Bot workspace
     Then the Group has the full saved reply
     And the Group composer can post its original draft and my next keystrokes
 
-  @bots.teams @bots @swift-pending
+  @bots.teams @bots
   Scenario: The owner can replace the Chief of a Bot team
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Editor" from the Bots page
@@ -617,7 +617,7 @@ Feature: Bot workspace
     And I replace the Chief with "Writer"
     Then "Writer" is the Chief of the Bot team
 
-  @bots.teams @bots @swift-pending
+  @bots.teams @bots
   Scenario: Team creation saves the selected members and the owner can move a Chief first
     Given the app is connected to an isolated Bot Runner
     And the isolated Runner has saved Bot "Editor"
@@ -642,7 +642,7 @@ Feature: Bot workspace
     And I move "Writer" to the first Chief position
     Then the Team "Editorial" has Chiefs in saved order "Writer, Editor"
 
-  @bots.teams @bots @swift-pending
+  @bots.teams @bots
   Scenario: Teams opened from a Bot thread shows the rest of the roster
     Given the app is connected to an isolated Bot Runner
     And an Editor thread and a Team with Chief Writer are saved
@@ -655,7 +655,7 @@ Feature: Bot workspace
     And I save the Team draft
     Then the Team "Research" has saved members "Researcher"
 
-  @bots.teams @bots @swift-pending
+  @bots.teams @bots
   Scenario: A Team draft exposes an archived selection after reconnect
     Given the app is connected to an isolated Bot Runner
     And the isolated Runner has saved Bot "Editor"
@@ -673,7 +673,7 @@ Feature: Bot workspace
     And I save the Team draft
     Then the Team "After reconnect" has saved members "Writer"
 
-  @bots.teams @bots @swift-pending
+  @bots.teams @bots
   Scenario: A Team draft can remove a Bot that joined another Team
     Given the app is connected to an isolated Bot Runner
     And the isolated Runner has saved Bot "Editor"
@@ -690,7 +690,7 @@ Feature: Bot workspace
     Then the Team "Editorial" has saved members "Writer"
     And the Team "Elsewhere" has saved members "Editor"
 
-  @bots.chief_grants @bots @web-runtime @swift-pending
+  @bots.chief_grants @bots @web-runtime
   Scenario: Team grants can be saved and reopened from its Chief card
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -709,7 +709,7 @@ Feature: Bot workspace
     And I reopen the grant card for Chief "Editor"
     Then the grant card still shows the saved Bot, field and Group
 
-  @bots.teams @bots @settings.language @swift-pending
+  @bots.teams @bots @settings.language
   Scenario: A Japanese Bot team can appoint a Chief
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Editor" from the Bots page
@@ -720,7 +720,7 @@ Feature: Bot workspace
     When I add "Editor" to the team and appoint it as Chief in Japanese
     Then "Editor" is the Chief of the Bot team
 
-  @bots.groups @bots @swift-pending
+  @bots.groups @bots
   Scenario: The owner creates a Group and finds its saved reply after reconnect
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -735,7 +735,7 @@ Feature: Bot workspace
     When I stop the Group's work
     Then the Group can be resumed
 
-  @bots.group_optional_admin @bots @swift-pending
+  @bots.group_optional_admin @bots
   Scenario: Clear and restore the administrator from Group settings
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -747,7 +747,7 @@ Feature: Bot workspace
     When I change the Group administrator using "Make admin"
     Then "Writer" is the Group administrator again
 
-  @bots.group_settings @bots.creation_models @bots @web-runtime @swift-pending
+  @bots.group_settings @bots.creation_models @bots @web-runtime
   Scenario: Group settings apply to its next conversation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -764,7 +764,7 @@ Feature: Bot workspace
     And the Group call used its saved settings
     And the Group shows its working update and keeps an automatic note
 
-  @bots.group_roster_updates @bots @swift-pending
+  @bots.group_roster_updates @bots
   Scenario: A saved Group rename appears in the open Bots list
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -778,7 +778,7 @@ Feature: Bot workspace
     Then the Group's composer is open
     And the shared Bot list shows "Draft Desk" without "Editorial"
 
-  @bots.chief_group_actions @bots @swift-pending
+  @bots.chief_group_actions @bots
   Scenario: Chief posts to a Group, adds a checklist item, and archives the Group after the owner approves
     Given the app is connected to an isolated Bot Runner
     And Chief has an owner grant for Draft Desk
@@ -792,7 +792,7 @@ Feature: Bot workspace
     And I ask Chief to use "delete_group" on Draft Desk and approve it
     Then Draft Desk is archived with its post and checklist intact
 
-  @bots.group_search @bots @swift-pending
+  @bots.group_search @bots
   Scenario: The owner can continue Group history search beyond the newest page
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -803,7 +803,7 @@ Feature: Bot workspace
     When I open the older Group search results
     Then the Group search shows "検索語 item 0"
 
-  @bots.schedules @bots @swift-pending
+  @bots.schedules @bots
   Scenario: Run a saved schedule in a new conversation with the same Bot
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Editor" from the Bots page
@@ -811,7 +811,7 @@ Feature: Bot workspace
     And I run the saved Bot schedule now
     Then the scheduled message ran in a new conversation with "Editor"
 
-  @bots.roster_controls @bots @swift-pending
+  @bots.roster_controls @bots
   Scenario: Pin a Bot, hide it and show it again from search
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -826,7 +826,7 @@ Feature: Bot workspace
     Then the Runner has saved "Writer" as visible
     And the Bots list shows "Writer" and "Editor" again
 
-  @bots.roster_controls @bots @swift-pending
+  @bots.roster_controls @bots
   Scenario: Find a hidden Bot without knowing its name
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -838,7 +838,7 @@ Feature: Bot workspace
     When I choose "Show in list" from the roster row for "Writer"
     Then the Runner has saved "Writer" as visible
 
-  @bots.roster_controls @bots @swift-pending
+  @bots.roster_controls @bots
   Scenario: Find a hidden Group from a member's shared Bots list
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -852,7 +852,7 @@ Feature: Bot workspace
     When I choose "Show in list" from the roster row for "Editorial"
     Then the Runner has saved Group "Editorial" as visible
 
-  @bots.roster_controls @bots @swift-pending
+  @bots.roster_controls @bots
   Scenario: The Bots list shows a task while it runs and clears the count when it ends
     Given the app is connected to an isolated Bot Runner
     When I open a Bot conversation ready for a background task
@@ -860,7 +860,7 @@ Feature: Bot workspace
     And I choose "編集者" in the shared Bot list
     Then the Bots list counts a running task for "編集者" until it finishes
 
-  @bots.roster_controls @bots @swift-pending
+  @bots.roster_controls @bots
   Scenario: A Group task counts on the Group row and leaves the member's count alone
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Writer" from the Bots page
@@ -869,7 +869,7 @@ Feature: Bot workspace
     And I post "Start a background title check." to the Group
     Then the Bots list counts the running task for Group "Editorial" and excludes it from "Writer"
 
-  @bots.schedules @bots @swift-pending
+  @bots.schedules @bots
   Scenario: Open the schedule editor from the conversation and return to the same draft
     Given the app is connected to an isolated Bot Runner
     When I create a Bot called "Editor" from the Bots page
@@ -880,7 +880,7 @@ Feature: Bot workspace
     Then the schedule belongs to the same Bot conversation and the draft is still open
 
 
-  @bots.schedules @bots @web-runtime @swift-pending
+  @bots.schedules @bots @web-runtime
   Scenario: Open and pause a Bot reservation from the original workspace schedule list
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -889,7 +889,7 @@ Feature: Bot workspace
     And I create and pause a reservation for the workspace Bot
     Then the paused reservation starts a new conversation with "Editor"
 
-  @bots.schedules @bots @web-runtime @swift-pending
+  @bots.schedules @bots @web-runtime
   Scenario: The workspace list creates and manages an elapsed interval
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -901,7 +901,7 @@ Feature: Bot workspace
     And I edit, pause and delete the elapsed reservation
     Then the elapsed reservation is removed from the Runner
 
-  @bots.schedules @bots @web-runtime @swift-pending
+  @bots.schedules @bots @web-runtime
   Scenario: A Bot conversation shows its own elapsed reservation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -912,7 +912,7 @@ Feature: Bot workspace
     And I create a reservation that repeats every seven minutes
     Then the saved reservation belongs to the current Bot conversation
 
-  @bots.schedules @bots @web-runtime @swift-pending
+  @bots.schedules @bots @web-runtime
   Scenario: A Group conversation shows its own elapsed reservation
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -924,7 +924,7 @@ Feature: Bot workspace
     And I create a reservation that repeats every seven minutes
     Then the saved reservation belongs to the Group
 
-  @bots.schedules @bots @web-runtime @settings.language @swift-pending
+  @bots.schedules @bots @web-runtime @settings.language
   Scenario: The Japanese schedule form shows the Runner time zone in Japanese
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -935,7 +935,7 @@ Feature: Bot workspace
     When I open the original workspace schedule list in Japanese
     Then the daily reservation form shows the Japanese Runner time zone
 
-  @bots.tasks @bots @settings.language @swift-pending
+  @bots.tasks @bots @settings.language
   Scenario: Bot task management shows the native task controls in Japanese
     Given the app is connected to an isolated Bot Runner
     When I open a Bot conversation ready for a background task
@@ -945,7 +945,7 @@ Feature: Bot workspace
     Then the Settings title is "一般" in "ja"
     And the Bot task controls are available in Japanese
 
-  @bots.schedules @bots @web-runtime @swift-pending
+  @bots.schedules @bots @web-runtime
   Scenario: The Bot conversation keeps its draft while its original schedule is created, edited and paused
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -957,7 +957,7 @@ Feature: Bot workspace
     And I create, rename and pause a schedule in the conversation panel
     Then the paused schedule and the draft still belong to this Bot conversation
 
-  @bots.schedules @bots @web-runtime @swift-pending
+  @bots.schedules @bots @web-runtime
   Scenario: The Group has its own original schedule card and retains its composer
     Given the app is connected to an isolated Bot Runner
     And the web runtime is installed
@@ -970,7 +970,7 @@ Feature: Bot workspace
     Then the paused schedule belongs to the Group "Editorial"
     And the Group composer can post its original draft and my next keystrokes
 
-  @bots.worker @remote-threads @swift-pending
+  @bots.worker @remote-threads
   Scenario: The owner opens a completed worker's result from the Bot conversation
     Given the app is connected to an isolated Bot Runner
     When I open the conversations for the worker's Bot
@@ -980,7 +980,7 @@ Feature: Bot workspace
     And I open the worker requests for that conversation
     Then I can open the remote worker's saved Thread
 
-  @bots.workspace_move @swift-pending
+  @bots.workspace_move
   Scenario: The owner chooses a destination and Project before starting a workspace move
     Given the app is connected to an isolated Bot Runner
     When I open the Bot workspace move

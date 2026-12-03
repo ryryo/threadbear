@@ -6,7 +6,7 @@ Feature: Page annotation extensions
   Background:
     Given the app is connected to a runner with the demo threads
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: A grouped drawing is attached with one confirmation
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -28,7 +28,7 @@ Feature: Page annotation extensions
     And my draft has one page comment
     And no page selection is in progress
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: Page text is typed in the app and only added when confirmed
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -51,7 +51,7 @@ Feature: Page annotation extensions
     And my draft contains a page comment about "Multiple targets" with a picture
     And my draft has one page comment
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: Escape cancels waiting page text and keeps the draft comment
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -71,7 +71,7 @@ Feature: Page annotation extensions
     And the live page annotation has no drawings
     And the page comment still says "残す本文"
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: A selected button's note controls stay usable after a resize
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -89,7 +89,7 @@ Feature: Page annotation extensions
     And my draft contains a page comment about "Element: <button>" with a picture
     And my draft has one page comment
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: A grouped page comment stays in its thread's draft across a relaunch
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -112,7 +112,7 @@ Feature: Page annotation extensions
     And I open the thread "Morning brief"
     Then my draft contains a page comment about "Multiple targets" with a picture
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: Removing a grouped page comment can be undone
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -131,7 +131,7 @@ Feature: Page annotation extensions
     When I undo removing the page comment chip
     Then my draft contains a page comment about "Multiple targets" with a picture
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: Drawing undo and redo stay in the page
     Given the web runtime is installed
     When I open the thread "Morning brief"
@@ -146,7 +146,7 @@ Feature: Page annotation extensions
     When I redo the last page drawing
     Then the live page annotation has 1 drawing
 
-  @panel.web @web-runtime @swift-pending @browser.comment
+  @panel.web @web-runtime @browser.comment
   Scenario: A saved drawing survives its draft and is never replayed
     Given the web runtime is installed
     When I open the thread "Morning brief"

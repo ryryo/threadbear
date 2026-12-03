@@ -6,19 +6,19 @@ Feature: Direct control of embedded Browser tabs
     Given the app is connected to a runner with the demo threads
     And the web runtime is installed
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Quitting with live browser tabs shuts down Chromium
     Given the Browser has two live tabs in this thread
     When the app quits
     Then Chromium shuts down before the app exits
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: One direct open waits for Chromium to start
     Given this thread has no embedded Browser tabs
     When the agent opens an embedded Browser tab once
     Then the new page loads in the background without changing the selected pane
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: An agent can inspect, fill, click and navigate the hidden tab
     Given the Browser has two live tabs in this thread
     And tab B is visible with an unfinished chat draft
@@ -27,14 +27,14 @@ Feature: Direct control of embedded Browser tabs
     Then the embedded tab A has the expected form result and destination
     And embedded tab B, the chat draft and the native focus do not change
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Old element references never select a replacement element
     Given the Browser has two live tabs in this thread
     When the agent snapshots a control in embedded tab A and reloads its page
     Then activating the old element reference fails before dispatch
     And using the reference on tab B fails before dispatch
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: A tab in human handoff is still available for inspection
     Given the Browser has two live tabs in this thread
     When the agent hands embedded tab A to the user
@@ -45,37 +45,37 @@ Feature: Direct control of embedded Browser tabs
     Then its pre-handoff element reference is still invalid
     And a fresh snapshot works on embedded tab A
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: A new agent tab starts muted without replacing a visible tab
     Given the Browser has two live tabs in this thread
     When the agent opens a third embedded page in the background
     Then a safe Browser screenshot is returned as a PNG
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: DOM clicking respects the page's hit target
     Given the Browser has two live tabs in this thread
     When an overlay covers the button in embedded tab A
     Then the agent cannot click through the overlay
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Returning to the same address does not revive old references
     Given the Browser has two live tabs in this thread
     When the agent snapshots a button and the page changes history twice
     Then activating the old element reference fails before dispatch
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: An unknown closed component suppresses page capture
     Given the Browser has two live tabs in this thread
     When a page adds a private closed shadow tree
     Then neither a snapshot nor an image exposes that closed tree
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Pending direct clicks do not overlap user input on the same native page
     Given the Browser has two live tabs in this thread
     When I display tab A while the agent is clicking a slow button
     Then AppKit holds native input on tab A until the agent action ends
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Handing off a hidden tab drops its waiting mutations
     Given the Browser has two live tabs in this thread
     When the agent queues a second mutation behind a slow click in hidden tab A
@@ -83,71 +83,71 @@ Feature: Direct control of embedded Browser tabs
     Then the waiting mutation is not dispatched
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: History operates on the hidden tab
     Given the Browser has two live tabs in this thread
     When the agent follows history in hidden tab A
     Then tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: A wait observes hidden content without replacing a reference
     Given the Browser has two live tabs in this thread
     When the agent observes a control and waits for a result in hidden tab A
     Then the original reference still works
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Form controls and nested scrolling stay in the hidden tab
     Given the Browser has two live tabs in this thread
     When the agent changes controls and scrolls a container in hidden tab A
     Then the form and container receive those changes
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: PNG and JPEG capture stay on the requested hidden tab
     Given the Browser has two live tabs in this thread
     When the agent captures a clip and a viewport from the hidden safe tab
     Then the tab with protected values cannot be captured
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Browser diagnostics report events without console text or URL queries
     Given the Browser has two live tabs in this thread
     When the hidden Browser tab logs a message and makes a request
     Then Browser diagnostics include only the safe event metadata from that tab
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: A tab's dialog can be answered while its click waits
     Given the Browser has two live tabs in this thread
     When the agent clicks a button that opens a prompt in hidden tab A
     Then only that prompt can be answered while the click waits
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Emulation changes a hidden tab independently of the pane width
     Given the Browser has two live tabs in this thread
     When the agent emulates a viewport and dark preference in tab A
     Then the emulation persists when the pane resizes and can be cleared
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Page zoom stays on its temporary same-origin tab at real pane widths
     Given the Browser has two live tabs in this thread
     When the agent opens two temporary same-origin tabs and zooms the first
     Then only the zoomed temporary tab changes and the shared tab refuses
 
-  @browser.direct @browser.named_profiles @panel.web @web-runtime @swift-pending
+  @browser.direct @browser.named_profiles @panel.web @web-runtime
   Scenario: Page zoom refuses a named profile before changing its page
     Given the Browser has two live tabs in this thread
     Then a same-origin page in a named profile refuses page zoom
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Scoped element inspection preserves hidden tab references
     Given the Browser has two live tabs in this thread
     When the agent reads semantic elements and a fresh reference in hidden tab A
     Then the original reference still works
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: A transient highlight follows only a live public reference
     Given the Browser has two live tabs in this thread
     When the agent highlights a public control by its latest reference in hidden tab A
@@ -156,26 +156,26 @@ Feature: Direct control of embedded Browser tabs
     And a page-created closed root cannot be mistaken for the agent outline
     And tab B is still visible and its page is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Child frame observation admits only same-origin visible frames
     Given the Browser has two live tabs in this thread
     When the agent observes same-origin, cross-origin and hidden child frames in hidden tab A
     Then only the admitted child frame is reported and tab B is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Semantic observation includes live controls in an open shadow root
     Given the Browser has two live tabs in this thread
     When the agent compares a basic snapshot and semantic observation of an open shadow root in hidden tab A
     Then semantic observation exposes only the live public shadow reference and tab B is unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Full-page capture includes content below a hidden tab's viewport
     Given the Browser has two live tabs in this thread
     When the agent captures a tall page without selecting the hidden tab
     Then the PNG includes all three sections and leaves the scroll position unchanged
     And the tab with protected values cannot be captured in full
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: PDF capture saves a path-free artifact from a hidden tab
     Given the Browser has two live tabs in this thread
     When the agent captures the hidden safe tab as a PDF
@@ -183,31 +183,31 @@ Feature: Direct control of embedded Browser tabs
     And the tab with protected values cannot be captured as a PDF
     And the hidden capture leaves the visible tab and page unchanged
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Offline and reduced motion stay on the requested tab
     Given the Browser has two live tabs in this thread
     When the agent takes hidden tab A offline and changes its motion preference
     Then only tab A loses network access and the agent can restore it
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: An isolated Browser tab has its own site data
     Given the Browser has two live tabs in this thread
     When the agent opens two temporary tabs at the same local fixture
     Then only the tab that wrote the temporary site data can read it
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Native pointer events reach only the requested hidden Browser tab
     Given the Browser has two live tabs in this thread
     When the agent uses the native pointer on a control in hidden tab A
     Then the actual Chromium events keep their target without changing tab B
 
-  @browser.direct @panel.web @web-runtime @swift-pending
+  @browser.direct @panel.web @web-runtime
   Scenario: Exact-node text insertion survives a focus change in hidden Browser tab A
     Given the Browser has two live tabs in this thread
     When the agent inserts committed text into a ref in hidden tab A while focus moves
     Then only the referenced field changes and no other field receives the text
 
-  @browser.direct @browser.named_profiles @panel.web @web-runtime @web-runtime-fresh @swift-pending
+  @browser.direct @browser.named_profiles @panel.web @web-runtime @web-runtime-fresh
   Scenario: Named profiles are conversation-scoped and open a separate background tab
     Given the Browser has two live tabs in this thread
     When the agent reads Browser profiles for this thread
@@ -224,7 +224,7 @@ Feature: Direct control of embedded Browser tabs
     And the displayed Browser pane is unchanged
     And another conversation cannot see or open the named Browser profile
 
-  @browser.direct @browser.named_profiles @panel.web @web-runtime @swift-pending
+  @browser.direct @browser.named_profiles @panel.web @web-runtime
   Scenario: Named site data survives close and reopen and never reaches default or temporary tabs
     Given the Browser has two live tabs in this thread
     When the agent creates a named Browser profile "Data notes"
@@ -237,7 +237,7 @@ Feature: Direct control of embedded Browser tabs
     And the agent reopens a named Browser tab in the same profile
     Then the reopened named Browser tab has a new id and reads the same site data
 
-  @browser.direct @browser.named_profiles @panel.web @web-runtime @swift-pending
+  @browser.direct @browser.named_profiles @panel.web @web-runtime
   Scenario: A named Browser tab restores with its profile and fresh generation after restart
     Given the Browser has two live tabs in this thread
     When the agent creates a named Browser profile "Restart notes"
@@ -250,7 +250,7 @@ Feature: Direct control of embedded Browser tabs
     And I show the restored embedded Browser pane
     Then the named Browser tab comes back with a new id and reads the same site data
 
-  @browser.direct @browser.named_profiles @panel.web @web-runtime @swift-pending
+  @browser.direct @browser.named_profiles @panel.web @web-runtime
   Scenario: Another conversation's temporary tab cannot read named site data
     Given the Browser has two live tabs in this thread
     When the agent creates a named Browser profile "Owner notes"
@@ -260,14 +260,14 @@ Feature: Direct control of embedded Browser tabs
     Then that temporary Browser tab cannot read the named site data
     And another conversation cannot see or open the named Browser profile
 
-  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
+  @browser.direct @panel.web @web-runtime @windows-pending @linux-pending
   Scenario: A hidden file offer is refused before native input
     Given the Browser has two live tabs in this thread
     When the agent asks for a file from the input in hidden tab A without showing it
     Then the hidden tab's file offer is refused before dispatch
     And tab B stays visible with no native chooser callback
 
-  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
+  @browser.direct @panel.web @web-runtime @windows-pending @linux-pending
   Scenario: A visible file offer needs one fresh file-input reference and the person's picker
     Given the Browser has two live tabs in this thread
     When I select tab A for the file chooser
@@ -276,7 +276,7 @@ Feature: Direct control of embedded Browser tabs
     And a stale reference or tab B cannot ask again
     And the fixture's chosen descriptor is transferred once
 
-  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
+  @browser.direct @panel.web @web-runtime @windows-pending @linux-pending
   Scenario: A replacement file input cannot receive a choice for the original node
     Given the Browser has two live tabs in this thread
     When I select tab A for the file chooser
@@ -285,7 +285,7 @@ Feature: Direct control of embedded Browser tabs
     Then the fixture's choice is refused and both file inputs stay empty
 
   # The loopback page exercises the macOS-owned download path in an isolated build.
-  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
+  @browser.direct @panel.web @web-runtime @windows-pending @linux-pending
   Scenario: A typed Browser download becomes one conversation attachment
     Given the Browser has two live tabs in this thread
     When the fixture starts a typed owned download
@@ -296,7 +296,7 @@ Feature: Direct control of embedded Browser tabs
     And a cancelled typed download cannot publish
 
   # The exact macOS CEF adapter is also checked without the Runner tool path.
-  @browser.direct @panel.web @web-runtime @swift-pending @windows-pending @linux-pending
+  @browser.direct @panel.web @web-runtime @windows-pending @linux-pending
   Scenario: The owned download fixture is exact and cancels safely
     Given the Browser has two live tabs in this thread
     When the fixture starts the "attachment" owned download
@@ -315,7 +315,7 @@ Feature: Direct control of embedded Browser tabs
     Then the fixture close cancels and leaves no artifact
 
   # Feasibility-only signed-Mac probe for the exact-node runtime proof.
-  @browser.direct @browser.auth @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.direct @browser.auth @panel.web @web-runtime @gpui-pending
   Scenario: The signed renderer reads one generated private file through the exact input
     Given the Browser has two live tabs in this thread
     When I select tab A for the file chooser
@@ -323,7 +323,7 @@ Feature: Direct control of embedded Browser tabs
     And the fixture runs the exact file probe on tab A
     Then the renderer reads the generated bytes and the stale and other inputs stay empty
 
-  @browser.direct @browser.auth @panel.web @web-runtime @swift-pending @gpui-pending
+  @browser.direct @browser.auth @panel.web @web-runtime @gpui-pending
   Scenario: Another tab or conversation cannot receive the exact probe file
     Given the Browser has two live tabs in this thread
     When I select tab A for the file chooser

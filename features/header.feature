@@ -22,7 +22,7 @@ Feature: The thread's bar, banners and notes
 
   # Swift's automation has no way to hide the panel title; GPUI's setup
   # command reproduces the layout from the dock's Hide Title menu.
-  @header.title @swift-pending
+  @header.title
   Scenario: The row menu renames its thread while the main title is hidden
     When I open the thread "Rename the Settings tabs"
     And the main thread title is hidden
@@ -35,7 +35,7 @@ Feature: The thread's bar, banners and notes
     And the open thread is "Rename the Settings tabs"
 
   # Escape cancels the row-menu dialog without changing either thread.
-  @header.title @swift-pending
+  @header.title
   Scenario: Escape cancels renaming from the row menu
     When I open the thread "Rename the Settings tabs"
     And the main thread title is hidden

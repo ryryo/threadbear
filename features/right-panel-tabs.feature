@@ -2,7 +2,7 @@ Feature: Tabs in the right group follow the thread
   Background:
     Given the app is connected to a runner with the demo threads
 
-  @pane.thread-tabs @swift-pending
+  @pane.thread-tabs
   Scenario: Switching threads restores their sections and previews at the same width
     When I open the thread "Rebuild the three landing pages"
     And I click the highlight "copy-review.md"
@@ -23,7 +23,7 @@ Feature: Tabs in the right group follow the thread
     When I open the thread "Rebuild the three landing pages"
     Then the pane is showing "deploys.previews"
 
-  @pane.thread-tabs @swift-pending
+  @pane.thread-tabs
   Scenario: Hiding the right group sticks when switching threads
     When I open the thread "Morning brief"
     And I show the "threadbear.files" section of the pane
@@ -37,7 +37,7 @@ Feature: Tabs in the right group follow the thread
     When I open the thread "Morning brief"
     Then the pane is showing "threadbear.files"
 
-  @pane.thread-tabs @swift-pending
+  @pane.thread-tabs
   Scenario: An agent's request selects a tab for its own thread
     When I open the thread "Morning brief"
     And I show the "threadbear.files" section of the pane
@@ -52,7 +52,7 @@ Feature: Tabs in the right group follow the thread
     When I open the thread "Rebuild the three landing pages"
     Then the pane is showing "deploys.previews"
 
-  @pane.thread-tabs @swift-pending
+  @pane.thread-tabs
   Scenario: The Terminal stays docked while the thread's tabs are hidden
     When I open the thread "Morning brief"
     And I show the "threadbear.files" section of the pane

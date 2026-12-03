@@ -4,7 +4,7 @@ Feature: Desktop language
     Given the app is connected to a runner with the demo threads
     When I open Settings
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: Japanese and English apply without restarting
     Then the Settings title is "General" in "en"
     When I choose Japanese as the desktop language
@@ -19,7 +19,7 @@ Feature: Desktop language
     And the "File" menu lists "Close"
     And the instructions field shows the hint "For example: I build with React, TypeScript and Convex. Write plainly and briefly."
 
-  @settings.language @swift-pending @mac-pending @windows-pending
+  @settings.language @mac-pending @windows-pending
   Scenario: System follows the locale of the Linux desktop session
     When I choose Japanese as the desktop language
     And I choose the system language for the desktop
@@ -28,7 +28,7 @@ Feature: Desktop language
     Then the desktop's language preference is "system"
     And the Settings title is "一般" in "ja"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: Settings keeps its selected language when changing tabs
     When I choose Japanese as the desktop language
     And I open Settings on "models"
@@ -40,7 +40,7 @@ Feature: Desktop language
     When I open Settings on "keyboard"
     Then the Settings title is "キーボード" in "ja"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: A Japanese menu and approval keep their original actions
     When I choose Japanese as the desktop language
     Then the "ファイル" menu lists "新しいスレッド | 閉じる"
@@ -49,7 +49,7 @@ Feature: Desktop language
     When I press "拒否"
     Then the transcript shows a reply starting "OK, I left it alone"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: Starting a thread in Japanese keeps the message as typed
     When I choose Japanese as the desktop language
     And I start a new thread
@@ -61,7 +61,7 @@ Feature: Desktop language
     And I press Return
     Then the transcript shows my message "バックアップを確認してください"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: Allowing an action in Japanese lets the agent continue
     When I choose Japanese as the desktop language
     And I open the thread "Make uploads resume after a crash"
@@ -69,14 +69,14 @@ Feature: Desktop language
     Then the approval card has gone
     And the transcript shows a reply starting "Done"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: A Japanese reply menu copies the original message
     When I choose Japanese as the desktop language
     And I open the thread "Make uploads resume after a crash"
     And I choose "メッセージをコピー" from the menu of the reply starting "Uploads now pick up"
     Then the clipboard holds "Uploads now pick up where they stopped"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: Japanese inbox actions still move the thread to the right section
     When I choose Japanese as the desktop language
     Then the "受信トレイ" section lists "Morning brief"
@@ -93,7 +93,7 @@ Feature: Desktop language
     And I archive the open thread
     Then the "アーカイブ済み" section lists "Rename the Settings tabs"
 
-  @settings.language @swift-pending
+  @settings.language
   Scenario: The done card shows its controls and runner warnings in Japanese
     Given the runner found "4 commits it made in convex-native-v7 aren't pushed" still open on "Tidy the imports in the uploader"
     When I choose Japanese as the desktop language

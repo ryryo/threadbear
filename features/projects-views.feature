@@ -66,7 +66,7 @@ Feature: Projects: the list, the page of cards and a project's own page
     Then the project page lists the folders "/Users/alex/dev/walkies, /Users/alex/dev/walkies-backend"
     And the project page lists 2 threads
 
-  @projects.page @swift-pending
+  @projects.page
   Scenario: The project icon menu says which picture formats it accepts
     When I open the project "Walkies"
     And I open the project icon menu

@@ -14,7 +14,7 @@ Feature: Browser permission callback decisions
   # CEF's temporary and normal Browser contexts are off-the-record; Chromium
   # denies notifications there before the CEF callback (incognito policy).
   # The positive scenarios use a named profile inside the fixture's private home.
-  @browser.permission @panel.web @web-runtime @swift-pending
+  @browser.permission @panel.web @web-runtime
   Scenario: A selected named profile Browser page's notification callback is answered once
     When I open the conversation "Morning brief" in its Browser
     And I create a named Browser profile "Permission test allow"
@@ -29,7 +29,7 @@ Feature: Browser permission callback decisions
     And I load the home fixture site in the selected Browser tab
     Then the selected Browser site's notification setting is "default"
 
-  @browser.permission @panel.web @web-runtime @swift-pending
+  @browser.permission @panel.web @web-runtime
   Scenario: Navigation denies a pending permission before the new document
     When I open the conversation "Morning brief" in its Browser
     And I create a named Browser profile "Permission test navigation"
@@ -41,7 +41,7 @@ Feature: Browser permission callback decisions
     Then the Browser has no pending permission
     And the selected Browser site's notification setting is "default"
 
-  @browser.permission @panel.web @web-runtime @swift-pending
+  @browser.permission @panel.web @web-runtime
   Scenario: Choosing another tab denies a pending permission
     When I open the conversation "Morning brief" in its Browser
     And I create a named Browser profile "Permission test selection"
@@ -57,7 +57,7 @@ Feature: Browser permission callback decisions
     When I choose the Browser tab "Video"
     Then the selected Browser site's notification setting is "default"
 
-  @browser.permission @panel.web @web-runtime @swift-pending
+  @browser.permission @panel.web @web-runtime
   Scenario: Explicitly blocking notification permission is kept only for the site
     When I open the conversation "Morning brief" in its Browser
     And I create a named Browser profile "Permission test block"
@@ -70,7 +70,7 @@ Feature: Browser permission callback decisions
     When I load the video page of the other fixture in the selected Browser tab
     Then the selected Browser site's notification setting is "default"
 
-  @browser.permission @panel.web @web-runtime @swift-pending
+  @browser.permission @panel.web @web-runtime
   Scenario: A temporary Browser profile denies page notifications
     Given the Browser has an isolated temporary page open in this thread
     When the temporary Browser page requests notification permission

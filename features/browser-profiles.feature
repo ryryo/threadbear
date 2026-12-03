@@ -8,7 +8,7 @@ Feature: Named Browser profiles in the Browser pane
 
   # Synthetic demo threads and the scripted web-runtime profile only: no real
   # browser profile, cookie jar, password store or file is read.
-  @browser.profiles @panel.web @web-runtime @swift-pending
+  @browser.profiles @panel.web @web-runtime
   Scenario: Two conversations choose their own named profiles and leave open tabs alone
     Given the Browser has two live tabs in this thread
     And I remember the open Browser tabs
@@ -36,7 +36,7 @@ Feature: Named Browser profiles in the Browser pane
     When I open a named Browser tab in "Work notes"
     Then the selected named tab can load a page
 
-  @browser.profiles @panel.web @web-runtime @web-runtime-fresh @swift-pending
+  @browser.profiles @panel.web @web-runtime @web-runtime-fresh
   Scenario: Rename a named profile, choose it for new tabs, and remove it after confirming
     Given the Browser has two live tabs in this thread
     When I create a named Browser profile "Old notes"
@@ -58,7 +58,7 @@ Feature: Named Browser profiles in the Browser pane
     And I open the profile menu
     Then the profile menu does not list "Work notes"
 
-  @browser.profiles @panel.web @web-runtime @swift-pending
+  @browser.profiles @panel.web @web-runtime
   Scenario: Clone a tab into a different named profile without moving its page or storage
     Given the Browser has two live tabs in this thread
     And I load the video page of the other fixture in the selected Browser tab
@@ -82,7 +82,7 @@ Feature: Named Browser profiles in the Browser pane
   # local/session storage, IndexedDB, Cache Storage, a cookie and an inert
   # scoped service worker on each origin. The scenario exercises the person's
   # normal button and confirmation.
-  @browser.profiles @browser.site_data @panel.web @web-runtime @swift-pending
+  @browser.profiles @browser.site_data @panel.web @web-runtime
   Scenario: Reset exactly one origin's site data in one exclusive profile
     Given the Browser has two live tabs in this thread
     When I create a named Browser profile "Work notes"
