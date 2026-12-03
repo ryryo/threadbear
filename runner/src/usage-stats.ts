@@ -14,17 +14,21 @@ export type UsageStats = {
   tokens: { accountId: string; hours: HourRow[] }[];
   limits: HistoryRow[];
   spend?: { accountId: string; hours: SpendRow[] }[];
+  // Logins whose provider has no token source the tally can read.
+  untracked?: string[];
 };
 
 export function usageStats(tally: TokenTally, history: UsageHistory, now: number, days = DEFAULT_DAYS): UsageStats {
   const since = now - days * 24 * 3_600_000;
   const spend = tally.spendRows(since);
+  const untracked = tally.untrackedAccounts();
   return {
     generatedAt: new Date(now).toISOString(),
     ready: tally.isReady(),
     tokens: tally.rows(since),
     limits: history.rows(since),
     ...(spend.length > 0 ? { spend } : {}),
+    ...(untracked.length > 0 ? { untracked } : {}),
   };
 }
 

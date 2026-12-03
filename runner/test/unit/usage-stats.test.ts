@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { TokenTally, HOUR_MS } from '../../src/token-tally.ts';
+import { UsageReceipts, TokenTally, HOUR_MS } from '../../src/token-tally.ts';
 import type { TallyAccount } from '../../src/token-tally.ts';
 import { UsageHistory, MAX_GAP_MS } from '../../src/usage-history.ts';
 import { UsageStore } from '../../src/usage.ts';
@@ -183,6 +183,60 @@ test('tally: old files are skipped on the first read, old hours are dropped, row
   const t3 = s2.make();
   await t3.pass();
   assert.deepEqual(t3.rows(H('2026-10-29T09:30:00Z'))[0].hours, [[H('2026-10-29T10:00:00Z'), 2, 0, 0, 0]]);
+});
+
+test('usage.stats names logins outside the token tally without inventing rows', async () => {
+  const s = setup();
+  s.accounts.push({ id: 'gemini-main', provider: 'antigravity', configDir: path.join(s.home, 'gemini') });
+  s.accounts.push({ id: 'devin-main', provider: 'devin', configDir: path.join(s.home, 'devin') });
+  s.accounts.push({ id: 'grok-main', provider: 'grok', configDir: path.join(s.home, 'grok') });
+  const tally = s.make();
+  assert.deepEqual(tally.untrackedAccounts(), ['grok-main']);
+  const history = new UsageHistory({ dataDir: s.data, clock: s.clock, log: nullLogger });
+  const stats = usageStatsMethods({ tally, history, clock: s.clock })['usage.stats']({}) as { tokens: unknown[]; untracked?: string[] };
+  assert.deepEqual(stats.untracked, ['grok-main']);
+  assert.deepEqual(stats.tokens, [], 'no synthetic zero rows');
+});
+
+test('tally: prompt receipts dedupe across restart and fold once', async () => {
+  const s = setup();
+  const receipts = new UsageReceipts(s.data);
+  const overlapping = new UsageReceipts(s.data);
+  receipts.record('thread-1', 'turn-1', 'claude-a', NOW - 20 * 60_000, [100, 20, 30, 10]);
+  overlapping.record('thread-1', 'turn-1', 'claude-a', NOW - 20 * 60_000, [100, 20, 30, 10]);
+  const first = s.make();
+  await first.pass(); await first.flushed();
+  assert.deepEqual(hoursOf(first, 'claude-a'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]]);
+  const again = s.make();
+  await again.pass(); await again.flushed();
+  assert.deepEqual(hoursOf(again, 'claude-a'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]], 'replayed or undeleted receipts do not double count');
+});
+
+test('receipts: disabled readers create no DB, bad paths recover, and age pruning keeps overlap-safe rows', async () => {
+  const s = setup();
+  const disabled = new TokenTally({ dataDir: s.data, clock: s.clock, log: nullLogger, accounts: () => s.accounts, liveReceipts: false });
+  assert.deepEqual(disabled.rows(0), []);
+  assert.equal(fs.existsSync(path.join(s.data, 'token-receipts.db')), false, 'read does not create the DB');
+
+  const missing = path.join(s.home, 'missing-parent');
+  const warnings: string[] = [];
+  const log = { ...nullLogger, warn: (msg: string) => warnings.push(msg) };
+  const receipts = new UsageReceipts(missing, log);
+  receipts.record('t', 'u', 'claude-a', NOW, [1, 1, 0, 0]);
+  assert.ok(warnings.some((w) => w.includes('could not write')));
+  fs.mkdirSync(missing, { recursive: true });
+  receipts.record('t', 'u', 'claude-a', NOW, [1, 1, 0, 0]);
+  assert.equal(receipts.rows(0).length, 1, 'a failed open can recover');
+
+  const oldKey = `t:old-${NOW}`;
+  receipts.record('t', `old-${NOW}`, 'claude-a', NOW - 16 * 24 * 60 * 60_000, [5, 5, 0, 0]);
+  const overlapping = new UsageReceipts(missing, log);
+  overlapping.record('t', `old-${NOW}`, 'claude-a', NOW - 16 * 24 * 60 * 60_000, [5, 5, 0, 0]);
+  assert.equal(receipts.rows(0).filter((r) => r.key === oldKey).length, 1, 'overlapping writers dedupe');
+  receipts.pruneBefore(NOW - 15 * 24 * 60 * 60_000);
+  assert.equal(receipts.rows(0).some((r) => r.key === oldKey), false, 'only over-retention rows prune');
+  assert.equal(receipts.rows(0).some((r) => r.key === 't:u'), true, 'retained rows keep their stable key');
+  receipts.close(); overlapping.close();
 });
 
 test('tally: two logins on the same folder count it once; a stopped tally writes nothing', async () => {

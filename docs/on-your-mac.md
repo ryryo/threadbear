@@ -1158,6 +1158,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   is used; a Grok thread asks its own process the same after a turn that
   ran out, and at most every 5 minutes after others. No session is opened
   and no tokens are spent (`runner/src/adapters/acp/grok-billing.ts`).
+  Gemini and Devin turns run through Threadbear can also add counts-only rows
+  to the runner-owned `<data dir>/token-receipts.db`: the account, completion
+  time, stable thread/turn completion key, and input/output/cache counts from
+  their ACP prompt results. Rows are kept for 15 days. This is not a
+  conversation export and never reads a provider's session database;
+  `THREADBEAR_TOKEN_TALLY=off` stops it too.
 - Whether `devin` is installed (`~/.local/bin`, PATH or `devinPath`), and
   whether `$XDG_DATA_HOME/devin/credentials.toml` exists (never opened).
   Devin handles its own sign-in and workspace trust. The runner calls it

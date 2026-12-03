@@ -117,6 +117,7 @@ export class TokenTally {
   private spend = new Map<string, Map<string, SpendBucket>>();
   private cursors = new Map<string, Cursor>();
   private opencodeCursor?: OpencodeCursor;
+  private receipts?: UsageReceipts;
   private ready = false;
   private timer?: TimerHandle;
   private running = false;
@@ -128,12 +129,13 @@ export class TokenTally {
   private dirty = false;
   private saving: Promise<void> = Promise.resolve();
 
-  constructor(o: { dataDir: string; clock: Clock; log: Logger; accounts: () => TallyAccount[]; opencodeDb?: string }) {
+  constructor(o: { dataDir: string; clock: Clock; log: Logger; accounts: () => TallyAccount[]; opencodeDb?: string; liveReceipts?: boolean }) {
     this.file = path.join(o.dataDir, 'token-tally.json');
     this.opencodeDb = o.opencodeDb;
     this.clock = o.clock;
     this.log = o.log;
     this.accounts = o.accounts;
+    if (o.liveReceipts !== false) this.receipts = new UsageReceipts(o.dataDir, o.log);
     const saved = readJsonSync<TallyFile>(this.file);
     if (saved?.version === 1) {
       this.ready = saved.ready === true;
@@ -176,6 +178,7 @@ export class TokenTally {
     this.stopped = true;
     this.timer?.cancel();
     this.timer = undefined;
+    this.receipts?.close();
   }
 
   stopWriting(): void {
@@ -189,15 +192,19 @@ export class TokenTally {
 
   // The hours since `since`, per account, oldest first.
   rows(since: number): { accountId: string; hours: HourRow[] }[] {
-    const out: { accountId: string; hours: HourRow[] }[] = [];
-    for (const [accountId, m] of this.hours) {
-      const hours = [...m.entries()]
-        .filter(([start]) => start + HOUR_MS > since)
-        .sort((a, b) => a[0] - b[0])
-        .map(([start, c]) => [start, ...c] as HourRow);
-      out.push({ accountId, hours });
+    const merged = new Map<string, Map<number, Counts>>();
+    for (const [accountId, m] of this.hours) merged.set(accountId, new Map(m));
+    for (const r of this.receipts?.rows(since) ?? []) {
+      const hour = Math.floor(r.at / HOUR_MS) * HOUR_MS;
+      const m = merged.get(r.accountId) ?? new Map<number, Counts>();
+      const cur = m.get(hour) ?? [0, 0, 0, 0];
+      m.set(hour, cur.map((n, i) => n + r.counts[i]) as Counts);
+      merged.set(r.accountId, m);
     }
-    return out;
+    return [...merged].map(([accountId, m]) => ({
+      accountId,
+      hours: [...m.entries()].filter(([start]) => start + HOUR_MS > since).sort((a, b) => a[0] - b[0]).map(([start, c]) => [start, ...c] as HourRow),
+    }));
   }
 
   // Hourly API spend by upstream provider and model since `since`, oldest first.
@@ -211,6 +218,12 @@ export class TokenTally {
       if (hours.length) out.push({ accountId, hours });
     }
     return out;
+  }
+
+  // Logins whose provider has no accurate token source the tally can read.
+  untrackedAccounts(): string[] {
+    const tracked = new Set(['claude', 'codex', 'opencode', 'antigravity', 'devin']);
+    return this.accounts().filter((a) => !tracked.has(a.provider)).map((a) => a.id);
   }
 
   // One look now, for tests and `tb`; resolves when it's done.
@@ -232,6 +245,7 @@ export class TokenTally {
   }
 
   private async doPass(): Promise<void> {
+    this.receipts?.pruneBefore(this.clock.now() - KEEP_DAYS * DAY_MS);
     const now = this.clock.now();
     const firstCutoff = now - FIRST_READ_DAYS * DAY_MS;
     const keepFrom = now - KEEP_DAYS * DAY_MS;
@@ -578,6 +592,51 @@ export class TokenTally {
         void fs.promises.rm(tmp, { force: true }).catch(() => {});
       });
   }
+}
+
+type ReceiptRow = { key: string; accountId: string; at: number; counts: Counts };
+
+// Counts-only live ACP prompt receipts. Rows are authoritative until age
+// pruning; their stable keys preserve cross-runner and restart dedup.
+export class UsageReceipts {
+  private db?: DatabaseSync;
+  private dataDir: string;
+  private log?: Logger;
+  constructor(dataDir: string, log?: Logger) { this.dataDir = dataDir; this.log = log; }
+  private file(): string { return path.join(this.dataDir, 'token-receipts.db'); }
+  private open(create: boolean): DatabaseSync | undefined {
+    if (this.db) return this.db;
+    if (!create && !fs.existsSync(this.file())) return undefined;
+    const db = new DatabaseSync(this.file());
+    try {
+      db.exec('PRAGMA busy_timeout = 5000');
+      db.exec('CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, account_id TEXT NOT NULL, at INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL)');
+      this.db = db;
+      return db;
+    } catch (err) {
+      try { db.close(); } catch (closeErr) { this.log?.warn('token receipts: could not close a failed database', { error: String(closeErr) }); }
+      throw err;
+    }
+  }
+  record(threadId: string, turnId: string, accountId: string, at: number, counts: Counts): void {
+    if (!threadId || !turnId || !accountId || !Number.isFinite(at) || counts.some((n) => !Number.isFinite(n) || n < 0) || counts.every((n) => n === 0)) return;
+    try {
+      this.open(true)?.prepare('INSERT OR IGNORE INTO receipts (key, account_id, at, input, output, cache_read, cache_write) VALUES (?, ?, ?, ?, ?, ?, ?)').run(`${threadId}:${turnId}`, accountId, Math.round(at), ...counts);
+    } catch (err) { this.log?.warn('token receipts: could not write', { error: String(err) }); }
+  }
+  rows(since = 0): ReceiptRow[] {
+    try {
+      const db = this.open(false);
+      if (!db) return [];
+      return (db.prepare('SELECT key, account_id, at, input, output, cache_read, cache_write FROM receipts WHERE at >= ? ORDER BY at').all(Math.floor(since / HOUR_MS) * HOUR_MS) as Record<string, unknown>[])
+        .map((r) => ({ key: String(r.key), accountId: String(r.account_id), at: Number(r.at), counts: [Number(r.input), Number(r.output), Number(r.cache_read), Number(r.cache_write)] as Counts }));
+    } catch (err) { this.log?.warn('token receipts: could not read', { error: String(err) }); return []; }
+  }
+  pruneBefore(at: number): void {
+    try { this.open(false)?.prepare('DELETE FROM receipts WHERE at < ?').run(Math.round(at)); }
+    catch (err) { this.log?.warn('token receipts: could not prune', { error: String(err) }); }
+  }
+  close(): void { this.db?.close(); this.db = undefined; }
 }
 
 // Codex moves a finished session from sessions/ to archived_sessions/, so

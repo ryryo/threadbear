@@ -22,7 +22,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::HashSet;
-use threadbear_core::tr;
+use threadbear_core::{tr, trf};
 // The zoom-aware px (style.rs), in place of GPUI's.
 use crate::style::px;
 use crate::tips::Tip as _;
@@ -75,6 +75,9 @@ pub(crate) struct UsageState {
     pub(crate) open: HashSet<String>,
     /// Asking while the panel's on screen.
     poll: Option<Task<()>>,
+    /// Bumped when the logins change, so the next poll beat asks again rather
+    /// than waiting a minute for a new login's coverage.
+    pub(crate) refresh: usize,
     /// The chart's slot under the pointer.
     hovered: Option<i64>,
     /// The chart's plot, where it was last drawn, for the pointer.
@@ -129,6 +132,7 @@ impl UsageState {
             finding_work: HashSet::new(),
             open: HashSet::new(),
             poll: None,
+            refresh: 0,
             hovered: None,
             plot: Rc::new(Cell::new(None)),
             scroll: ScrollHandle::new(),
@@ -149,8 +153,11 @@ impl Threadbear {
         }
         self.usage.poll = Some(cx.spawn(async move |this, cx| {
             let mut asked: Option<Instant> = None;
+            let mut refreshed = usize::MAX;
             loop {
-                if asked.is_none_or(|at| at.elapsed() >= REFRESH) {
+                let refresh = this.read_with(cx, |t, _| t.usage.refresh).unwrap_or(0);
+                if asked.is_none_or(|at| at.elapsed() >= REFRESH) || refresh != refreshed {
+                    refreshed = refresh;
                     asked = Some(Instant::now());
                     let Ok(client) = this.read_with(cx, |t, _| t.client.clone()) else {
                         break;
@@ -470,7 +477,7 @@ impl Threadbear {
             "tiles": stats.map(|s| rules::tiles(s, accounts, now, &zone).iter().map(|t| json!({ "title": t.title, "value": t.value, "detail": t.detail })).collect::<Vec<_>>()).unwrap_or_default(),
             "chart": stats.map(|s| {
                 let c = rules::chart(s, accounts, self.usage.range, now, &zone);
-                json!({ "title": c.title, "range": c.range.name(), "key": c.spending.iter().map(|id| rules::login_label(id, accounts)).collect::<Vec<_>>(), "empty": c.empty })
+                json!({ "title": c.title, "range": c.range.name(), "key": c.spending.iter().map(|id| rules::login_label(id, accounts)).collect::<Vec<_>>(), "uncounted": c.uncounted, "empty": c.empty })
             }),
             "cards": rules::cards_named(&self.logins.pools, accounts, stats, self.usage.show_model_weeks, now, &zone, |p| self.logins.provider_title(p)).iter().map(|card| json!({
                 "title": card.title,
@@ -642,6 +649,10 @@ fn tokens_chart(
         area = area.child(hover_note(chart, slot, &accounts, dark, now, p, cx));
     }
     if let Some(empty) = chart.empty {
+        let empty = match empty {
+            "No token data for this period" => tr!("No token data for this period"),
+            _ => tr!("Reading the transcripts…"),
+        };
         area = area.child(
             div()
                 .absolute()
@@ -678,10 +689,21 @@ fn tokens_chart(
                     )
             }))
     });
+    let uncounted = (!chart.uncounted.is_empty()).then(|| {
+        div()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(p.tertiary)
+            .child(trf!(
+                "Not counted: {names}",
+                names = chart.uncounted.join(", ")
+            ))
+    });
     card_box(v_flex().gap(px(8.)).p(px(12.)), p)
         .child(header)
         .child(area)
         .children(key)
+        .children(uncounted)
         .into_any_element()
 }
 
