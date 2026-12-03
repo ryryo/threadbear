@@ -294,6 +294,40 @@ impl Threadbear {
         }
     }
 
+    pub(crate) fn open_linked_bot_schedules(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bot) = self
+            .threads
+            .get(id)
+            .and_then(|thread| workspace::personal_bot(thread))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let target_is_open = matches!(
+            self.conversation_memory_origin(),
+            Some(Origin::Bot { thread, .. }) if thread == id
+        );
+        if target_is_open && self.can_open_conversation_schedules(cx) {
+            self.open_conversation_schedules(Target::Bot(bot), window, cx);
+            return;
+        }
+        if !self.bots.schedules_available
+            || self.bots.busy
+            || self.bots.editor.is_some()
+            || self.group_edit_in_progress()
+        {
+            return;
+        }
+        self.remember_workspace_conversation();
+        self.set_mode(SidebarMode::Bots, cx);
+        self.open_bot_schedules(cx);
+    }
+
     fn open_conversation_panel(
         &mut self,
         target: Target,
