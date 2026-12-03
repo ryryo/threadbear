@@ -6,6 +6,7 @@
 // clears at once and a row with no number stands in until the live list has
 // it, or goes with a short note if it's refused.
 import { useRef, useState } from 'react';
+import { msg, T, useMessages } from 'gt-react';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
@@ -16,6 +17,7 @@ import { type Row } from './sidebar';
 import * as Icon from './icons';
 
 export function ProjectTasks({ token, runnerId, projectId, threads }: { token: string; runnerId: string; projectId: string; threads: Row[] }) {
+  const translate = useMessages();
   const me = useQuery(api.phone.me, { token });
   const live = useLiveQuery(api.phone.projectTasks, canReadTasks(me?.apiVersion) ? { token, runnerId, projectId } : 'skip');
   const setState = useMutation(api.phone.setTaskState);
@@ -92,12 +94,12 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
   return (
     <section className="block tasks">
       <h2>
-        Tasks{open ? <span className="tasks-count">{open} open</span> : null}
+        <T>Tasks</T>{open ? <span className="tasks-count">{translate(msg('{count} open'), { count: open })}</span> : null}
       </h2>
       {problem ? (
         <div className="tasks-problem" role="alert">
           {problem}
-          <button className="clear" title="Dismiss this note" aria-label="Dismiss this note" onClick={() => setProblem(undefined)}>
+          <button className="clear" title={translate(msg("Dismiss this note"))} aria-label={translate(msg("Dismiss this note"))} onClick={() => setProblem(undefined)}>
             <Icon.Close />
           </button>
         </div>
@@ -109,8 +111,8 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
             type="text"
             value={draft}
             maxLength={TASK_TITLE_MAX}
-            placeholder="New task"
-            aria-label="New task"
+            placeholder={translate(msg("New task"))}
+            aria-label={translate(msg("New task"))}
             title={`Add a task to this project, up to ${TASK_TITLE_MAX} characters. Enter adds it.`}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
