@@ -2165,16 +2165,27 @@ Threadbear's data folder (`~/Library/Application Support/Threadbear/secrets/`
 on a Mac), readable only by you. Threadbear only uses it to read your usage.
 Without one, the Cursor row says "Needs a Cursor API key".
 
+An OpenCode login with an OpenCode Go subscription, with its key in
+OpenCode's `auth.json` as `opencode-go` or in `OPENCODE_GO_API_KEY`, shows
+the subscription's 5-hour, weekly and monthly allowance as its remaining
+ring and meters, like other subscriptions. Threadbear reads it from
+`opencode.ai/inference/go/v1/usage` every 10 minutes and after each
+OpenCode turn.
+
+Non-Go pay-as-you-go, BYOK and free model usage is still tallied from
+OpenCode's own local database (`opencode.db`), without changing the database
+or counting Go subscription usage as extra API spend. When Go and non-Go
+usage are both present, the estimated API spend for today and this week
+appears under the Go meters. Without Go, the tally replaces the dashed ring
+with today's rounded dollar badge and opens to a 7-day daily dollar bar
+chart with a breakdown by upstream provider and model (such as Google vs
+OpenCode and free models).
+
 A login with no number yet says why on its row, with a dashed ring: a
 Claude or Codex login that hasn't run a turn here yet; a Grok login
 Threadbear hasn't read yet (it reads one a minute after it starts); Gemini,
 before its first reading; Cursor, with no API key; or OpenCode, before any
-spend is recorded. Once
-OpenCode has run turns, its row replaces the dashed ring with today's
-rounded dollar badge, shows today's and this week's estimated API spend
-inline, and opens to a 7-day daily dollar bar chart with a breakdown by
-upstream provider and model (such as Google vs OpenCode and free models),
-read from OpenCode's own local database without changing it.
+spend or subscription reading is recorded.
 
 A Claude login with a limit of its own on Fable shows that week too,
 "Weekly Fable", with its own chart beside the others, as Claude Code's

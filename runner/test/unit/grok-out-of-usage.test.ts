@@ -221,7 +221,7 @@ test('readLimits asks a short-lived Grok for _x.ai/billing, opening no session',
   // Its turns read it on their own process, so it isn't polled as Gemini is.
   assert.equal(adapter.limitsPollMs, undefined);
   // An agent that can't say has no readLimits, so limit-recheck passes it by.
-  assert.equal(new AcpAdapter({ agent: ACP_AGENTS.opencode, binary: () => FAKE, registry: new ProcessRegistry(path.join(root, 'run2'), nullLogger), log: nullLogger }).readLimits, undefined);
+  assert.equal(new AcpAdapter({ agent: ACP_AGENTS.devin, binary: () => FAKE, registry: new ProcessRegistry(path.join(root, 'run2'), nullLogger), log: nullLogger }).readLimits, undefined);
 });
 
 test("grokLimits: the share used, the period's end, the tier; money beyond the plan isn't a block", () => {

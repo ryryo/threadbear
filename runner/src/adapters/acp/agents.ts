@@ -13,6 +13,7 @@ import { grokGuardDir, grokTrusts, guardPluginName } from './grok-guard.ts';
 import { GROK_BILLING_METHOD, grokLimits } from './grok-billing.ts';
 import { agyLimits } from './agy-usage.ts';
 import { readCursorUsage } from './cursor-usage.ts';
+import { readOpencodeUsage } from './opencode-usage.ts';
 import type { AdapterOutput } from '../types.ts';
 
 export type AcpProvider = Extract<Provider, 'cursor' | 'opencode' | 'grok' | 'antigravity' | 'devin'>;
@@ -554,6 +555,9 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     env: opencodeEnv,
     identifies: (init) => /opencode/i.test(init.agentInfo?.name ?? '') || Boolean(init.authMethods?.some((m) => m.id === 'opencode-login')),
     modeFor: (mode) => (mode === 'plan' ? 'plan' : 'build'),
+    // Its sessions offer no usage command, so an OpenCode Go subscription is
+    // read from OpenCode's usage service with its own key, when there is one.
+    limits: { fetch: readOpencodeUsage },
     takesMcpServers: true,
     mcpConfigFiles: (home, cwd) => [
       path.join(home, '.config', 'opencode', 'opencode.json'),
