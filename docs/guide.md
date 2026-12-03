@@ -1972,15 +1972,22 @@ If the runner cannot find the CLI, set its absolute path in `devinPath` in
 `runner.json`. Ask and Auto use Devin's Ask mode, and Plan first uses
 Devin's Plan mode. Full access uses Devin's Code mode. Project coordinators
 stay in Devin's read-only Ask mode.
-Gemini on a Google AI plan (Pro or Ultra) runs through Google's own
-Antigravity agent, the way T3 Code does: download `agy_acp_server.par` for
-your Mac from the [ACP Registry](https://agentclientprotocol.com) (version
-1.4.5 works; 1.5.0 didn't start sessions on a Mac on 20 Nov 2026), set its
-path as `antigravityPath` in `runner.json`, and sign it in once with your
-Google account. Threadbear can't sign it in for you yet: the login shows up
-once `~/.gemini/antigravity-acp/acp_token.json` exists, which signing in
-from an ACP client that uses that folder makes. It then shows as a Gemini
-login with your plan's models.
+Gemini on a Google AI plan (Pro or Ultra) uses Google's standalone
+Antigravity ACP server. Download the archive for your Mac from the
+[ACP Registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
+Check the archive against the registry's SHA-256 and keep
+`localharness_external` beside `agy_acp_server.par`. Threadbear checks that
+both are Google-signed. Set `antigravityPath` in `runner.json` to the
+server's absolute path. For first-time setup, sign in to Google from an ACP
+client that uses `~/.gemini/antigravity-acp/acp_token.json`. Threadbear then
+shows a Gemini login with your plan's models.
+
+To update, unpack the full ACP package into a new versioned folder. Check
+that the server answers ACP `initialize` as `antigravity-acp` and opens a
+session with your existing login. Point `antigravityPath` at the new server
+and keep the old folder until the new one works in Threadbear. The runner
+reads this setting at startup. The separate terminal CLI has its own
+updater, `agy update`.
 Google's FAQ says using an Antigravity login from other software can get the
 account suspended, so that risk is yours. Every tool it uses asks Threadbear
 first, and reads inside the thread's folder go ahead.

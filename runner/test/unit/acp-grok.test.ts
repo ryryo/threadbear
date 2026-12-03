@@ -451,6 +451,7 @@ test('an install in a folder named for its version is that version, through a li
     fs.symlinkSync(bin, path.join(root, 'agy'));
     assert.equal(versionFromFolder(path.join(root, 'agy')), '1.4.5');
     assert.equal(versionFromFolder(path.join(root, 'agy-acp', 'other')), undefined);
+    assert.equal(versionFromFolder(path.join(root, 'cursor-agent', 'versions', '2026.12.02-8b70b6c', 'cursor-agent')), '2026.12.02-8b70b6c');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

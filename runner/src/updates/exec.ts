@@ -2,6 +2,7 @@
 // stub npm, codex and claude binaries and canned version lookups, and never
 // touch the network or a real install.
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import { Readable } from 'node:stream';
 
 export type ExecResult = { code: number; stdout: string; stderr: string; error?: string };
@@ -64,4 +65,41 @@ export function compareVersions(a: string, b: string): number {
     return xa[i] < xb[i] ? -1 : 1;
   }
   return 0;
+}
+
+// macOS's script gives a command a terminal and takes its argument vector
+// directly (no shell quoting). It is only for updaters that need one.
+export function macPtyCommand(command: string, args: string[], platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = fs.existsSync): { command: string; args: string[] } | undefined {
+  const script = '/usr/bin/script';
+  return platform === 'darwin' && exists(script) ? { command: '/bin/sh', args: ['-c', 'exec "$@" </dev/null', 'threadbear-update', script, '-q', '/dev/null', command, ...args] } : undefined;
+}
+
+// What a terminal showed, as text: no escape sequences, and carriage returns
+// and backspaces applied rather than left in the line. Used only when making
+// an update failure readable.
+export function plainOutput(output: string): string {
+  const text = output.replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g, '');
+  const lines: string[] = [];
+  let cells: string[] = [];
+  let pos = 0;
+  const endLine = () => {
+    lines.push(cells.map((c) => c ?? ' ').join('').trimEnd());
+    cells = [];
+    pos = 0;
+  };
+  for (const ch of text) {
+    if (ch === '\n') {
+      endLine();
+    } else if (ch === '\r') {
+      pos = 0;
+    } else if (ch === '\b') {
+      pos = Math.max(0, pos - 1);
+    } else if (ch === '\t') {
+      cells[pos++] = '\t';
+    } else if (ch >= ' ' && ch !== '\u007f') {
+      cells[pos++] = ch;
+    }
+  }
+  endLine();
+  return lines.join('\n');
 }

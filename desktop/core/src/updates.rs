@@ -1438,6 +1438,11 @@ pub fn managed_line(cli: &CliStatus) -> Option<&'static str> {
     if cli.managed_by == "none" {
         return Some("Set by hand in runner.json, so Threadbear leaves it alone");
     }
+    if cli.provider == "antigravity" && !has_policy(cli) && !cli.can_update_now {
+        return Some(
+            "The standalone ACP package has no updater; download a new one and point runner.json at it",
+        );
+    }
     (!has_policy(cli) && !cli.can_update_now)
         .then_some("Has no updater, so install new versions yourself")
 }
@@ -1833,7 +1838,9 @@ mod tests {
         assert!(!has_policy(&antigravity));
         assert_eq!(
             managed_line(&antigravity),
-            Some("Has no updater, so install new versions yourself")
+            Some(
+                "The standalone ACP package has no updater; download a new one and point runner.json at it"
+            )
         );
     }
 

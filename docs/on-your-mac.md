@@ -604,7 +604,8 @@ output cannot renew image work. Rejected oversized output imports no images.
 - **When OpenCode, Cursor or Grok's CLI is installed and logged in** it also starts the
   `opencode acp`, Cursor's `agent acp`, `devin acp` and `grok agent --no-leader stdio` CLIs for threads on them, runs each
   with `--version` when the runner starts, and runs its own updater
-  (`opencode upgrade`, `agent update`, `devin update`, `grok update`) only when you press Update in the app, and each
+  (`opencode upgrade`, `agent update`, `devin update`, `grok update`) only when you press Update in the app. On a Mac,
+  Devin's updater runs through `/usr/bin/script` so it has the terminal it expects, and each
   live thread on one has a listener on `127.0.0.1` on a port the system picks,
   serving that thread's Threadbear tools, needing a random token made for it.
   Grok is started with `--plugin-dir <data dir>/grok-guard/threadbear-<random>`:
