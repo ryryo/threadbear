@@ -568,19 +568,25 @@
 //    them in its own tasks.json before 122.
 // 123: a hosted page's rows read in pages (`cursor`), and its owner's table
 //    list carries each table's row count, for the app's Data view.
+// 124: phone:projectTasks and phone:setTaskState, a project's tasks for the
+//    iPhone's project sheet and the website (tick off or open again).
+// 125: sync:artifactDataWatch, which a runner follows while a page's Data view
+//    is open, so new rows show up without a Refresh.
+// 126: phone:createTask adds a task or question to a project from the website
+//    or the phone.
 // Note: Pocket and Quick Ask were removed without bumping API_VERSION;
 // `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
 // legacy stubs for older mobile clients.
-// 124: phone:registerDevice accepts an optional locale for push notifications.
-// 125: native Bot schedule targets and compare-and-save for owned Bot schedules.
-// 126: owner-readable Bot workspace projection and commands.
-// 127: Bot workspace ownership, destination Project preview, staged Thread
+// 127: phone:registerDevice accepts an optional locale for push notifications.
+// 128: native Bot schedule targets and compare-and-save for owned Bot schedules.
+// 129: owner-readable Bot workspace projection and commands.
+// 130: Bot workspace ownership, destination Project preview, staged Thread
 //    and schedule claim, and scoped worker grants.
-// 128: durable scoped note erasure in the mirror and retention of receipt provenance.
-// 129: retired Bot workspace sources must acknowledge local copies of note erasures.
-// 130: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
-// 131: page-comment display ranges in messages and desktop relay sends.
-// 132: elapsed Bot schedules and capability checks for their saves and claims.
-// 133: Bot conversation links and read-only Bot schedules for paired devices.
-// 134: paired Web can start an empty Bot conversation on its owning Runner.
-export const API_VERSION = 134;
+// 131: durable scoped note erasure in the mirror and retention of receipt provenance.
+// 132: retired Bot workspace sources must acknowledge local copies of note erasures.
+// 133: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
+// 134: page-comment display ranges in messages and desktop relay sends.
+// 135: elapsed Bot schedules and capability checks for their saves and claims.
+// 136: Bot conversation links and read-only Bot schedules for paired devices.
+// 137: paired Web can start an empty Bot conversation on its owning Runner.
+export const API_VERSION = 137;

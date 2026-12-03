@@ -151,7 +151,7 @@ const code = (f) => /\.(ts|mts|cts|tsx|js|mjs|cjs|jsx|json)$/.test(f) || rootCon
 // skipped only when nothing at all changed (a rebase with nothing new).
 const STEPS = [
   [/^runner typecheck$/, code],
-  [/^app tools parse$/, under('app/Tools/', 'mock-runner/')],
+  [/^mock runner parse$/, under('mock-runner/')],
   // web:test also runs the Web and Android catalog check.
   [/^web tests$/, (f) => rootConfig(f) || under('convex/', 'web/', 'shared/', 'vendor/',
     'scripts/i18n-check-web-android.ts', 'scripts/i18n-extract-rust.ts')(f)
@@ -168,16 +168,11 @@ const STEPS = [
   [/^desktop (lint|app check|macos check|build)/, under('desktop/', 'rust-toolchain.toml', 'features/support/', 'site/app-doc-slugs.json', 'shared/')],
   [/^desktop /, under('desktop/', 'rust-toolchain.toml', 'features/support/', 'site/app-doc-slugs.json', 'mock-runner/',
     'runner/package.json', 'runner/package-lock.json', 'shared/')],
-  // app/ links to the iPhone kit's Swift files; its tests start the mock
-  // runner, which imports the runner's code, and TourTests reads the site's
-  // doc slugs (Gemini's review).
-  [/^(app|dock) /, under('app/', 'dock/', 'shared/', 'mock-runner/', 'ios/', 'runner/src/', 'runner/package.json',
-    'runner/package-lock.json', 'site/app-doc-slugs.json', 'features/support/')],
-  [/^iphone /, under('ios/', 'app/', 'dock/', 'shared/')],
+  [/^iphone /, under('ios/', 'shared/')],
 ];
-// Never skipped: installs aren't checks, and the end-to-end tests and the
-// screenshots are asked for to be run.
-const NEVER = /( packages| e2e|screenshots)$/;
+// Never skipped: installs aren't checks, and the end-to-end tests are asked
+// for to be run.
+const NEVER = /( packages| e2e)$/;
 // Where the checks run: a record from one system never vouches for another
 // (a test that skips itself on Linux passes there).
 const PLATFORM = `platform ${process.platform} ${process.arch}`;
@@ -597,7 +592,7 @@ function scopedGitPaths(text, blanked, matchIndex, rootVar, tree, dirs) {
 
 // What one file reads: its relative imports, and any string in it that
 // names a file or folder of the checkout ('docs/guide.md', path.join(ROOT,
-// 'scripts', 'check-remote.sh'), 'app/Tests/Fixtures', a folder beside it
+// 'scripts', 'check-remote.sh'), 'runner/test/fixtures', a folder beside it
 // that it lists). A bare name matching more than three files counts only
 // beside the file, at the top or in runner/ (index.ts, package.json).
 function indexTree(tree) {

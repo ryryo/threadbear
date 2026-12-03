@@ -26,9 +26,7 @@ Feature: Chips in my messages
     When I follow "thread:demo_tidy_imports" in my message "Look at"
     Then the open thread is "Tidy the imports in the uploader"
 
-  # The Swift runner doesn't report drawn row heights; this checks GPUI's
-  # Japanese wrapping around an inline chip and clicks the visible chip.
-  @rich.threadchips @transcript.user @swift-pending
+  @rich.threadchips @transcript.user
   Scenario: Japanese around a linked thread wraps inside my bubble and the chip opens it
     Given the thread "Japanese reference" has the one-line message "短文"
     And the thread "Japanese wrapping" has a long Japanese message with a link titled "Tidy the imports" to "Tidy the imports in the uploader"
@@ -41,7 +39,7 @@ Feature: Chips in my messages
     When I press the thread chip "Tidy the imports" in my message "表示幅に合わせる日本語の本文を"
     Then the open thread is "Tidy the imports in the uploader"
 
-  @transcript.user @swift-pending
+  @transcript.user
   Scenario: A web address I paste is a link in my message
     When I open the thread "Morning brief"
     And I send "Someone opened an issue: https://github.com/mikecann/fluent-convex/issues/8."

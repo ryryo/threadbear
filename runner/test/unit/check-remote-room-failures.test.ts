@@ -55,7 +55,7 @@ test('with only the one host, a check that ran it out of disk runs there again',
 });
 
 test('a check only the host that ran out can take runs there again, not given up for one that cannot', () => {
-  // Touching iOS needs a Mac: the Linux host can't take it.
+  // Touching ios/ needs a Mac: the Linux host can't take it.
   const s = setup({ h1: { state: 'free', outOfDisk: 1 }, h2: { state: 'free', os: 'Linux' } });
   fs.mkdirSync(path.join(s.repo, 'ios'));
   fs.writeFileSync(path.join(s.repo, 'ios', 'x.swift'), '\n');

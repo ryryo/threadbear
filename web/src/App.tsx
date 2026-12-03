@@ -36,7 +36,7 @@ import { OpenReview } from './review-open';
 const BotsPage = lazy(() => import('./bots'));
 import { NewThread, ProjectPage, ProjectsList, RunnerPage, RunnersList, ScheduledList, SchedulePage, UsageList, UsagePage } from './pages';
 import { duration, fold, gapLabel, isNote, splitTurns, type Item } from './turns';
-import { folderName, sender } from './format';
+import { folderName, scheduleCard, sender } from './format';
 import * as Icon from './icons';
 import { ReviewRow } from './review-row';
 import { reviewSeq, type LabReviewLedger } from './lab-review';
@@ -310,6 +310,20 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         <div key={m.seq} className="login-note">
           {m.text}
         </div>
+      );
+    }
+    // A schedule's message is a card with a clock, on the left, as the Mac and the phones draw it.
+    const card = scheduleCard(m);
+    if (card) {
+      return (
+        <Fragment key={m.seq}>
+        {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={linkTo} /> : null}
+        <div className="msg schedule-card">
+          <div className="schedule-card-head"><Icon.Clock />{card.label}</div>
+          {card.body ? <MessageText text={card.body} pictures={inText} seq={m.seq} rows={messages} threadPath={linkTo} /> : null}
+          <Pictures items={after.get(m.seq) ?? []} />
+        </div>
+        </Fragment>
       );
     }
     const from = sender(m);

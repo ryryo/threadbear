@@ -141,7 +141,7 @@ export class WebRuntimeUpdates {
     const next = !bindings ? "Ask your agent to update Threadbear's web runtime."
       : waiting ? `Waiting on cef-rs to support ${latest}.`
       : `Ask your agent to update it to ${s.bindings}, the newest cef-rs supports.`;
-    return { line: `Web runtime: CEF ${pin} is over two weeks behind stable ${latest}. ${next} Chromium's sandbox is off.`, waiting };
+    return { line: `Web runtime: CEF ${pin} is over two weeks behind stable ${latest}. ${next} Chromium's browser process isn't sandboxed.`, waiting };
   }
 
   start(): void {
