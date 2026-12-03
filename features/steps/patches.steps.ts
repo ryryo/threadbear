@@ -1,6 +1,8 @@
 import { Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
-import type { Dump } from '../support/driver.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { okValue, type Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { pane } from '../support/pane.ts';
 
@@ -12,6 +14,36 @@ When('I show the {string} section of the pane', async function (this: Threadbear
 });
 
 const patch = (d: Dump, id: string) => pane(d)?.patches?.find((p) => p.id === id);
+
+When('a patch links each thread to its Bot schedules', function (this: ThreadbearWorld) {
+  const home = this.app.dataFolder?.();
+  assert.ok(home, 'this scenario needs the app\'s own Runner home');
+  const dir = path.join(home, '.threadbear', 'patches');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'links.ts'), `export default {
+  panels: [{
+    title: "Bot schedules",
+    items: ({ threadId }) => [{ title: "Scheduled tasks", url: "threadbear://thread/" + threadId + "?panel=bot-schedules" }],
+  }],
+};
+`);
+});
+
+When('I follow the list row {string}', async function (this: ThreadbearWorld, title: string) {
+  const deadline = Date.now() + 10_000;
+  let point: number[] = [];
+  for (;;) {
+    try {
+      point = okValue(await this.app.do({ cmd: 'label-point', label: title })).split(/\s+/).map(Number);
+      break;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  assert.equal(point.length, 2, `no point for ${title}`);
+  await this.app.do({ cmd: 'click-at', x: point[0], y: point[1] });
+});
 
 When('I follow the project heading in Patches', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'click', tip: 'Open the project' });

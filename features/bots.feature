@@ -901,6 +901,20 @@ Feature: Bot workspace
     And I edit, pause and delete the elapsed reservation
     Then the elapsed reservation is removed from the Runner
 
+  @bots.schedules @panel.list @bots @web-runtime @swift-pending
+  Scenario: A Patch list row opens its Bot conversation's reservation list
+    Given the app is connected to an isolated Bot Runner
+    And the web runtime is installed
+    And a patch links each thread to its Bot schedules
+    When I create a Bot called "Editor" from the Bots page
+    And I open the Bot's Conversations tab
+    And I open a new Bot conversation
+    And I show the "threadbear.patches" section of the pane
+    When I trust the patch "links"
+    And I show the "links.bot-schedules" section of the pane
+    And I follow the list row "Scheduled tasks"
+    Then the original conversation schedule panel is open
+
   @bots.schedules @bots @web-runtime @swift-pending
   Scenario: A Bot conversation shows its own elapsed reservation
     Given the app is connected to an isolated Bot Runner

@@ -998,6 +998,11 @@ impl SidePane {
             }
             return;
         }
+        if let Some(link) = threadbear_core::thread_link::thread(url) {
+            let app = self.app.clone();
+            cx.defer(move |cx| crate::deep_links::open_inside(&app, link, cx));
+            return;
+        }
         // A PR opens as its own panel beside Highlights, unless Settings says otherwise.
         if crate::reply_links::prs_in_pane() && crate::pr_view::pr_url(url).is_some() {
             let cwd = self.thread(cx).map(|t| t.cwd);

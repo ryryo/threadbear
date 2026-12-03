@@ -5,9 +5,9 @@
 // claims the scheme in its Info.plist (desktop/scripts/install-app.sh, which
 // also says which of the two apps gets the links while both are installed). A
 // link is input from outside the app, so all it can do is name a thread to
-// show, fill in the new-thread box for Mike to send, or open one of Settings'
-// fixed sections (threadbear_core::thread_link); anything else under the scheme
-// is left alone.
+// show (with one of its fixed panels when the link names one), fill in the
+// new-thread box for Mike to send, or open one of Settings' fixed sections
+// (threadbear_core::thread_link); anything else under the scheme is left alone.
 use crate::app::Threadbear;
 use crate::settings_window::Tab;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
@@ -58,9 +58,9 @@ pub(crate) fn listen(
                     cx.update(|cx| open_settings_link(&app, tab, true, cx));
                     break;
                 }
-                if let Some(id) = thread_link::thread_id(url) {
+                if let Some(link) = thread_link::thread(url) {
                     let app = app.clone();
-                    cx.update(|cx| show(&app, window, id, true, cx));
+                    cx.update(|cx| show(&app, window, link, true, cx));
                     break;
                 }
             }
@@ -86,7 +86,7 @@ fn open_settings_link(app: &WeakEntity<Threadbear>, tab: Tab, activate: bool, cx
 pub(crate) fn show(
     app: &WeakEntity<Threadbear>,
     window: AnyWindowHandle,
-    id: String,
+    link: thread_link::ThreadLink,
     activate: bool,
     cx: &mut App,
 ) {
@@ -96,11 +96,22 @@ pub(crate) fn show(
     window
         .update(cx, |_, window, cx| {
             app.update(cx, |this, cx| {
-                this.open_linked_thread(id, activate, window, cx)
+                this.open_linked_thread(link, activate, window, cx)
             })
             .ok();
         })
         .ok();
+}
+
+pub(crate) fn open_inside(
+    app: &WeakEntity<Threadbear>,
+    link: thread_link::ThreadLink,
+    cx: &mut App,
+) {
+    let Some(window) = app.update(cx, |this, _| this.main_window).ok() else {
+        return;
+    };
+    show(app, window, link, false, cx);
 }
 
 /// A `threadbear://new` link: the new-thread box, in its project and folder
@@ -175,7 +186,7 @@ impl Threadbear {
     /// rather than leaving the click with nothing to show for it.
     pub(crate) fn open_linked_thread(
         &mut self,
-        id: String,
+        link: thread_link::ThreadLink,
         activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -186,16 +197,29 @@ impl Threadbear {
         // Not until the lists it could be in have come: this Mac's, and the
         // other Macs' (which can come later, and a link to one of their
         // threads opened at launch went nowhere: Codex's review, 12 Nov).
-        if !self.sidebar.loaded || (!self.threads.contains_key(&id) && !self.remote.heard) {
-            self.wait_for_link(id, cx);
+        if !self.sidebar.loaded || (!self.threads.contains_key(&link.id) && !self.remote.heard) {
+            self.wait_for_link(link, cx);
             return;
         }
-        if !self.threads.contains_key(&id) {
+        if !self.threads.contains_key(&link.id) {
             self.show_error("That link is to a thread that isn't in your sidebar. It was deleted, or it's on a machine this app can't reach.".into(), cx);
             return;
         }
+        self.open_link_target(link, window, cx);
+    }
+
+    fn open_link_target(
+        &mut self,
+        link: thread_link::ThreadLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = link.id.clone();
         self.set_mode(crate::shell::SidebarMode::Inbox, cx);
-        self.open(id, window, cx);
+        self.open(id.clone(), window, cx);
+        if link.panel == Some(thread_link::ThreadPanel::BotSchedules) {
+            self.open_linked_bot_schedules(&id, window, cx);
+        }
     }
 }
 
@@ -205,8 +229,8 @@ const LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 impl Threadbear {
     /// Holds a link's thread until the lists are in (`try_waiting_link`),
     /// and gives up after a while, saying so.
-    fn wait_for_link(&mut self, id: String, cx: &mut Context<Self>) {
-        self.waiting_link = Some((id, std::time::Instant::now()));
+    fn wait_for_link(&mut self, link: thread_link::ThreadLink, cx: &mut Context<Self>) {
+        self.waiting_link = Some((link, std::time::Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LINK_WAIT).await;
             this.update(cx, |this, cx| this.try_waiting_link(cx)).ok();
@@ -218,10 +242,10 @@ impl Threadbear {
     /// says it isn't once both lists are in or it's waited long enough, or
     /// goes on waiting.
     pub(crate) fn try_waiting_link(&mut self, cx: &mut Context<Self>) {
-        let Some((id, since)) = self.waiting_link.clone() else {
+        let Some((link, since)) = self.waiting_link.clone() else {
             return;
         };
-        let there = self.threads.contains_key(&id);
+        let there = self.threads.contains_key(&link.id);
         let lists_in = self.sidebar.loaded && self.remote.heard;
         if !there && !lists_in && since.elapsed() < LINK_WAIT {
             return;
@@ -234,9 +258,8 @@ impl Threadbear {
             window
                 .update(cx, |_, window, cx| {
                     me.update(cx, |this, cx| {
-                        if this.threads.contains_key(&id) && this.sidebar.loaded {
-                            this.set_mode(crate::shell::SidebarMode::Inbox, cx);
-                            this.open(id, window, cx);
+                        if this.threads.contains_key(&link.id) && this.sidebar.loaded {
+                            this.open_link_target(link, window, cx);
                         } else {
                             this.show_error("That link is to a thread that isn't in your sidebar. It was deleted, or it's on a machine this app can't reach.".into(), cx);
                         }
@@ -268,11 +291,11 @@ pub(crate) fn automation(
         cx.defer(move |cx| open_settings_link(&weak, tab, false, cx));
         return Ok(serde_json::json!("ok"));
     }
-    match thread_link::thread_id(url) {
-        Some(id) => {
+    match thread_link::thread(url) {
+        Some(link) => {
             // After this command's own update of the window is over.
             let weak = app.downgrade();
-            cx.defer(move |cx| show(&weak, window, id, false, cx));
+            cx.defer(move |cx| show(&weak, window, link, false, cx));
             Ok(serde_json::json!("ok"))
         }
         None => Ok(serde_json::json!("ok not a thread link")),

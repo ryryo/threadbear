@@ -14,18 +14,29 @@ pub fn url(thread_id: &str) -> String {
     format!("{SCHEME}://thread/{thread_id}")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadPanel {
+    BotSchedules,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLink {
+    pub id: String,
+    pub panel: Option<ThreadPanel>,
+}
+
 /// The thread a link points at, or None for any other link
 /// (`ThreadLink.threadId(from:)`). The scheme and the host are matched
 /// whatever their case; the id is the path's first part.
-pub fn thread_id(url: &str) -> Option<String> {
+pub fn thread(url: &str) -> Option<ThreadLink> {
     let (scheme, rest) = url.split_once(':')?;
     if !scheme.eq_ignore_ascii_case(SCHEME) {
         return None;
     }
     let rest = rest.strip_prefix("//")?;
-    // Cut the query and fragment off first, as a URL parser does.
-    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let rest = &rest[..rest.find('#').unwrap_or(rest.len())];
+    let (address, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (authority, path) = address.split_at(address.find('/').unwrap_or(address.len()));
     // A user before the host, or a port after it, are still that host.
     let host = authority.rsplit('@').next().unwrap_or("");
     let host = host.split(':').next().unwrap_or("");
@@ -39,7 +50,33 @@ pub fn thread_id(url: &str) -> Option<String> {
     if !is_thread_id(&id) {
         return None;
     }
-    Some(id)
+    Some(ThreadLink {
+        id,
+        panel: panel(query),
+    })
+}
+
+fn panel(query: &str) -> Option<ThreadPanel> {
+    let mut found = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key != "panel" {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(match crate::open_policy::percent_decode(value).as_str() {
+            "bot-schedules" => ThreadPanel::BotSchedules,
+            _ => return None,
+        });
+    }
+    found
+}
+
+/// The thread a link points at, or None for any other link.
+pub fn thread_id(url: &str) -> Option<String> {
+    thread(url).map(|link| link.id)
 }
 
 /// Whether `id` is shaped like a thread id: 1 to 64 letters, digits, `-`
@@ -332,6 +369,32 @@ mod tests {
             thread_id("threadbear://thread/abc/").as_deref(),
             Some("abc")
         );
+    }
+
+    #[test]
+    fn a_thread_link_names_only_a_known_panel() {
+        let link = thread("threadbear://thread/abc?panel=bot-schedules").unwrap();
+        assert_eq!(link.id, "abc");
+        assert_eq!(link.panel, Some(ThreadPanel::BotSchedules));
+        let link = thread("threadbear://thread/abc?from=pill&panel=bot-schedules#top").unwrap();
+        assert_eq!(link.panel, Some(ThreadPanel::BotSchedules));
+        assert_eq!(
+            thread("threadbear://thread/abc?panel=%62ot-schedules")
+                .unwrap()
+                .panel,
+            Some(ThreadPanel::BotSchedules)
+        );
+        for link in [
+            "threadbear://thread/abc",
+            "threadbear://thread/abc?panel=",
+            "threadbear://thread/abc?panel=unknown",
+            "threadbear://thread/abc?panel=Bot-Schedules",
+            "threadbear://thread/abc?panel=bot-schedules&panel=bot-schedules",
+            "threadbear://thread/abc?panel=bot-schedules&panel=unknown",
+            "threadbear://thread/abc#panel=bot-schedules",
+        ] {
+            assert_eq!(thread(link).unwrap().panel, None, "{link}");
+        }
     }
 
     #[test]

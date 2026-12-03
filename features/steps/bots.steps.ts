@@ -2510,6 +2510,16 @@ When('I open the original conversation schedule panel', async function (this: Bo
   await waitForProfileSetting(this, 'Boolean(document.querySelector(".tb-conversation-schedules"))');
 });
 
+Then('the original conversation schedule panel is open', async function (this: BotWorld) {
+  assert.ok(this.firstBotThread);
+  this.profileUrl = await this.until('the linked conversation schedule panel to load', dump =>
+    dump.selection?.id === this.firstBotThread
+      ? profilePages(dump).find(page => page.key.startsWith('owner-memory:') && !page.hidden && page.loading === false)?.key
+      : undefined,
+  75_000);
+  await waitForProfileSetting(this, 'Boolean(document.querySelector(".tb-conversation-schedules"))');
+});
+
 async function setProfileField(world: BotWorld, label: string, text: string) {
   await waitForProfileSetting(world, `(() => {
     const field = document.querySelector('[aria-label="' + ${JSON.stringify(label)} + '"]');
