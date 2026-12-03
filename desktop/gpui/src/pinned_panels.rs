@@ -192,12 +192,14 @@ impl Threadbear {
         } else {
             self.dock.update(cx, |m, cx| m.rename(pin, &id, cx));
         }
-        // The panel brought back is the one in front for the thread it was
-        // pinned from, and for the selected thread if that has it too: what
-        // it opens (a file, a link) opens over it. The side pane's choice only
-        // lives in memory, so after a relaunch, with no thread open yet, the
-        // pinned thread opened on Highlights though Unpin had just put
-        // Previews back (13 Nov, pinned-panels.feature).
+        // Unpin can happen before a thread is selected (e.g. after a
+        // relaunch). Remember the restored tab for its owner as well.
+        let in_home = self
+            .dock
+            .read(cx)
+            .layout()
+            .group_containing(&id)
+            .is_some_and(|g| g.id == crate::shell::HOME_PANE);
         let mut threads = vec![owner.clone()];
         if let Some(t) = self
             .pane_thread()
@@ -207,6 +209,9 @@ impl Threadbear {
         }
         self.side.update(cx, |side, cx| {
             for thread in &threads {
+                if in_home {
+                    side.remember_home_section(thread, &id);
+                }
                 side.section_pressed(thread, &id, cx);
             }
         });

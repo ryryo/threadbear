@@ -22,7 +22,7 @@ use threadbear_core::inbox::{self, iso_time, ThreadSummary};
 use threadbear_core::logins::RunnerLogins;
 use threadbear_core::navigation::NavigationHistory;
 use threadbear_core::shortcuts::ShortcutBindings;
-use threadbear_dock::{DockLayout, DockModel, DockView};
+use threadbear_dock::{DockModel, DockView};
 use tokio::sync::mpsc;
 
 pub struct Threadbear {
@@ -82,6 +82,7 @@ pub struct Threadbear {
     pub(crate) frame_rate: Option<Entity<crate::frame_stats::FrameRate>>,
     /// The pane sections Hide Panels closed, for Show Panels (`hiddenPanes`).
     pub(crate) hidden_panes: Vec<String>,
+    pub(crate) hidden_home: bool,
     /// The activity bar's panels Hide Sidebar Panels closed, for bringing back.
     pub(crate) hidden_sidebar_panels: Vec<String>,
     pub(crate) mode: SidebarMode,
@@ -251,9 +252,8 @@ pub struct Threadbear {
     subagent_events: Option<Subscription>,
     /// An agent's show_panel requests shown so far (`panelRequestGate`).
     pub(crate) panel_gate: threadbear_core::panel_requests::Gate,
-    /// The open thread's pages handed to Mike, last looked at: the Browser
-    /// pane opens by itself when it changes (agent_browser.rs).
-    pub(crate) browser_handoff_seen: Option<String>,
+    /// Last Browser handoff seen for each thread.
+    pub(crate) browser_handoff_seen: HashMap<String, String>,
     browser_generation: u64,
     /// The highlights fetch each pin request needs an answer from, so an
     /// older answer or a failed fetch cannot consume the request.
@@ -414,7 +414,7 @@ impl Threadbear {
             let generation = browser.read(cx).generation;
             if generation != this.browser_generation {
                 this.browser_generation = generation;
-                this.browser_changed(cx);
+                this.browser_changed(true, cx);
                 cx.notify();
             }
         });
@@ -460,13 +460,12 @@ impl Threadbear {
         let dock = cx.new(|_| {
             let mut model = DockModel::new(layout);
             let app = app.clone();
-            model.on_change(move |layout: &DockLayout, cx: &mut App| {
-                let layout = layout.clone();
+            model.on_change(move |_, cx: &mut App| {
                 let app = app.clone();
                 // Deferred: this runs inside whatever changed the layout,
                 // which is often the app itself (a rail button, Reset).
                 cx.defer(move |cx| {
-                    let _ = app.update(cx, |this, cx| this.dock_layout_changed(layout, cx));
+                    let _ = app.update(cx, |this, cx| this.dock_layout_changed(cx));
                 });
             });
             model
@@ -490,6 +489,8 @@ impl Threadbear {
             if !handed_over {
                 this.client.stop_holding();
                 this.save_drafts(cx);
+                let layout = this.dock.read(cx).layout().clone();
+                this.remember_home_tabs(&layout, cx);
                 // A setting changed in the last moment waits for the throttled
                 // save (`save_settings_soon`), which a quit would otherwise lose.
                 if std::mem::take(&mut this.settings_dirty) {
@@ -522,8 +523,6 @@ impl Threadbear {
         // been fetched: their coming is a moment to try it again.
         let side_changed = cx.observe(&side, |this: &mut Threadbear, _, cx| {
             this.serve_panel_request(cx);
-            // Another thread on show may have a page handed to Mike.
-            this.browser_changed(cx);
         });
         // Everything the menus say is the app's state, which notifies when it
         // changes (the dock's layout too: `dock_layout_changed`).
@@ -537,7 +536,8 @@ impl Threadbear {
         // Tabs opened beside the main panel for what it showed go when it
         // moves on (thread_panels.rs, `mainContextChanged`).
         let main_context = cx.observe(&cx.entity(), |this: &mut Threadbear, _, cx| {
-            this.main_context_maybe_changed(cx)
+            this.main_context_maybe_changed(cx);
+            this.browser_changed(false, cx);
         });
 
         let mut sidebar = crate::sidebar::SidebarState::new(cx);
@@ -592,6 +592,7 @@ impl Threadbear {
             #[cfg(feature = "frame-stats")]
             frame_rate: None,
             hidden_panes: Vec::new(),
+            hidden_home: false,
             hidden_sidebar_panels: Vec::new(),
             mode: SidebarMode::Inbox,
             view_switched: None,
@@ -664,7 +665,7 @@ impl Threadbear {
             waiting_link: None,
             dock_badge: None,
             panel_gate: Default::default(),
-            browser_handoff_seen: None,
+            browser_handoff_seen: HashMap::new(),
             browser_generation: 0,
             subagent: None,
             subagent_pane: None,
@@ -869,10 +870,19 @@ impl Threadbear {
     /// front where it is, a pin opened in the pane, and the runner told.
     pub(crate) fn serve_panel_request(&mut self, cx: &mut Context<Self>) {
         use threadbear_core::panel_requests::{self as requests, RequestedPanel, RequestedPlace};
-        if self.shows_home {
+        self.main_context_maybe_changed(cx);
+        if self.shows_home && self.projects.open.is_none() {
             return;
         }
-        let Some(thread) = self.open_thread().cloned() else {
+        if self
+            .projects
+            .open
+            .as_deref()
+            .is_some_and(|project| self.coordinator_for_project(project).is_none())
+        {
+            return;
+        }
+        let Some(thread) = self.pane_thread() else {
             return;
         };
         let Some(request) = self
@@ -926,15 +936,7 @@ impl Threadbear {
             }
             if let Some(item) = item {
                 if let Some(path) = item.path {
-                    self.open_preview_panel(
-                        &path,
-                        Some(item.title),
-                        None,
-                        false,
-                        None,
-                        &thread,
-                        cx,
-                    );
+                    self.open_preview_panel(&path, Some(item.title), None, false, &thread, cx);
                 } else if let Some(url) = item.url {
                     if crate::reply_links::web_click()
                         == threadbear_core::reply_links::WebLinkAction::Panel
@@ -2211,7 +2213,6 @@ impl Threadbear {
         self.open_with(id, None, window, cx);
         if let Some(project) = project {
             self.projects.open = Some(project);
-            self.show_pane(crate::shell::HIGHLIGHTS, cx);
             cx.notify();
         }
     }

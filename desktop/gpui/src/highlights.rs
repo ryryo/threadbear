@@ -127,6 +127,7 @@ pub(crate) fn remembered_open(p: &PanePreview) -> Option<crate::pane_store::Open
         title: p.title.clone(),
         from: p.from.clone(),
         back,
+        ..Default::default()
     })
 }
 
@@ -441,9 +442,6 @@ pub(crate) struct SidePane {
     /// across launches (pane_store.rs): they come back the first time the
     /// thread shows after a restart.
     pub(crate) places: HashMap<String, crate::pane_store::Place>,
-    /// Threads whose remembered file/folder panels have had their one chance to
-    /// come back.
-    pub(crate) restored: HashSet<String>,
     /// Open file panels by panel id (`threadbear.file:<path>`, files.rs).
     pub(crate) file_panels: HashMap<String, crate::files::FilePanelMeta>,
     /// Open folder panels by panel id (`threadbear.folder:<path>`, folders.rs).
@@ -503,7 +501,6 @@ impl SidePane {
             previews: HashMap::new(),
             preview_opened: 0,
             places: crate::pane_store::load(),
-            restored: HashSet::new(),
             file_panels: HashMap::new(),
             folder_panels: HashMap::new(),
             flags: HashMap::new(),
@@ -877,33 +874,58 @@ impl SidePane {
         crate::pane_store::save(&self.places);
     }
 
-    /// Saves `thread_id`'s per-thread file/folder panels (pane_store.rs).
-    pub(crate) fn remember_panels(
+    /// Updates the dock tabs and their preview metadata together.
+    pub(crate) fn remember_home(
         &mut self,
         thread_id: &str,
+        tabs: crate::pane_store::HomeTabs,
         panels: Vec<crate::pane_store::Open>,
-        selected: Option<String>,
     ) {
-        let section = self.chosen.get(thread_id).cloned();
-        let legacy_open = panels.first().cloned();
-        if self.places.get(thread_id).is_some_and(|p| {
-            p.section == section
-                && p.open == legacy_open
-                && p.panels == panels
-                && p.selected == selected
-        }) {
+        let place = self.places.entry(thread_id.to_owned()).or_default();
+        let selected = threadbear_core::highlights::is_preview_panel(&tabs.selected)
+            .then(|| tabs.selected.clone());
+        if place.home.as_ref() == Some(&tabs)
+            && place.panels == panels
+            && place.selected == selected
+        {
             return;
         }
-        self.places.insert(
-            thread_id.to_owned(),
-            crate::pane_store::Place {
-                section,
-                open: legacy_open,
-                panels,
-                selected,
-                at: crate::pane_store::now(),
-            },
-        );
+        if crate::app::Threadbear::is_pane_section(&tabs.selected) {
+            place.section = Some(tabs.selected.clone());
+            self.chosen
+                .insert(thread_id.to_owned(), tabs.selected.clone());
+        }
+        place.open = panels.first().cloned();
+        place.panels = panels;
+        place.selected = selected;
+        place.home = Some(tabs);
+        place.at = crate::pane_store::now();
+        crate::pane_store::save(&self.places);
+    }
+
+    pub(crate) fn remember_home_preview(&mut self, thread_id: &str, open: crate::pane_store::Open) {
+        let place = self.places.get(thread_id).cloned().unwrap_or_default();
+        let mut tabs = place.home_tabs();
+        let panel = open.panel_id();
+        let mut previews = place.previews().to_vec();
+        if let Some(previous) = previews.iter_mut().find(|p| p.panel_id() == panel) {
+            *previous = open;
+        } else {
+            previews.push(open);
+        }
+        if !tabs.panels.contains(&panel) {
+            tabs.panels.push(panel.clone());
+        }
+        tabs.selected = panel;
+        self.remember_home(thread_id, tabs, previews);
+    }
+
+    pub(crate) fn remember_home_section(&mut self, thread_id: &str, id: &str) {
+        let place = self.places.entry(thread_id.to_owned()).or_default();
+        place.select_section(id);
+        place.section = Some(id.to_owned());
+        place.at = crate::pane_store::now();
+        self.chosen.insert(thread_id.to_owned(), id.to_owned());
         crate::pane_store::save(&self.places);
     }
 
@@ -1072,7 +1094,7 @@ impl SidePane {
         let (path, thread) = (path.to_owned(), thread.clone());
         cx.defer(move |cx| {
             app.update(cx, |app, cx| {
-                app.open_preview_panel(&path, title, lines, false, None, &thread, cx)
+                app.open_preview_panel(&path, title, lines, false, &thread, cx)
             });
         });
     }

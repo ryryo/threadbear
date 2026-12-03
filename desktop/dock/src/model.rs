@@ -96,6 +96,13 @@ impl DockModel {
         self.update_controller(cx, |c| c.set_layout(layout));
     }
 
+    /// Displays the current context's tabs. The app already owns their
+    /// saved state, so this does not report a user edit to the layout.
+    pub fn display_context(&mut self, layout: DockLayout, cx: &mut Context<Self>) {
+        self.controller.set_layout(layout);
+        cx.notify();
+    }
+
     /// Makes the group `panel` is in at least `width` points wide, for
     /// content that needs the room, taking it from what's beside the group
     /// down to `keep` points each (`DockController::widen`). Saved as a

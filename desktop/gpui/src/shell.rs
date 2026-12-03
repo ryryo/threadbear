@@ -103,6 +103,11 @@ pub(crate) struct InboxEndNote {
     pub(crate) empty: bool,
 }
 
+pub(crate) const HOME_PANE: &str = "pane";
+/// Keeps the home group's geometry when it has no local tabs to draw and
+/// in the saved dock layout, which is loaded before a thread is picked.
+pub(crate) const HOME_PANE_SLOT: &str = "threadbear.home-pane-slot";
+
 /// Swift's `WindowDock.defaultLayout`: the sidebar without a title, the
 /// thread, and Highlights, side by side.
 pub(crate) fn default_layout() -> DockLayout {
@@ -114,7 +119,7 @@ pub(crate) fn default_layout() -> DockLayout {
         vec![
             group("sidebar", THREADS),
             group("main", MAIN),
-            group("pane", HIGHLIGHTS),
+            group(HOME_PANE, HIGHLIGHTS),
         ],
         Some(vec![0.29, 0.47, 0.24]),
     ));
@@ -129,6 +134,17 @@ pub(crate) fn make_layout(saved: Option<&Value>) -> DockLayout {
         .unwrap_or_else(default_layout);
     if !layout.contains(MAIN) {
         layout.add(MAIN, DockDrop::window(DockEdge::Right));
+    }
+    if let Some(mut group) = layout
+        .group(HOME_PANE)
+        .filter(|g| g.panels.iter().any(|p| p == HOME_PANE_SLOT) && !layout.contains(HIGHLIGHTS))
+    {
+        group.panels.retain(|p| p != HOME_PANE_SLOT);
+        group.panels.insert(0, HIGHLIGHTS.to_owned());
+        if group.selected == HOME_PANE_SLOT {
+            group.selected = HIGHLIGHTS.to_owned();
+        }
+        layout.replace_group(HOME_PANE, group);
     }
     layout
 }
@@ -732,7 +748,15 @@ impl Threadbear {
     pub(crate) fn is_pane_section(panel: &str) -> bool {
         !matches!(
             panel,
-            THREADS | MAIN | USAGE | UPDATES | CONNECTORS | RUNNERS | SETUP | TERMINAL
+            THREADS
+                | MAIN
+                | USAGE
+                | UPDATES
+                | CONNECTORS
+                | RUNNERS
+                | SETUP
+                | TERMINAL
+                | HOME_PANE_SLOT
         ) && crate::thread_panels::pinned_thread(panel).is_none()
             && crate::pinned_panels::pinned(panel).is_none()
             && threadbear_core::pull_requests::panel_url(panel).is_none()
@@ -742,7 +766,8 @@ impl Threadbear {
     /// `available` in `RootView.content`: Highlights, Files and a thread's own
     /// panels for a thread that has them; the rest always.
     pub(crate) fn panel_available(&self, panel: &str, cx: &App) -> bool {
-        if panel == HIGHLIGHTS && self.hide_default_bot_highlights(cx) {
+        if panel == HOME_PANE_SLOT || (panel == HIGHLIGHTS && self.hide_default_bot_highlights(cx))
+        {
             return false;
         }
         // Folded away with ⌘/: the main panel takes its room, and it comes
@@ -839,24 +864,30 @@ impl Threadbear {
             .filter(|p| {
                 Self::is_pane_section(p)
                     || crate::pinned_panels::pinned(p).is_some()
-                    || self.thread_panels.thread_tabs.contains_key(p)
+                    || (crate::thread_panels::thread_preview(p)
+                        && self
+                            .dock
+                            .read(cx)
+                            .layout()
+                            .group_containing(p)
+                            .is_some_and(|g| g.id == HOME_PANE))
             })
             .filter(|p| p != HIGHLIGHTS || !self.hide_default_bot_highlights(cx))
             .collect()
     }
 
-    /// Shows a section's panel, beside another pane section if one's open,
-    /// else down the right of the window (`showPane`).
+    /// Shows a section in the home group, or in its own place if moved.
     pub(crate) fn show_pane(&mut self, panel: &str, cx: &mut Context<Self>) {
-        if panel == HIGHLIGHTS {
+        self.open_home_tab(panel, cx);
+        if panel == HIGHLIGHTS && !self.bots.highlights_requested {
             self.bots.highlights_requested = true;
+            // The default Highlights tab can already be in the layout but
+            // folded away in a Bot workspace. Opening it may only be a reveal.
+            let layout = self.dock.read(cx).layout().clone();
+            self.remember_home_tabs(&layout, cx);
+            self.dock.update(cx, |_, cx| cx.notify());
             cx.notify();
         }
-        let near = self.open_panes(cx);
-        let near_refs: Vec<&str> = near.iter().map(String::as_str).collect();
-        self.dock.update(cx, |m, cx| {
-            m.show(panel, &near_refs, DockDrop::window(DockEdge::Right), cx)
-        });
     }
 
     /// A rail button, VS Code's way: closes the section's panel if it's
@@ -975,45 +1006,36 @@ impl Threadbear {
     /// `panelsShown.toggle()`: the pane sections go away, remembered, and
     /// come back as they were (Highlights if none were open).
     fn toggle_panels(&mut self, cx: &mut Context<Self>) {
+        self.main_context_maybe_changed(cx);
         let open = self.open_panes(cx);
         if open.is_empty() {
-            let panes = if self.hidden_panes.is_empty() {
-                vec![HIGHLIGHTS.to_string()]
-            } else {
-                std::mem::take(&mut self.hidden_panes)
-            };
-            let hidden_tabs = std::mem::take(&mut self.thread_panels.hidden_thread_tabs);
-            for panel in &panes {
-                if hidden_tabs.contains(panel) {
-                    if let Some(url) = threadbear_core::pull_requests::panel_url(panel) {
-                        self.open_pr_panel(url, None, cx);
-                        continue;
-                    }
-                    if threadbear_core::highlights::file_panel_path(panel).is_some() {
-                        self.reopen_file_panel(panel, cx);
-                        continue;
-                    }
-                    if threadbear_core::highlights::folder_panel_path(panel).is_some() {
-                        self.reopen_folder_panel(panel, cx);
-                        continue;
-                    }
-                }
-                self.show_pane(panel, cx);
+            if self.hidden_panes.is_empty() || std::mem::take(&mut self.hidden_home) {
+                self.bots.highlights_requested = true;
+                self.show_home_tabs(cx);
+            }
+            for panel in std::mem::take(&mut self.hidden_panes) {
+                self.show_pane(&panel, cx);
             }
         } else {
-            self.thread_panels.hidden_thread_tabs = open
+            let mut layout = self.dock.read(cx).layout().clone();
+            self.remember_home_tabs(&layout, cx);
+            let home = layout.group(HOME_PANE);
+            self.hidden_home = home.is_some();
+            self.hidden_panes = open
                 .iter()
-                .filter(|p| self.thread_panels.thread_tabs.contains_key(*p))
+                .filter(|p| {
+                    home.as_ref().is_none_or(|g| !g.panels.contains(p))
+                        || crate::pinned_panels::pinned(p).is_some()
+                })
                 .cloned()
                 .collect();
-            self.thread_panels.switching_context = true;
-            self.dock.update(cx, |m, cx| {
-                for panel in &open {
-                    m.close(panel, cx);
-                }
-            });
-            self.thread_panels.switching_context = false;
-            self.hidden_panes = open;
+            // Preserve the pane store through Hide Panels, including the
+            // selected tab. Closing a tab individually still saves the edit.
+            self.thread_panels.home_was_open = false;
+            for panel in open.iter().chain(home.iter().flat_map(|g| &g.panels)) {
+                layout.close(panel);
+            }
+            self.dock.update(cx, |m, cx| m.set_layout(layout, cx));
         }
     }
 
@@ -1023,29 +1045,34 @@ impl Threadbear {
             .update(cx, |m, cx| m.set_layout(default_layout(), cx));
     }
 
-    /// The layout as persisted to disk: transient per-thread panels (PRs,
-    /// files, folders) are omitted so they don't pile up across launches,
-    /// while panels Mike dragged out stay saved where he put them.
-    pub(crate) fn layout_for_save(&self, layout: &DockLayout) -> DockLayout {
-        if self.thread_panels.thread_tabs.is_empty() {
-            return layout.clone();
-        }
+    /// Saves the dock's geometry and independent panels. The home tabs
+    /// themselves are written to desktop-pane.json, per thread.
+    fn layout_for_save(layout: &DockLayout) -> DockLayout {
         let mut saved = layout.clone();
-        for panel in self.thread_panels.thread_tabs.keys() {
-            saved.close(panel);
+        if let Some(mut group) = layout.group(HOME_PANE) {
+            group
+                .panels
+                .retain(|p| !Self::is_pane_section(p) && !crate::thread_panels::thread_preview(p));
+            if !group.panels.iter().any(|p| p == HOME_PANE_SLOT) {
+                group.panels.insert(0, HOME_PANE_SLOT.into());
+            }
+            if !group.panels.contains(&group.selected) {
+                group.selected = HOME_PANE_SLOT.into();
+            }
+            saved.replace_group(HOME_PANE, group);
         }
         saved
     }
 
-    /// Saves the panel layout (`dock.onChange`), a moment after it last moved:
-    /// a divider drag changes it every frame.
-    pub(crate) fn dock_layout_changed(&mut self, layout: DockLayout, cx: &mut Context<Self>) {
+    /// Runs deferred, after the dock's edits in this UI update have settled.
+    pub(crate) fn dock_layout_changed(&mut self, cx: &mut Context<Self>) {
+        self.main_context_maybe_changed(cx);
+        let layout = self.dock.read(cx).layout().clone();
         crate::activity::panels(crate::activity::showing(&layout));
-        // Threads' own panels, per-thread PR/file/folder panels and the main
-        // panel's tabs update before saving so dragged-out panels are kept.
         self.thread_panels_layout_changed(&layout, cx);
-        self.thread_tabs_layout_changed(&layout, cx);
-        self.settings.saved.dock_layout = serde_json::to_value(self.layout_for_save(&layout)).ok();
+        self.remember_home_tabs(&layout, cx);
+        self.prune_preview_panels(&layout, cx);
+        self.settings.saved.dock_layout = serde_json::to_value(Self::layout_for_save(&layout)).ok();
         self.save_settings_soon(cx);
         // A patch panel come into sight goes in ⌘K's Recent.
         self.note_panels_shown(&layout, cx);

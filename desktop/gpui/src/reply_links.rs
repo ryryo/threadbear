@@ -584,7 +584,7 @@ impl ThreadPane {
             return;
         };
         app.update(cx, |app, cx| {
-            app.open_preview_panel(path, None, lines, false, None, &thread, cx)
+            app.open_preview_panel(path, None, lines, false, &thread, cx)
         });
     }
 }

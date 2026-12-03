@@ -258,7 +258,6 @@ fn open_big(page: &LivePage, window: &mut Window, cx: &mut App) {
             Some(page.title.clone()),
             None,
             true,
-            None,
             &thread,
             cx,
         );

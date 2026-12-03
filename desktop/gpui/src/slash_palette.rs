@@ -840,7 +840,7 @@ impl Composer {
             match (self.app.upgrade(), thread) {
                 (Some(app), Some(thread)) => {
                     app.update(cx, |app, cx| {
-                        app.open_preview_panel(&path, None, None, false, None, &thread, cx)
+                        app.open_preview_panel(&path, None, None, false, &thread, cx)
                     });
                 }
                 _ => crate::open_gate::open_file(&path, crate::open_gate::Origin::ThisMac, cx),

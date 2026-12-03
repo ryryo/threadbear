@@ -1747,7 +1747,7 @@ impl Threadbear {
             }
             s.begin_pr(&canonical, cx);
         });
-        self.dock_thread_tab(&panel, None, cx);
+        self.open_home_tab(&panel, cx);
         cx.notify();
     }
 
@@ -1890,7 +1890,7 @@ impl Threadbear {
                     "tip": self.pr_panel_tip(id, cx),
                     "showing": dock.is_showing(id),
                     "floating": dock.layout().is_floating(id),
-                    "perThread": self.thread_panels.thread_tabs.contains_key(id),
+                    "perThread": dock.layout().group_containing(id).is_some_and(|g| g.id == crate::shell::HOME_PANE),
                     "pr": side.prs.describe(url),
                 }))
             })

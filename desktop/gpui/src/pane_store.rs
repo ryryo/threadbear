@@ -27,8 +27,80 @@ pub(crate) struct Place {
     /// Which of `panels` was selected (by panel id), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<String>,
+    /// The right dock group's tabs, including sections and PRs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<HomeTabs>,
     /// When it last changed, in seconds since 1970, to know which to keep.
     pub at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HomeTabs {
+    pub panels: Vec<String>,
+    pub selected: String,
+    /// An explicit open also shows Highlights in a compact Bot workspace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reveal_highlights: bool,
+}
+
+impl Default for HomeTabs {
+    fn default() -> Self {
+        let selected = crate::shell::HIGHLIGHTS.to_owned();
+        Self {
+            panels: vec![selected.clone()],
+            selected,
+            reveal_highlights: false,
+        }
+    }
+}
+
+impl Place {
+    pub(crate) fn previews(&self) -> &[Open] {
+        if self.panels.is_empty() {
+            self.open.as_slice()
+        } else {
+            &self.panels
+        }
+    }
+
+    pub(crate) fn home_tabs(&self) -> HomeTabs {
+        if let Some(home) = &self.home {
+            return home.clone();
+        }
+        // Before home tabs were saved, there was a chosen section and an
+        // optional preview selected above it.
+        let mut home = HomeTabs::default();
+        if let Some(section) = &self.section {
+            if !home.panels.contains(section) {
+                home.panels.push(section.clone());
+            }
+            home.selected.clone_from(section);
+        }
+        let previews = self.previews();
+        home.panels.extend(previews.iter().map(Open::panel_id));
+        if let Some(selected) = &self.selected {
+            home.selected.clone_from(selected);
+        } else if self
+            .section
+            .as_deref()
+            .is_none_or(|s| s == crate::shell::HIGHLIGHTS)
+        {
+            if let Some(preview) = previews.last() {
+                home.selected = preview.panel_id();
+            }
+        }
+        home
+    }
+
+    pub(crate) fn select_section(&mut self, id: &str) {
+        let mut tabs = self.home_tabs();
+        if !tabs.panels.iter().any(|p| p == id) {
+            tabs.panels.push(id.to_owned());
+        }
+        tabs.selected = id.to_owned();
+        self.home = Some(tabs);
+    }
 }
 
 /// The file or folder open over the section.
@@ -43,6 +115,23 @@ pub(crate) struct Open {
     /// The folders and files Mike came through to it in the browser, which
     /// Back goes through first, last one nearest.
     pub back: Vec<Open>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(usize, usize)>,
+    /// Live mode belongs to the running app. On relaunch the file opens normally.
+    #[serde(skip)]
+    pub live: bool,
+}
+
+impl Open {
+    pub(crate) fn panel_id(&self) -> String {
+        use threadbear_core::highlights::{file_panel, folder_panel};
+        if self.folder {
+            let root = self.back.first().filter(|p| p.folder).unwrap_or(self);
+            folder_panel(&root.path)
+        } else {
+            file_panel(&self.path)
+        }
+    }
 }
 
 fn path() -> PathBuf {
@@ -94,7 +183,7 @@ mod tests {
                 folder: false,
                 title: "post.md".into(),
                 from: "threadbear.highlights".into(),
-                back: vec![],
+                ..Default::default()
             }),
             at,
             ..Default::default()
@@ -111,7 +200,7 @@ mod tests {
             folder: true,
             title: "drafts".into(),
             from: "threadbear.files".into(),
-            back: vec![],
+            ..Default::default()
         };
         deep.open.as_mut().unwrap().back = vec![folder];
         let places = HashMap::from([
@@ -129,6 +218,38 @@ mod tests {
         ]);
         save_to(&file, &places);
         assert_eq!(load_from(&file), places);
+    }
+
+    #[test]
+    fn home_tabs_round_trip_with_prs_and_preview_order() {
+        use crate::shell::FILES;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop-pane.json");
+        let mut a = place(6, "/docs/post.md");
+        a.open.as_mut().unwrap().lines = Some((3, 7));
+        let preview = a.open.as_ref().unwrap().panel_id();
+        let pr = threadbear_core::pull_requests::PrRef::parse("https://github.com/acme/app/pull/1")
+            .unwrap()
+            .panel_id();
+        a.home = Some(HomeTabs {
+            panels: vec![FILES.into(), preview, pr.clone()],
+            selected: pr,
+            reveal_highlights: true,
+        });
+        let b: Place = serde_json::from_str(r#"{"section":"threadbear.files","at":5}"#).unwrap();
+        assert_eq!(b.home_tabs().selected, FILES);
+        let places = HashMap::from([("a".into(), a), ("b".into(), b)]);
+        save_to(&file, &places);
+        assert_eq!(load_from(&file), places);
+    }
+
+    #[test]
+    fn a_legacy_preview_without_tab_data_remains_selected() {
+        let legacy = place(1, "/docs/post.md");
+        let id = legacy.open.as_ref().unwrap().panel_id();
+        let home = legacy.home_tabs();
+        assert_eq!(home.panels, vec![crate::shell::HIGHLIGHTS, id.as_str()]);
+        assert_eq!(home.selected, id);
     }
 
     #[test]

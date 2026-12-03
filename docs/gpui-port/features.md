@@ -305,6 +305,7 @@ It comes from reading code, not from running anything, so "(unverified)" means n
 | `panel.convex` | Convex panel | Dashboard, Dev/Prod switch, sign-in states | Web runtime page with the deploy key injected, and the sign-in states drawn in GPUI. | web | L | `PanelsView` (`ConvexPanel`, `ConvexWebPage`) |
 | `panel.requests` | Panel requests | Agent opens a panel for you | Port the logic. | build | S | `PanelRequestModel`, `PanelRequests` |
 | `pane.sections` | Pane sections side by side | Highlights, Files, Patches and the panels each draw their own wherever the dock puts them: side by side, stacked or torn out | A view per section over the one pane model (`side_sections.rs`); a press in one makes it the chosen one. | build | S | `PanelsView` (`DockPane`) |
+| `pane.thread-tabs` | Right group tabs per thread | Restores each thread's tabs and selection while keeping the group's width and whether it is open. | `thread_panels.rs`, `pane_store.rs` | build | M | none (GPUI only) |
 | `panel.projectpage` | Project page panels | Rail on a project | Reuses the right rail. | build | S | `ProjectPage`, `PanelsView` |
 
 ## 11. Browser pane
