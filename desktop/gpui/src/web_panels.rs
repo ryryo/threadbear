@@ -5657,7 +5657,8 @@ mod keyboard_tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod browser_privacy_tests {
-    use super::*;
+    use super::{BrowserFileHostSlot, BrowserTab};
+    use std::rc::Rc;
     use threadbear_core::browser_data::ProfileId;
 
     fn tab(isolated: bool, named: bool, agent_ephemeral: bool) -> BrowserTab {
@@ -5667,7 +5668,10 @@ mod browser_privacy_tests {
             control: Rc::default(),
             isolated,
             agent_ephemeral,
-            profile: named.then(|| ProfileId::parse("work").unwrap()),
+            profile: named.then(|| {
+                ProfileId::parse("work")
+                    .unwrap_or_else(|error| panic!("fixture profile id parses: {error:?}"))
+            }),
             binding: None,
             file_host: BrowserFileHostSlot::new("thread-test", "tab-test"),
         }
