@@ -2162,7 +2162,10 @@ had spent by this time), in the last hour and over the last 7 days, with a
 chart by the hour or by the day, each login in its own colour. Hover a bar
 to see who spent what. The tokens are read from the Claude, Codex and
 OpenCode transcripts on your Mac, so work done outside Threadbear counts
-too; the first read takes a minute or so after the runner updates.
+too. New Gemini and Devin turns through Threadbear count when their sessions
+report them; earlier use isn't reconstructed. Cursor and Grok aren't counted,
+and the chart says so rather than showing them as zero. The first read takes a minute or so after
+the runner updates.
 
 Below that, each pool has a card with a row for each login in it: a ring
 with how much of its week is left, the provider's logo and the login, and

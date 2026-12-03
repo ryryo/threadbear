@@ -200,6 +200,8 @@ pub struct Stats {
     pub limits: Vec<LimitHistory>,
     /// Optional hourly API spend (e.g. OpenCode's Google and Console spend).
     pub spend: Vec<AccountSpend>,
+    /// Logins whose providers are outside the token tally.
+    pub untracked: Vec<String>,
 }
 
 impl Stats {
@@ -251,6 +253,12 @@ impl Stats {
                 })
             })
             .collect();
+        let untracked = v["untracked"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
         let spend = v["spend"]
             .as_array()
             .into_iter()
@@ -272,6 +280,7 @@ impl Stats {
             tokens,
             limits,
             spend,
+            untracked,
         }
     }
 
@@ -1818,6 +1827,9 @@ pub struct Chart {
     /// The logins that spent something here, in the logins' own order, for
     /// the colours and the key.
     pub spending: Vec<String>,
+    /// Providers outside the tally, by their display names, once each. They
+    /// are not in the key: a synthetic zero would say they spent nothing.
+    pub uncounted: Vec<String>,
     /// The value axis's marks, 0 first.
     pub value_ticks: Vec<i64>,
     /// What the empty chart says.
@@ -1926,8 +1938,22 @@ pub fn chart<Tz: TimeZone>(
         .filter(|id| bars.iter().any(|b| b.account_id == **id))
         .map(|id| (*id).to_owned())
         .collect();
+    let mut uncounted: Vec<String> = Vec::new();
+    for account in accounts {
+        if !stats.untracked.iter().any(|id| id == &account.id) {
+            continue;
+        }
+        let title = provider_title(&account.provider);
+        if !uncounted.contains(&title) {
+            uncounted.push(title);
+        }
+    }
     let empty = bars.is_empty().then_some(if stats.ready {
-        "Nothing spent yet"
+        if uncounted.is_empty() {
+            "No token data for this period"
+        } else {
+            "No token data for this period"
+        }
     } else {
         "Reading the transcripts…"
     });
@@ -1941,6 +1967,7 @@ pub fn chart<Tz: TimeZone>(
         ticks,
         now: (range == Range::Today).then_some(now),
         spending,
+        uncounted,
         value_ticks: Vec::new(),
         empty,
     };
@@ -3259,6 +3286,7 @@ mod tests {
                 .collect(),
             limits: vec![],
             spend: vec![],
+            untracked: vec![],
         }
     }
 
@@ -4971,6 +4999,43 @@ mod tests {
             "in the logins' own order"
         );
         assert_eq!(week.now, None);
+        let mut accounts = l.accounts.clone();
+        let mut grok = accounts[0].clone();
+        grok.id = "grok-main".into();
+        grok.provider = "grok".into();
+        accounts.push(grok.clone());
+        let mut second_grok = grok;
+        second_grok.id = "grok-backup".into();
+        accounts.push(second_grok);
+        let mut with_untracked = s.clone();
+        with_untracked.untracked = vec!["grok-main".into(), "grok-backup".into()];
+        assert_eq!(
+            chart(&with_untracked, &accounts, Range::Today, now, &z).uncounted,
+            vec!["Grok"]
+        );
+        assert_eq!(
+            chart(&with_untracked, &accounts, Range::Week, now, &z).uncounted,
+            vec!["Grok"]
+        );
+        let mut no_bars = with_untracked.clone();
+        no_bars.tokens = vec![];
+        let empty_untracked = chart(&no_bars, &accounts, Range::Today, now, &z);
+        assert_eq!(empty_untracked.empty, Some("No token data for this period"));
+        let empty_untracked_week = chart(&no_bars, &accounts, Range::Week, now, &z);
+        assert_eq!(
+            empty_untracked_week.empty,
+            Some("No token data for this period")
+        );
+        let mut tracked_no_bars = no_bars.clone();
+        tracked_no_bars.untracked = vec![];
+        assert_eq!(
+            chart(&tracked_no_bars, &l.accounts, Range::Today, now, &z).empty,
+            Some("No token data for this period")
+        );
+        assert_eq!(
+            chart(&tracked_no_bars, &l.accounts, Range::Week, now, &z).empty,
+            Some("No token data for this period")
+        );
         let empty = chart(&Stats::default(), &l.accounts, Range::Today, now, &z);
         assert_eq!(empty.empty, Some("Reading the transcripts…"));
         assert_eq!(value_ticks(40_000_000, 3), vec![0, 20_000_000, 40_000_000]);
@@ -5226,6 +5291,7 @@ mod tests {
                     })
                     .collect(),
             }],
+            untracked: vec![],
         }
     }
 

@@ -13,6 +13,7 @@ import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type Imag
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
+import { acpPromptUsage, addAcpPromptUsage } from './prompt-usage.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
 import { agentPaths, codeWriteNote, inPatchFolder, PATCH_FOLDER_REFUSED, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
 import { exposure } from '../../patch-exposure.ts';
@@ -38,6 +39,8 @@ import { defaultOpencodeDb, isOpencodeSubagentIdle, probeOpencodeSubagents, suba
 // Where an execute call can say it runs (OpenCode's bash tool: workdir).
 const FOLDER_KEYS = ['workdir', 'cwd', 'workingDirectory', 'directory', 'dir'];
 // What an execute call can carry that doesn't change what runs or where.
+type PromptResult = { stopReason?: string; usage?: unknown };
+
 const BENIGN_KEYS = new Set(['description', 'timeout', 'WaitMsBeforeAsync']);
 
 function realFolder(p: string): string | undefined {
@@ -2498,6 +2501,7 @@ export class AcpSession implements AgentSession {
     this.state = 'turn';
     let result: TurnResult;
     let dispatched = false;
+    let usage: ReturnType<typeof acpPromptUsage>;
     try {
       // Between turns, so the next message takes any change made during this one.
       await this.applyMode();
@@ -2519,7 +2523,8 @@ export class AcpSession implements AgentSession {
       turn.dispatched = true;
       this.ownResults.clear();
       this.syncTurnStallWatchdog({ reset: true });
-      let r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      let r = await this.proc.request<PromptResult>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      usage = acpPromptUsage(this.deps.agent.provider, r?.usage);
       // A turn that finished without end_turn leaves the runner reading the
       // card from the prose, which drops follow-ups and the task list; on
       // 27 Nov 2026 Gemini, OpenCode and Cursor threads ended with no card at
@@ -2535,7 +2540,8 @@ export class AcpSession implements AgentSession {
         this.sink.output({ kind: 'endTurnNudge' });
         this.syncTurnStallWatchdog({ reset: true });
         try {
-          r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: ACP_END_TURN_NUDGE }] }, null);
+          r = await this.proc.request<PromptResult>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: ACP_END_TURN_NUDGE }] }, null);
+          usage = addAcpPromptUsage(usage, acpPromptUsage(this.deps.agent.provider, r?.usage));
         } catch (e) {
           if (e instanceof AcpExitedError || turn.interrupted) throw e;
           this.deps.log.warn('acp end_turn follow-up failed; keeping first prompt result', { threadId: this.opts.threadId, error: String(e) });
@@ -2544,7 +2550,7 @@ export class AcpSession implements AgentSession {
       this.closeOpenMcpCalls('Stopped');
       this.emit(this.normalizer.closeOpen('Stopped'));
       this.suppressedToolIds.clear();
-      result = { ...this.resultFor(turn, r?.stopReason), nativeModel };
+      result = { ...this.resultFor(turn, r?.stopReason), nativeModel, ...(usage ? { usage } : {}) };
       this.reportEffort();
     } catch (e) {
       if (e instanceof AcpExitedError) return; // the exit handler reports it
@@ -2553,14 +2559,14 @@ export class AcpSession implements AgentSession {
         this.closeOpenMcpCalls('Stopped');
         this.emit(this.normalizer.closeOpen('Stopped'));
         this.suppressedToolIds.clear();
-        result = this.resultFor(turn, 'end_turn');
+        result = { ...this.resultFor(turn, 'end_turn'), ...(usage ? { usage } : {}) };
         this.reportEffort();
       } else {
         this.closeOpenMcpCalls('Failed');
         this.emit(this.normalizer.closeOpen('Failed'));
         this.suppressedToolIds.clear();
         const auth = e instanceof AcpRpcError && e.code === AUTH_REQUIRED;
-        result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs: Math.max(0, this.now() - turn.startedAt), ...(auth ? { errorKind: 'auth' as const } : {}) };
+        result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs: Math.max(0, this.now() - turn.startedAt), ...(usage ? { usage } : {}), ...(auth ? { errorKind: 'auth' as const } : {}) };
         if (!turn.interrupted) Object.assign(result, auth ? { error: (e as Error).message } : this.failureFor(turn, e));
       }
     } finally {

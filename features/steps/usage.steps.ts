@@ -11,7 +11,7 @@ type Usage = {
   pools?: { id: string; backup?: Record<string, boolean> }[];
   icon: { percent: number; login?: string | null; tip: string; dot?: boolean };
   tiles: { title: string; value: string; detail?: string | null }[];
-  chart?: { title: string; range: string; key: string[]; empty?: string | null } | null;
+  chart?: { title: string; range: string; key: string[]; uncounted?: string[]; empty?: string | null } | null;
   cards: { title: string; today?: string | null; logins: Login[] }[];
   settings?: { switch: string; on: boolean } | null;
 };
@@ -57,6 +57,13 @@ When('I show the last 7 days on the Usage chart', async function (this: Threadbe
 Then("the Usage chart's key names {string}", async function (this: ThreadbearWorld, names: string) {
   const key = await this.until('the Usage chart\'s key', (d) => usage(d)?.chart?.key);
   assert.deepEqual(key, list(names));
+});
+
+Then('the Usage chart says it does not count {string}', async function (this: ThreadbearWorld, names: string) {
+  await this.until(`the Usage chart not counting ${names}`, (d) => {
+    const got = usage(d)?.chart?.uncounted;
+    return got && list(names).every((name) => got.includes(name));
+  });
 });
 
 Then('the Usage panel has a card for each pool: {string}', async function (this: ThreadbearWorld, titles: string) {
