@@ -72,7 +72,7 @@ Feature: Named Browser profiles in the Browser pane
 
   @browser.login_popup @browser.profiles @panel.web @web-runtime @web-runtime-fresh
   Scenario: Login popups inherit the selected named or temporary context
-    When I open the conversation "Morning brief" in its Browser
+    Given the Browser has two live tabs in this thread
     And I create a named Browser profile "Work notes"
     And I load the popup opener fixture in the selected Browser tab
     And I mark the popup opener as "named-popup"
