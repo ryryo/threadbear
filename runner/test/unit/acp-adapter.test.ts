@@ -390,9 +390,31 @@ test('Cursor fails closed if it can\'t be put in a read-only mode', async () => 
 test('Devin lists its models and applies a selected model in the read-only Ask mode', async () => {
   const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' }, opts: { model: 'swe-2-1-medium' } });
   assert.deepEqual(await r.adapter.models(r.account), [{ id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' }]);
+  const before = r.log().length;
   r.start();
   await until(() => r.outputs.some((o) => o.kind === 'session'));
-  assert.deepEqual(r.log().flatMap((entry) => entry.set ? [entry.set] : []), [{ mode: 'ask' }, { model: 'swe-2-1-medium' }]);
+  assert.deepEqual(r.log().slice(before).flatMap((entry) => entry.set ? [entry.set] : []), [{ mode: 'ask' }, { model: 'swe-2-1-medium' }]);
+});
+
+test('Devin probes each model’s thought levels and applies High at startup or on the next turn', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1' }, opts: { model: 'swe-2-1-medium', effort: 'high' } });
+  const models = await r.adapter.models(r.account);
+  assert.deepEqual(models, [
+    { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2', effortLevels: ['medium', 'high', 'max'], defaultEffort: 'high' },
+  ]);
+  const before = r.log().length;
+  const s = r.start();
+  await turn(r, s, 'hello');
+  const sets = () => r.log().slice(before).flatMap((entry) => entry.set ? [entry.set] : []);
+  assert.deepEqual(sets(), [{ mode: 'ask' }, { model: 'swe-2-1-medium' }, { thought_level: 'high' }]);
+  await s.setEffort('medium');
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { thought_level: 'medium' });
+  await s.setEffort('high');
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { thought_level: 'high' });
+  assert.deepEqual(r.outputs.filter((o) => o.kind === 'effort').map((o) => o.level), ['high', 'medium', 'high']);
 });
 
 test('Devin keeps a Full access coordinator in Ask mode', async () => {

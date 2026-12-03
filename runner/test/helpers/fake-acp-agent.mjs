@@ -57,11 +57,20 @@ const ask = (method, params) =>
 const GROK = AGENT === 'Grok';
 const AGY = AGENT === 'Antigravity';
 const DEVIN = AGENT === 'Devin';
+const DEVIN_EFFORTS = DEVIN && Boolean(env.FAKE_ACP_DEVIN_EFFORTS);
 const OPENCODE_EFFORTS = !GROK && !AGY && Boolean(env.FAKE_ACP_OPENCODE_EFFORTS);
 const sessions = new Map();
 let mode = AGY ? 'default' : DEVIN ? 'accept-edits' : 'build';
 let model = GROK ? 'grok-4.7' : AGENT === 'Antigravity' ? 'gemini-3.8-flash' : 'fake/one';
+if (DEVIN_EFFORTS) model = 'swe-2-high';
 let effort = OPENCODE_EFFORTS ? 'default' : 'high';
+const devinModels = [{ value: 'swe-2-1-medium', name: 'SWE-2.1' }];
+if (DEVIN_EFFORTS) devinModels.push({ value: 'swe-2-high', name: 'SWE-2' });
+const devinEffortOption = () => {
+  if (!DEVIN_EFFORTS) return [];
+  const values = model === 'swe-2-1-medium' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['medium', 'high', 'max'];
+  return [{ id: 'thought_level', category: 'thought_level', type: 'select', currentValue: effort, options: values.map((value) => ({ value })) }];
+};
 const agyThinkingOptions = () =>
   model === 'gemini-4-neon'
     ? [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }]
@@ -77,8 +86,9 @@ const opencodeEffortOption = () => {
 const configOptions = () =>
   DEVIN
     ? [
-        { id: 'model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'swe-2-1-medium', name: 'SWE-2.1' }] },
+        { id: 'model', category: 'model', type: 'select', currentValue: model, options: devinModels },
         { id: 'mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'accept-edits' }, { value: 'ask' }, { value: 'plan' }] },
+        ...devinEffortOption(),
       ]
     : AGY
     ? [
@@ -991,8 +1001,9 @@ const handlers = {
     if (p.configId === 'model') {
       model = p.value;
       if (AGY && model !== 'gemini-4-neon' && effort === 'xhigh') effort = 'high';
+      if (DEVIN_EFFORTS) effort = model === 'swe-2-1-medium' ? 'medium' : 'high';
     }
-    if (p.configId === 'reasoning_effort' || p.configId === 'thinking_level' || p.configId === 'effort') effort = p.value;
+    if (p.configId === 'reasoning_effort' || p.configId === 'thinking_level' || p.configId === 'effort' || p.configId === 'thought_level') effort = p.value;
     log({ set: { [p.configId]: p.value } });
     return { configOptions: configOptions() };
   },

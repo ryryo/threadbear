@@ -128,7 +128,7 @@ export type AcpAgent = {
     | { method: string; read(result: unknown): AcpLimits | undefined }
     | { command: string; read(text: string, session: unknown): AcpLimits | undefined }
     | { fetch(o: { dataDir?: string; env: NodeJS.ProcessEnv }): Promise<AcpLimits | undefined> };
-  // Reports thought_level only for the session's active model (OpenCode 2),
+  // Reports thought_level only for the session's active model (OpenCode 2 and Devin),
   // so models() switches through each model to discover its effortLevels even
   // when the initial model has none.
   probesModelEfforts?: boolean;
@@ -517,6 +517,7 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
       return isExecutableFile(installed) ? installed : onPath('devin', pathEnv);
     },
     args: () => ['acp'],
+    probesModelEfforts: true,
     updateArgs: ['update'],
     updateNeedsTerminal: true,
     // The session gets its mode from Threadbear before the first prompt.

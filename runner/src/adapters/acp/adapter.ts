@@ -343,7 +343,7 @@ export class AcpAdapter implements AgentAdapter {
   // What session/new offers. It makes a session in the agent's own list; a
   // folder of temp means it's in nobody's way, and it's closed where the
   // agent can. For an agent that only reports thought_level for the active
-  // model (OpenCode 2), switches through each model to read its effortLevels.
+  // model (OpenCode 2 and Devin), switches through each model to read its effortLevels.
   async models(account: Account, signal?: AbortSignal): Promise<ModelChoice[]> {
     return this.shortLived(
       account,
@@ -1031,7 +1031,7 @@ export class AcpSession implements AgentSession {
   }
 
   // An agent that has a thought_level option (Grok's reasoning_effort,
-  // Antigravity's thinking_level, OpenCode 2's effort) takes the thread's
+  // Antigravity's thinking_level, OpenCode 2's effort, Devin's thought_level) takes the thread's
   // effort there; undefined resets to an explicit "default" option when the
   // agent offers one, else the model's own default level.
   private async applyEffort(effort: EffortLevel | undefined): Promise<void> {

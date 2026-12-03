@@ -82,7 +82,8 @@ export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
     name: 'Devin',
     cliName: 'Devin CLI',
     loginCommand: 'devin auth login',
-    effort: 'none',
+    // Devin exposes each model's effort levels as ACP thought_level.
+    effort: 'claude',
     autoMode: 'asks',
     rewind: false,
     smallJobs: false,

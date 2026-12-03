@@ -516,10 +516,12 @@ still `-32602`.)
   new thread checks the model lists before inferring a provider from the id
   (see Pools, "New threads"). Cursor has no
   effort levels (`ProviderInfo.effort` is `"none"`): an `effort` is dropped.
-  Grok, Antigravity (Gemini) and OpenCode models list theirs (`effortLevels`),
+  Grok, Antigravity (Gemini), OpenCode and Devin models list theirs (`effortLevels`),
   from `_meta.reasoningEfforts` (Grok), `<model>-<level>` entries in
   `models.availableModels` (Antigravity), or per-model `thought_level` options
-  (OpenCode). A thread's effort is set as the session's `thought_level` config
+  (OpenCode and Devin). Devin's model picker uses the family offered by ACP
+  (for example, SWE-2.1), with High selected separately. A thread's effort is
+  set as the session's `thought_level` config
   option, `"default"` (when offered) or the model's own default for none.
 
 ## Notifications (runner to app)

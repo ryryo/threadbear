@@ -1989,6 +1989,8 @@ free models work with no login; Cursor needs `agent login` first, and Grok
 `grok login`.
 Devin runs through the installed Devin CLI. Sign in with `devin auth login`
 and pick **Devin** and a model such as **SWE-2.1** in the model picker.
+Choose the effort separately, such as **High**. You can change it in an
+existing thread and it applies to your next message.
 If the runner cannot find the CLI, set its absolute path in `devinPath` in
 `runner.json`. Ask and Auto use Devin's Ask mode, and Plan first uses
 Devin's Plan mode. Full access uses Devin's Code mode. Project coordinators
