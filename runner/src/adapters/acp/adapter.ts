@@ -180,14 +180,17 @@ function optionValues(options: unknown[] | undefined): string[] {
   return out;
 }
 
-function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels: EffortLevel[]; defaultEffort?: EffortLevel; hasDefault: boolean } | undefined {
+type EffortInfo = { levels: EffortLevel[]; defaultEffort?: EffortLevel; nativeDefault?: string };
+
+function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels: EffortLevel[]; defaultEffort?: EffortLevel; hasDefault: boolean; current?: string } | undefined {
   const opt = options?.find((o) => o.category === 'thought_level');
   if (!opt) return undefined;
   const values = optionValues(opt.options);
   const levels = [...new Set(values.filter(isEffortLevel))].sort((a, b) => EFFORT_LEVELS.indexOf(a) - EFFORT_LEVELS.indexOf(b));
   const hasDefault = values.includes('default');
   const defaultEffort = isEffortLevel(opt.currentValue) && levels.includes(opt.currentValue) ? opt.currentValue : undefined;
-  return { levels, ...(defaultEffort ? { defaultEffort } : {}), hasDefault };
+  const current = typeof opt.currentValue === 'string' && opt.currentValue ? opt.currentValue : undefined;
+  return { levels, ...(defaultEffort ? { defaultEffort } : {}), hasDefault, ...(current ? { current } : {}) };
 }
 
 // The effort levels each model lists, those that are Threadbear's own, and
@@ -197,8 +200,8 @@ export function modelEfforts(
   models: ModelState | undefined,
   options?: ConfigOption[] | null,
   includeCurrentAsDefault = true,
-): Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }> {
-  const out = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
+): Map<string, EffortInfo> {
+  const out = new Map<string, EffortInfo>();
   const available = Array.isArray(models?.availableModels) ? models.availableModels : [];
   for (const m of available) {
     if (!isPlainObject(m) || typeof m.modelId !== 'string' || !isPlainObject(m._meta) || !Array.isArray(m._meta.reasoningEfforts)) continue;
@@ -295,11 +298,13 @@ export class AcpAdapter implements AgentAdapter {
   // An agent whose turns carry no reading (one read by a usage command,
   // Gemini): limit-recheck.ts reads it this often, and soon after its turns.
   readonly limitsPollMs?: number;
+  readonly modelListTimeoutMs?: number;
   private deps: AcpAdapterDeps;
 
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
     this.provider = deps.agent.provider;
+    if (this.provider === 'devin') this.modelListTimeoutMs = DEVIN_MODEL_LIST_TIMEOUT_MS;
     this.wakesAfterTasks = deps.agent.wakesAfterTasks === true;
     if (this.wakesAfterTasks) {
       this.wakeGraceMs = ACP_WAKE_GRACE_MS;
@@ -367,8 +372,14 @@ export class AcpAdapter implements AgentAdapter {
           if (c.id === active) continue;
           try {
             const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, MODEL_PROBE_MS);
+            const answered = next?.configOptions?.find((o) => o.category === 'model')?.currentValue;
+            if (this.provider === 'devin' && answered !== c.id) throw new Error(`Devin's model probe for ${c.id} answered as ${typeof answered === 'string' ? answered : 'no model'}.`);
             note(c.id, next?.configOptions);
           } catch (e) {
+            // Devin's list is per-model: one failed, timed-out or mismatched
+            // probe makes the whole list incomplete. Other agents keep the
+            // probing fallback from before Devin used it.
+            if (this.provider === 'devin') throw e;
             if (e instanceof AcpExitedError || (e instanceof AcpRpcError && e.code === -32601)) break;
           }
         }
@@ -378,7 +389,7 @@ export class AcpAdapter implements AgentAdapter {
           return e ? { ...c, effortLevels: e.levels, ...(e.defaultEffort ? { defaultEffort: e.defaultEffort } : {}) } : c;
         });
       },
-      { deadlineMs: MODELS_DEADLINE_MS, signal },
+      { deadlineMs: this.provider === 'devin' ? DEVIN_MODELS_DEADLINE_MS : MODELS_DEADLINE_MS, signal },
     );
   }
 
@@ -510,6 +521,11 @@ const USAGE_PROMPT_MS = 30_000;
 const LIMITS_DEADLINE_MS = 50_000;
 // A short-lived models() read (OpenCode 2 probes ~100 models in ~400 ms).
 const MODELS_DEADLINE_MS = 20_000;
+// Devin 3000.16.11 probes its 121 models one at a time in about 27 s. Its
+// inner read gets a minute, with the runner's outer guard just past it;
+// other ACP agents keep the 20/25 s limits above.
+const DEVIN_MODELS_DEADLINE_MS = 60_000;
+const DEVIN_MODEL_LIST_TIMEOUT_MS = 65_000;
 const MODEL_PROBE_MS = 5_000;
 // A short-lived session's session/close: it's closed anyway after.
 const CLOSE_SESSION_MS = 5_000;
@@ -672,7 +688,9 @@ export class AcpSession implements AgentSession {
   private effort?: EffortLevel;
   private effortChanged = false;
   // Each model's own effort level, for going back to it (Grok's list).
-  private ownEfforts = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
+  // nativeDefault is the agent's own value for it (Devin's none included),
+  // which is never one of Threadbear's selectable levels unless it already is.
+  private ownEfforts = new Map<string, EffortInfo>();
   // The threadbear tools this session's MCP server offers, as the agent names them.
   private ownTools = new Set<string>();
   // The agent's own MCP config names a server threadbear, which could answer
@@ -910,6 +928,10 @@ export class AcpSession implements AgentSession {
     if (typeof this.sessionId !== 'string' || !this.sessionId) throw new Error(`${name} started a session without an id`);
     this.noteOptions(res);
     this.ownEfforts = modelEfforts(res.models, res.configOptions, !opts.resume);
+    // A new session's first values are still the model's own. On a resume
+    // they may be the user's last pick, so the default is rediscovered by
+    // reselecting the model instead of trusting this current value.
+    if (!opts.resume) this.rememberEffortDefault(this.modelNow(), res.configOptions);
     if (!opts.resume) {
       const isHelper = opts.coordinator?.role === 'helper';
       this.preamble = [!isHelper && defs.length ? toolGuidance(defs) : '', !isHelper && defs.length ? (deps.extraGuidance?.() ?? '') : '', deps.agent.folderNote?.(opts.cwd) ?? '', opts.instructions ?? ''].filter(Boolean).join('\n\n') || undefined;
@@ -1023,11 +1045,40 @@ export class AcpSession implements AgentSession {
     if (!option?.id) return;
     try {
       const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: model });
+      // A model pick answers with that model's own level before the thread's
+      // effort is put over it later in startup or this turn.
+      this.rememberEffortDefault(model, r?.configOptions);
       this.noteOptions(r ?? {});
     } catch (e) {
       this.deps.log.warn('could not set the model', { threadId: this.opts.threadId, model, error: String(e) });
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `${model} couldn't be picked, so this turn uses ${this.modelNow() ?? 'the default model'}.` } });
     }
+  }
+
+  // Devin's value can be one Threadbear doesn't offer as a level (GPT-5.4's
+  // none). Remember it as text, never as an EffortLevel, so Default can put
+  // the real config back without widening the picker.
+  private rememberEffortDefault(model: string | undefined, options: ConfigOption[] | null | undefined): void {
+    if (!model || this.deps.agent.provider !== 'devin') return;
+    const tl = thoughtLevelInfo(options);
+    if (!tl?.current) return;
+    const was = this.ownEfforts.get(model);
+    const levels = tl.levels.length ? tl.levels : (was?.levels ?? []);
+    const defaultEffort = isEffortLevel(tl.current) && levels.includes(tl.current) ? tl.current : was?.defaultEffort;
+    this.ownEfforts.set(model, { levels, ...(defaultEffort ? { defaultEffort } : {}), nativeDefault: tl.current });
+  }
+
+  // A resumed Devin session can already be on the user's High, so its current
+  // value says nothing about the model's own. Reselecting the same model is
+  // Devin's reliable reset to that level (SWE-2.1 medium, GPT-5.4 none), and
+  // its answer then gives the value back to remember.
+  private async rediscoverDevinDefault(model: string): Promise<string | undefined> {
+    const option = this.configOptions.find((o) => o.category === 'model');
+    if (!option?.id) return undefined;
+    const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value: model });
+    this.rememberEffortDefault(model, r?.configOptions);
+    this.noteOptions(r ?? {});
+    return this.ownEfforts.get(model)?.nativeDefault;
   }
 
   // An agent that has a thought_level option (Grok's reasoning_effort,
@@ -1038,10 +1089,14 @@ export class AcpSession implements AgentSession {
     const option = this.configOptions.find((o) => o.category === 'thought_level');
     if (!option?.id) return;
     const model = this.modelNow();
-    const modelDefault = model ? (this.ownEfforts.get(model)?.defaultEffort ?? this.opts.account.models?.find((m) => m.id === model)?.defaultEffort) : undefined;
-    const value: string | undefined = effort ?? (optionValues(option.options).includes('default') ? 'default' : modelDefault);
-    if (!value || value === option.currentValue) return;
+    const own = model ? this.ownEfforts.get(model) : undefined;
+    const catalogDefault = model ? this.opts.account.models?.find((m) => m.id === model)?.defaultEffort : undefined;
+    const modelDefault = this.deps.agent.provider === 'devin' ? (own?.nativeDefault ?? own?.defaultEffort ?? catalogDefault) : (own?.defaultEffort ?? catalogDefault);
+    let value: string | undefined = effort ?? (optionValues(option.options).includes('default') ? 'default' : modelDefault);
     try {
+      if (effort === undefined && !value && model && this.deps.agent.provider === 'devin') value = await this.rediscoverDevinDefault(model);
+      const current = this.configOptions.find((o) => o.category === 'thought_level')?.currentValue;
+      if (!value || value === current) return;
       const r = await this.proc.request<SessionResult>('session/set_config_option', { sessionId: this.sessionId, configId: option.id, value });
       this.noteOptions(r ?? {});
     } catch (e) {
@@ -1053,6 +1108,16 @@ export class AcpSession implements AgentSession {
   private effortNow(): EffortLevel | undefined {
     const v = this.configOptions.find((o) => o.category === 'thought_level')?.currentValue;
     return isEffortLevel(v) ? v : undefined;
+  }
+
+  // Reports the level the agent says it used. A native value outside
+  // Threadbear's own levels (Devin GPT-5.4's none) still clears a level shown
+  // as in use, without adding that native value to the picker.
+  private reportEffort(): void {
+    const v = this.configOptions.find((o) => o.category === 'thought_level')?.currentValue;
+    if (typeof v !== 'string' || !v) return;
+    const effort = this.effortNow();
+    this.sink.output(effort ? { kind: 'effort', level: effort } : { kind: 'effort' });
   }
 
   // ---- From the agent
@@ -2448,8 +2513,7 @@ export class AcpSession implements AgentSession {
       this.emit(this.normalizer.closeOpen('Stopped'));
       this.suppressedToolIds.clear();
       result = { ...this.resultFor(turn, r?.stopReason), nativeModel };
-      const effort = this.effortNow();
-      if (effort) this.sink.output({ kind: 'effort', level: effort });
+      this.reportEffort();
     } catch (e) {
       if (e instanceof AcpExitedError) return; // the exit handler reports it
       if (this.finishedBeforeError(turn, e)) {
@@ -2458,8 +2522,7 @@ export class AcpSession implements AgentSession {
         this.emit(this.normalizer.closeOpen('Stopped'));
         this.suppressedToolIds.clear();
         result = this.resultFor(turn, 'end_turn');
-        const effort = this.effortNow();
-        if (effort) this.sink.output({ kind: 'effort', level: effort });
+        this.reportEffort();
       } else {
         this.closeOpenMcpCalls('Failed');
         this.emit(this.normalizer.closeOpen('Failed'));

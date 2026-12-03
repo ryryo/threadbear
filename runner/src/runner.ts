@@ -1363,7 +1363,7 @@ export class Runner {
             const error = new Error('the model probe timed out');
             reject(error);
             abort.abort(error);
-          }, MODEL_LIST_TIMEOUT_MS);
+          }, adapter.modelListTimeoutMs ?? MODEL_LIST_TIMEOUT_MS);
         });
         const list = await Promise.race([models(account, abort.signal), deadline]);
         this.learnAccount(account.id, { models: list });
@@ -4064,7 +4064,12 @@ export class Runner {
         this.markDirty(st);
         break;
       case 'effort':
-        if (rec.effortInUse !== o.level) {
+        if (!o.level) {
+          if (rec.effortInUse) {
+            delete rec.effortInUse;
+            this.markDirty(st);
+          }
+        } else if (rec.effortInUse !== o.level) {
           rec.effortInUse = o.level;
           this.markDirty(st);
         }

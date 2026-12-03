@@ -62,14 +62,20 @@ const OPENCODE_EFFORTS = !GROK && !AGY && Boolean(env.FAKE_ACP_OPENCODE_EFFORTS)
 const sessions = new Map();
 let mode = AGY ? 'default' : DEVIN ? 'accept-edits' : 'build';
 let model = GROK ? 'grok-4.7' : AGENT === 'Antigravity' ? 'gemini-3.8-flash' : 'fake/one';
-if (DEVIN_EFFORTS) model = 'swe-2-high';
-let effort = OPENCODE_EFFORTS ? 'default' : 'high';
+if (DEVIN_EFFORTS) model = env.FAKE_ACP_DEVIN_MODEL ?? 'swe-2-high';
+const devinModelInfo = {
+  'swe-2-1-medium': { name: 'SWE-2.1', levels: ['low', 'medium', 'high', 'xhigh', 'max'], own: 'medium' },
+  'swe-2-high': { name: 'SWE-2', levels: ['medium', 'high', 'max'], own: 'high' },
+  'gpt-5-4-none': { name: 'GPT-5.4', levels: ['none', 'low', 'medium', 'high', 'xhigh'], own: 'none' },
+};
+const devinInfo = (id) => devinModelInfo[id] ?? devinModelInfo['swe-2-high'];
+let effort = OPENCODE_EFFORTS ? 'default' : DEVIN_EFFORTS ? devinInfo(model).own : 'high';
+if (DEVIN_EFFORTS && env.FAKE_ACP_DEVIN_STORED_EFFORT) effort = env.FAKE_ACP_DEVIN_STORED_EFFORT;
 const devinModels = [{ value: 'swe-2-1-medium', name: 'SWE-2.1' }];
-if (DEVIN_EFFORTS) devinModels.push({ value: 'swe-2-high', name: 'SWE-2' });
+if (DEVIN_EFFORTS) devinModels.push({ value: 'swe-2-high', name: 'SWE-2' }, { value: 'gpt-5-4-none', name: 'GPT-5.4' });
 const devinEffortOption = () => {
   if (!DEVIN_EFFORTS) return [];
-  const values = model === 'swe-2-1-medium' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['medium', 'high', 'max'];
-  return [{ id: 'thought_level', category: 'thought_level', type: 'select', currentValue: effort, options: values.map((value) => ({ value })) }];
+  return [{ id: 'thought_level', category: 'thought_level', type: 'select', currentValue: effort, options: devinInfo(model).levels.map((value) => ({ value })) }];
 };
 const agyThinkingOptions = () =>
   model === 'gemini-4-neon'
@@ -325,7 +331,7 @@ async function callHttpMcp(server, name, args) {
 async function prompt(id, p) {
   const s = sessions.get(p.sessionId);
   const text = p.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-  log({ prompt: text, blocks: p.prompt.map((b) => b.type) });
+  log({ prompt: text, blocks: p.prompt.map((b) => b.type), ...(DEVIN_EFFORTS ? { effort } : {}) });
   const last = text.split('\n').at(-1).trim();
   const [word, ...rest] = last.split(' ');
   if (word === 'hang') return; // answers only session/cancel
@@ -999,9 +1005,12 @@ const handlers = {
     if (env.FAKE_ACP_REFUSE_MODEL === p.value && p.configId === 'model') throw new Error('model refused');
     if (p.configId === 'mode' && !env.FAKE_ACP_IGNORE_MODE) mode = p.value;
     if (p.configId === 'model') {
-      model = p.value;
-      if (AGY && model !== 'gemini-4-neon' && effort === 'xhigh') effort = 'high';
-      if (DEVIN_EFFORTS) effort = model === 'swe-2-1-medium' ? 'medium' : 'high';
+      if (DEVIN_EFFORTS && env.FAKE_ACP_EXIT_ON_MODEL === p.value) process.exit(1);
+      if (!(DEVIN_EFFORTS && env.FAKE_ACP_DEVIN_MODEL_STUCK)) {
+        model = p.value;
+        if (AGY && model !== 'gemini-4-neon' && effort === 'xhigh') effort = 'high';
+        if (DEVIN_EFFORTS) effort = devinInfo(model).own;
+      }
     }
     if (p.configId === 'reasoning_effort' || p.configId === 'thinking_level' || p.configId === 'effort' || p.configId === 'thought_level') effort = p.value;
     log({ set: { [p.configId]: p.value } });

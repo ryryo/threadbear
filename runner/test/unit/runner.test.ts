@@ -1032,9 +1032,12 @@ test('effort goes to the CLI at start and on change; null is the model\'s own le
   const t = h.runner.update({ threadId: thread.id, effort: null }).thread;
   assert.equal(t.effort, undefined);
   assert.deepEqual(s.efforts, ['max', undefined]);
-  // What the CLI reports it ran at shows on the summary.
+  // What the CLI reports it ran at shows on the summary, and a native level
+  // outside Threadbear's own levels clears it again.
   s.effort('high');
   assert.equal(h.runner.get(thread.id).effortInUse, 'high');
+  s.effort(undefined);
+  assert.equal(h.runner.get(thread.id).effortInUse, undefined);
   assert.deepEqual(checkSummary(h.runner.get(thread.id)), []);
 });
 
@@ -1123,6 +1126,30 @@ test('model probes run independently, release a hung login at the deadline, and 
   late.resolve([]);
   await tick();
   assert.deepEqual(h.runner.hello().accounts.find((a) => a.id === 'claude-main')?.models, [opus]);
+});
+
+test('a model probe uses the adapter’s own longer deadline when it has one', async () => {
+  const claude = new FakeAdapter();
+  claude.modelListTimeoutMs = MODEL_LIST_TIMEOUT_MS + 10_000;
+  const late = Promise.withResolvers<ModelChoice[]>();
+  let signal: AbortSignal | undefined;
+  claude.models = (_account, probeSignal) => {
+    signal = probeSignal;
+    return late.promise;
+  };
+  const h = makeHarness(undefined, {}, {
+    adapters: { claude },
+    accounts: new FakeAccounts([{ id: 'claude-main', provider: 'claude', title: 'Claude', configDir: '/tmp/claude' }]),
+  });
+  const probe = h.runner.probeModels();
+  await tick();
+  h.clock.advance(MODEL_LIST_TIMEOUT_MS);
+  await tick();
+  assert.equal(signal?.aborted, false);
+  h.clock.advance(10_000);
+  await probe;
+  assert.equal(signal?.aborted, true);
+  late.resolve([]);
 });
 
 test('a CLI that dies mid-turn fails the turn with an error event', () => {

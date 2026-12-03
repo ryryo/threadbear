@@ -120,8 +120,10 @@ export type AdapterOutput =
   | { kind: 'event'; event: EventBody }
   | { kind: 'delta'; delta: DeltaBody }
   | { kind: 'session'; nativeSessionId: string; model?: string }
-  // The effort level the CLI applied to the turn that just ended.
-  | { kind: 'effort'; level: EffortLevel }
+  // The effort level the CLI applied to the turn that just ended. Absent
+  // when its native level is outside Threadbear's own levels (Devin's none),
+  // so a stale generic level is cleared rather than left in use.
+  | { kind: 'effort'; level?: EffortLevel }
   | { kind: 'context'; contextTokens: number; contextWindow?: number }
   // A rate-limit reading for the session's account (D's UsageStore keeps
   // it). email and plan come with it when the CLI reports them.
@@ -365,8 +367,11 @@ export interface AgentAdapter {
   readonly provider: Provider;
   start(opts: StartSessionOptions, sink: SessionSink): AgentSession;
   // What the account's CLI offers as models, without starting a turn.
-  // Optional: a provider without a picker leaves it out.
+  // Optional: a provider without a picker leaves it out. An adapter whose
+  // read legitimately takes longer than MODEL_LIST_TIMEOUT_MS (Devin's
+  // per-model effort probe) says so with modelListTimeoutMs.
   models?(account: Account, signal?: AbortSignal): Promise<ModelChoice[]>;
+  readonly modelListTimeoutMs?: number;
   // Codex: spends one of the login's usage-limit resets (Mike's click on
   // the limit box, never by itself) and reads its limits after.
   useReset?(account: Account): Promise<UseResetResult>;

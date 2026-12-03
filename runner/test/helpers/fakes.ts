@@ -79,8 +79,8 @@ export class FakeSession implements AgentSession {
   init(id = this.opts.sessionId, model = 'claude-haiku-5-5'): void {
     this.out({ kind: 'session', nativeSessionId: id, model });
   }
-  effort(level: EffortLevel): void {
-    this.out({ kind: 'effort', level });
+  effort(level: EffortLevel | undefined): void {
+    this.out(level === undefined ? { kind: 'effort' } : { kind: 'effort', level });
   }
   text(itemId: string, text: string): void {
     this.out({ kind: 'event', event: { type: 'assistant.text', itemId, text } });
@@ -109,6 +109,8 @@ export class FakeAdapter implements AgentAdapter {
   nudgesUnreadShells?: boolean;
   sessions: FakeSession[] = [];
   slowExit = false;
+  // Set by a test of an adapter whose model probe takes longer than usual.
+  modelListTimeoutMs?: number;
   // Set by a test that wants the runner's model probe to find something.
   models?: (account: Account, signal?: AbortSignal) => Promise<ModelChoice[]>;
   // Set by a test of the composer's command picker.

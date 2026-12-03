@@ -402,6 +402,7 @@ test('Devin probes each model’s thought levels and applies High at startup or 
   assert.deepEqual(models, [
     { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
     { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2', effortLevels: ['medium', 'high', 'max'], defaultEffort: 'high' },
+    { id: 'gpt-5-4-none', model: 'gpt-5-4-none', title: 'GPT-5.4', effortLevels: ['low', 'medium', 'high', 'xhigh'] },
   ]);
   const before = r.log().length;
   const s = r.start();
@@ -414,7 +415,81 @@ test('Devin probes each model’s thought levels and applies High at startup or 
   await s.setEffort('high');
   await turn(r, s, 'hello');
   assert.deepEqual(sets().at(-1), { thought_level: 'high' });
-  assert.deepEqual(r.outputs.filter((o) => o.kind === 'effort').map((o) => o.level), ['high', 'medium', 'high']);
+  await s.setEffort(undefined);
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { thought_level: 'medium' });
+  assert.deepEqual(r.outputs.filter((o) => o.kind === 'effort').map((o) => o.level), ['high', 'medium', 'high', 'medium']);
+});
+
+test('Devin remembers a new session’s initial model default before applying High', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium' }, opts: { effort: 'high' } });
+  const before = r.log().length;
+  const s = r.start();
+  await turn(r, s, 'hello');
+  const sets = () => r.log().slice(before).flatMap((entry) => entry.set ? [entry.set] : []);
+  assert.deepEqual(sets(), [{ mode: 'ask' }, { thought_level: 'high' }]);
+  await s.setEffort(undefined);
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { thought_level: 'medium' });
+  assert.equal(r.log().filter((entry) => entry.prompt).at(-1)?.effort, 'medium');
+});
+
+test('Devin resets GPT-5.4 to its native none default without offering none as a level', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1' }, opts: { model: 'gpt-5-4-none', effort: 'high' } });
+  const row = (await r.adapter.models(r.account)).find((m) => m.id === 'gpt-5-4-none');
+  assert.deepEqual(row, { id: 'gpt-5-4-none', model: 'gpt-5-4-none', title: 'GPT-5.4', effortLevels: ['low', 'medium', 'high', 'xhigh'] });
+  assert.equal(row?.effortLevels?.includes('none' as never), false);
+  const before = r.log().length;
+  const s = r.start();
+  await turn(r, s, 'hello');
+  const sets = () => r.log().slice(before).flatMap((entry) => entry.set ? [entry.set] : []);
+  assert.deepEqual(sets(), [{ mode: 'ask' }, { model: 'gpt-5-4-none' }, { thought_level: 'high' }]);
+  await s.setEffort(undefined);
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { thought_level: 'none' });
+  assert.equal(r.log().filter((entry) => entry.prompt).at(-1)?.effort, 'none');
+  const efforts = r.outputs.filter((o) => o.kind === 'effort');
+  assert.equal(efforts.at(-1)?.level, undefined);
+});
+
+for (const [model, own] of [['swe-2-1-medium', 'medium'], ['gpt-5-4-none', 'none']] as const) {
+  test(`Devin resume rediscovers ${model}'s native default by reselecting it`, async () => {
+    const r = rig({
+      agent: ACP_AGENTS.devin,
+      env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: model, FAKE_ACP_DEVIN_STORED_EFFORT: 'high' },
+      opts: { resume: true, sessionId: 'ses-old' },
+    });
+    const before = r.log().length;
+    const s = r.start();
+    await turn(r, s, 'hello');
+    const sets = r.log().slice(before).flatMap((entry) => entry.set ? [entry.set] : []);
+    assert.deepEqual(sets, [{ mode: 'ask' }, { model }]);
+    assert.equal(r.log().filter((entry) => entry.prompt).at(-1)?.effort, own);
+    const efforts = r.outputs.filter((o) => o.kind === 'effort');
+    assert.equal(efforts.at(-1)?.level, own === 'none' ? undefined : own);
+  });
+}
+
+test('Devin does not cache a partially probed model list when the agent exits', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_EXIT_ON_MODEL: 'swe-2-high' } });
+  await assert.rejects(() => r.adapter.models(r.account), /exited/);
+});
+
+test('Devin does not cache a partially probed model list after a probe error', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_REFUSE_MODEL: 'swe-2-high' } });
+  await assert.rejects(() => r.adapter.models(r.account), /model refused/);
+});
+
+test('Devin does not cache a model probe answered as another model', async () => {
+  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_DEVIN_MODEL_STUCK: '1' } });
+  await assert.rejects(() => r.adapter.models(r.account), /swe-2-high/);
+});
+
+test('Devin model probes get a longer outer deadline than other ACP agents', () => {
+  const devin = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' } }).adapter as unknown as { modelListTimeoutMs?: number };
+  const opencode = rig().adapter as unknown as { modelListTimeoutMs?: number };
+  assert.equal(devin.modelListTimeoutMs, 65_000);
+  assert.equal(opencode.modelListTimeoutMs, undefined);
 });
 
 test('Devin keeps a Full access coordinator in Ask mode', async () => {
