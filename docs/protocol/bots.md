@@ -772,13 +772,13 @@ or a conflict: ID, name, role, instructions and revision. Local settings
 such as model bindings and work folders stay on the owning Runner. Editing in a
 connected browser or app keeps the draft until the owner settles it.
 
-Backend API 126 and Bot storage format 8 add device editing. A Bot Thread
+Backend API 129 and Bot storage format 8 add device editing. A Bot Thread
 row sent to that backend carries `botLink` with its existing Bot,
 conversation, and optional task and Group IDs. Older backends receive
 the usual Thread row. Private Bot threads and their links stay local.
 
-Since API 133, `phone:botConversations` lists a public Bot's conversations as ordinary Threads and paired clients can [view Bot and Group schedules](projects.md#schedules).
-API 134 adds [starting a Bot conversation from Web](keys.md#bot-conversations-on-paired-web).
+Since API 136, `phone:botConversations` lists a public Bot's conversations as ordinary Threads and paired clients can [view Bot and Group schedules](projects.md#schedules).
+API 137 adds [starting a Bot conversation from Web](keys.md#bot-conversations-on-paired-web).
 
 The same device command queue accepts a note change at its memory
 revision, a Group message under a stable operation ID, and a stop at
@@ -826,7 +826,7 @@ revisions, then publishes the destination before removing the source. A moved
 note retains its ID and history in both scopes. Permanent erasure of that note
 requires linked erasure across its scopes.
 
-With backend API 128, a Runner can submit a scoped note erasure to the mirror only while it owns
+With backend API 131, a Runner can submit a scoped note erasure to the mirror only while it owns
 an unfrozen workspace. The mirror remembers the workspace ID, scope kind,
 scope ID and note ID across changes of Runner and epoch. It removes that row
 from its device projection and ignores the same row in later projections,
@@ -843,7 +843,7 @@ from a retained result, the mirror keeps that result until the ordinary
 command-retention sweep expires it and replies with `waitingForLegacy`.
 The same request can resume checking without guessing a scope. The operation
 is internal to the Runner.
-Backend API 130 adds confirmations for registered device draft stores.
+Backend API 133 adds confirmations for registered device draft stores.
 Before writing an edit or removal draft for an existing note, a device
 registers the exact workspace, scope and note under its pairing and
 storage ID. The server records no draft text. After removing the locally
@@ -985,7 +985,7 @@ most recent claim from an older backend is recorded before starting a
 new move. Claims already replaced by the older backend are outside this
 record; absence of earlier sources is not proof that old copies are gone.
 
-On backend API 129, a signed-in retiring Runner reads pending erasures for
+On backend API 132, a signed-in retiring Runner reads pending erasures for
 its own workspace, move ID and retiring epoch. The list contains scoped
 note IDs and their revisions. The Runner acknowledges each exact erasure
 after it applies it locally and the sealed transport parts are gone.

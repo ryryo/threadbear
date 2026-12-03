@@ -48,10 +48,10 @@ struct DeviceBotsView: View {
         }
         .navigationTitle("Bots")
         .background {
-            if (model.apiVersion ?? 0) >= botNoteErasureAPIVersion {
+            if backendHasForkApi(model.apiVersion ?? 0, botNoteErasureAPIVersion) {
                 StoredBotNoteSweep()
             }
-            if (model.apiVersion ?? 0) >= botDraftErasureAPIVersion {
+            if backendHasForkApi(model.apiVersion ?? 0, botDraftErasureAPIVersion) {
                 Color.clear.task { await confirmManagedNoteDrafts() }
             }
         }
@@ -236,7 +236,7 @@ private struct StoredBotNoteSweep: View {
             let batch = Array(drafts[start..<min(start + 32, drafts.count)])
             Color.clear.task(id: batch) {
                 guard let backend = model.backend else { return }
-                if (model.apiVersion ?? 0) >= botDraftErasureAPIVersion {
+                if backendHasForkApi(model.apiVersion ?? 0, botDraftErasureAPIVersion) {
                     let storeID = PhoneBotNoteDraft.storeID()
                     for target in Set(batch.map(\.target)) {
                         if (try? await backend.registerBotNoteDraft(storeID: storeID, target: target)) == false {
@@ -277,12 +277,12 @@ private struct DeviceBotNotes: View {
     }
 
     private var erasureTarget: PhoneBotNoteTarget? {
-        guard (model.apiVersion ?? 0) >= botNoteErasureAPIVersion else { return nil }
+        guard backendHasForkApi(model.apiVersion ?? 0, botNoteErasureAPIVersion) else { return nil }
         return draft.target(workspaceId: workspace.id, kind: scope.scope, scopeId: scope.scopeId)
     }
 
     private var conflictTargets: [PhoneBotNoteTarget] {
-        guard (model.apiVersion ?? 0) >= botNoteErasureAPIVersion else { return [] }
+        guard backendHasForkApi(model.apiVersion ?? 0, botNoteErasureAPIVersion) else { return [] }
         return (conflictRows ?? []).compactMap {
             PhoneBotNoteTarget(workspaceId: workspace.id, kind: scope.scope, scopeId: scope.scopeId, entryId: $0.id)
         }
@@ -417,7 +417,7 @@ private struct DeviceBotNotes: View {
 
     private func storeDraft(_ next: PhoneBotNoteDraft, target: PhoneBotNoteTarget) async {
         guard let version = model.apiVersion else { return }
-        if version >= botDraftErasureAPIVersion {
+        if backendHasForkApi(version, botDraftErasureAPIVersion) {
             guard let backend = model.backend,
                   let registered = try? await backend.registerBotNoteDraft(storeID: PhoneBotNoteDraft.storeID(), target: target),
                   !Task.isCancelled, draft == next else { return }

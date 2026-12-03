@@ -85,7 +85,7 @@ struct InboxView: View {
                 // looks through the rest, once typing pauses.
                 .task(id: model.apiVersion) {
                     hasBotWorkspace = false
-                    guard (model.apiVersion ?? 0) >= botWorkspaceAPIVersion, let backend = model.backend else { return }
+                    guard backendHasForkApi(model.apiVersion ?? 0, botWorkspaceAPIVersion), let backend = model.backend else { return }
                     do {
                         for try await available in backend.botWorkspaceAvailable() {
                             hasBotWorkspace = available

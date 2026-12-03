@@ -12,6 +12,7 @@
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
 import { PAGE_COMMENTS_API, pageCommentsInText, type PageCommentRef } from './page-comments.ts';
+import { backendHasForkApi, backendHasUpstreamApi } from './backend-api.ts';
 import { CommandIntake } from './command-intake.ts';
 import { MEMORY_API_VERSION, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -1474,7 +1475,7 @@ export function threadSchemaFor(v: number, archived: boolean): { sid: string; sh
   const cached = threadSchemaMemo.get(key);
   if (cached) return cached;
   const out: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE };
-  if (v < BOT_WORKSPACE_API_VERSION) delete out.botLink;
+  if (!backendHasForkApi(v, BOT_WORKSPACE_API_VERSION)) delete out.botLink;
   if (archived) {
     delete out.earliestSeq;
     delete out.links;
@@ -1592,7 +1593,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= BOT_WORKSPACE_API_VERSION || !d.botLink) && (v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= COORDINATORS_API_VERSION || !d.coordinatorProjectId) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((backendHasForkApi(v, BOT_WORKSPACE_API_VERSION) || !d.botLink) && (v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= COORDINATORS_API_VERSION || !d.coordinatorProjectId) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -1606,7 +1607,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
     delete out.waitingForRoom;
   }
   if (v < SHARE_API_VERSION) delete out.share;
-  if (v < BOT_WORKSPACE_API_VERSION) delete out.botLink;
+  if (!backendHasForkApi(v, BOT_WORKSPACE_API_VERSION)) delete out.botLink;
   if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
   if (v < SECRETS_API_VERSION && out.pendingApproval?.kind === 'secret') delete out.pendingApproval;
   if (v < RELAY_API_VERSION && out.pendingApproval?.seq !== undefined) {
@@ -1873,12 +1874,12 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
   if (s.provider !== undefined && apiVersion >= SCHEDULE_PROVIDER_API_VERSION) out.provider = s.provider;
   if (s.starThreads && apiVersion >= SCHEDULE_STAR_API_VERSION) out.starThreads = true;
   if (s.botTarget) {
-    if (apiVersion < BOT_SCHEDULE_API_VERSION) throw new Error('This backend cannot store Bot schedule targets.');
+    if (!backendHasForkApi(apiVersion, BOT_SCHEDULE_API_VERSION)) throw new Error('This backend cannot store Bot schedule targets.');
     out.botTarget = s.botTarget;
     out.botCeiling = s.botCeiling;
   }
   if (s.botTiming) {
-    if (apiVersion < BOT_SCHEDULE_INTERVAL_API_VERSION) throw new Error('This backend cannot store elapsed Bot schedule timing.');
+    if (!backendHasForkApi(apiVersion, BOT_SCHEDULE_INTERVAL_API_VERSION)) throw new Error('This backend cannot store elapsed Bot schedule timing.');
     out.botTiming = s.botTiming;
   }
   if (s.modelFallback && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = true;
@@ -2242,7 +2243,7 @@ export class ConvexSync {
         clean.messages = (clean.messages as MessageDoc[]).map((m, index) => {
           const { answers, pageComments, ...rest } = m;
           const keptAnswers = answers ? answersInText(m.text, answers) : undefined;
-          const keptComments = (this.backendApiVersion ?? 0) >= PAGE_COMMENTS_API
+          const keptComments = backendHasForkApi(this.backendApiVersion ?? 0, PAGE_COMMENTS_API)
             && original[index]?.text === m.text && m.role === 'user' && !m.origin
             ? pageCommentsInText(pageComments, m.text, m.pictures ?? 0) : undefined;
           return {
@@ -2575,7 +2576,7 @@ export class ConvexSync {
   async artifactWatchSlug(source: string): Promise<string | undefined> {
     const key = this.deps.key;
     if (this.off || !this.running || !key || !this.ownerKey() || !this.subscriber) return undefined;
-    if ((this.backendApiVersion ?? 0) < ARTIFACT_WATCH_API_VERSION) return undefined;
+    if (!backendHasUpstreamApi(this.backendApiVersion ?? 0, ARTIFACT_WATCH_API_VERSION)) return undefined;
     const status = (await this.backend('mutation', 'sync:manageArtifact', { key, source, change: { action: 'status' } })) as { url: string | null; hasTables?: boolean };
     if (!status.url || !status.hasTables) return undefined;
     return /\/a\/([a-f0-9]{32})$/.exec(new URL(status.url).pathname)?.[1];
@@ -5458,7 +5459,7 @@ export class ConvexSync {
         this.lookForReplyImages();
         this.retryCommands();
         this.publishBotWorkspace();
-        if ((this.backendApiVersion ?? 0) >= BOT_NOTE_ERASURE_API_VERSION && this.running) {
+        if (backendHasForkApi(this.backendApiVersion ?? 0, BOT_NOTE_ERASURE_API_VERSION) && this.running) {
           this.deps.resumeBotNoteErasures?.().catch(() => this.deps.log.debug('could not resume a Bot note erasure'));
         }
         this.publishBotWorkerResults();
@@ -5747,8 +5748,8 @@ export class ConvexSync {
     const runnerId = this.runnerId;
     const holder = `${runnerId}:${process.pid}:${this.deps.startedAt}`;
     const call = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.backend(kind, fn, { key, ...args });
-    const supportsBotTargets = () => (this.backendApiVersion ?? 0) >= BOT_SCHEDULE_API_VERSION;
-    const supportsBotIntervals = () => (this.backendApiVersion ?? 0) >= BOT_SCHEDULE_INTERVAL_API_VERSION;
+    const supportsBotTargets = () => backendHasForkApi(this.backendApiVersion ?? 0, BOT_SCHEDULE_API_VERSION);
+    const supportsBotIntervals = () => backendHasForkApi(this.backendApiVersion ?? 0, BOT_SCHEDULE_INTERVAL_API_VERSION);
     const intervalGuard = () => supportsBotIntervals() ? { intervalGuard: 1 } : {};
     this.schedulesTable = {
       get supportsBotTargets() { return supportsBotTargets(); },
@@ -6202,7 +6203,7 @@ export class ConvexSync {
 
   private advertiseBotWorker(): void {
     if (this.workerAdvertised || this.workerAdvertising || !this.running || !this.deps.botWorkers?.() ||
-        (this.backendApiVersion ?? 0) < BOT_WORKER_API_VERSION || !this.deps.secretBox) return;
+        !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION) || !this.deps.secretBox) return;
     this.workerAdvertising = true;
     this.post('mutation', 'botWorkerGrants:advertise', { ...this.workerProcess(), sealingKey: this.deps.secretBox.publicKey() })
       .then(() => { this.workerAdvertised = true; })
@@ -6211,7 +6212,7 @@ export class ConvexSync {
   }
 
   botWorkersAvailable(): boolean {
-    return this.running && (this.backendApiVersion ?? 0) >= BOT_WORKER_API_VERSION;
+    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION);
   }
 
   botWorkspaceMoveCall(
@@ -6222,7 +6223,7 @@ export class ConvexSync {
   }
 
   async botWorkerTarget(workspaceId: string, epoch: number, targetRunnerId: string): Promise<string> {
-    if (!this.running || (this.backendApiVersion ?? 0) < BOT_WORKER_API_VERSION) throw new Error('Sync needs an updated backend to start Bot workers.');
+    if (!this.running || !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) throw new Error('Sync needs an updated backend to start Bot workers.');
     await this.writeBotWorkspaceOrdered();
     const key = await this.post('query', 'botWorkerGrants:target', { ...this.workerProcess(), workspaceId, epoch, targetRunnerId });
     if (typeof key !== 'string') throw new Error('That Runner is offline or cannot run Bot workers.');
@@ -6236,7 +6237,7 @@ export class ConvexSync {
   }
 
   async issueBotWorker({ ownerRunnerId, ...grant }: import('./bots/worker.ts').BotWorkerGrant): Promise<unknown> {
-    if (!this.running || ownerRunnerId !== this.runnerId || (this.backendApiVersion ?? 0) < BOT_WORKER_API_VERSION) {
+    if (!this.running || ownerRunnerId !== this.runnerId || !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) {
       throw new Error('This Runner cannot start the Bot worker through sync.');
     }
     return this.post('mutation', 'botWorkerGrants:issue', { ...this.workerProcess(), grant });
@@ -6265,7 +6266,7 @@ export class ConvexSync {
 
   private publishBotWorkerResults(): void {
     const workers = this.deps.botWorkers?.();
-    if (!workers || !this.running || this.botWorkersReporting || (this.backendApiVersion ?? 0) < BOT_WORKER_API_VERSION) return;
+    if (!workers || !this.running || this.botWorkersReporting || !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) return;
     this.botWorkersReporting = true;
     this.writeBotWorkerResults(workers).catch(() => this.deps.log.debug('could not mirror Bot worker results'))
       .finally(() => { this.botWorkersReporting = false; });
@@ -6294,7 +6295,7 @@ export class ConvexSync {
   private async writeBotWorkspace(): Promise<void> {
     if (!this.running) throw new Error('The Runner must reach sync to withdraw the shared Bot profile.');
     const snapshot = this.deps.botWorkspace?.(text => this.scrubber.safeText(text), new Set(this.botProfilesWithdrawing.keys())) ?? null;
-    const visible = snapshot && (this.backendApiVersion ?? 0) >= BOT_CONVERSATION_START_API_VERSION
+    const visible = snapshot && backendHasForkApi(this.backendApiVersion ?? 0, BOT_CONVERSATION_START_API_VERSION)
       ? { ...snapshot, canStartConversations: true } : snapshot;
     const signature = JSON.stringify(visible);
     if (signature === this.botProjection) return;
@@ -6318,15 +6319,15 @@ export class ConvexSync {
   }
 
   botNoteErasuresAvailable(): boolean {
-    return this.running && (this.backendApiVersion ?? 0) >= BOT_NOTE_ERASURE_API_VERSION;
+    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_NOTE_ERASURE_API_VERSION);
   }
 
   botRetiredNoteErasuresAvailable(): boolean {
-    return this.running && (this.backendApiVersion ?? 0) >= BOT_RETIRED_NOTE_ERASURE_API_VERSION;
+    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_RETIRED_NOTE_ERASURE_API_VERSION);
   }
 
   botManagedNoteErasuresAvailable(): boolean {
-    return this.running && (this.backendApiVersion ?? 0) >= BOT_DRAFT_ERASURE_API_VERSION;
+    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_DRAFT_ERASURE_API_VERSION);
   }
 
   async eraseBotWorkspaceNote(input: import('./bots/device-workspace.ts').BotNoteErasure): Promise<import('./bots/device-workspace.ts').BotNoteErasureReply> {
@@ -6354,12 +6355,12 @@ export class ConvexSync {
 
   private publishBotWorkspace(): void {
     if (!this.running || this.botProjectionInFlight || !this.deps.botWorkspace ||
-        (this.backendApiVersion ?? 0) < BOT_WORKSPACE_API_VERSION) return;
+        !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKSPACE_API_VERSION)) return;
     this.writeBotWorkspaceOrdered().catch(() => this.deps.log.debug('could not mirror Bot workspace'));
   }
 
   async withdrawBotProfile(botId: string): Promise<() => void> {
-    if ((this.backendApiVersion ?? 0) < BOT_WORKSPACE_API_VERSION) {
+    if (!backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKSPACE_API_VERSION)) {
       if (this.backendHeard) return () => {};
       throw new Error('The Runner must confirm the sync service before making this Bot private.');
     }
@@ -6429,7 +6430,7 @@ export class ConvexSync {
       case 'botWorker': {
         const workers = this.deps.botWorkers?.();
         if (!workers || typeof a.workspaceId !== 'string' || typeof a.requestId !== 'string' ||
-            (this.backendApiVersion ?? 0) < BOT_WORKER_API_VERSION) throw new Error('This Runner cannot take a Bot worker request.');
+            !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) throw new Error('This Runner cannot take a Bot worker request.');
         const { workspaceId, requestId } = a;
         const grant = await this.post('mutation', 'botWorkerGrants:take', {
           ...this.workerProcess(), workspaceId, requestId, attempt: this.workerAttempt(workspaceId, requestId),

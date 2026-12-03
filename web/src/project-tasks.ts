@@ -5,6 +5,7 @@
 // with its subtasks nested under it whatever their own status. No React
 // here, so the tests can run it bare.
 import { showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
+import { hasUpstreamApi } from './backend-api.ts';
 
 export type TaskState = 'todo' | 'doing' | 'waiting' | 'done' | 'dropped';
 export type TaskOwner = { kind: 'you' } | { kind: 'agent' } | { kind: 'person'; name: string };
@@ -121,10 +122,14 @@ export function withTicks(tasks: ProjectTask[], ticks: ReadonlyMap<string, Tick>
   });
 }
 
-// Adding one (phone:createTask, API 126): a backend older than that has no way
-// to, so the section stays hidden there until a project has tasks.
+// Reading and adding them (phone:projectTasks, API 124; phone:createTask, API
+// 126): a backend older than that has no way, so the section stays hidden
+// there until a project has tasks. An ambiguous 124-134 is a pre-renumbering
+// fork backend here (backend-api.ts), so it is older for these upstream calls.
 export const CREATE_TASK_API = 126;
-export const canAddTasks = (apiVersion: number | undefined) => apiVersion !== undefined && apiVersion >= CREATE_TASK_API;
+export const PROJECT_TASKS_API = 124;
+export const canReadTasks = (apiVersion: number | undefined) => apiVersion !== undefined && hasUpstreamApi(apiVersion, PROJECT_TASKS_API);
+export const canAddTasks = (apiVersion: number | undefined) => apiVersion !== undefined && hasUpstreamApi(apiVersion, CREATE_TASK_API);
 
 // The server's limit (runner/src/project-task-limits.ts, TASK_TITLE_MAX).
 export const TASK_TITLE_MAX = 80;

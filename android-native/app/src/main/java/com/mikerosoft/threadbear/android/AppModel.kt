@@ -993,7 +993,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         if (!Push.available(appContext) || !Push.permitted(appContext)) return
         if (!Push.sentBy(_identity.value)) return
         val api = apiVersion
-        val locale = if (api >= BackendApi.NOTIFICATION_LOCALE)
+        val locale = if (BackendApi.hasForkApi(api, BackendApi.NOTIFICATION_LOCALE))
             appContext.resources.configuration.locales.get(0)?.toLanguageTag()
         else null
         // App language can change while the process stays alive.

@@ -1150,6 +1150,12 @@ public enum BackendCompatibility {
     /// `phone:setTaskState`), on the project sheet.
     public static let projectTasksAPIVersion = 124
 
+    /// This fork's pre-renumbering backend range predates upstream's 124-126,
+    /// so a number in it is not evidence of those upstream endpoints.
+    public static func hasUpstreamApi(_ version: Int, _ api: Int) -> Bool {
+        version >= api && !(124...134).contains(version)
+    }
+
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
         let version = identity.apiVersion ?? 0

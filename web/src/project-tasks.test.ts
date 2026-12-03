@@ -1,7 +1,7 @@
 // node --test web/src/project-tasks.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canAddTasks, cleanTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
+import { canAddTasks, canReadTasks, cleanTitle, grouped, isPending, nextState, ownerLabel, statusOf, threadLive, withAdding, withTicks, type ProjectTask, type ThreadLive } from './project-tasks.ts';
 import type { ThreadRow } from './sections.ts';
 
 let n = 0;
@@ -81,11 +81,19 @@ test('a tick shows at once and is spent once the task moves on', () => {
   assert.equal(withTicks([{ ...t, rev: 4, state: 'doing' }], ticks)[0].state, 'doing');
 });
 
-test('the New task field needs a backend with phone:createTask (API 126)', () => {
+test('the project Tasks section needs a backend known to carry the upstream task calls', () => {
+  assert.equal(canReadTasks(undefined), false);
+  assert.equal(canReadTasks(123), false);
+  assert.equal(canReadTasks(124), false, 'an ambiguous 124 is a pre-renumbering fork backend here');
+  assert.equal(canReadTasks(134), false);
+  assert.equal(canReadTasks(135), true);
   assert.equal(canAddTasks(undefined), false);
   assert.equal(canAddTasks(125), false);
-  assert.equal(canAddTasks(126), true);
-  assert.equal(canAddTasks(130), true);
+  assert.equal(canAddTasks(126), false, 'an ambiguous 126 is a pre-renumbering fork backend here');
+  assert.equal(canAddTasks(130), false, 'a pre-renumbering fork backend predates phone:createTask');
+  assert.equal(canAddTasks(134), false, 'the last pre-renumbering fork backend predates phone:createTask');
+  assert.equal(canAddTasks(135), true);
+  assert.equal(canAddTasks(137), true);
 });
 
 test('a title is cleaned as the server keeps it', () => {

@@ -5,6 +5,7 @@ import type { FunctionArgs, FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { useLiveQuery } from './live';
+import { hasForkApi } from './backend-api.ts';
 import { go, threadPath } from './route';
 import { CommandNote, useCommand } from './command-state';
 import { clearErasedDrafts, dropManagedNoteDraft, managedNoteStoreId, managedNoteWasErased, matchesManagedNoteDraft, matchesNoteTarget, noteDraftTarget,
@@ -532,10 +533,10 @@ function ManagedNoteSweep({ token }: { token: string }) {
 
 export default function BotsPage({ token }: { token: string }) {
   const me = useLiveQuery(api.phone.me, { token });
-  const capable = (me?.apiVersion ?? 0) >= 126;
-  const checkErasure = (me?.apiVersion ?? 0) >= 128;
-  const registerDrafts = (me?.apiVersion ?? 0) >= 130;
-  const activityAvailable = (me?.apiVersion ?? 0) >= 133;
+  const capable = hasForkApi(me?.apiVersion ?? 0, 129);
+  const checkErasure = hasForkApi(me?.apiVersion ?? 0, 131);
+  const registerDrafts = hasForkApi(me?.apiVersion ?? 0, 133);
+  const activityAvailable = hasForkApi(me?.apiVersion ?? 0, 136);
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <header className="bot-device-header">

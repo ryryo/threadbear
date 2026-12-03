@@ -791,7 +791,7 @@ export const setTaskState = mutation({
   },
 });
 
-// Adds a task or question to a project from the website or the phone (API 125),
+// Adds a task or question to a project from the website or the phone (API 126),
 // at the end of its list (or its parent's), as Mike's. Written here like
 // setTaskState; the runner follows the table and takes it. A runner adding
 // one at the same moment could give the same #number; each keeps its own id.

@@ -20,6 +20,7 @@ import { ruleProposalHost } from '../../src/rule-cards.ts';
 import { SCRUB_API_VERSION, isConvexCloud, MESSAGE_PICTURES_API_VERSION, MESSAGE_WAKE_REASON_API_VERSION, LOGIN_STATE_API_VERSION, sendFrom } from '../../src/sync.ts';
 import { makePng } from '../helpers/png.ts';
 import { ConvexUseTally } from '../../src/convex-use.ts';
+import { backendHasForkApi, backendHasUpstreamApi } from '../../src/backend-api.ts';
 
 
 type Call = { kind: string; fn: string; args: Record<string, unknown> };
@@ -5033,7 +5034,8 @@ test('the compatible owner mirror carries public Bot links and removes them for 
   const linked = { ...ordinary, botLink: link };
   assert.equal(toThreadDoc(ordinary, 'runner', now).botLink, undefined);
   assert.deepEqual(forBackend(toThreadDoc(linked, 'runner', now), BACKEND_API_VERSION, now).botLink, link);
-  assert.equal(forBackend(toThreadDoc(linked, 'runner', now), BOT_WORKSPACE_API_VERSION - 1, now).botLink, undefined);
+  assert.equal(forBackend(toThreadDoc(linked, 'runner', now), 123, now).botLink, undefined);
+  assert.deepEqual(forBackend(toThreadDoc(linked, 'runner', now), 126, now).botLink, link, 'a pre-renumbering fork backend still takes its Bot links');
   assert.equal(toThreadDoc({ ...linked, privateBotId: link.botId }, 'runner', now).botLink, undefined);
 });
 
@@ -5143,7 +5145,7 @@ test('Bot erasure cannot be acknowledged by an older backend or an unrecognized 
 });
 
 test('successful heartbeats retry the saved note erasure queue only on compatible backends', async () => {
-  for (const apiVersion of [BOT_NOTE_ERASURE_API_VERSION - 1, BOT_NOTE_ERASURE_API_VERSION]) {
+  for (const [apiVersion, expected] of [[123, 0], [127, 0], [128, 2], [134, 2], [BOT_NOTE_ERASURE_API_VERSION, 2]] as const) {
     let runs = 0;
     const { h, sync } = setup({ answer: method => method === 'sync:heartbeat' ? { apiVersion } : null,
       extra: { resumeBotNoteErasures: async () => { runs++; } } });
@@ -5152,11 +5154,30 @@ test('successful heartbeats retry the saved note erasure queue only on compatibl
       await tick(20);
       h.clock.advance(HEARTBEAT_MS);
       await tick(20);
-      assert.equal(runs, apiVersion < BOT_NOTE_ERASURE_API_VERSION ? 0 : 2);
+      assert.equal(runs, expected, `backend API ${apiVersion}`);
     } finally {
       await sync.stop();
     }
   }
+});
+
+test('pre-renumbering fork backend versions keep only their fork capabilities', () => {
+  assert.equal(backendHasForkApi(124, 127), true);
+  assert.equal(backendHasForkApi(124, 128), false);
+  assert.equal(backendHasForkApi(128, 131), true);
+  assert.equal(backendHasForkApi(133, 137), false);
+  assert.equal(backendHasForkApi(134, 137), true);
+  assert.equal(backendHasForkApi(135, 137), false);
+  assert.equal(backendHasForkApi(137, 137), true);
+
+  for (const version of [124, 126, 134]) {
+    assert.equal(backendHasUpstreamApi(version, 124), false, `legacy fork API ${version} predates upstream 124`);
+    assert.equal(backendHasUpstreamApi(version, 125), false, `legacy fork API ${version} predates upstream 125`);
+    assert.equal(backendHasUpstreamApi(version, 126), false, `legacy fork API ${version} predates upstream 126`);
+  }
+  assert.equal(backendHasUpstreamApi(123, 124), false);
+  assert.equal(backendHasUpstreamApi(135, 126), true);
+  assert.equal(backendHasUpstreamApi(137, 126), true);
 });
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {

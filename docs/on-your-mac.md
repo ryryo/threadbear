@@ -1094,7 +1094,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   (12–13), note moves (14), Pin and Hide (15), optional Group administrators
   (16), and Chief-managed profile fields (17). A Bot reservation that repeats
   by elapsed time raises the required format to 18 before writing its
-  interval and first-run time. A synced store needs Convex API 132 or later.
+  interval and first-run time. A synced store needs Convex API 135 or later.
 - **Presence** (`runner/src/presence.ts`): reads how long the keyboard and
   mouse have been idle (`ioreg`), so your phone knows whether you're at
   the Mac. A runner that signs releases with a Touch ID key also reads

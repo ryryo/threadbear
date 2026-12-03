@@ -8,6 +8,7 @@ import { msg, T, useMessages } from 'gt-react';
 import { LanguageChoices } from './i18n/LanguageMenu';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
+import { hasForkApi } from './backend-api.ts';
 import { useInbox } from './inbox';
 import { MenuChoice, Pop } from './menu';
 import { go, type RailView, type Route, viewPath } from './route';
@@ -29,7 +30,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
   const wakes = useLiveQuery(api.phone.wakes, { token });
   const runners = useLiveQuery(api.phone.runners, { token });
   const apiVersion = useLiveQuery(api.phone.me, { token })?.apiVersion ?? 0;
-  const botsAvailable = useLiveQuery(api.phone.botWorkspaceAvailable, apiVersion >= 126 ? { token } : 'skip');
+  const botsAvailable = useLiveQuery(api.phone.botWorkspaceAvailable, hasForkApi(apiVersion, 129) ? { token } : 'skip');
   const now = Date.now();
   if (route.page === 'thread') lastThread = route.threadId;
   const waiting = build(inbox ?? [], now, wakesOf(wakes ?? []), 'needsYou').inbox.length;

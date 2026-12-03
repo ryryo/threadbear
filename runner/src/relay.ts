@@ -40,6 +40,7 @@
 // older rows are read once by page and kept here, and a tail that skips past
 // what's held reads the gap once rather than leave a hole.
 import { PAGE_COMMENTS_API, pageCommentsInText, type PageCommentRef } from './page-comments.ts';
+import { backendHasForkApi } from './backend-api.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Notification } from './runner.ts';
@@ -1941,7 +1942,7 @@ export class Relay {
       case 'threads.send': {
         const text = typeof p.text === 'string' ? p.text : '';
         const started = this.deps.clock.now();
-        const pageComments = (this.src().apiVersion ?? 0) >= PAGE_COMMENTS_API
+        const pageComments = backendHasForkApi(this.src().apiVersion ?? 0, PAGE_COMMENTS_API)
           ? pageCommentsInText(p.pageComments, text, Array.isArray(p.images) ? p.images.length : 0) : undefined;
         // The runner it was checked against (rpc.ts mustReachShown), held
         // through the uploads: the watch may follow a move meanwhile, and
