@@ -9,6 +9,7 @@ pub(super) struct ProfilePanel {
     pub(super) group_settings: bool,
     pub(super) chief_grants: bool,
     pub(super) workspace_schedules: bool,
+    pub(super) workspace_schedule_edit: bool,
     pub(super) creation_available: bool,
     pub(super) creation_start: bool,
     current: Option<View>,
@@ -280,6 +281,11 @@ impl Threadbear {
             })
     }
 
+    pub(super) fn uses_original_workspace_schedule_edit(&self, cx: &App) -> bool {
+        self.bots.profile_panel.workspace_schedule_edit
+            && self.uses_original_workspace_schedules(cx)
+    }
+
     pub(super) fn original_workspace_schedules_is_selected(&self) -> bool {
         self.home_page() == Some(SidebarMode::Bots)
             && self.open_project().is_none()
@@ -287,7 +293,11 @@ impl Threadbear {
             && !self.bots.workspace_move.visible
     }
 
-    pub(super) fn open_original_workspace_schedules(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_original_workspace_schedules(
+        &mut self,
+        edit: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
         if self.bots.busy || !self.original_workspace_schedules_is_selected() {
             return;
         }
@@ -299,8 +309,12 @@ impl Threadbear {
         self.bots.busy = true;
         self.bots.error = None;
         cx.notify();
+        let target = match edit {
+            Some(edit) => json!({ "kind": "workspace", "editSchedule": edit }),
+            None => json!({ "kind": "workspace" }),
+        };
         cx.spawn(async move |this, cx| {
-            let result = call(client, "bots.profilePanel.open", json!({ "conversationSchedules": { "kind": "workspace" } })).await;
+            let result = call(client, "bots.profilePanel.open", json!({ "conversationSchedules": target })).await;
             this.update(cx, |this, cx| {
                 this.bots.busy = false;
                 let same_connection = this.client.connected_session() == Some(session);

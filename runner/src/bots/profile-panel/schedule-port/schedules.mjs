@@ -419,13 +419,13 @@ export function createScheduleViews({
   });
   const newTask = onClick => h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', ...help('New task'), onClick }, PlusIcon ? h(PlusIcon) : null, t('New task'));
 
-  function SchedulesPage({ roster, actions, targets = [], start, scope }) {
+  function SchedulesPage({ roster, actions, targets = [], start, scope, initialEdit = null }) {
     const source = useSchedules(actions);
     const ownerOfStart = start?.startsWith('bot:') ? start.slice(4) : start?.startsWith('room:') ? start.slice(5) : null;
     const key = scopeKey(source, scope, start);
     const [owner, setOwner] = useScopedState(key, ownerOfStart);
     const [adding, setAdding] = useScopedState(key, Boolean(start) && ownerOfStart === null);
-    const [editing, setEditing] = useScopedState(key, null);
+    const [editing, setEditing] = useScopedState(key, initialEdit);
     const allowed = matchingTargets(targets, scope);
     const isRoom = start?.startsWith('room:');
     const ownerChoice = owner === null ? undefined : allowed.find(({ botTarget }) => isRoom ? botTarget.groupId === owner : botTarget.botId === owner)?.id;

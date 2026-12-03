@@ -3,7 +3,7 @@ import { ClockIcon, PauseIcon, PlusIcon, ResumeIcon, TrashIcon } from '../../../
 import { dateLocale, hostText as upstreamHostText, language, t } from '../../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js';
 import { hostText } from '../avatar-i18n.mjs';
 import { Segmented } from '../motion.mjs';
-import { createRunnerScheduleActions, sameScheduleTarget } from './runner-adapter.mjs';
+import { createRunnerScheduleActions, sameScheduleTarget, toScheduleTask } from './runner-adapter.mjs';
 import { createScheduleViews } from './schedules.mjs';
 
 const { createElement: h, useMemo } = React;
@@ -17,7 +17,8 @@ const clockSchedules = createScheduleViews({ ...options, supportsIntervals: fals
 const intervalSchedules = createScheduleViews(options);
 
 export function ConversationSchedules({ initial, request }) {
-  const { name, target, catalog, supportsIntervals } = initial;
+  const { name, target, catalog, supportsIntervals, editSchedule } = initial;
+  const initialEdit = editSchedule ? toScheduleTask(editSchedule) ?? null : null;
   const { SchedulesPage } = supportsIntervals ? intervalSchedules : clockSchedules;
   const workspace = target.kind === 'workspace';
   const actions = useMemo(() => createRunnerScheduleActions({
@@ -33,7 +34,7 @@ export function ConversationSchedules({ initial, request }) {
   }), [target, request, workspace]);
   if (workspace) {
     const { bots, rooms, targets } = catalog;
-    return h('main', { className: 'tb-conversation-schedules' }, h(SchedulesPage, { actions, roster: { bots, rooms }, targets }));
+    return h('main', { className: 'tb-conversation-schedules' }, h(SchedulesPage, { actions, roster: { bots, rooms }, targets, initialEdit }));
   }
   const group = target.kind === 'group';
   const selected = { id: group ? target.groupId : target.botId, name };

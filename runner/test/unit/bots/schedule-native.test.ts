@@ -235,6 +235,30 @@ test('the workspace panel manages only local Bot schedules and creates from its 
   assert.equal(scheduler.find(ordinary.id).paused, false);
 });
 
+test('the workspace panel opens an initial edit only for the exact conversation schedule', async () => {
+  const { chief, conversations, scheduler, future } = setup();
+  const chat = conversations.create(chief.id, 'linked');
+  const other = conversations.create(chief.id, 'other');
+  const target = { kind: 'conversation' as const, botId: chief.id, conversationId: chat.id, threadId: chat.threadId };
+  const row = await scheduler.create({ title: 'Linked edit', text: 'Read the draft', at: future, botTarget: target });
+  const workspace = {
+    catalog: () => ({ bots: [{ id: chief.id, name: chief.name }], rooms: [], targets: [] }),
+    label: () => chief.name,
+  };
+  const subject = () => ({ name: 'Bot schedules' });
+  const panel = conversationSchedulePanel(scheduler, { kind: 'workspace', editSchedule: { scheduleId: row.id, ...target } }, subject, workspace);
+  const view = await panel.run({ action: 'list' }) as { editSchedule?: { id: string; botTarget: object } | null };
+  assert.equal(view.editSchedule?.id, row.id);
+  assert.deepEqual(view.editSchedule?.botTarget, target);
+  for (const editSchedule of [
+    { scheduleId: row.id, ...target, threadId: other.threadId },
+    { scheduleId: row.id, ...target, conversationId: other.id },
+    { scheduleId: '00000000-0000-4000-8000-000000000000', ...target },
+  ]) {
+    assert.throws(() => conversationSchedulePanel(scheduler, { kind: 'workspace', editSchedule }, subject, workspace), /No Bot schedule/);
+  }
+});
+
 test('an elapsed Bot schedule protects storage before writing and preserves its first slot', async () => {
   let supported = false;
   const protectedModes: (boolean | undefined)[] = [];

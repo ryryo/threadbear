@@ -192,7 +192,7 @@ export class BotRuntime {
       requests: this.requestsAvailable(), requestAbandonment: this.requestAbandonmentAvailable(), tasks, teams: this.teamsAvailable(),
       groups, groupSettings: groups, groupSettingsPanel: groups, schedules: this.botSchedulesAvailable(), profilePanel: reason === undefined, profileManagement: reason === undefined,
       chiefGrantPanel: this.teamsAvailable(), conversationTasks: tasks, conversationSchedules: this.botSchedulesAvailable(),
-      workspaceSchedulesPanel: this.botSchedulesAvailable(),
+      workspaceSchedulesPanel: this.botSchedulesAvailable(), workspaceScheduleEditPanel: this.botSchedulesAvailable(),
       memoryPanel: reason === undefined, groupMemoryPanel: groups,
       createPanel: this.creationAvailable(), createPanelStart: this.creationAvailable(), rosterFlags: this.rosterFlagsAvailable(), reason };
   }
@@ -315,6 +315,11 @@ export class BotRuntime {
           const target = input.data.conversationSchedules;
           const available = () => authorized() && this.botSchedulesAvailable();
           if (target.kind === 'workspace') {
+            if (target.editSchedule) {
+              if (!available()) throw new RpcError(ErrorCode.notAllowed, 'Open Bot schedules from the local owner desktop.');
+              const { botId, conversationId, threadId } = target.editSchedule;
+              this.scheduledTargets().verify({ kind: 'conversation', botId, conversationId, threadId });
+            }
             return this.profilePanel.openConversationSchedules(connection, available,
               conversationSchedulePanel(scheduler, target, () => available() ? { name: 'Bot schedules' } : undefined, {
                 catalog: () => {

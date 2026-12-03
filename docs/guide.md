@@ -2937,7 +2937,10 @@ effort (or Default for each). On your Mac,
 `threadbear://thread/<id>` opens a thread in the app instead (the Open
 thread button on a tab BrowserBear has marked for an agent uses it). With
 `?panel=bot-schedules` on it, an existing personal Bot conversation's
-Scheduled tasks list opens too when that list is available. Another
+Scheduled tasks list opens too when that list is available. Adding
+`&schedule=<schedule id>` opens that existing Bot schedule in the workspace
+list's ordinary edit form when the Runner and workspace panel support it and
+it belongs to the conversation. Another
 app can start a thread for you with `threadbear://new?text=<words>`, plus
 `project=<id>` and `folder=<one of its folders>` on the Mac: the new-thread
 box opens with the words in it, in that project and folder if this Mac has

@@ -218,7 +218,7 @@ impl Threadbear {
         self.set_mode(crate::shell::SidebarMode::Inbox, cx);
         self.open(id.clone(), window, cx);
         if link.panel == Some(thread_link::ThreadPanel::BotSchedules) {
-            self.open_linked_bot_schedules(&id, window, cx);
+            self.open_linked_bot_schedules(&id, link.schedule.as_deref(), window, cx);
         }
     }
 }

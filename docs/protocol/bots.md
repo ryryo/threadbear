@@ -738,12 +738,12 @@ and limits the list and changes to schedules owned by that target. The
 panel can create, edit, pause, resume, delete and run those schedules. The
 existing native controls remain available with older Runners.
 
-The Bots workspace can open the same panel with
-`conversationSchedules: {kind: 'workspace'}` when the Runner advertises
-`workspaceSchedulesPanel`. The local owner lease lists only Bot schedules
-owned by that Runner. Each action rechecks ownership. Creation selects one
-of the panel's current Bot or Group destinations. Ordinary schedules and
-schedules owned by other Runners stay outside this view.
+The Bots workspace opens `conversationSchedules: {kind: 'workspace'}` when the Runner
+advertises `workspaceSchedulesPanel`. Its owner lease lists only this Runner's Bot schedules.
+Each action rechecks ownership and creation uses a current Bot or Group destination.
+With `workspaceScheduleEditPanel`, an optional `editSchedule: {scheduleId, botId,
+conversationId, threadId}` opens the ordinary edit form. The Runner verifies the exact
+conversation and saved target before opening the form. Opening it does not change the schedule.
 
 The panel advertises `supportsIntervals` when it can save [elapsed Bot schedules](projects.md#schedules).
 
