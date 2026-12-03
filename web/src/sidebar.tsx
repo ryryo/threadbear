@@ -80,7 +80,9 @@ export function Lists({ token, selected, isNew }: { token: string; selected?: st
   const ready = inbox && schedules;
   const now = Date.now();
   const wakes = wakesOf(schedules ?? []);
-  const split = build(inbox ?? [], now, wakes, order);
+  // Searching is an explicit way back to a quiet Bot conversation or task;
+  // the ordinary sidebar otherwise leaves them to the Bots area.
+  const split = build(inbox ?? [], now, wakes, order, !!q);
   // A thread can sit in two lists for a moment while the runner moves it, so
   // the first one drawn has it.
   const seen = new Set<string>();

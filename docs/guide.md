@@ -2576,6 +2576,12 @@ The Bots list shows the number of active background tasks beside their Bot
 or Group. After hiding a row, use **Show hidden Bots and Groups** beside the
 list search. Choose **Show in list** from the hidden row's menu to restore it.
 
+On the Mac app and paired Web, open **Bots** for Bot conversations, Group
+member threads, and Bot tasks. The Inbox shows these threads while a
+permission request, question, design review, or open ask needs your response.
+Work in progress and automatic retries stay in Bots. Search and direct links
+can open the threads. Archived or hibernating threads stay in those sections.
+
 Use the magnifying glass in **Bots** to search by Bot name or role, or by
 Group title. The list shows unread activity, ongoing work and conversations
 waiting for your approval or answer. Right-click a Bot or Group to **Pin** it

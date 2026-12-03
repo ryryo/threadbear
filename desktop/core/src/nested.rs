@@ -24,7 +24,10 @@ pub const EXPERIMENT: &str = "nestedThreads";
 /// moved out from under it (`detached`). Another runner's thread, a tool's or
 /// a schedule's has none.
 pub fn starter_id(t: &ThreadSummary) -> Option<&str> {
-    if t.detached == Some(true) {
+    // A Bot-linked conversation or task keeps its own row policy: nesting an
+    // actionable one would hide the exact thread the owner has to open, and
+    // nesting a quiet one would leak its internal activity through a parent.
+    if t.detached == Some(true) || t.bot_link.is_some() {
         return None;
     }
     started_by_thread_id(t)
@@ -68,7 +71,10 @@ pub fn top_starter<'a>(
     }
     // Quiet coordinators stay folded in Hibernating while threads they started
     // take their own independent rows in Running or Inbox.
-    top.filter(|s| !s.is_archived() && !s.is_coordinator())
+    // Nor does a thread hide under a Bot-linked starter: that parent can be
+    // filtered out of the person-facing lists, and an actionable child must
+    // stay a row its owner can open directly.
+    top.filter(|s| !s.is_archived() && !s.is_coordinator() && s.bot_link.is_none())
 }
 
 /// Waits on Mike: the Inbox's reasons, less a thread that's just idle there
@@ -517,6 +523,30 @@ mod tests {
             "the group, under Running for its working thread"
         );
         assert_eq!(ids(&s, "inbox"), ["loose"], "no rows of their own");
+    }
+
+    #[test]
+    fn bot_linked_rows_stay_out_of_nesting_so_action_is_not_hidden() {
+        let bot = json!({"botId":"b1","conversationId":"c1"});
+        let all = [
+            thread(
+                "bot",
+                json!({ "botLink": bot, "status": "running", "waitState": "working" }),
+            ),
+            child(
+                "task",
+                "bot",
+                json!({ "botLink": {"botId":"b1","conversationId":"c1","taskId":"task1"}, "status": "waiting" }),
+            ),
+            child("ordinary", "bot", json!({ "status": "running" })),
+        ];
+        let n = build(&all);
+        assert_eq!(n.top_of("task"), None);
+        assert_eq!(n.top_of("ordinary"), None);
+        assert!(n.group("bot").is_none());
+        let s = sections(&all);
+        assert_eq!(ids(&s, "inbox"), ["task"]);
+        assert_eq!(ids(&s, "running"), ["ordinary"]);
     }
 
     #[test]
