@@ -594,7 +594,15 @@ When("I open the Bot's Memory tab", async function (this: BotWorld) {
   await click(this, 'Memory');
 });
 
-type ProfilePage = { key: string; hidden?: boolean; loading?: boolean; hasKeyboard?: boolean };
+type ProfilePage = {
+  key: string;
+  hidden?: boolean;
+  loading?: boolean;
+  hasKeyboard?: boolean;
+  placedThisFrame?: boolean;
+  loads?: number;
+  frame?: [number, number, number, number];
+};
 const profilePages = (dump: unknown) => (dump as { webPanels?: { pages?: ProfilePage[] } }).webPanels?.pages ?? [];
 
 When('I open New Chat from the Bots add button', async function (this: BotWorld) {
@@ -1077,6 +1085,20 @@ Then('the original profile cards show the Bot {string}', async function (this: B
   assert.ok(Number(await profileValue(this, 'document.querySelectorAll(".bt-set-card").length')) >= 4);
   assert.equal(await profileValue(this, 'getComputedStyle(document.querySelector(".bt-set-card")).borderRadius'), '12px');
   assert.equal(await profileValue(this, profileField('Name') + '.value'), name);
+});
+
+Then('Bot settings stay visible across shell redraws', async function (this: BotWorld) {
+  const settings = (dump: unknown) => profilePages(dump).find(page => page.key === this.profileUrl);
+  const before = settings(await this.app.dump());
+  assert.ok(before?.frame && before.hidden === false);
+  for (let redraw = 1; redraw <= 6; redraw++) {
+    const page = settings(JSON.parse(okValue(await this.app.do({ cmd: 'browser-parent-frame' }))));
+    assert.ok(page, `the Bot settings page still exists after shell redraw ${redraw}`);
+    assert.equal(page.hidden, false, `Bot settings visibility after shell redraw ${redraw}`);
+    assert.equal(page.placedThisFrame, true);
+    assert.deepEqual(page.frame, before.frame);
+    assert.equal(page.loads, before.loads);
+  }
 });
 
 When('I save {string} and High effort in the original Bot settings', async function (this: BotWorld, model: string) {
