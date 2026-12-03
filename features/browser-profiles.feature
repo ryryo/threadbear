@@ -114,7 +114,7 @@ Feature: Named Browser profiles in the Browser pane
     And I seed synthetic site data in the selected Browser tab as "personal-other"
     And the selected Browser tab has an inert service worker registration
     And I remember the selected Browser tab as "personal"
-    When I choose the Browser tab "Second page"
+    When I choose the remembered profile tab "work"
     Then the site-data route for the remembered "personal" tab is unavailable as "NotSelected"
     When I open the Browser site-data confirmation
     Then the site-data route for the selected Browser tab is busy
@@ -133,10 +133,10 @@ Feature: Named Browser profiles in the Browser pane
     And the selected Browser tab cleared synthetic site data "work-home" but keeps its cookie
     And the selected Browser tab has no service worker registration
     When I load the second page of the home fixture in the selected Browser tab
-    When I choose the Browser tab "Docs"
+    When I choose the remembered profile tab "personal"
     Then the selected Browser tab has synthetic site data "personal-other"
     And the selected Browser tab has an inert service worker registration
     When I open a named Browser tab in "Work notes"
     And I load the docs page of the other fixture in the selected Browser tab
-    And I choose the Browser tab "Second page"
+    And I choose the remembered profile tab "work"
     Then the site-data route for the remembered "work" tab is unavailable as "NotExclusive"

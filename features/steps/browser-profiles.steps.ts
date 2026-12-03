@@ -35,6 +35,34 @@ const selectedTab = (d: Dump): BrowserTab | undefined =>
   browserTabs(d).find(tab => tab.selected) ??
   browserTabs(d).find(tab => tab.id === (d as BrowserDump).panels?.browser?.selectedTab);
 
+async function selectProfileTab(world: ProfileWorld, id: string): Promise<void> {
+  const dump = await world.app.dump();
+  const tabs = browserTabs(dump);
+  const target = tabs.findIndex(tab => tab.id === id);
+  const selected = tabs.findIndex(tab => tab.id === selectedTab(dump)?.id);
+  assert.ok(target >= 0 && selected >= 0, 'both Browser tabs are in the strip');
+  if (target !== selected) {
+    // Tabs without a live CEF page have a numbered label. Use the Browser's
+    // tab shortcut so lazy and horizontally scrolled tabs can both be reached.
+    const current = tabs[selected];
+    const title = current.title && current.title !== current.url ? current.title : `Tab ${selected + 1}`;
+    await world.app.do({ cmd: 'click', tip: `Show Browser tab ${[...title].slice(0, 32).join('')}` });
+    const focused = selectedTab(await world.app.dump());
+    const from = tabs.findIndex(tab => tab.id === focused?.id);
+    assert.ok(from >= 0, 'the focused Browser tab is in the strip');
+    const forward = (target - from + tabs.length) % tabs.length;
+    const back = tabs.length - forward;
+    const modifiers = forward <= back ? ['ctrl'] : ['ctrl', 'shift'];
+    for (let i = 0; i < Math.min(forward, back); i += 1) {
+      await world.app.do({ cmd: 'menu-key', key: 'tab', modifiers });
+    }
+  }
+  await world.until('the requested profile tab is selected and loaded', d => {
+    const tab = selectedTab(d);
+    return tab?.id === id && tab.loading === false ? d : undefined;
+  }, 25_000);
+}
+
 async function evalSelected(world: ProfileWorld, js: string): Promise<unknown> {
   const tab = selectedTab(await world.app.dump() as BrowserDump);
   assert.ok(tab, 'the Browser has no selected tab');
@@ -501,6 +529,10 @@ When('I remember the selected Browser tab as {string}', async function (this: Pr
   this.siteTabs[name] = tab.id;
 });
 
+When('I choose the remembered profile tab {string}', async function (this: ProfileWorld, name: string) {
+  await selectProfileTab(this, rememberedTab(this, name));
+});
+
 When('I seed synthetic site data in the selected Browser tab as {string}', async function (this: ProfileWorld, value: string) {
   await evalSelected(this, `(async () => {
     const value = ${JSON.stringify(value)};
@@ -742,19 +774,9 @@ Then('the restored human default tab has sign-in data {string}', async function 
   const restored = browserTabs(before).find(candidate =>
     candidate.id !== old && !candidate.profile && candidate.url === url);
   assert.ok(restored, 'the restored human default tab is present');
-  if (!restored.selected) {
-    await this.app.do({ cmd: 'click', tipPrefix: 'Show Browser tab Panel home' });
-  }
-  const found = await this.until('the restored human default tab loaded', d => {
-    const tab = browserTabs(d).find(candidate =>
-      candidate.id !== old && !candidate.profile && candidate.url === url && candidate.loading === false);
-    return tab ? d : undefined;
-  }, 25_000);
-  const tab = browserTabs(found).find(candidate =>
-    candidate.id !== old && !candidate.profile && candidate.url === url);
-  assert.ok(tab, 'the restored human default tab loaded');
-  this.humanDefaultTab = tab.id;
-  assert.deepEqual(await evalTab(this, tab.id, humanDataScript), {
+  await selectProfileTab(this, restored.id);
+  this.humanDefaultTab = restored.id;
+  assert.deepEqual(await evalTab(this, restored.id, humanDataScript), {
     local: value,
     persistentCookie: `tb-human-persistent=${encodeURIComponent(value)}`,
     sessionCookie: `tb-human-session=${encodeURIComponent(value)}`,
@@ -772,6 +794,7 @@ Then('the restored agent ordinary tab cannot read human default sign-in data', a
     candidate.id !== oldAgent && candidate.id !== human && !candidate.profile && candidate.url === agentUrl);
   assert.ok(tab, 'the restored agent ordinary tab is present');
   this.agentOrdinaryTab = tab.id;
+  await selectProfileTab(this, tab.id);
   assert.deepEqual(await evalTab(this, tab.id, humanDataScript), {
     local: null,
     persistentCookie: null,
