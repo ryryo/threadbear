@@ -332,3 +332,45 @@ test('showsWorking follows Running wait states even when status is idle, and kee
   assert.equal(showsWorking(row({ status: 'idle', working: 'Watching deployment', needs: 'you', asks: [{ ticked: false }], needsYou: false })), false);
   assert.equal(showsWorking(row({ status: 'idle' })), false);
 });
+
+test('Bot-linked rows use the Inbox only for explicit owner action', () => {
+  const bot = { botId: 'b1', conversationId: 'c1' };
+  const task = { botId: 'b1', conversationId: 'c1', taskId: 'task1' };
+  const group = { botId: 'b1', conversationId: 'c1', groupId: 'g1' };
+  const unread = row({ botLink: bot, waitState: 'needsYou', needsYou: true, unread: true, status: 'error' });
+  const done = row({ botLink: task, waitState: 'done', needsYou: true });
+  const working = row({ botLink: group, waitState: 'working', status: 'running' });
+  const starredQuiet = row({ botLink: bot, waitState: 'done', starredAt: '2026-11-01T00:00:00Z' });
+  const approval = row({ botLink: bot, waitState: 'card', status: 'waiting', pendingApproval: { kind: 'approval' } });
+  const review = row({ botLink: task, waitState: 'review', pendingReviews: 1 });
+  const ask = row({ botLink: group, waitState: 'needsYou', needs: 'you', asks: [{ ticked: false }] });
+  // Usage room coming back by itself isn't a request for the owner.
+  const limit = row({ botLink: bot, waitState: 'limit', waitingForRoom: { until: '2026-11-06T00:00:00Z' } });
+  const limitAsk = row({ botLink: bot, waitState: 'limit', waitingForRoom: { until: '2026-11-06T00:00:00Z' }, needs: 'you', asks: [{ ticked: false }] });
+  const starredCard = row({ botLink: bot, waitState: 'card', status: 'waiting', starredAt: '2026-11-01T00:00:00Z' });
+  const hibernatingAsk = row({ botLink: bot, waitState: 'hibernating', needs: 'you', asks: [{ ticked: false }] });
+  const split = build([unread, done, working, starredQuiet, approval, review, ask, limit, limitAsk, starredCard, hibernatingAsk], NOW, none, 'needsYou');
+  assert.deepEqual(new Set(ids(split.inbox)), new Set(ids([approval, review, ask, limitAsk, starredCard])));
+  assert.deepEqual(ids(split.scheduled), [hibernatingAsk.threadId]);
+  assert.deepEqual(split.running, []);
+  assert.deepEqual(split.starred, []);
+  const reachable = build([unread, done, working, starredQuiet], NOW, none, 'needsYou', true);
+  assert.deepEqual(ids(reachable.starred), [starredQuiet.threadId]);
+  assert.deepEqual(new Set(ids(reachable.inbox)), new Set(ids([unread, done])));
+  assert.deepEqual(ids(reachable.running), [working.threadId]);
+});
+
+test('older Bot rows use explicit action fields without limit or hibernation leaks', () => {
+  const link = { botId: 'b1', conversationId: 'c1' };
+  const ordinaryUnread = row({ botLink: link, needsYou: true, unread: true, status: 'error' });
+  // An approval still counts when an older runner's row says the turn is executing.
+  const approval = row({ botLink: link, status: 'running', pendingApproval: { kind: 'approval' } });
+  const ask = row({ botLink: link, needs: 'you', asks: [{ ticked: false }] });
+  const answered = row({ botLink: link, needs: 'you', asks: [{ ticked: true }] });
+  const room = row({ botLink: link, waitingForRoom: { until: '2026-11-06T00:00:00Z' } });
+  const putAwayWithStaleApproval = row({ botLink: link, status: 'waiting', pendingApproval: { kind: 'approval' }, snoozedUntil: '2026-11-06T00:00:00Z' });
+  const split = build([ordinaryUnread, approval, ask, answered, room, putAwayWithStaleApproval], NOW, none, 'needsYou');
+  assert.deepEqual(new Set(ids(split.inbox)), new Set(ids([approval, ask])));
+  assert.deepEqual(ids(split.scheduled), [putAwayWithStaleApproval.threadId]);
+  assert.deepEqual(split.running, []);
+});

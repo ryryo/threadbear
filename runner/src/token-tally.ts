@@ -735,12 +735,23 @@ function defaultOpencodeDb(): string {
   return path.join(dataHome, 'opencode', 'opencode.db');
 }
 
+function tableHasRows(db: DatabaseSync, table: 'session_message' | 'message'): boolean {
+  return db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !== undefined;
+}
+
+// OpenCode 2's db can carry both tables: session_message, empty, left from a
+// version that never wrote it, beside message, where the rows are. An empty
+// preferred table is no table at all unless both are empty.
 function opencodeTable(db: DatabaseSync): 'session_message' | 'message' | undefined {
   const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_message', 'message')").all() as { name?: unknown }[];
   const names = new Set(rows.map((r) => r.name));
-  if (names.has('session_message')) return 'session_message';
-  if (names.has('message')) return 'message';
-  return undefined;
+  const session = names.has('session_message');
+  const message = names.has('message');
+  if (!session) return message ? 'message' : undefined;
+  if (!message) return 'session_message';
+  if (tableHasRows(db, 'session_message')) return 'session_message';
+  if (tableHasRows(db, 'message')) return 'message';
+  return 'session_message';
 }
 
 type ParsedOpencode = { provider: string; model: string; cost: number; counts: Counts; done: boolean };

@@ -33,6 +33,10 @@ export type ThreadRow = {
   waitingForRoom?: unknown;
   working?: string;
   asks?: { ticked?: boolean }[];
+  // A public Bot conversation, Group member thread or Bot task thread (API
+  // 126). Private Bot rows never reach the mirror; rows from before this
+  // field have no mark and keep ordinary-thread behaviour.
+  botLink?: { botId: string; conversationId: string; taskId?: string; groupId?: string };
   projects?: { id: string; title: string }[];
   share?: { access?: string };
   // What it waits on, from the runner (API from 23 Nov). Absent from older
@@ -151,6 +155,37 @@ function legacySection(r: ThreadRow, now: number, wakes: Map<string, number>): '
 // Legacy: whether it counts in the Needs you filter, before the live check.
 const legacyCounts = (r: ThreadRow) => legacyUrgency(r) === 0 || r.needsYou || legacyWaitingOnMike(r);
 
+// A Bot-linked row whose owner has something explicit to do. This is narrower
+// than `needsYou`: an unread Bot reply, a finished task or internal Group
+// work can be new without asking the owner for an answer. The canonical
+// states are used when the runner sends them; the legacy fields make the same
+// distinction for an older runner or an optimistic row.
+export function botActionNeeded(r: ThreadRow): boolean {
+  const state = waitStateOf(r);
+  if (state !== undefined) {
+    if (state === 'card' || state === 'review') return true;
+    return (state === 'needsYou' || state === 'limit') && legacyWaitingOnMike(r);
+  }
+  return needsAnswer(r) || reviewWaiting(r) || legacyWaitingOnMike(r);
+}
+
+type RestSection = 'inbox' | 'running' | 'scheduled' | 'hibernating' | 'archived' | 'skip';
+
+// Where a Bot-linked row rests before the person-facing policy. A legacy
+// snooze stays hibernating even when its agent put it away to wait on work:
+// stale action fields must not pull it back once explicitly put away.
+function botRestSection(r: ThreadRow, now: number, wakes: Map<string, number>): RestSection {
+  const state = waitStateOf(r);
+  if (r.archivedAt || state === 'archived') return 'archived';
+  if (state !== undefined) {
+    if (state === 'scheduled') return 'scheduled';
+    if (state === 'hibernating') return 'skip';
+    return WAIT_SECTION[state];
+  }
+  if (isSnoozed(r, now)) return 'hibernating';
+  return legacySection(r, now, wakes);
+}
+
 // Missing or malformed metadata keeps an ordinary thread in its usual section.
 export function isCoordinator(r: ThreadRow): boolean {
   return typeof r.coordinatorProjectId === 'string' && r.coordinatorProjectId.trim().length > 0;
@@ -203,7 +238,7 @@ export function wakesOf(schedules: ScheduleRow[]): Map<string, number> {
 // A starred thread is in the inbox list even while hibernating (API 27), and
 // so is one put away waiting on its own work (onThreads, landing,
 // appRestart), which goes under Running though it has a snooze.
-export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<string, number>, order: InboxOrder) {
+export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<string, number>, order: InboxOrder, includeHiddenBots = false) {
   const starred: T[] = [];
   const inbox: T[] = [];
   const running: T[] = [];
@@ -211,13 +246,25 @@ export function build<T extends ThreadRow>(rows: T[], now: number, wakes: Map<st
   for (const r of rows) {
     const state = waitStateOf(r);
     if (r.archivedAt || state === 'archived') continue;
-    if (r.starredAt) {
-      starred.push(r);
-      continue;
-    }
     // A plain hibernating row is the backend's Hibernating list's to draw.
-    const section = state ? (state === 'scheduled' ? 'scheduled' : state === 'hibernating' ? 'skip' : WAIT_SECTION[state]) : legacySection(r, now, wakes);
-    if (section === 'inbox') inbox.push(r);
+    let section: 'starred' | 'inbox' | 'running' | 'scheduled' | 'hibernating' | 'archived' | 'skip' = r.starredAt
+      ? 'starred'
+      : state
+        ? state === 'scheduled'
+          ? 'scheduled'
+          : state === 'hibernating'
+            ? 'skip'
+            : WAIT_SECTION[state]
+        : legacySection(r, now, wakes);
+    if (!includeHiddenBots && r.botLink !== undefined) {
+      const rest = botRestSection(r, now, wakes);
+      if (rest === 'archived' || rest === 'scheduled') section = rest;
+      else if (rest === 'hibernating' || rest === 'skip') section = 'scheduled';
+      else if (botActionNeeded(r)) section = 'inbox';
+      else continue;
+    }
+    if (section === 'starred') starred.push(r);
+    else if (section === 'inbox') inbox.push(r);
     else if (section === 'running') running.push(r);
     else if (section === 'scheduled') scheduled.push(r);
   }

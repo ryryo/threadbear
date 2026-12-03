@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ACP_CHECK_FRESH_MS, CliUpdates, type CliUpdatesHooks } from '../../src/updates/manager.ts';
 import { UpdateHistory, HISTORY_MAX_LINES, OUTPUT_MAX_BYTES } from '../../src/updates/history.ts';
-import { compareVersions, defaultExec, type Exec } from '../../src/updates/exec.ts';
+import { compareVersions, defaultExec, macPtyCommand, type Exec } from '../../src/updates/exec.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import { AcpAdapter } from '../../src/adapters/acp/adapter.ts';
@@ -833,12 +833,12 @@ test('compareVersions orders releases and pre-releases', () => {
   assert.deepEqual([...vs].sort(compareVersions), ['0.99.1', '0.164.0', '0.165.0-alpha.2', '0.165.0-alpha.10', '0.165.0', '1.0.0']);
 });
 
-function acpSetup(o: { missing?: boolean; env?: NodeJS.ProcessEnv; version?: () => string; fail?: boolean; failOutput?: string } = {}) {
+function acpSetup(o: { missing?: boolean; env?: NodeJS.ProcessEnv; version?: () => string; versionOnStderr?: boolean; fail?: boolean; failOutput?: string } = {}) {
   const calls: string[][] = [];
   const exec: Exec = async (cmd, args) => {
     if (cmd === '/bin/opencode') {
       calls.push(args);
-      if (args[0] === '--version') return { code: 0, stdout: `${(o.version ?? (() => '1.0.0'))()}\n`, stderr: '' };
+      if (args[0] === '--version') return { code: 0, stdout: `${(o.version ?? (() => '1.0.0'))()}\n`, stderr: o.versionOnStderr ? '9.9.9-unrelated\n' : '' };
       return o.fail ? { code: 1, stdout: '', stderr: o.failOutput ?? 'no network\n' } : { code: 0, stdout: '', stderr: '' };
     }
     return { code: 1, stdout: '', stderr: '' };
@@ -926,6 +926,80 @@ test('a failed update with letter box markers says why', async () => {
   await c.u.settled();
   const message = String(c.u.list().find((r) => r.provider === 'opencode')!.update?.message);
   assert.equal(message, 'Could not detect the installation method.');
+});
+
+test('a terminal-needing updater reaches macOS script through the fixed stdin redirect', async () => {
+  const c = acpSetup({ env: { PATH: '/usr/bin:/bin', TERM: '' } });
+  const base = (c.u as unknown as { exec: Exec }).exec;
+  const seen: { cmd: string; args: string[] }[] = [];
+  (c.u as unknown as { exec: Exec }).exec = async (cmd, args, opts) => {
+    if (cmd === '/bin/sh' && args[1] === 'exec "$@" </dev/null') {
+      seen.push({ cmd, args });
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return base(cmd, args, opts);
+  };
+  (c.u as unknown as { d: { acp?: { updateNeedsTerminal?: () => boolean } } }).d.acp!.updateNeedsTerminal = () => true;
+  c.u.update('opencode');
+  await c.u.settled();
+  if (process.platform === 'darwin' && fs.existsSync('/usr/bin/script')) {
+    assert.deepEqual(seen.map((c2) => c2.args), [['-c', 'exec "$@" </dev/null', 'threadbear-update', '/usr/bin/script', '-q', '/dev/null', '/bin/opencode', 'upgrade']]);
+  } else {
+    assert.equal(seen.length, 0);
+    assert.ok(c.calls.some((a) => a[0] === 'upgrade'));
+  }
+});
+
+test('macPtyCommand is only the macOS terminal path', () => {
+  assert.deepEqual(macPtyCommand('/opt/devin', ['update'], 'darwin', () => true), { command: '/bin/sh', args: ['-c', 'exec "$@" </dev/null', 'threadbear-update', '/usr/bin/script', '-q', '/dev/null', '/opt/devin', 'update'] });
+  assert.equal(macPtyCommand('/opt/devin', ['update'], 'linux', () => true), undefined);
+  assert.equal(macPtyCommand('/opt/devin', ['update'], 'darwin', () => false), undefined);
+});
+
+test('a terminal-needing updater gets a terminal through the real macOS script path, even in a path with spaces', async () => {
+  if (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/script')) return;
+  const root = tmpDir('tb devin-update-');
+  const bin = path.join(root, 'bin with spaces', 'devin mock');
+  const result = path.join(root, 'tty-result');
+  script(
+    bin,
+    `case "$1" in
+  --version) echo "1.0.0";;
+  update) if [ -t 0 ] && [ -t 1 ]; then echo yes > "${result}"; else echo no > "${result}"; fi;;
+esac`,
+  );
+  const c = setup({ acp: { providers: ['devin'], binary: () => bin, updateArgs: () => ['update'], updateNeedsTerminal: () => true } });
+  c.u.update('devin');
+  await c.u.settled();
+  assert.equal(fs.readFileSync(result, 'utf8').trim(), 'yes');
+  assert.notEqual(c.u.list().find((r) => r.provider === 'devin')!.update?.state, 'failed');
+});
+
+test('a failed update that rewrote its terminal line says why plainly', async () => {
+  const c = acpSetup({ fail: true, failOutput: '\u0004\b\bChecking for updates...\r                    \r\u001b[31m■\u001b[39m  npm exited with EACCES\r\n' });
+  c.u.update('opencode');
+  await c.u.settled();
+  const message = String(c.u.list().find((r) => r.provider === 'opencode')!.update?.message);
+  assert.equal(message, 'npm exited with EACCES');
+});
+
+test('Cursor\'s authentication failure gets the proven CLI sign-in next step', async () => {
+  const c = acpSetup({ fail: true, failOutput: 'Checking for updates...\nError: Update failed: [unauthenticated] Error\n' });
+  (c.u as unknown as { d: { acp?: { updateFailureHint?: (p: string, output: string) => string | undefined } } }).d.acp!.updateFailureHint = (_p, output) => ACP_AGENTS.cursor.updateFailureHint?.(output);
+  c.u.update('opencode');
+  await c.u.settled();
+  const message = String(c.u.list().find((r) => r.provider === 'opencode')!.update?.message);
+  assert.match(message, /Update failed: \[unauthenticated\] Error/);
+  assert.match(message, /cursor-agent login in Terminal/);
+  assert.match(message, /official installer/);
+  assert.doesNotMatch(message, /CURSOR_API_KEY/);
+});
+
+test('an ACP version on stdout wins over unrelated stderr text', async () => {
+  const c = acpSetup({ versionOnStderr: true, version: () => '2026.12.02-8b70b6c' });
+  c.u.check('opencode');
+  await c.u.settled();
+  assert.equal(c.u.list().find((r) => r.provider === 'opencode')!.installedVersion, '2026.12.02-8b70b6c');
 });
 
 test('THREADBEAR_CLI_UPDATES=off covers them too', async () => {

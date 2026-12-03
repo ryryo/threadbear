@@ -23,6 +23,7 @@ pub enum ThreadPanel {
 pub struct ThreadLink {
     pub id: String,
     pub panel: Option<ThreadPanel>,
+    pub schedule: Option<String>,
 }
 
 /// The thread a link points at, or None for any other link
@@ -53,6 +54,7 @@ pub fn thread(url: &str) -> Option<ThreadLink> {
     Some(ThreadLink {
         id,
         panel: panel(query),
+        schedule: schedule(query),
     })
 }
 
@@ -72,6 +74,37 @@ fn panel(query: &str) -> Option<ThreadPanel> {
         });
     }
     found
+}
+
+fn schedule(query: &str) -> Option<String> {
+    let mut found = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key != "schedule" {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let value = crate::open_policy::percent_decode(value);
+        if !is_schedule_id(&value) {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
+}
+
+fn is_schedule_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(at, c)| {
+            if matches!(at, 8 | 13 | 18 | 23) {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit() || matches!(*c, b'a'..=b'f')
+            }
+        })
 }
 
 /// The thread a link points at, or None for any other link.
@@ -395,6 +428,41 @@ mod tests {
         ] {
             assert_eq!(thread(link).unwrap().panel, None, "{link}");
         }
+    }
+
+    #[test]
+    fn a_bot_schedules_link_names_only_a_strict_schedule() {
+        let id = "49bfa2f7-a7ba-40d9-af5b-b5f41a8e1994";
+        let link = thread(&format!(
+            "threadbear://thread/abc?panel=bot-schedules&schedule={id}"
+        ))
+        .unwrap();
+        assert_eq!(link.panel, Some(ThreadPanel::BotSchedules));
+        assert_eq!(link.schedule.as_deref(), Some(id));
+        assert_eq!(
+            thread("threadbear://thread/abc?schedule=%349bfa2f7-a7ba-40d9-af5b-b5f41a8e1994&panel=bot-schedules")
+                .unwrap()
+                .schedule
+                .as_deref(),
+            Some(id),
+            "the decoded strict value"
+        );
+        for query in [
+            "schedule=",
+            "schedule=49bfa2f7a7ba40d9af5bb5f41a8e1994",
+            "schedule=49bfa2f7-a7ba-40d9-af5b-b5f41a8e1994x",
+            "schedule=49BFA2F7-A7BA-40D9-AF5B-B5F41A8E1994",
+            "schedule=49bfa2f7-a7ba-40d9-af5b-b5f41a8e1994&schedule=49bfa2f7-a7ba-40d9-af5b-b5f41a8e1994",
+        ] {
+            let link = thread(&format!("threadbear://thread/abc?panel=bot-schedules&{query}")).unwrap();
+            assert_eq!(link.schedule, None, "{query}");
+        }
+        assert_eq!(
+            thread("threadbear://thread/abc?panel=bot-schedules#schedule=49bfa2f7-a7ba-40d9-af5b-b5f41a8e1994")
+                .unwrap()
+                .schedule,
+            None
+        );
     }
 
     #[test]

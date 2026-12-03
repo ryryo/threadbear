@@ -41,13 +41,26 @@ impl Threadbear {
     }
 
     pub(super) fn open_bot_schedules(&mut self, cx: &mut Context<Self>) {
+        self.open_bot_schedules_with_edit(None, cx);
+    }
+
+    pub(super) fn open_bot_schedules_with_edit(
+        &mut self,
+        edit: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
         self.bots.workspace_move.visible = false;
         self.bots.show_schedules = true;
         self.dismiss_conversation_memory(cx);
         self.bots.groups.visible = false;
         self.bots.show_teams = false;
-        if self.uses_original_workspace_schedules(cx) {
-            self.open_original_workspace_schedules(cx);
+        let original = if edit.is_some() {
+            self.uses_original_workspace_schedule_edit(cx)
+        } else {
+            self.uses_original_workspace_schedules(cx)
+        };
+        if original {
+            self.open_original_workspace_schedules(edit, cx);
         } else {
             self.load_bot_schedules(cx);
         }

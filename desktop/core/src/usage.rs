@@ -1100,6 +1100,16 @@ pub fn model_weeks(usage: &Usage) -> Vec<&Window> {
         .collect()
 }
 
+/// Monthly allowances (OpenCode Go's Monthly window, Cursor's monthly one),
+/// each once. They get meters of their own rather than hiding in the quiet
+/// lines under a login.
+pub fn monthly_windows(usage: &Usage) -> Vec<&Window> {
+    extra_windows(usage)
+        .into_iter()
+        .filter(|w| w.kind == "monthly")
+        .collect()
+}
+
 /// The tighter of the main windows, the one that runs out first.
 pub fn tightest(usage: &Usage) -> Option<&Window> {
     main_windows(usage).into_iter().min_by(|a, b| {
@@ -1175,7 +1185,7 @@ pub fn extra_lines<Tz: TimeZone>(
     let mut money = Vec::new();
     for window in extra_windows(usage)
         .into_iter()
-        .filter(|w| w.kind != "weekly_model")
+        .filter(|w| w.kind != "weekly_model" && w.kind != "monthly")
     {
         let detail = window.detail.as_deref().unwrap_or("");
         if detail.is_empty() && window.kind != "allowance" {
@@ -1451,10 +1461,14 @@ fn available(account: &Account) -> bool {
     !account.signed_out && !account.plan_ended
 }
 
+fn is_payg_opencode(account: &Account) -> bool {
+    account.provider_id() == "opencode" && usage(account).is_none()
+}
+
 fn mean_level(accounts: &[&Account]) -> f64 {
     let usable: Vec<_> = accounts
         .iter()
-        .filter(|a| available(a) && a.provider_id() != "opencode")
+        .filter(|a| available(a) && !is_payg_opencode(a))
         .collect();
     if usable.is_empty() {
         return 0.;
@@ -1511,7 +1525,7 @@ fn tooltip_line<Tz: TimeZone>(
     if usable.is_empty() {
         return format!("{title}: no usable logins");
     }
-    if provider == "opencode" {
+    if provider == "opencode" && usable.iter().all(|a| usage(a).is_none()) {
         return format!("{title}: pay as you go");
     }
     let readings: Vec<_> = usable.iter().filter_map(|a| usage(a)).collect();
@@ -1632,7 +1646,7 @@ pub fn thread_honey<Tz: TimeZone>(
         .copied()
         .filter(|a| {
             !crate::pools::is_backup(pool, a)
-                && a.provider_id() != "opencode"
+                && !is_payg_opencode(a)
                 && (account_id.is_empty()
                     || selected.is_some_and(|s| a.provider_id() == s.provider_id()))
         })
@@ -1656,13 +1670,13 @@ pub fn thread_honey<Tz: TimeZone>(
     if scope.providers.is_empty() {
         tip.push_str("\nUsage not available");
     }
-    if explicitly_backup || selected.is_some_and(|a| a.provider_id() == "opencode") {
+    if explicitly_backup || selected.is_some_and(is_payg_opencode) {
         tip.insert_str(
             "Usage".len(),
             &format!(
                 "\nUsing {}{}",
                 selected.map_or_else(String::new, |a| provider_title(a.provider_id())),
-                if selected.is_some_and(|a| a.provider_id() == "opencode") {
+                if selected.is_some_and(is_payg_opencode) {
                     " pay as you go"
                 } else {
                     " backup"
@@ -2188,6 +2202,13 @@ pub struct SpendSummary {
     pub breakdown: Vec<SpendBreakdownRow>,
 }
 
+impl SpendSummary {
+    /// Whether there is real paid API spend (>= $0.005) in the 7-day window.
+    pub fn has_paid(&self) -> bool {
+        self.days.iter().any(|d| d.total_usd >= 0.005)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpendDay {
     pub start: i64,
@@ -2278,7 +2299,8 @@ pub fn upstream_provider_name(provider: &str) -> String {
     match provider.to_lowercase().as_str() {
         "" => "Other".to_owned(),
         "google" | "google-vertex" => "Google".to_owned(),
-        "opencode" | "opencode-go" => "OpenCode".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "opencode-go" => "OpenCode Go".to_owned(),
         "anthropic" => "Anthropic".to_owned(),
         "openai" => "OpenAI".to_owned(),
         "xai" => "xAI".to_owned(),
@@ -2335,7 +2357,12 @@ pub fn spend_summary<Tz: TimeZone>(
     let cutoff = now + 1000;
     let relevant: Vec<&SpendHour> = entries
         .iter()
-        .filter(|e| e.start >= week_start && e.start < cutoff && (e.cost_usd > 0. || e.tokens > 0))
+        .filter(|e| {
+            e.start >= week_start
+                && e.start < cutoff
+                && (e.cost_usd > 0. || e.tokens > 0)
+                && !e.provider.eq_ignore_ascii_case("opencode-go")
+        })
         .collect();
     if relevant.is_empty() {
         return None;
@@ -2621,7 +2648,7 @@ pub fn unknown_reason(provider: &str, provider_name: &str) -> Unknown {
             "Needs a Cursor API key".to_owned(),
             "Threadbear reads your Cursor plan every 10 minutes with a Cursor user API key saved as cursor-api-key in its secrets folder. The guide's Usage section says how".to_owned(),
         ),
-        "opencode" => ("Pay as you go, no weekly limit".to_owned(), "OpenCode's own models spend a balance rather than a weekly limit, and its turns don't report either".to_owned()),
+        "opencode" => ("No OpenCode usage yet".to_owned(), "Shows OpenCode Go limits when signed into Go, or estimated API spend once OpenCode models run".to_owned()),
         _ => (format!("{provider_name} doesn't report its limit"), "Threadbear reads each login's limit from what its turns report".to_owned()),
     };
     Unknown { text, tip }
@@ -2651,14 +2678,21 @@ fn headline(status: Option<LoginStatus>, meters: &[Meter]) -> Option<Verdict> {
         .iter()
         .filter(|m| m.kind == "five_hour" || m.kind == "weekly")
         .collect();
-    for tone in [Tone::Out, Tone::Short] {
-        if let Some(v) = main
-            .iter()
-            .filter_map(|m| m.verdict.as_ref())
-            .find(|v| v.tone == tone)
-        {
-            return Some(v.clone());
-        }
+    let monthly: Vec<&Meter> = meters.iter().filter(|m| m.kind == "monthly").collect();
+    if let Some(v) = main
+        .iter()
+        .chain(monthly.iter())
+        .filter_map(|m| m.verdict.as_ref())
+        .find(|v| v.tone == Tone::Out)
+    {
+        return Some(v.clone());
+    }
+    if let Some(v) = main
+        .iter()
+        .filter_map(|m| m.verdict.as_ref())
+        .find(|v| v.tone == Tone::Short)
+    {
+        return Some(v.clone());
     }
     if status == Some(LoginStatus::LimitReached) {
         return Some(Verdict {
@@ -2669,6 +2703,7 @@ fn headline(status: Option<LoginStatus>, meters: &[Meter]) -> Option<Verdict> {
     main.iter()
         .find(|m| m.kind == "weekly")
         .or(main.first())
+        .or(monthly.first())
         .and_then(|m| m.verdict.clone())
 }
 
@@ -2681,6 +2716,7 @@ fn ring(meters: &[Meter]) -> Option<f64> {
     main()
         .find(|m| m.kind == "weekly")
         .or_else(|| main().min_by(|a, b| a.remaining.total_cmp(&b.remaining)))
+        .or_else(|| meters.iter().find(|m| m.kind == "monthly"))
         .map(|m| m.remaining)
 }
 
@@ -2946,7 +2982,11 @@ fn login_row<Tz: TimeZone>(
         };
         // Whether this login keeps its weekends quiet, from its tokens.
         let weekends = stats.and_then(|s| quiet_weekends(s.hours(&account.id), now, zone));
-        for window in main_windows(u).into_iter().chain(model_weeks) {
+        for window in main_windows(u)
+            .into_iter()
+            .chain(monthly_windows(u))
+            .chain(model_weeks)
+        {
             let samples = stats.map_or(&[][..], |s| {
                 s.samples(&account.id, &window.kind, Some(&window.title))
             });
@@ -2960,7 +3000,7 @@ fn login_row<Tz: TimeZone>(
         }
         more.extend(extra_lines(u, notice, now, zone));
     }
-    let spend = (status == Some(LoginStatus::NothingKnown))
+    let spend = (!account.plan_ended && !account.signed_out)
         .then(|| spend_summary(stats, &account.id, now, zone))
         .flatten();
     let name = account.name();
@@ -3138,6 +3178,11 @@ pub fn lines_named<Tz: TimeZone>(
                         if let Some(notice) = &u.notice {
                             line.push_str(&format!(" [{notice}]"));
                         }
+                        if let Some(s) = spend_summary(stats, &account.id, now, zone) {
+                            if s.has_paid() {
+                                line.push_str(&format!(" · {}", s.line));
+                            }
+                        }
                     }
                     None if account.plan_ended => line.push_str(": plan ended"),
                     None => match spend_summary(stats, &account.id, now, zone) {
@@ -3262,7 +3307,12 @@ mod tests {
             login("c2", "claude", Some(60.), 90., false, None),
             login("x", "codex", None, 95., false, None),
             login("g", "grok", None, 87., false, None),
-            login("o", "opencode", None, 100., false, None),
+            Account {
+                id: "o".into(),
+                provider: "opencode".into(),
+                title: "o".into(),
+                ..Default::default()
+            },
         ];
         let mut pools = [pool("main", "Main", &["c1", "c2", "x", "g", "o"])];
         let icon = |accounts: &[Account], pools: &[Pool], pool_id, account| {
@@ -4622,14 +4672,18 @@ mod tests {
         assert!(!codex.can_token);
     }
 
-    fn row_for(account: Account, now: i64) -> LoginRow {
+    fn row_with_stats(account: Account, stats: Option<&Stats>, now: i64) -> LoginRow {
         let accounts = [account];
-        cards(&[], &accounts, None, true, now, &zone())
+        cards(&[], &accounts, stats, true, now, &zone())
             .remove(0)
             .sections
             .remove(0)
             .logins
             .remove(0)
+    }
+
+    fn row_for(account: Account, now: i64) -> LoginRow {
+        row_with_stats(account, None, now)
     }
 
     #[test]
@@ -4723,7 +4777,7 @@ mod tests {
         );
         assert_eq!(
             row_for(bare("oc", "opencode"), now).unknown.map(|u| u.text),
-            Some("Pay as you go, no weekly limit".into())
+            Some("No OpenCode usage yet".into())
         );
         assert_eq!(
             row_for(bare("cursor-main", "cursor"), now)
@@ -5113,6 +5167,185 @@ mod tests {
         assert!(!LoginStatus::PlanEnded.is_stop());
     }
 
+    fn opencode_go(id: &str, five: f64, week: f64, month: f64) -> Account {
+        Account {
+            id: id.into(),
+            provider: "opencode".into(),
+            title: "OpenCode".into(),
+            usage: Some(json!({
+                "windows": [
+                    { "kind": "five_hour", "title": "5-hour", "remainingPercent": five, "resetsAt": iso_time(at(18, 0)) },
+                    { "kind": "weekly", "title": "Weekly", "remainingPercent": week, "resetsAt": iso_time(at(15, 0) + 4 * DAY) },
+                    { "kind": "monthly", "title": "Monthly", "remainingPercent": month, "resetsAt": iso_time(at(15, 0) + 20 * DAY) },
+                ]
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn spend_stats(id: &str, rows: Vec<(i64, &str, &str, f64, i64)>) -> Stats {
+        Stats {
+            ready: true,
+            tokens: vec![],
+            limits: vec![],
+            spend: vec![AccountSpend {
+                account_id: id.into(),
+                hours: rows
+                    .into_iter()
+                    .map(|(start, provider, model, cost_usd, tokens)| SpendHour {
+                        start,
+                        provider: provider.into(),
+                        model: model.into(),
+                        cost_usd,
+                        tokens,
+                    })
+                    .collect(),
+            }],
+        }
+    }
+
+    fn opencode_main_pool(id: &str) -> Pool {
+        let mut main = pool("main", "Main", &[id]);
+        main.backup.insert(id.into(), false);
+        main
+    }
+
+    #[test]
+    fn opencode_go_limits_dont_count_go_rows_as_payg_spend() {
+        let z = zone();
+        let now = at(15, 0);
+        let account = opencode_go("opencode-main", 80., 64., 31.);
+        let stats = spend_stats(
+            "opencode-main",
+            vec![(at(10, 0), "opencode-go", "kimi-go", 42., 12_000_000)],
+        );
+        let row = row_with_stats(account.clone(), Some(&stats), now);
+        assert_eq!(
+            row.meters
+                .iter()
+                .map(|m| m.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["five_hour", "weekly", "monthly"]
+        );
+        assert!(
+            !row.more.iter().any(|line| line.contains("Monthly")),
+            "the monthly meter is not duplicated in the quiet lines: {:?}",
+            row.more
+        );
+        assert!(
+            row.spend.is_none(),
+            "OpenCode Go rows are subscription rows"
+        );
+        assert_eq!(row.ring, Some(64.), "the weekly ring stays preferred");
+        assert!(spend_summary(Some(&stats), "opencode-main", now, &z).is_none());
+        assert_eq!(upstream_provider_name("opencode-go"), "OpenCode Go");
+
+        let honey = thread_honey(
+            &[opencode_main_pool("opencode-main")],
+            &[account],
+            Some("main"),
+            "opencode-main",
+            now,
+            &z,
+        );
+        assert!(honey.level > 0., "Go limits fill the pot: {}", honey.tip);
+        assert!(!honey.tip.contains("pay as you go"), "{}", honey.tip);
+    }
+
+    #[test]
+    fn opencode_go_limits_and_payg_spend_coexist() {
+        let z = zone();
+        let now = at(15, 0);
+        let account = opencode_go("opencode-main", 80., 64., 31.);
+        let stats = spend_stats(
+            "opencode-main",
+            vec![
+                (at(10, 0), "google", "gemini-4-neon", 10., 1_000_000),
+                (at(11, 0), "opencode", "grok-4.7", 5.32, 2_000_000),
+                (at(12, 0), "opencode-go", "kimi-go", 99., 50_000_000),
+                (at(13, 0), "opencode", "seaglass-alpha-free", 0., 3_000_000),
+            ],
+        );
+        let row = row_with_stats(account.clone(), Some(&stats), now);
+        assert!(!row.meters.is_empty(), "Go limits stay on the row");
+        let spend = row.spend.as_ref().expect("pay-as-you-go spend coexists");
+        assert_eq!(spend.week_total, "$15.32");
+        assert!(spend.has_paid());
+        assert!(
+            spend.breakdown.iter().all(|r| r.provider != "OpenCode Go"),
+            "Go subscription rows never become API spend: {:?}",
+            spend.breakdown
+        );
+        assert!(spend.breakdown.iter().any(|r| r.provider == "Free models"));
+
+        let text = lines(&[], &[account], Some(&stats), now, &z);
+        let line = text
+            .iter()
+            .find(|line| line.starts_with("OpenCode:"))
+            .expect("the login's text line");
+        for part in [
+            "5-hour 80%",
+            "Weekly 64%",
+            "Monthly 31%",
+            "$15.32 today · $15.32 this week",
+        ] {
+            assert!(line.contains(part), "missing {part}: {line}");
+        }
+    }
+
+    #[test]
+    fn opencode_go_limits_and_free_rows_coexist_without_paid_spend() {
+        let now = at(15, 0);
+        let account = opencode_go("opencode-main", 80., 64., 31.);
+        let stats = spend_stats(
+            "opencode-main",
+            vec![(at(11, 0), "opencode", "seaglass-alpha-free", 0., 8_900_000)],
+        );
+        let row = row_with_stats(account, Some(&stats), now);
+        assert!(!row.meters.is_empty(), "Go limits stay on the row");
+        let spend = row.spend.as_ref().expect("free rows still mean usage");
+        assert!(!spend.has_paid());
+        assert_eq!(spend.week_total, "$0");
+        assert!(spend.breakdown.iter().any(|r| r.provider == "Free models"));
+    }
+
+    #[test]
+    fn a_monthly_only_login_rings_and_headlines_from_the_month() {
+        let now = at(15, 0);
+        let account = Account {
+            id: "cursor-main".into(),
+            provider: "cursor".into(),
+            title: "Cursor".into(),
+            usage: Some(json!({
+                "windows": [{
+                    "kind": "monthly",
+                    "title": "Monthly",
+                    "remainingPercent": 0,
+                    "resetsAt": iso_time(now + 5 * DAY),
+                }]
+            })),
+            ..Default::default()
+        };
+        let row = row_for(account, now);
+        assert_eq!(
+            row.meters
+                .iter()
+                .map(|m| m.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["monthly"]
+        );
+        assert_eq!(row.ring, Some(0.));
+        assert_eq!(row.headline.as_ref().map(|v| v.tone), Some(Tone::Out));
+        assert!(
+            row.headline
+                .as_ref()
+                .is_some_and(|v| v.text.starts_with("Used up, back ")),
+            "{:?}",
+            row.headline
+        );
+        assert!(!row.more.iter().any(|line| line.contains("Monthly")));
+    }
+
     #[test]
     fn opencode_spend_shows_inline_badge_line_and_breakdown() {
         let z = zone();
@@ -5204,7 +5437,7 @@ mod tests {
         assert!(empty.spend.is_none());
         assert_eq!(
             empty.unknown.as_ref().map(|u| u.text.as_str()),
-            Some("Pay as you go, no weekly limit")
+            Some("No OpenCode usage yet")
         );
     }
 }

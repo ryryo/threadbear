@@ -9,10 +9,11 @@ const newDestination = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('newConversation'), botId: id }),
   z.strictObject({ kind: z.literal('group'), groupId: id }),
 ]);
+const workspaceEdit = z.strictObject({ scheduleId: id, botId: id, conversationId: id, threadId: id });
 export const schedulePanelTarget = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('conversation'), botId: id, conversationId: id, threadId: id }),
   z.strictObject({ kind: z.literal('group'), groupId: id }),
-  z.strictObject({ kind: z.literal('workspace') }),
+  z.strictObject({ kind: z.literal('workspace'), editSchedule: workspaceEdit.optional() }),
 ]);
 const timing = {
   botTiming: botIntervalInput.optional(),
@@ -62,6 +63,13 @@ export function conversationSchedulePanel(scheduler: ScheduleStore, target: Targ
     return botTarget?.kind === 'conversation' && botTarget.botId === target.botId &&
       botTarget.conversationId === target.conversationId && botTarget.threadId === target.threadId;
   };
+  const requested = target.kind === 'workspace' ? target.editSchedule : undefined;
+  const requestedRow = () => requested && scheduler.botScheduleList().find(row => row.id === requested.scheduleId &&
+    row.botTarget?.kind === 'conversation' && row.botTarget.botId === requested.botId &&
+    row.botTarget.conversationId === requested.conversationId && row.botTarget.threadId === requested.threadId);
+  if (requested && !requestedRow()) {
+    throw new RpcError(ErrorCode.scheduleNotFound, 'No Bot schedule in this conversation.');
+  }
   const find = (id: string) => {
     if (target.kind === 'workspace') {
       const row = scheduler.botScheduleList().find(item => item.id === id);
@@ -85,9 +93,11 @@ export function conversationSchedulePanel(scheduler: ScheduleStore, target: Targ
       };
       const { action } = input;
       switch (action) {
-        case 'list':
+        case 'list': {
+          const edit = requestedRow();
           return { name: owner.name, target, supportsIntervals: scheduler.elapsedSchedulesAvailable(), schedules: scheduler.botScheduleList().filter(belongs).map(view),
-            ...(workspace && { catalog: workspace.catalog() }) };
+            ...(workspace && { catalog: workspace.catalog() }), ...(requested && { editSchedule: edit ? view(edit) : null }) };
+        }
         case 'create': {
           const { action: _action, botTarget, ...draft } = input;
           if (target.kind !== 'workspace') {

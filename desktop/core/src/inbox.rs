@@ -533,6 +533,21 @@ impl ThreadSummary {
         let asks = self.asks.as_deref().unwrap_or(&[]);
         asks.is_empty() || asks.iter().any(|a| a.ticked != Some(true))
     }
+    /// A Bot, Group member or Bot task thread with something explicit for
+    /// its owner to do. This deliberately isn't `wants_you`: an unread Bot
+    /// reply or a finished piece of internal work can carry `needsYou`
+    /// without asking the owner for an answer. A usage limit that retries by
+    /// itself isn't theirs either; it borrows the Inbox only when a separate
+    /// ask is still open. With no runner-computed state the app's legacy
+    /// fields make the same distinction.
+    pub fn bot_action_needed(&self) -> bool {
+        match self.wait_state() {
+            Some("card") | Some("review") => true,
+            Some("needsYou") | Some("limit") => self.waiting_on_mike(),
+            Some(_) => false,
+            None => self.needs_answer() || self.review_waiting() || self.waiting_on_mike(),
+        }
+    }
     /// Put away by its own agent to wait on its own work, not for Mike: on
     /// threads it's waiting to hear from (end_turn's waitFor, a review of its
     /// change) or on his app restarting onto what it landed. It sits under
@@ -827,6 +842,9 @@ pub fn needs_you_count<'a>(
             if !t.wants_you() || t.is_archived() {
                 return false;
             }
+            if t.bot_link.is_some() && !t.bot_action_needed() {
+                return false;
+            }
             if t.is_starred() {
                 return t.snoozed_until_ms().is_none();
             }
@@ -916,7 +934,18 @@ pub fn sections_ordered<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     order: InboxOrder,
     wakes: &HashMap<String, Wake>,
 ) -> Vec<Section<T>> {
-    sections_with(threads, now_ms, order, wakes, None)
+    sections_with(threads, now_ms, order, wakes, None, BotList::Actionable)
+}
+
+/// `sections_ordered` for an explicit search or direct lookup, where a quiet
+/// Bot row stays reachable instead of being filtered out of its usual place.
+pub fn sections_ordered_reachable<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
+    threads: impl IntoIterator<Item = &'a T>,
+    now_ms: i64,
+    order: InboxOrder,
+    wakes: &HashMap<String, Wake>,
+) -> Vec<Section<T>> {
+    sections_with(threads, now_ms, order, wakes, None, BotList::Reachable)
 }
 
 /// `sections_ordered` with nested threads (the nestedThreads experiment,
@@ -929,7 +958,40 @@ pub fn sections_nested<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     wakes: &HashMap<String, Wake>,
     nesting: &crate::nested::Nesting,
 ) -> Vec<Section<T>> {
-    sections_with(threads, now_ms, order, wakes, Some(nesting))
+    sections_with(
+        threads,
+        now_ms,
+        order,
+        wakes,
+        Some(nesting),
+        BotList::Actionable,
+    )
+}
+
+/// `sections_nested` for an explicit search or direct lookup, as
+/// `sections_ordered_reachable` is for `sections_ordered`.
+pub fn sections_nested_reachable<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
+    threads: impl IntoIterator<Item = &'a T>,
+    now_ms: i64,
+    order: InboxOrder,
+    wakes: &HashMap<String, Wake>,
+    nesting: &crate::nested::Nesting,
+) -> Vec<Section<T>> {
+    sections_with(
+        threads,
+        now_ms,
+        order,
+        wakes,
+        Some(nesting),
+        BotList::Reachable,
+    )
+}
+
+/// How much of a Bot-linked thread the person-facing lists may show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BotList {
+    Actionable,
+    Reachable,
 }
 
 fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
@@ -938,6 +1000,7 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     order: InboxOrder,
     wakes: &HashMap<String, Wake>,
     nesting: Option<&crate::nested::Nesting>,
+    include_hidden_bots: BotList,
 ) -> Vec<Section<T>> {
     let (mut starred, mut inbox, mut running, mut hibernating, mut archived) =
         (vec![], vec![], vec![], vec![], vec![]);
@@ -946,10 +1009,28 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
         if nesting.is_some_and(|n| n.is_nested(&t.id)) {
             continue;
         }
-        let key = nesting
+        let ordinary = nesting
             .and_then(|n| n.group(&t.id))
             .map(|g| g.section)
             .unwrap_or_else(|| section_of(t, now_ms, wakes));
+        // A Bot conversation, Group member thread or task thread keeps its
+        // ordinary work in the Bots area. A row with an explicit owner action
+        // borrows the Inbox itself, even when a star or a busy turn would
+        // otherwise sort it elsewhere. Archived and hibernating rows keep
+        // their own reachability ahead of stale action fields, and search
+        // asks for the hidden ones explicitly.
+        let key = if t.bot_link.is_some() && include_hidden_bots == BotList::Actionable {
+            let rest = bot_rest_section(t, now_ms, wakes);
+            if matches!(rest, "archived" | "hibernating") {
+                rest
+            } else if t.bot_action_needed() {
+                "inbox"
+            } else {
+                continue;
+            }
+        } else {
+            ordinary
+        };
         let section = match key {
             "archived" => &mut archived,
             "starred" => &mut starred,
@@ -982,6 +1063,22 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
         wakes,
         &keys,
     )
+}
+
+/// Where a Bot-linked row would rest without a star. Unlike ordinary rows,
+/// a legacy snooze stays hibernating for this policy even when its agent put
+/// it away to wait on work: stale action fields must not pull it back into
+/// the person-facing lists.
+fn bot_rest_section(t: &ThreadSummary, now_ms: i64, wakes: &HashMap<String, Wake>) -> &'static str {
+    if t.is_archived() || t.wait_state() == Some("archived") {
+        "archived"
+    } else if let Some(state) = t.wait_state() {
+        wait_section(state)
+    } else if t.snoozed(now_ms) {
+        "hibernating"
+    } else {
+        section_of_legacy(t, now_ms, wakes)
+    }
 }
 
 /// Which section a thread goes under: "starred", "inbox", "running",
@@ -1489,6 +1586,121 @@ mod tests {
             section_of(&legacy_sleeping, now(), &HashMap::new()),
             "hibernating"
         );
+    }
+
+    #[test]
+    fn bot_rows_borrow_the_inbox_only_for_explicit_owner_action() {
+        let link = json!({"botId":"b1","conversationId":"c1"});
+        let unread = thread(
+            1,
+            json!({"botLink":link,"waitState":"needsYou","needsYou":true,"lastSeenSeq":9,"status":"error"}),
+        );
+        let done = thread(
+            2,
+            json!({"botLink":{"botId":"b1","conversationId":"c1","taskId":"task1"},"waitState":"done"}),
+        );
+        let working = thread(
+            3,
+            json!({"botLink":{"botId":"b1","conversationId":"c1","groupId":"g1"},"waitState":"working","status":"running"}),
+        );
+        let starred_quiet = thread(
+            4,
+            json!({"botLink":link,"waitState":"done","starredAt":"2026-11-06T09:00:00Z"}),
+        );
+        let card = thread(
+            5,
+            json!({"botLink":link,"waitState":"card","status":"waiting"}),
+        );
+        let review = thread(
+            6,
+            json!({"botLink":link,"waitState":"review","pendingReviews":1}),
+        );
+        let ask = thread(
+            7,
+            json!({"botLink":link,"waitState":"needsYou","needs":"you","asks":[{"action":"answer","ticked":false}]}),
+        );
+        // Usage room coming back by itself isn't a request for the owner.
+        let limit = thread(8, json!({"botLink":link,"waitState":"limit"}));
+        let limit_ask = thread(
+            9,
+            json!({"botLink":link,"waitState":"limit","needs":"you","asks":[{"action":"answer","ticked":false}]}),
+        );
+        let starred_card = thread(
+            10,
+            json!({"botLink":link,"waitState":"card","status":"waiting","starredAt":"2026-11-06T09:00:00Z"}),
+        );
+        let hibernating_ask = thread(
+            11,
+            json!({"botLink":link,"waitState":"hibernating","needs":"you","asks":[{"action":"answer","ticked":false}]}),
+        );
+        let rows = [
+            unread,
+            done,
+            working,
+            starred_quiet,
+            card,
+            review,
+            ask,
+            limit,
+            limit_ask,
+            starred_card,
+            hibernating_ask,
+        ];
+        let sections = sections(rows.iter(), now());
+        let mut actionable = ids(&sections, "inbox");
+        actionable.sort();
+        assert_eq!(actionable, ["t10", "t5", "t6", "t7", "t9"]);
+        assert!(ids(&sections, "running").is_empty());
+        assert!(ids(&sections, "starred").is_empty());
+        assert_eq!(ids(&sections, "hibernating"), ["t11"]);
+        assert_eq!(needs_you_count(rows.iter(), now()), 5);
+        let reachable =
+            sections_ordered_reachable(rows.iter(), now(), InboxOrder::NeedsYou, &HashMap::new());
+        assert!(reachable
+            .iter()
+            .any(|s| s.key == "starred" && s.rows.iter().any(|t| t.id == "t4")));
+        assert!(reachable
+            .iter()
+            .any(|s| s.key == "running" && s.rows.iter().any(|t| t.id == "t3")));
+    }
+
+    #[test]
+    fn legacy_bot_rows_use_explicit_action_fields_without_limit_or_hibernation_leaks() {
+        let link = json!({"botId":"b1","conversationId":"c1"});
+        let unread_error = thread(
+            1,
+            json!({"botLink":link,"needsYou":true,"lastSeenSeq":9,"status":"error"}),
+        );
+        // A card still counts on an older runner's row, with no canonical
+        // state to say so.
+        let approval = thread(2, json!({"botLink":link,"status":"waiting"}));
+        let ask = thread(
+            3,
+            json!({"botLink":link,"needs":"you","asks":[{"action":"answer","ticked":false}]}),
+        );
+        let answered = thread(
+            4,
+            json!({"botLink":link,"needs":"you","asks":[{"action":"answer","ticked":true}]}),
+        );
+        let room = thread(
+            5,
+            json!({"botLink":link,"waitingForRoom":{"until":"2026-11-07T00:00:00Z"}}),
+        );
+        let put_away_with_stale_approval = thread(
+            6,
+            json!({"botLink":link,"status":"waiting","pendingApproval":{"kind":"approval"},"snoozedUntil":"9999-12-31T00:00:00Z"}),
+        );
+        let rows = [
+            unread_error,
+            approval,
+            ask,
+            answered,
+            room,
+            put_away_with_stale_approval,
+        ];
+        let sections = sections(rows.iter(), now());
+        assert_eq!(ids(&sections, "inbox"), ["t2", "t3"]);
+        assert_eq!(ids(&sections, "hibernating"), ["t6"]);
     }
 
     fn thread(n: u32, over: Value) -> ThreadSummary {

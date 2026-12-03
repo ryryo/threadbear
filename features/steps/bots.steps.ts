@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { realpathSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import { Given, Then, When } from '@cucumber/cucumber';
 import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
@@ -10,7 +11,7 @@ import type { Team } from '../../runner/src/bots/team-state.ts';
 import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
 
-type BotWorld = ThreadbearWorld & { firstBotThread?: string; secondBotThread?: string; requestSource?: string; attachment?: string; attachmentEvents?: unknown[]; profileUrl?: string; libraryPhoto?: string };
+type BotWorld = ThreadbearWorld & { firstBotThread?: string; secondBotThread?: string; requestSource?: string; attachment?: string; attachmentEvents?: unknown[]; profileUrl?: string; libraryPhoto?: string; quietBot?: string; heldQuiet?: Awaited<ReturnType<GpuiDriver['holdManagedBotReply']>> };
 type ExecutionWorld = BotWorld & { workFolder?: string };
 type CreationWorld = BotWorld & {
   createdBot?: { botId: string; threadId: string; conversationId: string };
@@ -23,6 +24,131 @@ async function chiefBots(driver: GpuiDriver) {
   const { bots } = await driver.withManagedRunner(client => client.call<{ bots: { id: string; name: string }[] }>('bots.list', {}));
   return bots;
 }
+
+
+When('I open a quiet Bot conversation', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver);
+  const ready = await this.app.withManagedRunner(async client => {
+    const { bot } = await client.call<{ bot: { id: string } }>('bots.create', { name: 'Quiet editor' });
+    const { conversation } = await client.call<{ conversation: { threadId: string } }>('bots.conversations.create', { botId: bot.id, operationId: 'quiet-sidebar' });
+    return { botId: bot.id, threadId: conversation.threadId };
+  });
+  this.quietBot = ready.botId;
+  this.firstBotThread = ready.threadId;
+});
+
+When('the quiet Bot conversation starts a held reply', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread);
+  this.heldQuiet = await this.app.holdManagedBotReply();
+  const threadId = this.firstBotThread;
+  await this.app.withManagedRunner(async client => {
+    const running = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('The quiet Bot turn did not start')), 10_000);
+      client.onNotification((method, params: { thread?: { id?: string; status?: string } }) => {
+        if (method === 'thread.updated' && params.thread?.id === threadId && ['starting', 'running'].includes(params.thread.status ?? '')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    await client.call('threads.send', { threadId, text: 'A quiet reply for the sidebar' });
+    await running;
+  });
+  await this.heldQuiet.wait();
+  await new Promise(resolve => setTimeout(resolve, 300));
+});
+
+When('the held quiet Bot reply finishes', async function (this: BotWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread && this.heldQuiet);
+  this.heldQuiet.release();
+  const threadId = this.firstBotThread;
+  await this.app.withManagedRunner(async client => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const { threads } = await client.call<{ threads: { status: string }[] }>('threads.list', { ids: [threadId] });
+      if (threads[0]?.status === 'idle') {
+        const { events } = await client.call<{ events: unknown[] }>('threads.events', { threadId });
+        if (JSON.stringify(events).includes(BOT_FIXTURE_REPLY.slice(0, 20))) return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('The quiet Bot conversation did not finish its fixture reply.');
+  });
+  // The same fixture gate is reused for the actionable task below; clear the
+  // quiet turn's release files so that task really waits for its approval.
+  const home = this.app.dataFolder();
+  assert.ok(home);
+  rmSync(path.join(home, 'allow-bot-reply'), { force: true });
+  rmSync(path.join(home, 'allow-bot-reply.waiting'), { force: true });
+});
+
+Then("the current Bot conversation isn't in the person-facing sections", async function (this: BotWorld) {
+  assert.ok(this.firstBotThread);
+  const id = this.firstBotThread;
+  await this.until('the quiet Bot conversation stays out of the person-facing sections', d =>
+    !d.sidebar.loading && d.sidebar.sections.every(section => !['Starred', 'Inbox', 'Running'].includes(section.name) || section.threads.every(thread => thread.id !== id)));
+});
+
+When('a background task in the current Bot conversation asks before continuing', async function (this: TaskWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.firstBotThread);
+  const brief = 'Check the heading before continuing.';
+  this.heldTask = await this.app.holdManagedBotReply(brief, true);
+  const { task } = await this.app.withManagedRunner(async client => {
+    await client.call('threads.update', { threadId: this.firstBotThread, permissionMode: 'ask' });
+    return client.call<{ task: { id: string; threadId: string } }>(
+      'bots.tasks.start', { threadId: this.firstBotThread, title: 'Check the heading', brief, operationId: 'sidebar-actionable-task' });
+  });
+  this.taskBot = this.quietBot;
+  this.taskOrigin = this.firstBotThread;
+  this.taskId = task.id;
+  this.taskThread = task.threadId;
+});
+
+Then('the current Bot task is the actionable row in the Inbox', async function (this: TaskWorld) {
+  assert.ok(this.taskThread);
+  const id = this.taskThread;
+  await this.until('the actionable Bot task borrows the Inbox', d =>
+    d.sidebar.sections.some(section => section.name === 'Inbox' && section.threads.some(thread => thread.id === id)));
+});
+
+When('I click the current Bot task row', async function (this: TaskWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.taskThread);
+  const id = this.taskThread;
+  const { threads } = await this.app.withManagedRunner(client => client.call<{ threads: { title: string }[] }>('threads.list', { ids: [id] }));
+  const title = threads[0]?.title;
+  assert.ok(title, 'The Bot task thread has no sidebar title');
+  await this.app.do({ cmd: 'click', tipPrefix: `${title}\n` });
+  await this.until('the exact Bot task thread is open', d => d.selection?.id === id && d.transcript.state === 'loaded');
+});
+
+Then("the current Bot task isn't in the person-facing sections", async function (this: TaskWorld) {
+  assert.ok(this.taskThread);
+  const id = this.taskThread;
+  await this.until('the answered Bot task leaves the person-facing sections', d =>
+    !d.sidebar.loading && d.sidebar.sections.every(section => !['Starred', 'Inbox', 'Running'].includes(section.name) || section.threads.every(thread => thread.id !== id)));
+});
+
+When('the current Bot task finishes after its approval', async function (this: TaskWorld) {
+  assert.ok(this.app instanceof GpuiDriver && this.heldTask && this.taskId && this.taskThread);
+  await this.heldTask.wait();
+  this.heldTask.release();
+  const taskId = this.taskId;
+  const threadId = this.taskThread;
+  await this.app.withManagedRunner(async client => {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const { task } = await client.call<{ task: { state: { status: string } } }>('bots.tasks.read', { taskId });
+      if (task.state.status === 'completed') {
+        const { threads } = await client.call<{ threads: { status: string; archivedAt?: string }[] }>('threads.list', { ids: [threadId] });
+        assert.equal(threads[0]?.status, 'idle');
+        assert.equal(threads[0]?.archivedAt, undefined);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('The approved Bot task did not complete.');
+  });
+});
 
 When("I save the Chief's two allowed templates from Teams", async function (this: ChiefWorld) {
   assert.ok(this.app instanceof GpuiDriver);

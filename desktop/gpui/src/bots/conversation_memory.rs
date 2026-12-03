@@ -297,17 +297,43 @@ impl Threadbear {
     pub(crate) fn open_linked_bot_schedules(
         &mut self,
         id: &str,
+        schedule: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(bot) = self
-            .threads
-            .get(id)
-            .and_then(|thread| workspace::personal_bot(thread))
-            .map(str::to_owned)
-        else {
+        let Some((bot, edit)) = self.threads.get(id).and_then(|thread| {
+            let bot = workspace::personal_bot(thread)?.to_owned();
+            let link = thread.bot_link.as_ref()?;
+            let edit = schedule.map(|schedule| {
+                json!({
+                    "scheduleId": schedule,
+                    "botId": link.bot_id.as_str(),
+                    "conversationId": link.conversation_id.as_str(),
+                    "threadId": id,
+                })
+            });
+            Some((bot, edit))
+        }) else {
             return;
         };
+        if let Some(edit) = edit {
+            if !self.bots.schedules_available
+                || self.bots.busy
+                || self.bots.editor.is_some()
+                || self.group_edit_in_progress()
+            {
+                return;
+            }
+            let original = self.uses_original_workspace_schedule_edit(cx);
+            self.remember_workspace_conversation();
+            self.set_mode(SidebarMode::Bots, cx);
+            self.open_bot_schedules_with_edit(Some(edit), cx);
+            if !original {
+                self.bots.error = Some(tr!("That Bot schedule cannot be opened directly here. Find it in Bot schedules.").into());
+                cx.notify();
+            }
+            return;
+        }
         let target_is_open = matches!(
             self.conversation_memory_origin(),
             Some(Origin::Bot { thread, .. }) if thread == id

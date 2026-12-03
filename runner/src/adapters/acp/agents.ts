@@ -13,6 +13,7 @@ import { grokGuardDir, grokTrusts, guardPluginName } from './grok-guard.ts';
 import { GROK_BILLING_METHOD, grokLimits } from './grok-billing.ts';
 import { agyLimits } from './agy-usage.ts';
 import { readCursorUsage } from './cursor-usage.ts';
+import { readOpencodeUsage } from './opencode-usage.ts';
 import type { AdapterOutput } from '../types.ts';
 
 export type AcpProvider = Extract<Provider, 'cursor' | 'opencode' | 'grok' | 'antigravity' | 'devin'>;
@@ -43,6 +44,8 @@ export type AcpAgent = {
   args(run?: AgentRun): string[];
   // Runs the agent's own updater, when Update is pressed. Empty: it has none.
   updateArgs: string[];
+  updateNeedsTerminal?: boolean;
+  updateFailureHint?(output: string): string | undefined;
   // Set on every process it starts. What stops a thread running tools
   // unguarded is here, so it applies whatever mode the thread starts in and
   // whatever it changes to later: the runner answers each request (AcpSession).
@@ -513,6 +516,7 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     },
     args: () => ['acp'],
     updateArgs: ['update'],
+    updateNeedsTerminal: true,
     // The session gets its mode from Threadbear before the first prompt.
     env: () => ({ DEVIN_PERMISSION_MODE: 'auto', DEVIN_MODEL: undefined }),
     identifies: (init) => init.authMethods?.some((method) => method.id === 'devin-browser') === true,
@@ -554,6 +558,9 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     env: opencodeEnv,
     identifies: (init) => /opencode/i.test(init.agentInfo?.name ?? '') || Boolean(init.authMethods?.some((m) => m.id === 'opencode-login')),
     modeFor: (mode) => (mode === 'plan' ? 'plan' : 'build'),
+    // Its sessions offer no usage command, so an OpenCode Go subscription is
+    // read from OpenCode's usage service with its own key, when there is one.
+    limits: { fetch: readOpencodeUsage },
     takesMcpServers: true,
     mcpConfigFiles: (home, cwd) => [
       path.join(home, '.config', 'opencode', 'opencode.json'),
@@ -589,6 +596,10 @@ export const ACP_AGENTS: Record<AcpProvider, AcpAgent> = {
     },
     args: () => ['acp'],
     updateArgs: ['update'],
+    updateFailureHint(output) {
+      if (!/unauthenticated|not authenticated|authentication|unauthorized/i.test(output)) return undefined;
+      return 'Cursor\'s updater reported an authentication error. Run cursor-agent login in Terminal, then try again. If it still fails, reinstall with Cursor\'s official installer.';
+    },
     // Nothing to set: the mode does the job. See modeFor.
     env: () => ({}),
     identifies: (init) => Boolean(init.authMethods?.some((m) => m.id === 'cursor_login')) || /cursor/i.test(init.agentInfo?.name ?? ''),

@@ -1977,15 +1977,22 @@ If the runner cannot find the CLI, set its absolute path in `devinPath` in
 `runner.json`. Ask and Auto use Devin's Ask mode, and Plan first uses
 Devin's Plan mode. Full access uses Devin's Code mode. Project coordinators
 stay in Devin's read-only Ask mode.
-Gemini on a Google AI plan (Pro or Ultra) runs through Google's own
-Antigravity agent, the way T3 Code does: download `agy_acp_server.par` for
-your Mac from the [ACP Registry](https://agentclientprotocol.com) (version
-1.4.5 works; 1.5.0 didn't start sessions on a Mac on 20 Nov 2026), set its
-path as `antigravityPath` in `runner.json`, and sign it in once with your
-Google account. Threadbear can't sign it in for you yet: the login shows up
-once `~/.gemini/antigravity-acp/acp_token.json` exists, which signing in
-from an ACP client that uses that folder makes. It then shows as a Gemini
-login with your plan's models.
+Gemini on a Google AI plan (Pro or Ultra) uses Google's standalone
+Antigravity ACP server. Download the archive for your Mac from the
+[ACP Registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
+Check the archive against the registry's SHA-256 and keep
+`localharness_external` beside `agy_acp_server.par`. Threadbear checks that
+both are Google-signed. Set `antigravityPath` in `runner.json` to the
+server's absolute path. For first-time setup, sign in to Google from an ACP
+client that uses `~/.gemini/antigravity-acp/acp_token.json`. Threadbear then
+shows a Gemini login with your plan's models.
+
+To update, unpack the full ACP package into a new versioned folder. Check
+that the server answers ACP `initialize` as `antigravity-acp` and opens a
+session with your existing login. Point `antigravityPath` at the new server
+and keep the old folder until the new one works in Threadbear. The runner
+reads this setting at startup. The separate terminal CLI has its own
+updater, `agy update`.
 Google's FAQ says using an Antigravity login from other software can get the
 account suspended, so that risk is yours. Every tool it uses asks Threadbear
 first, and reads inside the thread's folder go ahead.
@@ -2176,16 +2183,27 @@ Threadbear's data folder (`~/Library/Application Support/Threadbear/secrets/`
 on a Mac), readable only by you. Threadbear only uses it to read your usage.
 Without one, the Cursor row says "Needs a Cursor API key".
 
+An OpenCode login with an OpenCode Go subscription, with its key in
+OpenCode's `auth.json` as `opencode-go` or in `OPENCODE_GO_API_KEY`, shows
+the subscription's 5-hour, weekly and monthly allowance as its remaining
+ring and meters, like other subscriptions. Threadbear reads it from
+`opencode.ai/inference/go/v1/usage` every 10 minutes and after each
+OpenCode turn.
+
+Non-Go pay-as-you-go, BYOK and free model usage is still tallied from
+OpenCode's own local database (`opencode.db`), without changing the database
+or counting Go subscription usage as extra API spend. When Go and non-Go
+usage are both present, the estimated API spend for today and this week
+appears under the Go meters. Without Go, the tally replaces the dashed ring
+with today's rounded dollar badge and opens to a 7-day daily dollar bar
+chart with a breakdown by upstream provider and model (such as Google vs
+OpenCode and free models).
+
 A login with no number yet says why on its row, with a dashed ring: a
 Claude login that hasn't run a turn here yet; a Codex or Grok login
 Threadbear hasn't read yet (it reads one a minute after it starts); Gemini,
 before its first reading; Cursor, with no API key; or OpenCode, before any
-spend is recorded. Once
-OpenCode has run turns, its row replaces the dashed ring with today's
-rounded dollar badge, shows today's and this week's estimated API spend
-inline, and opens to a 7-day daily dollar bar chart with a breakdown by
-upstream provider and model (such as Google vs OpenCode and free models),
-read from OpenCode's own local database without changing it.
+spend or subscription reading is recorded.
 
 A Claude login with a limit of its own on Fable shows that week too,
 "Weekly Fable", with its own chart beside the others, as Claude Code's
@@ -2574,6 +2592,12 @@ The Bots list shows the number of active background tasks beside their Bot
 or Group. After hiding a row, use **Show hidden Bots and Groups** beside the
 list search. Choose **Show in list** from the hidden row's menu to restore it.
 
+On the Mac app and paired Web, open **Bots** for Bot conversations, Group
+member threads, and Bot tasks. The Inbox shows these threads while a
+permission request, question, design review, or open ask needs your response.
+Work in progress and automatic retries stay in Bots. Search and direct links
+can open the threads. Archived or hibernating threads stay in those sections.
+
 Use the magnifying glass in **Bots** to search by Bot name or role, or by
 Group title. The list shows unread activity, ongoing work and conversations
 waiting for your approval or answer. Right-click a Bot or Group to **Pin** it
@@ -2948,7 +2972,10 @@ effort (or Default for each). On your Mac,
 `threadbear://thread/<id>` opens a thread in the app instead (the Open
 thread button on a tab BrowserBear has marked for an agent uses it). With
 `?panel=bot-schedules` on it, an existing personal Bot conversation's
-Scheduled tasks list opens too when that list is available. Another
+Scheduled tasks list opens too when that list is available. Adding
+`&schedule=<schedule id>` opens that existing Bot schedule in the workspace
+list's ordinary edit form when the Runner and workspace panel support it and
+it belongs to the conversation. Another
 app can start a thread for you with `threadbear://new?text=<words>`, plus
 `project=<id>` and `folder=<one of its folders>` on the Mac: the new-thread
 box opens with the words in it, in that project and folder if this Mac has

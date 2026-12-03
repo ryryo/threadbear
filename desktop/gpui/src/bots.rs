@@ -454,6 +454,9 @@ impl Threadbear {
         self.bots.schedules_available = value["schedules"].as_bool().unwrap_or(false);
         self.bots.profile_panel.workspace_schedules =
             value["workspaceSchedulesPanel"].as_bool().unwrap_or(false);
+        self.bots.profile_panel.workspace_schedule_edit = value["workspaceScheduleEditPanel"]
+            .as_bool()
+            .unwrap_or(false);
         self.bots.conversation_memory.schedules_available =
             value["conversationSchedules"].as_bool().unwrap_or(false);
         self.bots.workspace_move.available = value["workspaceMoves"].as_bool().unwrap_or(false);

@@ -1295,6 +1295,15 @@ fn tone_colour(tone: Tone, p: &Palette) -> (Hsla, bool) {
     }
 }
 
+fn meter_ring_tip(meters: &[Meter]) -> Option<String> {
+    meters
+        .iter()
+        .find(|m| m.kind == "weekly")
+        .or_else(|| meters.iter().find(|m| m.kind == "monthly"))
+        .or_else(|| meters.first())
+        .map(|m| m.tip.clone())
+}
+
 /// `LoginRow`, as one row of its pool's card: a ring with the week's room,
 /// the provider's logo and the login's name, one line saying how it stands,
 /// and what it's spent today. Clicked, it opens to the week's chart, a
@@ -1325,6 +1334,8 @@ fn login_row(
 ) -> AnyElement {
     let colour = login_colour(&login.id, accounts, dark);
     let id = |part: &str| SharedString::from(format!("usage-{key}-{}-{part}", login.id));
+    let has_plan_usage =
+        !login.meters.is_empty() || login.status != Some(LoginStatus::NothingKnown);
     let name = crate::highlights::tipped_as(
         h_flex().id(id("name")).gap(px(6.)).items_center().min_w_0(),
         login.tip.clone(),
@@ -1354,8 +1365,8 @@ fn login_row(
             .truncate()
             .child(note.clone())
     }));
-    let line: Option<AnyElement> = if let Some(spend) = &login.spend {
-        Some(
+    let line: Option<AnyElement> = if !has_plan_usage && login.spend.is_some() {
+        login.spend.as_ref().map(|spend| {
             crate::highlights::tipped_as(
                 div()
                     .id(id("spend-line"))
@@ -1368,8 +1379,8 @@ fn login_row(
                 gpui_kit::Role::GenericContainer,
             )
             .child(spend.line.clone())
-            .into_any_element(),
-        )
+            .into_any_element()
+        })
     } else if let Some(unknown) = &login.unknown {
         Some(
             crate::highlights::tipped_as(
@@ -1388,38 +1399,67 @@ fn login_row(
     } else {
         login.headline.as_ref().map(|v| {
             let (tone, loud) = tone_colour(v.tone, p);
-            div()
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .when(loud, |d| d.font_weight(FontWeight::MEDIUM))
-                .text_color(tone)
-                .line_clamp(2)
-                .child(v.text.clone())
+            if let Some(spend) = login.spend.as_ref().filter(|spend| spend.has_paid()) {
+                crate::highlights::tipped_as(
+                    h_flex()
+                        .id(id("plan-spend-line"))
+                        .min_w_0()
+                        .items_baseline()
+                        .gap(px(4.))
+                        .text_size(px(11.))
+                        .line_height(px(14.)),
+                    spend.tip.clone(),
+                    gpui_kit::Role::GenericContainer,
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(loud, |d| d.font_weight(FontWeight::MEDIUM))
+                        .text_color(tone)
+                        .child(v.text.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_features(tabular())
+                        .text_color(p.secondary)
+                        .whitespace_nowrap()
+                        .child(format!("· API {}", spend.week_total)),
+                )
                 .into_any_element()
+            } else {
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .when(loud, |d| d.font_weight(FontWeight::MEDIUM))
+                    .text_color(tone)
+                    .line_clamp(2)
+                    .child(v.text.clone())
+                    .into_any_element()
+            }
         })
     };
-    let ring_tip = login
-        .spend
-        .as_ref()
-        .map(|s| s.tip.clone())
-        .or_else(|| {
-            login
-                .meters
-                .iter()
-                .find(|m| m.kind == "weekly")
-                .map(|m| m.tip.clone())
-        })
-        .or_else(|| login.unknown.as_ref().map(|u| u.tip.clone()))
-        .unwrap_or_default();
+    let ring_tip = if has_plan_usage {
+        meter_ring_tip(&login.meters).or_else(|| login.unknown.as_ref().map(|u| u.tip.clone()))
+    } else {
+        login
+            .spend
+            .as_ref()
+            .map(|s| s.tip.clone())
+            .or_else(|| meter_ring_tip(&login.meters))
+            .or_else(|| login.unknown.as_ref().map(|u| u.tip.clone()))
+    }
+    .unwrap_or_default();
     let ring = crate::highlights::tipped_as(
         div().id(id("ring")).flex_none().size(px(RING)),
         ring_tip,
         gpui_kit::Role::GenericContainer,
     )
-    .child(if let Some(spend) = &login.spend {
-        spend_badge(&spend.badge, colour, p)
-    } else {
-        room_ring(
+    .child(match (has_plan_usage, &login.spend) {
+        (false, Some(spend)) => spend_badge(&spend.badge, colour, p),
+        _ => room_ring(
             login.ring,
             if login.ring.is_some_and(|r| r < 1.) {
                 p.red
@@ -1428,7 +1468,7 @@ fn login_row(
             },
             p,
         )
-        .into_any_element()
+        .into_any_element(),
     });
     // Its own spend, without the "today" the pool's header already says.
     let today = login
@@ -1728,16 +1768,21 @@ fn login_row(
                 .text_color(p.tertiary)
                 .children(login.more.iter().map(|line| div().child(line.clone())))
         });
-        let spend_body = login
-            .spend
-            .as_ref()
-            .map(|s| spend_details(&format!("usage-{key}-{}", login.id), s, dark, p));
+        let spend_body = login.spend.as_ref().map(|s| {
+            spend_details(
+                &format!("usage-{key}-{}", login.id),
+                s,
+                has_plan_usage,
+                dark,
+                p,
+            )
+        });
         below = below
             .children(week)
-            .children(spend_body)
             .children(others)
             .children(foot)
-            .children(more);
+            .children(more)
+            .children(spend_body);
     }
     // A lapsed plan stays listed, so Mike can see it's still there, but
     // faded: it isn't one to act on.
@@ -1786,112 +1831,127 @@ fn spend_dot_colour(provider_key: &str, dark: bool, p: &Palette) -> Hsla {
     }
 }
 
-/// Expanded body for a pay-as-you-go login's spend: a 7-day daily dollar bar
-/// chart and a per-provider/model breakdown below a hairline divider.
-fn spend_details(key: &str, spend: &SpendSummary, dark: bool, p: &Palette) -> AnyElement {
-    let header = h_flex()
-        .items_center()
-        .text_size(px(11.))
-        .line_height(px(14.))
-        .text_color(p.secondary)
-        .child("Spend, last 7 days")
-        .child(div().flex_1())
-        .child(
+/// Expanded body for a login's spend: a 7-day daily dollar bar chart and a
+/// per-provider/model breakdown below a hairline divider.
+fn spend_details(
+    key: &str,
+    spend: &SpendSummary,
+    combined: bool,
+    dark: bool,
+    p: &Palette,
+) -> AnyElement {
+    let paid = spend.has_paid();
+    let chart = (!combined || paid).then(|| {
+        let header = h_flex()
+            .items_center()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(p.secondary)
+            .child(if combined {
+                "Pay-as-you-go, last 7 days"
+            } else {
+                "Spend, last 7 days"
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .font_features(tabular())
+                    .whitespace_nowrap()
+                    .child(spend.week_total.clone()),
+            );
+        let drawn = spend.clone();
+        let (grid, plot, labels, fg, muted) = (p.grid, p.plot, p.secondary, p.fg, p.tertiary);
+        let chart = crate::highlights::tipped_as(
             div()
-                .font_features(tabular())
-                .whitespace_nowrap()
-                .child(spend.week_total.clone()),
-        );
-    let drawn = spend.clone();
-    let (grid, plot, labels, fg, muted) = (p.grid, p.plot, p.secondary, p.fg, p.tertiary);
-    let chart = crate::highlights::tipped_as(
-        div()
-            .id(SharedString::from(format!("{key}-spend-chart")))
-            .w_full(),
-        spend.chart_tip.clone(),
-        gpui_kit::Role::GenericContainer,
-    )
-    .child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                paint_spend_week(
-                    &drawn,
-                    SpendChartStyle {
-                        dark,
-                        grid,
-                        plot,
-                        labels,
-                        fg,
-                        muted,
-                    },
-                    bounds,
-                    window,
-                    cx,
-                );
-            },
+                .id(SharedString::from(format!("{key}-spend-chart")))
+                .w_full(),
+            spend.chart_tip.clone(),
+            gpui_kit::Role::GenericContainer,
         )
-        .w_full()
-        .h(px(66.)),
-    );
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    paint_spend_week(
+                        &drawn,
+                        SpendChartStyle {
+                            dark,
+                            grid,
+                            plot,
+                            labels,
+                            fg,
+                            muted,
+                        },
+                        bounds,
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .w_full()
+            .h(px(66.)),
+        );
+        v_flex().gap(px(4.)).child(header).child(chart)
+    });
     let breakdown = (!spend.breakdown.is_empty()).then(|| {
-        v_flex()
-            .gap(px(5.))
-            .pt(px(6.))
-            .border_t_1()
-            .border_color(p.divider)
-            .children(spend.breakdown.iter().enumerate().map(|(i, row)| {
-                let mut left = h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(5.))
-                    .items_center()
-                    .child(dot(spend_dot_colour(&row.provider_key, dark, p), p))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(p.fg)
-                            .child(row.provider.clone()),
-                    );
-                if let Some(model) = &row.model {
-                    left = left.child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(p.tertiary)
-                            .truncate()
-                            .child(model.clone()),
-                    );
-                }
-                crate::highlights::tipped_as(
-                    h_flex()
-                        .id(SharedString::from(format!("{key}-spend-bk-{i}")))
-                        .gap(px(8.))
-                        .items_center(),
-                    row.tip.clone(),
-                    gpui_kit::Role::GenericContainer,
-                )
-                .child(left)
+        let mut rows = v_flex().gap(px(5.));
+        if !combined || paid {
+            rows = rows.pt(px(6.)).border_t_1().border_color(p.divider);
+        }
+        rows.children(spend.breakdown.iter().enumerate().map(|(i, row)| {
+            let mut left = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(5.))
+                .items_center()
+                .child(dot(spend_dot_colour(&row.provider_key, dark, p), p))
                 .child(
                     div()
                         .flex_none()
                         .text_size(px(11.))
                         .line_height(px(14.))
-                        .font_features(tabular())
-                        .text_color(p.secondary)
-                        .whitespace_nowrap()
-                        .child(row.summary.clone()),
-                )
-            }))
+                        .text_color(p.fg)
+                        .child(row.provider.clone()),
+                );
+            if let Some(model) = &row.model {
+                left = left.child(
+                    div()
+                        .min_w_0()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(p.tertiary)
+                        .truncate()
+                        .child(model.clone()),
+                );
+            }
+            crate::highlights::tipped_as(
+                h_flex()
+                    .id(SharedString::from(format!("{key}-spend-bk-{i}")))
+                    .gap(px(8.))
+                    .items_center(),
+                row.tip.clone(),
+                gpui_kit::Role::GenericContainer,
+            )
+            .child(left)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .font_features(tabular())
+                    .text_color(p.secondary)
+                    .whitespace_nowrap()
+                    .child(row.summary.clone()),
+            )
+        }))
     });
-    v_flex()
-        .gap(px(8.))
-        .child(v_flex().gap(px(4.)).child(header).child(chart))
-        .children(breakdown)
-        .into_any_element()
+    let body = v_flex().gap(px(8.));
+    let body = if combined {
+        body.pt(px(8.)).border_t_1().border_color(p.divider)
+    } else {
+        body
+    };
+    body.children(chart).children(breakdown).into_any_element()
 }
 
 struct SpendChartStyle {

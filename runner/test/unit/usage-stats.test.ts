@@ -434,6 +434,91 @@ test('tally: OpenCode v2 db counts tokens and spend, catches streaming completio
   assert.deepEqual(t2.spendRows(0), []);
 });
 
+function insertV1(
+  db: DatabaseSync,
+  o: {
+    id: string;
+    at: string;
+    provider?: string;
+    model?: string;
+    cost?: number;
+    tokens?: { input?: number; output?: number; reasoning?: number; read?: number; write?: number };
+  },
+): void {
+  const ts = Date.parse(o.at);
+  db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)').run(
+    o.id,
+    's1',
+    ts,
+    ts,
+    JSON.stringify({
+      role: 'assistant',
+      providerID: o.provider ?? '',
+      modelID: o.model ?? '',
+      ...(o.cost !== undefined ? { cost: o.cost } : {}),
+      ...(o.tokens
+        ? {
+            tokens: {
+              input: o.tokens.input ?? 0,
+              output: o.tokens.output ?? 0,
+              reasoning: o.tokens.reasoning ?? 0,
+              cache: { read: o.tokens.read ?? 0, write: o.tokens.write ?? 0 },
+            },
+          }
+        : {}),
+      time: { created: ts, completed: ts + 1000 },
+    }),
+  );
+}
+
+test('tally: an empty OpenCode session_message table beside a populated message table reads message', async () => {
+  const home = tmpDir();
+  const dbFile = path.join(home, 'opencode.db');
+  const dataDir = path.join(home, 'data');
+  fs.mkdirSync(dataDir);
+  const db = createOpencodeV2Db(dbFile);
+  db.exec(`
+    CREATE TABLE message (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      time_created INTEGER NOT NULL,
+      time_updated INTEGER NOT NULL,
+      data TEXT NOT NULL
+    );
+  `);
+  db.close();
+
+  const accounts: TallyAccount[] = [{ id: 'opencode-main', provider: 'opencode', configDir: path.join(home, 'cfg') }];
+  const clock = new FakeClock(NOW);
+  const t = new TokenTally({ dataDir, clock, log: nullLogger, accounts: () => accounts, opencodeDb: dbFile });
+
+  // Both tables empty: session_message is preferred, so there is nothing yet.
+  await t.pass();
+  assert.deepEqual(hoursOf(t, 'opencode-main'), []);
+  assert.deepEqual(t.spendRows(0), []);
+
+  // Rows landing in message later move the tally across to that table rather
+  // than staying anchored on the empty session_message one.
+  const withRows = new DatabaseSync(dbFile);
+  insertV1(withRows, { id: 'go1', at: '2026-10-29T10:05:00Z', provider: 'opencode-go', model: 'kimi-k2-thinking', cost: 0.4, tokens: { input: 100, output: 20, reasoning: 30, read: 500, write: 10 } });
+  insertV1(withRows, { id: 'free1', at: '2026-10-29T10:10:00Z', provider: 'opencode', model: 'seaglass-alpha-free', cost: 0, tokens: { input: 40, output: 10, read: 20 } });
+  withRows.close();
+  const changed = new Date(H('2026-10-29T10:31:00Z'));
+  fs.utimesSync(dbFile, changed, changed);
+
+  await t.pass();
+  assert.deepEqual(hoursOf(t, 'opencode-main'), [[H('2026-10-29T10:00:00Z'), 140, 60, 520, 10]]);
+  assert.deepEqual(t.spendRows(0), [
+    {
+      accountId: 'opencode-main',
+      hours: [
+        [H('2026-10-29T10:00:00Z'), 'opencode', 'seaglass-alpha-free', 0, 70],
+        [H('2026-10-29T10:00:00Z'), 'opencode-go', 'kimi-k2-thinking', 0.4, 660],
+      ],
+    },
+  ]);
+});
+
 test('tally: OpenCode v1 message table fallback and missing db do not throw', async () => {
   const home = tmpDir();
   const dataDir = path.join(home, 'data');

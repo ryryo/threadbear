@@ -488,6 +488,25 @@ Feature: Bot workspace
     Then the Bot's notes show "署名は不要"
     And the Bot's notes do not show "見出しに日付を入れる"
 
+  @bots.sidebar @bots
+  Scenario: Actionable Bot work borrows the Inbox and leaves it when answered
+    Given the app is connected to an isolated Bot Runner
+    And a normal Thread called "Team notes" has a saved reply
+    When I open a quiet Bot conversation
+    And the quiet Bot conversation starts a held reply
+    Then the "Inbox" section lists "Team notes"
+    And the current Bot conversation isn't in the person-facing sections
+    When the held quiet Bot reply finishes
+    Then the current Bot conversation isn't in the person-facing sections
+    When a background task in the current Bot conversation asks before continuing
+    Then the current Bot task is the actionable row in the Inbox
+    When I click the current Bot task row
+    Then an approval card asks to run "printf task-island-fixture"
+    When I press "Allow"
+    Then the current Bot task isn't in the person-facing sections
+    When the current Bot task finishes after its approval
+    Then the current Bot task isn't in the person-facing sections
+
   @bots.requests @bots
   Scenario: The original Bot conversation opens its saved request after a reconnect
     Given the app is connected to an isolated Bot Runner
@@ -646,7 +665,8 @@ Feature: Bot workspace
   Scenario: Teams opened from a Bot thread shows the rest of the roster
     Given the app is connected to an isolated Bot Runner
     And an Editor thread and a Team with Chief Writer are saved
-    When I open the thread "Editor inbox thread"
+    When I search the threads for "Editor inbox thread"
+    And I open the thread "Editor inbox thread"
     And I open the Editor Bot from the thread header
     And I open the Teams page
     Then I can edit the grants for Chief "Writer"

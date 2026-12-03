@@ -2948,9 +2948,19 @@ impl Threadbear {
         let nesting =
             nested.then(|| Rc::new(threadbear_core::nested::Nesting::build(all(), now, &wakes)));
         let shown = all().filter(|t| query.is_empty() || inbox::matches(t, &query));
-        let sections = match &nesting {
-            Some(n) => inbox::sections_nested(shown, now, self.sidebar.order, &wakes, n),
-            None => inbox::sections_ordered(shown, now, self.sidebar.order, &wakes),
+        // Searching is an explicit way to reach a Bot conversation or task;
+        // the unfiltered sidebar otherwise keeps quiet Bot work in the Bots
+        // area. Filtering happens in core so counts and every list caller use
+        // the same rule.
+        let sections = match (&nesting, query.is_empty()) {
+            (Some(n), true) => inbox::sections_nested(shown, now, self.sidebar.order, &wakes, n),
+            (Some(n), false) => {
+                inbox::sections_nested_reachable(shown, now, self.sidebar.order, &wakes, n)
+            }
+            (None, true) => inbox::sections_ordered(shown, now, self.sidebar.order, &wakes),
+            (None, false) => {
+                inbox::sections_ordered_reachable(shown, now, self.sidebar.order, &wakes)
+            }
         };
         let _ = coordinators_on;
         let sections = Rc::new(threadbear_core::section_drag::reorder_sections(

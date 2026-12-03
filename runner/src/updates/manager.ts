@@ -25,7 +25,7 @@ import { cliName } from '../providers.ts';
 const MANAGED: readonly AnyProvider[] = ['claude', 'codex'];
 import { claudeChannel, claudeInstalledVersion, claudeLatestVersion, runClaudeUpdate } from './claude.ts';
 import { CodexCopies, NPM_LATEST, codexPackageVersion, type CodexHold, type CodexResolver, type SurfaceCheck } from './codex.ts';
-import { VERSION_RE, compareVersions, defaultExec, defaultFetchText, type Exec, type FetchText } from './exec.ts';
+import { VERSION_RE, compareVersions, defaultExec, defaultFetchText, macPtyCommand, plainOutput, type Exec, type FetchText } from './exec.ts';
 import { UpdateHistory, type ProviderState, type UpdatesFile } from './history.ts';
 
 export const FIRST_CHECK_MS = 60_000;
@@ -73,7 +73,7 @@ export type CliUpdatesDeps = {
   execPath?: string; // the runner's Node: npm and the fallback codex sit next to it
   random?: () => number;
   // The ACP agents, with the experiment's switch.
-  acp?: { providers: Provider[]; binary(p: Provider): string | undefined; updateArgs(p: Provider): string[] };
+  acp?: { providers: Provider[]; binary(p: Provider): string | undefined; updateArgs(p: Provider): string[]; updateNeedsTerminal?(p: Provider): boolean; updateFailureHint?(p: Provider, output: string): string | undefined };
 };
 
 type UpdateOptions = { version?: string; force?: boolean; bootstrap?: boolean };
@@ -103,7 +103,7 @@ export function versionFromFolder(binary: string): string | undefined {
     // The path as given.
   }
   const dir = path.basename(path.dirname(real));
-  return /^v?(\d+\.\d+(?:\.\d+)*)$/.exec(dir)?.[1];
+  return /^v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?)$/.exec(dir)?.[1];
 }
 
 export class CliUpdates {
@@ -357,6 +357,7 @@ export class CliUpdates {
     const binary = this.d.acp?.binary(p);
     if (!binary) return;
     const r = await this.exec(binary, ['--version'], { timeoutMs: LOOKUP_TIMEOUT_MS });
+    if (r.code !== 0) this.d.log.debug('cli updates: an ACP version check failed', { provider: p, code: r.code, error: r.error });
     const version = (r.code === 0 ? acpVersion(r.stdout) : undefined) ?? versionFromFolder(binary);
     if (version && this.installed[p] !== version) {
       this.installed[p] = version;
@@ -372,12 +373,19 @@ export class CliUpdates {
     this.setUpdate(p, { state: 'running', message: `Updating ${cliName(p)}` });
     await this.refreshAcp(p);
     const before = this.installed[p];
-    const r = await this.exec(binary, this.d.acp!.updateArgs(p), { timeoutMs: ACP_UPDATE_TIMEOUT_MS });
+    const updateArgs = this.d.acp!.updateArgs(p);
+    const pty = this.d.acp?.updateNeedsTerminal?.(p) ? macPtyCommand(binary, updateArgs) : undefined;
+    const r = await this.exec(pty?.command ?? binary, pty?.args ?? updateArgs, { timeoutMs: ACP_UPDATE_TIMEOUT_MS });
     await this.refreshAcp(p);
     const now = this.installed[p];
     if (r.code !== 0) {
+      const output = `${r.stdout}\n${r.stderr}`;
       this.history.append({ at: this.iso(), provider: p, action: 'update', ok: false, message: 'failed', output: r.stderr || r.stdout });
-      return this.finish(p, { state: 'failed', message: failureLine(r.stderr || r.stdout) || `${cliName(p)} didn't update.` });
+      let message = r.error === 'timed out' ? `${cliName(p)} update timed out.` : failureLine(output);
+      if (!message) message = r.code === 130 && this.d.acp?.updateNeedsTerminal?.(p) && !pty ? `${cliName(p)} needs a terminal to update, and this run had none.` : `${cliName(p)} didn't update (exit ${r.code}).`;
+      const hint = this.d.acp?.updateFailureHint?.(p, output);
+      if (hint && !message.includes(hint)) message = `${message} ${hint}`;
+      return this.finish(p, { state: 'failed', message });
     }
     this.history.append({ at: this.iso(), provider: p, action: 'update', ok: true, ...(now ? { version: now } : {}), message: `from ${before ?? 'unknown'}` });
     this.finish(p, { state: now && now !== before ? 'succeeded' : 'unchanged', ...(now ? { targetVersion: now } : {}) });
@@ -829,9 +837,7 @@ export class CliUpdates {
 // "x" and "T" stand in for them, set off by two spaces), and often end on a
 // bare "Failed" after the line with the reason.
 export function failureLine(output: string): string {
-  const lines = output
-    .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g, '')
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
+  const lines = plainOutput(output)
     .split('\n')
     .map((l) => l.replace(/^[^\p{L}\p{N}]+/u, '').replace(/^\S {2,}/, '').trim())
     .filter(Boolean);
