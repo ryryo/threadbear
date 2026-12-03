@@ -55,6 +55,65 @@ Feature: Named Browser profiles in the Browser pane
     And the restored human default tab has sign-in data "human-login"
     And the agent cannot list or read the remembered human default tab
 
+  # Signed fixture only: two loopback origins and inert in-page results. The
+  # automation click is CEF's human-input emulation; direct script and agent
+  # input are the negative cases. No real login, cookie or profile is used.
+  @browser.login_popup @panel.web @web-runtime @web-runtime-fresh
+  Scenario: A human login popup keeps its opener and completes across origins
+    When I open the conversation "Morning brief" in its Browser
+    And I open a fresh normal Browser tab at the popup opener fixture
+    And I mark the popup opener as "default-popup"
+    When I click "#open-login" in the selected Browser page as a person
+    Then the selected Browser tab created one native popup
+    And the selected Browser tab is still its original popup opener document
+    And the selected Browser tab reports popup result "done"
+    And no Browser popups remain active
+    And the selected Browser tab has popup profile data "default-popup"
+
+  @browser.login_popup @browser.profiles @panel.web @web-runtime @web-runtime-fresh
+  Scenario: Login popups inherit the selected named or temporary context
+    When I open the conversation "Morning brief" in its Browser
+    And I create a named Browser profile "Work notes"
+    And I load the popup opener fixture in the selected Browser tab
+    And I mark the popup opener as "named-popup"
+    When I click "#open-login" in the selected Browser page as a person
+    Then the selected Browser tab reports popup result "done"
+    And the selected Browser tab has popup profile data "named-popup"
+    When I open a temporary Browser tab at the popup opener fixture
+    And I mark the popup opener as "temporary-popup"
+    And I click "#open-login" in the selected Browser page as a person
+    Then the selected Browser tab reports popup result "done"
+    And the selected Browser tab has popup profile data "temporary-popup"
+
+  @browser.login_popup @panel.web @web-runtime @web-runtime-fresh
+  Scenario: Scripts, agent input and blank popups cannot open a native popup
+    When I open the conversation "Morning brief" in its Browser
+    And I open a fresh normal Browser tab at the popup opener fixture
+    When a direct script asks for a login popup
+    Then the selected Browser tab created no native popups
+    When the agent opens an ordinary Browser tab at the popup opener fixture
+    And the agent clicks the popup login button
+    Then no Browser popups were created
+    When I open a fresh normal Browser tab at the popup opener fixture
+    And I click "#open-blank" in the selected Browser page as a person
+    Then the selected Browser tab created no native popups
+    And the selected Browser tab is still its original popup opener document
+
+  @browser.login_popup @panel.web @web-runtime @web-runtime-fresh
+  Scenario: Cancellation, nested popups and closing the opener clean up the child
+    When I open the conversation "Morning brief" in its Browser
+    And I open a fresh normal Browser tab at the popup opener fixture
+    When I click "#open-cancel" in the selected Browser page as a person
+    Then the selected Browser tab created one native popup
+    And no Browser popups remain active
+    And the selected Browser tab still reports popup result "waiting"
+    When I click "#open-nested" in the selected Browser page as a person
+    Then the selected Browser tab created two native popups
+    And one Browser popup remains active
+    And the nested popup created no child
+    When I close the selected Browser tab
+    Then no Browser popups remain active
+
   @browser.profiles @panel.web @web-runtime @web-runtime-fresh
   Scenario: Rename a named profile, choose it for new tabs, and remove it after confirming
     Given the Browser has two live tabs in this thread

@@ -9,9 +9,21 @@ import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
 
 type BrowserTab = { id: string; title?: string; url?: string; profile?: string | null; selected?: boolean; loading?: boolean };
+type PopupDump = {
+  pending?: number;
+  active?: number;
+  created?: number;
+  native?: number;
+  popup?: boolean;
+  windowed?: boolean;
+};
 type BrowserDump = Dump & {
   panels?: { browser?: { tabs?: BrowserTab[]; selectedTab?: string | null; notice?: string } };
   composer?: { text?: string };
+  webPanels?: {
+    pages?: { key?: string; popups?: PopupDump }[];
+    browserPopups?: { active?: number; created?: number };
+  };
 };
 type ProfileWorld = ThreadbearWorld & {
   rememberedBrowserTabs?: { id: string; profile?: string | null }[];
@@ -803,4 +815,209 @@ Then('the restored agent ordinary tab cannot read human default sign-in data', a
   const listed = await agentDirect(this, { action: 'list' });
   assert.ok(((listed.tabs as { id: string }[] | undefined) ?? []).some(entry => entry.id === tab.id),
     'the restored agent ordinary tab is absent from the agent list');
+});
+
+
+type PopupCounts = Required<Pick<PopupDump, 'pending' | 'active' | 'created' | 'native'>> & Pick<PopupDump, 'popup' | 'windowed'>;
+
+function popupCounts(state?: PopupDump): PopupCounts {
+  return {
+    pending: state?.pending ?? 0,
+    active: state?.active ?? 0,
+    created: state?.created ?? 0,
+    native: state?.native ?? 0,
+    popup: state?.popup,
+    windowed: state?.windowed,
+  };
+}
+
+async function popupStateFor(world: ProfileWorld, tabId: string): Promise<PopupCounts> {
+  assert.ok(world.directThread, 'the Browser was opened for a thread');
+  const dump = await world.app.dump() as BrowserDump;
+  const key = `browser:${world.directThread}:${tabId}`;
+  const page = dump.webPanels?.pages?.find(candidate => candidate.key === key);
+  return popupCounts(page?.popups);
+}
+
+async function selectedPopupState(world: ProfileWorld): Promise<{ id: string; state: PopupCounts }> {
+  const tab = selectedTab(await world.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has no selected tab');
+  return { id: tab.id, state: await popupStateFor(world, tab.id) };
+}
+
+async function globalPopupState(world: ProfileWorld): Promise<{ active: number; created: number }> {
+  const state = (await world.app.dump() as BrowserDump).webPanels?.browserPopups;
+  return { active: state?.active ?? 0, created: state?.created ?? 0 };
+}
+
+async function openFreshTabAt(world: ProfileWorld, menuTitle: 'Normal tab' | 'Temporary tab', url: string, title: string): Promise<void> {
+  await openProfileMenu(world);
+  const before = browserTabs(await world.app.dump() as BrowserDump).length;
+  await world.app.do({ cmd: 'click', title: menuTitle });
+  await world.until(`a fresh ${menuTitle}`, d => {
+    const tab = selectedTab(d);
+    return tab && browserTabs(d).length > before ? d : undefined;
+  });
+  await world.app.do({ cmd: 'type', text: url, here: true });
+  await world.app.do({ cmd: 'return' });
+  await world.until(`the fresh Browser tab at ${title}`, d => {
+    const tab = selectedTab(d);
+    return tab?.url === url && tab.title === title && tab.loading === false ? d : undefined;
+  }, 25_000);
+}
+
+When('I open a fresh normal Browser tab at the popup opener fixture', async function (this: ProfileWorld) {
+  const url = new URL('/popup', sites().home).href;
+  await openFreshTabAt(this, 'Normal tab', url, 'Popup opener');
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the popup opener tab is selected');
+  this.humanDefaultTab = tab.id;
+  this.humanDefaultUrl = url;
+});
+
+When('I load the popup opener fixture in the selected Browser tab', async function (this: ProfileWorld) {
+  await loadAddress(this, new URL('/popup', sites().home).href, 'Popup opener');
+});
+
+When('I open a temporary Browser tab at the popup opener fixture', async function (this: ProfileWorld) {
+  await openFreshTabAt(this, 'Temporary tab', new URL('/popup', sites().home).href, 'Popup opener');
+});
+
+When('I mark the popup opener as {string}', async function (this: ProfileWorld, mark: string) {
+  await evalSelected(this, `window.popupMark = ${JSON.stringify(mark)}; true`);
+});
+
+When('I click {string} in the selected Browser page as a person', async function (this: ProfileWorld, selector: string) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab, 'the Browser has no selected tab');
+  assert.ok(this.directThread, 'the Browser was opened for a thread');
+  okValue(await this.app.do({
+    cmd: 'webPanel',
+    do: 'click',
+    key: `browser:${this.directThread}:${tab.id}`,
+    selector,
+  }));
+});
+
+When('a direct script asks for a login popup', async function (this: ProfileWorld) {
+  await evalSelected(this, `window.open(${JSON.stringify(`${sites().other}/popup-login/start`)}, 'tb-scripted', 'width=500,height=640'); true`);
+  await sleep(500);
+});
+
+When('the agent opens an ordinary Browser tab at the popup opener fixture', async function (this: ProfileWorld) {
+  const url = new URL('/popup', sites().home).href;
+  const opened = await agentDirect(this, { action: 'open', url });
+  assert.equal(opened.status, 'done', JSON.stringify(opened));
+  this.agentOrdinaryTab = String(opened.tab);
+  this.agentOrdinaryUrl = url;
+  await this.until('the agent popup opener tab loaded', d =>
+    browserTabs(d).some(tab => tab.id === this.agentOrdinaryTab && tab.loading === false) ? d : undefined,
+  25_000);
+});
+
+When('the agent clicks the popup login button', async function (this: ProfileWorld) {
+  const tab = this.agentOrdinaryTab;
+  assert.ok(tab, 'the agent popup opener tab was not opened');
+  const snapshot = await agentDirect(this, { action: 'snapshot', tab });
+  assert.equal(snapshot.status, 'done', JSON.stringify(snapshot));
+  const elements = (snapshot.elements as { ref: string; label?: string }[] | undefined) ?? [];
+  const target = elements.find(element => element.label === 'Start popup login');
+  assert.ok(target, `the popup login button is not in the agent snapshot: ${JSON.stringify(elements).slice(0, 400)}`);
+  const clicked = await agentDirect(this, { action: 'click', tab, ref: target.ref });
+  assert.equal(clicked.status, 'done', JSON.stringify(clicked));
+  await sleep(700);
+});
+
+Then('the selected Browser tab created one native popup', async function (this: ProfileWorld) {
+  const { id } = await selectedPopupState(this);
+  let state = await popupStateFor(this, id);
+  for (let tries = 0; tries < 100 && state.created !== 1; tries += 1) {
+    await sleep(50);
+    state = await popupStateFor(this, id);
+  }
+  assert.equal(state.created, 1, `selected tab popup state: ${JSON.stringify(state)}`);
+  assert.equal(state.native, 1, `the created browser was not native: ${JSON.stringify(state)}`);
+  assert.equal(state.popup, true, `the created browser was not a CEF popup: ${JSON.stringify(state)}`);
+  assert.equal(state.windowed, true, `the created browser had no native window handle: ${JSON.stringify(state)}`);
+});
+
+Then('the selected Browser tab created no native popups', async function (this: ProfileWorld) {
+  const { state } = await selectedPopupState(this);
+  assert.equal(state.created, 0, `selected tab popup state: ${JSON.stringify(state)}`);
+  assert.equal(state.native, 0, `selected tab popup state: ${JSON.stringify(state)}`);
+});
+
+Then('the selected Browser tab created two native popups', async function (this: ProfileWorld) {
+  const { id } = await selectedPopupState(this);
+  let state = await popupStateFor(this, id);
+  for (let tries = 0; tries < 100 && state.created !== 2; tries += 1) {
+    await sleep(50);
+    state = await popupStateFor(this, id);
+  }
+  assert.equal(state.created, 2, `selected tab popup state: ${JSON.stringify(state)}`);
+  assert.equal(state.native, 2, `selected tab popup state: ${JSON.stringify(state)}`);
+});
+
+Then('no Browser popups were created', async function (this: ProfileWorld) {
+  assert.deepEqual(await globalPopupState(this), { active: 0, created: 0 });
+});
+
+Then('no Browser popups remain active', async function (this: ProfileWorld) {
+  let state = await globalPopupState(this);
+  for (let tries = 0; tries < 100 && state.active !== 0; tries += 1) {
+    await sleep(50);
+    state = await globalPopupState(this);
+  }
+  assert.equal(state.active, 0, `global popup state: ${JSON.stringify(state)}`);
+});
+
+Then('one Browser popup remains active', async function (this: ProfileWorld) {
+  let state = await globalPopupState(this);
+  for (let tries = 0; tries < 100 && state.active !== 1; tries += 1) {
+    await sleep(50);
+    state = await globalPopupState(this);
+  }
+  assert.equal(state.active, 1, `global popup state: ${JSON.stringify(state)}`);
+});
+
+Then('the nested popup created no child', async function (this: ProfileWorld) {
+  const before = await selectedPopupState(this);
+  const globalBefore = await globalPopupState(this);
+  await sleep(700);
+  const after = await selectedPopupState(this);
+  const globalAfter = await globalPopupState(this);
+  assert.equal(after.state.created, before.state.created, 'the nested popup created another browser');
+  assert.equal(globalAfter.created, globalBefore.created, 'the nested popup changed the global created count');
+  assert.equal(globalAfter.active, 1, `the parent popup did not remain active: ${JSON.stringify(globalAfter)}`);
+});
+
+Then('the selected Browser tab is still its original popup opener document', async function (this: ProfileWorld) {
+  const tab = selectedTab(await this.app.dump() as BrowserDump);
+  assert.ok(tab?.url, 'the selected Browser tab has an address');
+  assert.equal(new URL(tab.url).pathname, '/popup');
+  assert.equal(await evalSelected(this, `window.openerMarker ?? null`), 'original-document');
+});
+
+Then('the selected Browser tab reports popup result {string}', async function (this: ProfileWorld, result: string) {
+  let value: unknown;
+  for (let tries = 0; tries < 100; tries += 1) {
+    value = await evalSelected(this, `document.getElementById('result')?.textContent ?? null`);
+    if (value === result) return;
+    await sleep(50);
+  }
+  assert.equal(value, result);
+});
+
+Then('the selected Browser tab still reports popup result {string}', async function (this: ProfileWorld, result: string) {
+  assert.equal(await evalSelected(this, `document.getElementById('result')?.textContent ?? null`), result);
+});
+
+Then('the selected Browser tab has popup profile data {string}', async function (this: ProfileWorld, mark: string) {
+  assert.deepEqual(await evalSelected(this, `({
+    local: localStorage.getItem('tb-popup-profile'),
+    cookie: document.cookie.split('; ').find(part => part.startsWith('tb-popup-profile=')) ?? null,
+  })`), {
+    local: mark,
+    cookie: `tb-popup-profile=${encodeURIComponent(mark)}`,
+  });
 });

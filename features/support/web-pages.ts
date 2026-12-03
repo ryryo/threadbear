@@ -80,6 +80,10 @@ function serviceWorkerRoute(req: http.IncomingMessage, res: http.ServerResponse)
 
 type ExtraRoute = (req: http.IncomingMessage, res: http.ServerResponse, base: string) => boolean;
 
+function popupPage(body: string): string {
+  return `<!doctype html><title>Popup fixture</title>${body}`;
+}
+
 function serve(pages: (base: string) => Record<string, string>, extra?: ExtraRoute): Promise<string> {
   return new Promise((resolve, reject) => {
     let base = '';
@@ -233,9 +237,56 @@ function authRoute(
 }
 
 export async function startSites(): Promise<Sites> {
+  // The popup fixture's redirect chain crosses the two loopback origins. The
+  // other site's server starts before the home port is known, so the route
+  // reads this value when a request arrives, never at startup.
+  let popupHome = '';
+  const popupRoute = (req: http.IncomingMessage, res: http.ServerResponse): boolean => {
+    const pathname = (req.url ?? '').split('?')[0];
+    if (!pathname.startsWith('/popup-login/')) return false;
+    const html = (body: string, headers: Record<string, string> = {}) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...headers });
+      res.end(body);
+    };
+    switch (pathname) {
+      case '/popup-login/start':
+        if (!popupHome) break;
+        res.writeHead(302, { location: `${popupHome}/popup-login/middle`, 'cache-control': 'no-store' });
+        res.end();
+        return true;
+      case '/popup-login/middle':
+        if (!popupHome) break;
+        res.writeHead(302, { location: `${popupHome}/popup-login/finish`, 'cache-control': 'no-store' });
+        res.end();
+        return true;
+      case '/popup-login/finish':
+        html(popupPage(`<script>
+          const mark = window.opener?.popupMark ?? 'same-context';
+          localStorage.setItem('tb-popup-profile', mark);
+          document.cookie = 'tb-popup-profile=' + encodeURIComponent(mark) + '; Path=/; Max-Age=3600';
+          window.opener?.popupResult?.('done');
+          window.close();
+        </script><p id="result">done</p>`));
+        return true;
+      case '/popup-login/cancel':
+        html(popupPage('<script>window.close()</script><p id="result">cancelled</p>'));
+        return true;
+      case '/popup-login/nested':
+        if (!popupHome) break;
+        html(popupPage(`<script>
+          window.open('${popupHome}/popup-login/finish', 'nested', 'width=420,height=360');
+        </script><p id="result">nested tried</p>`));
+        return true;
+      default:
+        break;
+    }
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('not here');
+    return true;
+  };
   const other = await serve(
     () => ({ '/video': '<!doctype html><title>Video</title><p>A video on another site.</p>', '/docs': '<!doctype html><title>Docs</title>' }),
-    serviceWorkerRoute,
+    (req, res) => popupRoute(req, res) || serviceWorkerRoute(req, res),
   );
   const counts: DownloadCounts = { attachment: 0, redirect: 0, target: 0, auth: 0, authorization: 0, slow: 0, wrongSize: 0, noLength: 0 };
   const authCounts: AuthCounts = { challenges: 0, accepted: 0, rejected: 0 };
@@ -296,6 +347,31 @@ document.getElementById('late-link').onclick = () => {
 <div style="height:900px"></div>
 <button id="colored-pick" type="button" style="appearance:none;display:block;width:144px;height:48px;padding:0;border:0;background:rgb(24,167,85);color:white" onclick="this.dataset.activations = String(1 + Number(this.dataset.activations || 0))">Colored button</button>
 <div style="height:400px"></div>`,
+    '/popup': `<!doctype html><title>Popup opener</title><body style="font:14px -apple-system,system-ui;padding:16px">
+<p id="result">waiting</p>
+<p><button id="open-login" type="button">Start popup login</button></p>
+<p><button id="open-cancel" type="button">Start cancelled popup login</button></p>
+<p><button id="open-nested" type="button">Start nested popup login</button></p>
+<p><button id="open-blank" type="button">Start blank popup</button></p>
+<script>
+window.openerMarker = 'original-document';
+window.popupResult = (value) => {
+  document.getElementById('result').textContent = value;
+  document.title = 'Popup ' + value;
+};
+document.getElementById('open-login').onclick = () => {
+  window.open('${other}/popup-login/start', 'tb-login', 'width=500,height=640');
+};
+document.getElementById('open-cancel').onclick = () => {
+  window.open('${other}/popup-login/cancel', 'tb-login-cancel', 'width=500,height=640');
+};
+document.getElementById('open-nested').onclick = () => {
+  window.open('${other}/popup-login/nested', 'tb-login-nested', 'width=500,height=640');
+};
+document.getElementById('open-blank').onclick = () => {
+  window.open('about:blank', 'tb-blank', 'width=500,height=640');
+};
+</script>`,
     '/second': '<!doctype html><title>Second page</title><p>The site\'s second page.</p>',
     // Buttons at known places, and every press the page gets with where it
     // landed, for features/tools/panel-hits.ts.
@@ -308,8 +384,9 @@ addEventListener('mousedown', (e) => hits.push({ x: e.clientX, y: e.clientY, on:
 </script>`,
   }), (req, res) => {
     if (req.url === '/browser-language') browserLanguage = req.headers['accept-language'];
-    return downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res) || serviceWorkerRoute(req, res);
+    return downloadRoute(counts, req, res) || authRoute(authCounts, authUser, authPassword, req, res) || popupRoute(req, res) || serviceWorkerRoute(req, res);
   });
+  popupHome = home;
   const dashboard = await serve(() => ({
     '/': `<!doctype html><title>Waiting for credentials</title><body style="font:14px -apple-system,system-ui;padding:16px">
 <p><a id="docs" href="${other}/docs">Convex's docs</a></p>

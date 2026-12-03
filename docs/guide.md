@@ -514,6 +514,13 @@ conversation's choice for new tabs, or removes an unused one after you
 confirm. The plus button opens a tab in the starred profile when you chose
 one, and a normal tab otherwise. **Normal tab** always opens a normal tab.
 
+On Mac, when you click a sign-in control that asks for a real popup window,
+Browser opens it as a small Chromium window instead of moving your tab. The
+popup keeps the tab as its opener and uses the same normal, named or
+temporary profile, so the site can return its result to the original page.
+Closing the original tab closes the popup. A popup opened without your click,
+a blank popup, a non-web address or a popup inside another popup is refused.
+
 Removing a profile takes it off your list but keeps its site data on disk, so
 cookies and sign-ins aren't deleted. Close its tabs and stop using it for new
 tabs first. Renaming doesn't move or delete any site data. To sign out of a

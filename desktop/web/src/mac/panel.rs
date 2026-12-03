@@ -33,7 +33,9 @@ use super::host::{
     tb_view_note_input, tb_view_picture_size, tb_view_remove, tb_view_set_frame,
     tb_view_set_hidden, tb_view_set_parent, tb_view_watch_input, tb_view_wrap_browser,
 };
-use crate::panel_rules::{browse, popup, site, Browse, Event, Kind, LeaveGate, Popup};
+use crate::panel_rules::{
+    browse, browser_popup, popup, site, Browse, BrowserPopup, Event, Kind, LeaveGate, Popup,
+};
 use cef::*;
 use futures::channel::{mpsc, oneshot};
 use serde_json::{json, Value as Json};
@@ -74,6 +76,7 @@ mod live_files;
 mod live_prompts;
 mod owned_download;
 mod pdf_print;
+mod popup;
 pub(crate) mod profile_host;
 mod prompts;
 
@@ -150,6 +153,8 @@ pub(crate) struct Shared {
     /// than running its scripts without them.
     required: Mutex<Vec<i32>>,
     gone: AtomicBool,
+    /// Browser pages only: the native popup children this opener owns.
+    popups: Arc<popup::PopupRegistry>,
 }
 
 impl Shared {
@@ -161,6 +166,19 @@ impl Shared {
 
     fn unattended(&self) -> bool {
         self.browsing && self.input_count() == self.direct_input.load(Ordering::Acquire)
+    }
+
+    /// Ends this opener's popup ownership. Close calls happen after the
+    /// registry lock is released because CEF may answer them synchronously.
+    fn close_popups(&self, owner_closing: bool) {
+        let browsers = if owner_closing {
+            self.popups.invalidate_owner()
+        } else {
+            self.popups.advance()
+        };
+        for browser in browsers {
+            popup::close_browser(browser);
+        }
     }
 
     fn send(&self, event: Event) {
@@ -369,6 +387,11 @@ fn panel_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, Client) 
 pub(crate) fn release_contexts() {
     BROWSER_CONTEXT.take();
     CONVEX_CONTEXT.take();
+}
+
+/// Content-free popup counts for the automation dump.
+pub fn popup_runtime_dump() -> Json {
+    popup::runtime_json()
 }
 
 /// One opaque receipt for an app-owned Browser transfer. It is minted by the
@@ -653,6 +676,7 @@ impl PanelPage {
             load_after: Mutex::new(None),
             required: Mutex::new(Vec::new()),
             gone: AtomicBool::new(false),
+            popups: Arc::new(popup::PopupRegistry::default()),
         });
         if matches!(&kind, Kind::Browser) {
             let page = prompts::PageId::new(NEXT_PAGE.fetch_add(1, Ordering::Relaxed));
@@ -2155,6 +2179,11 @@ impl PanelPage {
         }
     }
 
+    /// Content-free popup lifecycle metadata for the automation dump.
+    pub fn popup_dump(&self) -> Json {
+        popup::snapshot_json(self.shared.popups.snapshot())
+    }
+
     /// Whether this page can have the human inspector at all. Only a Browser
     /// page may: a sealed preview, the Convex dashboard and a patch panel keep
     /// their own kinds and are refused here as well as by the menu.
@@ -2243,6 +2272,7 @@ impl Drop for PanelPage {
             events.take();
         }
         self.shared.fail_calls("its page closed");
+        self.shared.close_popups(true);
         // Its observer goes while the page it watches is still there.
         self.observer = None;
         // A child page ends when its view goes. CloseBrowser would ask the
@@ -2424,6 +2454,11 @@ wrap_request_handler! {
             }
             let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
             if self.shared.browsing {
+                // An opener that navigates away can no longer receive the
+                // child's result, so its popup ownership ends with the old
+                // document. The child itself is a different browser and is
+                // not governed by this opener handler.
+                self.shared.close_popups(false);
                 return i32::from(site(&url).is_none() && url != "about:blank");
             }
             match browse(&url, &self.shared.home(), &self.shared.own(), self.shared.convex, user_gesture == 1, is_redirect == 1) {
@@ -2486,22 +2521,22 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
-        // No new windows: a click's to another site leaves, one on the same
-        // site loads in this view (WebPanelPool's createWebViewWith), and a
-        // script's own is dropped (panel_rules::popup).
+        // Browser pages may use CEF's native popup only for a person's real
+        // window/popup disposition. Other panels and ordinary tab dispositions
+        // keep the established leave/load-here rules.
         fn on_before_popup(
             &self,
             browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _popup_id: c_int,
+            popup_id: c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition,
+            target_disposition: WindowOpenDisposition,
             user_gesture: c_int,
             _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut c_int>,
         ) -> c_int {
@@ -2512,6 +2547,46 @@ wrap_life_span_handler! {
             } else {
                 self.shared.home()
             };
+            if self.shared.browsing {
+                let real_window = target_disposition == WindowOpenDisposition::NEW_POPUP
+                    || target_disposition == WindowOpenDisposition::NEW_WINDOW;
+                match browser_popup(&url, &home, real_window, user_gesture == 1) {
+                    BrowserPopup::Native => {
+                        if self.shared.gone.load(Ordering::Acquire)
+                            || self.shared.popups.invalidated()
+                        {
+                            return 1;
+                        }
+                        let (Some(window_info), Some(client_slot)) = (window_info, client) else {
+                            return 1;
+                        };
+                        let Some(generation) = self.shared.popups.begin(popup_id) else {
+                            return 1;
+                        };
+                        popup::native_window_info(window_info);
+                        if let Some(settings) = settings {
+                            // Only this dedicated child may close itself from
+                            // script; the opener and app window close paths do
+                            // not change. `no_javascript_access` is CEF's own.
+                            settings.javascript_close_windows = State::ENABLED;
+                        }
+                        *client_slot = Some(popup::client(
+                            self.shared.popups.clone(),
+                            popup_id,
+                            generation,
+                        ));
+                        return 0;
+                    }
+                    BrowserPopup::Existing(Popup::Leave) => self.shared.leave(url),
+                    BrowserPopup::Existing(Popup::LoadHere) => {
+                        if let Some(frame) = browser.and_then(|b| b.main_frame()) {
+                            frame.load_url(Some(&CefString::from(url.as_str())));
+                        }
+                    }
+                    BrowserPopup::Existing(Popup::Drop) | BrowserPopup::Drop => {}
+                }
+                return 1;
+            }
             match popup(&url, &home, self.shared.convex, user_gesture == 1) {
                 Popup::Leave => self.shared.leave(url),
                 Popup::LoadHere => {
@@ -2522,6 +2597,10 @@ wrap_life_span_handler! {
                 Popup::Drop => {}
             }
             1
+        }
+
+        fn on_before_popup_aborted(&self, _browser: Option<&mut Browser>, popup_id: c_int) {
+            self.shared.popups.aborted(popup_id);
         }
 
         // Never the window the page is in: a close asked for any other way

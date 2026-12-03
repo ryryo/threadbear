@@ -4861,6 +4861,7 @@ fn page_dump(key: &str, kept: Option<&Kept>, frame: u64) -> Value {
                 "slot": [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)],
                 "frame": [x, y, w, h],
                 "picture": k.page.picture_size().map(|(w, h)| json!([w, h])),
+                "popups": k.page.popup_dump(),
             })
         }
     }
@@ -4875,6 +4876,7 @@ pub(crate) fn dump(cx: &App) -> Value {
     let frame = frame_now();
     json!({
         "pages": p.pages.iter().map(|k| page_dump(&k.key, Some(k), frame)).collect::<Vec<_>>(),
+        "browserPopups": threadbear_web::popup_runtime_dump(),
         "left": p.left,
         "covered": p.covered,
         // Why a page couldn't be made, by its key.

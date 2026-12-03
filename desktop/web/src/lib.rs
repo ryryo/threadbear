@@ -61,7 +61,8 @@ pub use mac::panel::profile_host::{PreparedPage, ProfileHost, ProfileHostError, 
 pub use mac::panel::PanelPage;
 #[cfg(target_os = "macos")]
 pub use mac::panel::{
-    OwnedDownloadArtifact, OwnedDownloadId, OwnedDownloadRefusal, OwnedDownloadStatus,
+    popup_runtime_dump, OwnedDownloadArtifact, OwnedDownloadId, OwnedDownloadRefusal,
+    OwnedDownloadStatus,
 };
 
 /// One report from CEF's own find-in-page (`cef_browser_host_t::find` and
@@ -244,6 +245,11 @@ mod elsewhere {
         String::new()
     }
 
+    /// No popup children exist without the macOS runtime.
+    pub fn popup_runtime_dump() -> serde_json::Value {
+        serde_json::json!({ "active": 0, "created": 0 })
+    }
+
     /// A web panel's page (mac/panel.rs has the real one). There's no
     /// runtime here to make one, so none is ever made.
     pub struct PanelPage(());
@@ -297,6 +303,16 @@ mod elsewhere {
         }
         pub fn is_browser_page(&self) -> bool {
             false
+        }
+        pub fn popup_dump(&self) -> serde_json::Value {
+            serde_json::json!({
+                "pending": 0,
+                "active": 0,
+                "created": 0,
+                "native": 0,
+                "popup": false,
+                "windowed": false,
+            })
         }
         pub fn show_dev_tools(&self) -> bool {
             false

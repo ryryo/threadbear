@@ -147,6 +147,35 @@ pub fn popup(url: &str, home: &str, convex: bool, gesture: bool) -> Popup {
     }
 }
 
+/// What a Browser pane's request for a new window does. `real_window` is
+/// only CEF's popup/window dispositions, never an ordinary foreground or
+/// background tab disposition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPopup {
+    /// Chromium may create the native popup with this page as opener.
+    Native,
+    /// The existing Browser-pane behavior for an ordinary tab disposition.
+    Existing(Popup),
+    /// Nothing happens.
+    Drop,
+}
+
+/// A Browser pane new-window request. Real window/popup dispositions may use
+/// Chromium's native popup only for a person's HTTP(S) request. Every other
+/// disposition keeps the panel's established behavior exactly; a failed real
+/// window request never falls back to loading in the opener.
+pub fn browser_popup(url: &str, home: &str, real_window: bool, gesture: bool) -> BrowserPopup {
+    if real_window {
+        if gesture && site(url).is_some() {
+            BrowserPopup::Native
+        } else {
+            BrowserPopup::Drop
+        }
+    } else {
+        BrowserPopup::Existing(popup(url, home, false, gesture))
+    }
+}
+
 /// How often a panel may send a page to the browser: once a second at most,
 /// however fast its clicks come (each click is a gesture, so a page could
 /// turn every one into a new window).
@@ -370,5 +399,55 @@ mod tests {
         assert!(gate.allow(start, 1));
         assert!(gate.allow(start + ms(1200), 2));
         assert!(!gate.allow(start + ms(2400), 2));
+    }
+
+    #[test]
+    fn browser_real_window_popup_needs_a_person_and_http() {
+        let home = site("http://localhost:3000/").unwrap();
+        assert_eq!(
+            browser_popup("https://login.example.com/start", &home, true, true),
+            BrowserPopup::Native,
+            "a person's real window may cross origins in Chromium"
+        );
+        assert_eq!(
+            browser_popup("https://login.example.com/start", &home, true, false),
+            BrowserPopup::Drop
+        );
+        for url in [
+            "about:blank",
+            "file:///etc/hosts",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                browser_popup(url, &home, true, true),
+                BrowserPopup::Drop,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn browser_tab_dispositions_keep_existing_popup_rules() {
+        let home = site("http://localhost:3000/").unwrap();
+        assert_eq!(
+            browser_popup("http://localhost:3000/next", &home, false, true),
+            BrowserPopup::Existing(Popup::LoadHere)
+        );
+        let other = "http://localhost:3001/other";
+        let target_home = site(other).unwrap();
+        assert_eq!(
+            browser_popup(other, &target_home, false, true),
+            BrowserPopup::Existing(Popup::LoadHere),
+            "the Browser pane passes the target's own site, preserving load-here"
+        );
+        assert_eq!(
+            browser_popup("http://localhost:3000/next", &home, false, false),
+            BrowserPopup::Existing(Popup::Drop)
+        );
+        assert_eq!(
+            browser_popup("about:blank", &home, false, true),
+            BrowserPopup::Existing(Popup::Drop)
+        );
     }
 }

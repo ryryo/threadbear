@@ -454,6 +454,52 @@ The direct Browser route exposes the same access narrowly:
 - No request mutates the global/default profile. Errors name no other
   conversation's profiles or metadata.
 
+### Browser login popups on macOS
+
+On macOS, a page in the embedded Browser pane may use Chromium's native popup
+path for a genuine person-initiated `window.open` whose disposition is a real
+popup or window. This is the only case that makes a popup browser. Ordinary
+foreground/background tab dispositions keep the existing in-place Browser-pane
+behavior, and non-Browser web panels keep their existing popup rules.
+
+The native case is limited to HTTP(S) target URLs with `user_gesture` set and
+with current human input on the opener page. A scripted open, DevTools-direct
+or agent input, a background-agent page, a nested popup, and `file:`, `data:`,
+`javascript:` or other non-HTTP(S) targets are refused. `about:blank` is not
+accepted as an initial popup target: refusing it preserves the opener rather
+than navigating it away, and the flow must use an HTTP(S) first document. The
+app does not replace `window.open` with a separately created browser, a
+same-tab redirect or a shared replacement context.
+
+When CEF accepts the popup, Chromium creates it with the opener as its opener
+and the opener's exact request context. The app supplies a dedicated child
+client and a native-window `WindowInfo` without a parent view. The child has
+no panel bridge, app binding, agent action route, credential handler or access
+to the main window's close path. CEF's `no_javascript_access` value is left
+unchanged. The child request handler allows main-frame HTTP(S) navigations
+across origins, including redirects, inside the popup and never sends them to
+the system browser; it refuses non-HTTP(S) main-frame navigations. The child
+lifespan handler refuses nested popups.
+
+The opener owns a bounded set of popup attempts, keyed by CEF's popup id and
+then browser id. At most four popup browsers may be created for one opener
+page. `OnBeforePopupAborted` removes only that pending popup id;
+`OnBeforeClose` removes only that active browser id. Closing the user- or
+script-owned child is allowed for the child window alone. The opener's main
+frame navigation, tab close, thread close or app shutdown invalidates the
+owner and closes active children without waiting on callbacks while holding
+their lock; late-created children are closed immediately. No orphan popup may
+outlive those owner lifecycle events.
+
+Threadbear never captures or parses authorization codes, cookies, URL query or
+fragment strings, or `postMessage` contents. The signed fixture proves only
+the browser relationship and an in-page synthetic result: the opener remains
+on its original document, the popup completes a loopback cross-origin
+redirect and the page itself reports completion. The popup mechanism does not
+expose the human persistent normal profile to direct agent list, read,
+screenshot, diagnostic, attachment or action commands; package one's privacy
+boundary still applies.
+
 ### Resetting one Browser origin's site data
 
 The GPUI Mac app's Browser tab bar has a person-only **Reset site data**
