@@ -68,7 +68,7 @@ export class BotScheduleTargets {
     if (!previous && raises(runner.accessOf(threadId), ceiling)) {
       throw new RpcError(ErrorCode.notAllowed, 'The scheduled Bot conversation is above the saved permission limit.');
     }
-    const { turnId, scheduledRevision } = previous ?? runner.sendScheduled(threadId, text, schedule.id, run, since, undefined, ceiling, policy.revision);
+    const { turnId, scheduledRevision } = previous ?? runner.sendScheduled(threadId, text, schedule.id, run, since, undefined, ceiling, undefined, policy.revision);
     return { threadId, turnId, settingsRevision: scheduledRevision ?? policy.revision };
   }
 

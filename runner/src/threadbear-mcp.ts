@@ -822,9 +822,9 @@ export function buildThreadbearTools(
   };
   async function confirmMessage(name: 'send_message' | 'message_bot', id: string, head: string, text: string, signal?: AbortSignal): Promise<{ ceiling: PermissionMode; sender: Authority | undefined }> {
     const sender = await restricted();
-    const before = (await accessOf(id)).mode;
-    await confirm(name, await sendReason(id, sender), { threadId: id, from: head.trim(), text }, signal);
-    const ceiling = sender ? asCeiling(higherOf(sender.mode, lowerOf(before, (await accessOf(id)).mode))) : 'full';
+    const before = await accessOf(id);
+    await confirm(name, await sendReason(id, sender, 'Send a message to', before), { threadId: id, from: head.trim(), text }, signal);
+    const ceiling = sender ? asCeiling(higherOf(sender.mode, lowerOf(before.mode, (await accessOf(id)).mode))) : 'full';
     // Lowered while the card or the lookups waited (finding 226): not sent,
     // as the message would go at the access it had. A raise keeps the
     // ceiling worked out above.

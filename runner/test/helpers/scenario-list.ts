@@ -36,7 +36,7 @@ export const SCENARIOS: Scenario[] = [
       p.say('The doorbell is live, and the inbox thread knows.');
       p.endTurn({ needs: 'nothing' });
       p.send('[Sent by the agent in the thread "Email inbox" (a5be0d95)]\n\nNothing here blocks you. Two things from this side, as input:\n\n1. One field on the turn.\n2. A sandbox for outside events.');
-      p.say('Noted, nothing to change.
+      p.say('Noted, nothing to change.');
       p.endTurn({ needs: 'nothing' });
     },
   },

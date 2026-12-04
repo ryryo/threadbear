@@ -1,5 +1,6 @@
 import type { Folded } from './folded-message';
 import { go, threadPath } from './route';
+import { msg, useMessages } from 'gt-react';
 import * as Icon from './icons';
 
 // A schedule's or another thread's message as one line (folded-message.ts):
@@ -8,6 +9,7 @@ import * as Icon from './icons';
 // that thread when it's one of Mike's here. fullId: the whole id for an
 // id's start, if it's known.
 export function FoldedLine({ folded, onOpen, fullId }: { folded: Folded; onOpen: () => void; fullId: (id: string) => string | undefined }) {
+  const translate = useMessages();
   const id = folded.kind === 'agent' ? fullId(folded.threadId) : undefined;
   const name = folded.title || (folded.kind === 'agent' ? folded.threadId : '');
   return (
@@ -15,7 +17,7 @@ export function FoldedLine({ folded, onOpen, fullId }: { folded: Folded; onOpen:
       className="folded-msg"
       role="button"
       tabIndex={0}
-      title="Show the whole message"
+      title={translate(msg("Show the whole message"))}
       onClick={onOpen}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;

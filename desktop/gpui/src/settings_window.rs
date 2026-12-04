@@ -467,9 +467,8 @@ impl SettingsWindow {
         cx.set_global(SettingsApp(app.clone()));
         let instructions =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(instructions_placeholder()));
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(threadbear_core::tr!("Search"))
-        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(threadbear_core::tr!("Search")));
         let mut subs = vec![
             cx.subscribe_in(&instructions, window, |this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) && !this.filling {

@@ -349,7 +349,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
         {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={linkTo} /> : null}
         <div className="msg schedule-card">
           {foldBack ? (
-            <button type="button" className="schedule-card-head fold-back" onClick={foldBack} title="Fold to one line">
+            <button type="button" className="schedule-card-head fold-back" onClick={foldBack} title={translate(msg("Fold to one line"))}>
               <Icon.Clock />
               {card.label}
               <Icon.ChevronDown />
@@ -372,7 +372,7 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
       {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={linkTo} /> : null}
       <div className={`msg ${m.role}`}>
         {from && foldBack ? (
-          <button type="button" className="origin fold-back" onClick={foldBack} title="Fold to one line">
+          <button type="button" className="origin fold-back" onClick={foldBack} title={translate(msg("Fold to one line"))}>
             {from.who}
             <Icon.ChevronDown />
           </button>

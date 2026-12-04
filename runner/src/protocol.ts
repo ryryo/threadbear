@@ -916,7 +916,6 @@ type BotCreationResultEvent = {
 
 // Persisted event bodies, without the envelope.
 export type EventBody =
-  // eslint-disable-next-line mikecann-lint/prefer-kind-discriminant -- Persisted events use the wire type field.
   | { type: 'bot.kickoff'; stage?: 'dispatch' | 'cancelled' }
   | BotCreationResultEvent
   | { type: 'review.updated'; review: DesignReview }

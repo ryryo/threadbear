@@ -885,7 +885,9 @@ export const botConversations = query({
     const threads = await ctx.db.query('threads').withIndex('by_bot_conversation', q =>
       q.eq('runnerId', ref.runnerId).eq('botLink.botId', botId).eq('botLink.groupId', undefined)
         .eq('botLink.taskId', undefined).eq('archivedAt', undefined))
-      .order('desc').take(50);
+      .order('desc').take(50 + 1);
+    // A Bot with more open conversations than the cap lists its newest 50;
+    // ones past it stay open but off the list.
     return threads.filter(thread => thread.view !== 'den').map(thread => ({ id: thread.threadId, title: thread.title }));
   },
 });

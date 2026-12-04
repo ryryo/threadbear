@@ -1,4 +1,9 @@
 {
+  "convex/botWorkspaceMoves.ts": {
+    "mikecann-lint/no-filter-after-take": {
+      "count": 1
+    }
+  },
   "convex/boxMachine.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
@@ -98,7 +103,7 @@
       "count": 4
     },
     "mikecann-lint/no-filter-after-take": {
-      "count": 3
+      "count": 4
     }
   },
   "convex/projectHeads.ts": {

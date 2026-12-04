@@ -55,6 +55,7 @@ function checkout() {
       'web:test': logCmd('web-tests'),
       lint: 'true',
       'lint:files': 'true',
+      'lint:mock-runner': 'true',
     },
   }));
   put('node_modules/.keep', '');

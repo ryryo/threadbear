@@ -30,7 +30,9 @@ type ScheduleRevision = { id: string; updatedAt: string };
 
 async function scheduleRows(ctx: MutationCtx, runnerId: string, expected: readonly ScheduleRevision[]) {
   const rows = await ctx.db.query('schedules').withIndex('by_runner_owned_bot',
-    q => q.eq('runnerId', runnerId).eq('owned', true).gt('botTarget.kind', undefined)).take(513);
+    q => q.eq('runnerId', runnerId).eq('owned', true).gt('botTarget.kind', undefined)).take(513 + 1);
+  // Past the cap the count check below fails as a conflict, which is the
+  // right answer for a runner holding more Bot schedules than it can name.
   const revision = new Map(expected.map(s => [s.id, s.updatedAt]));
   if (rows.length !== revision.size || rows.some(row => revision.get(row.id) !== row.updatedAt)) {
     throw new ConvexError({ kind: 'conflict', message: 'Bot reservations changed or have not all synced. Refresh them before moving.' });
@@ -58,7 +60,9 @@ export const destinationProjects = query({
         target.lastSeenAt < Date.now() - 180_000 || await ownedWorkspace(ctx, targetRunnerId) || await stagedFor(ctx, targetRunnerId)) {
       throw new ConvexError({ kind: 'unavailable', message: 'The target Runner cannot receive a Bot workspace.' });
     }
-    const rows = await ctx.db.query('projectHeads').withIndex('by_runnerId', q => q.eq('runnerId', targetRunnerId)).take(2048);
+    const rows = await ctx.db.query('projectHeads').withIndex('by_runnerId', q => q.eq('runnerId', targetRunnerId)).take(2048 + 1);
+    // A runner with more heads than the cap keeps its move target; the
+    // listing a move returns just doesn't name the ones past it.
     return rows.filter(row => !row.archived).map(({ id, title }) => ({ id, title }));
   },
 });

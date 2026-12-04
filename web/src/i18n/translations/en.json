@@ -1,5 +1,6 @@
 {
   "f344446f3e550d2c": "Untitled",
+  "dd650ed29ebc0f01": "Fold to one line",
   "1c7fe749139ad52b": "Back to the threads",
   "de52c86bbe33912f": "Read the pending design reviews and answer",
   "258d16c1554b734c": "Copy link",
@@ -34,6 +35,7 @@
   "5ef6a0a3f2f7a150": "Signing in…",
   "146bfa084590db68": "This browser’s sign-in has expired or been revoked.",
   "1e593cfa7edf96a1": "This browser isn’t signed in yet.",
+  "52a0c5d74807271e": "Sign in with Threadbear",
   "d4eb7abf1b05ed08": "On the Mac, open Threadbear, then Settings › Phone & browser › Open signed in.",
   "0182b180a6a39193": "It opens this site in your browser, signed in. From a terminal instead, in the repo:",
   "130b2da9cad4c04e": "(add a flag for a code to scan on another device)",
@@ -120,6 +122,7 @@
   "c6e3baaa4bb18b77": "Bot request",
   "24e37ad06228ab4d": "An earlier message didn’t send:",
   "5a8b7ed8982653e0": "Dismiss",
+  "4898182d68abb91d": "Show the whole message",
   "2f035ab0520c7a86": "now",
   "3618302947c280f0": "{count}m",
   "d4b90e93332d4587": "{count}h",
