@@ -278,6 +278,7 @@ mod elsewhere {
             rx
         }
         pub fn load(&self, _url: &str) {}
+        pub fn visit(&self, _url: &str) {}
         pub fn reload(&self) {}
         pub fn reload_current(&self) {}
         pub fn reload_without_cache(&self) {}

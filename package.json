@@ -17,8 +17,9 @@
     "web:test": "node scripts/i18n-check-web-android.ts && node --test web/src/*.test.ts",
     "web:deploy": "static-hosting deploy --dist web/dist --build-command 'npm run web:build'",
     "web:sign-in": "swift web/scripts/sign-in.swift",
-    "lint": "eslint . --max-warnings 0",
+    "lint": "eslint . --max-warnings 0 --pass-on-unpruned-suppressions",
     "lint:files": "eslint --max-warnings 0 --no-warn-ignored --pass-on-unpruned-suppressions",
+    "lint:mock-runner": "eslint --no-config-lookup --rule no-duplicate-case:error --rule no-dupe-keys:error mock-runner/*.mjs",
     "web:i18n:generate": "gt generate --config web/gt.config.json --omit-config-ids"
   },
   "dependencies": {
@@ -26,6 +27,9 @@
     "@convex-dev/static-hosting": "0.2.1",
     "convex": "1.49.0",
     "gt-react": "11.4.18",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm": "3.1.0",
+    "micromark-extension-gfm": "3.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
@@ -38,7 +42,7 @@
     "@vitejs/plugin-react": "6.1.2",
     "eslint": "10.15.0",
     "gt": "2.27.0",
-    "mikecann-lint": "0.3.0",
+    "mikecann-lint": "0.7.0",
     "typescript": "7.0.2",
     "vite": "8.3.5"
   }

@@ -10,8 +10,14 @@ the release brings and asks, and runs nothing from it until they say go
 install's default mode (`defaults.permissionMode` in `runner.json`, full
 access when it isn't set), so on Ask before edits, on Codex's Auto (which
 asks before edits and runs commands in a read-only sandbox), or when
-Claude's Auto check stops a step, that step waits for them on a card
-first: carry on with what you can and say what's waiting. If they say they don't want
+Claude's Auto classifier stops a step, that step waits for them on a card
+first: carry on with what you can and say what's waiting. Note that Claude's
+Ask and Auto modes also run every shell command inside macOS's Seatbelt
+sandbox (to keep runner secrets and `.threadbear/` out of reach), and a
+command that fails inside that sandbox doesn't pop a Claude approval card:
+full local `./check.sh` runs fail fast there, and `tb land` instead checks
+conflicts locally and puts up a Threadbear approval card to run the landing
+check and move `main` outside the sandbox. If they say they don't want
 these threads, or want them less often, change `releases.bringIn` in
 `runner.json` (a number of days, `"important"` or `"off"`).
 A thread started by Let's Discuss uses section 1 to talk the release
@@ -210,14 +216,25 @@ settings (`runner.json`) aren't part of the merge. Check they still work
 against Mike's changes (docs/protocol/patches.md, "Patches", says what a patch can
 use), and fix them if not.
 
-Then run `./check.sh --all` and wait for it to pass before landing. This
-includes the Runner deploy, GPUI and iPhone Kit checks. Use
+Then `./check.sh --all` runs every check (several minutes; up to ten for
+the app in a folder that has never built it). All of it must pass before
+you land. This includes the Runner deploy, GPUI and iPhone Kit checks. Use
 `./check.sh --app` when verifying an explicit change to the frozen Swift
-Mac app or BearDock.
+Mac app or BearDock. If this thread is below Full access (Claude's Ask or
+Auto shell sandbox), `./check.sh --all` stops at once when running locally
+without a check host because Seatbelt blocks nested `sandbox-exec`, `ps`
+and `ditto`: run any targeted checks you can with `--only`, and tell them
+that `./check.sh --all` needs Full access (which opens the sandbox from the
+next turn) or a check host. If they want to land with the repo's landing
+check (`./check.sh --quick --fresh`) instead, run `tb land --full` in the
+foreground (so the turn stays open while they answer the approval card;
+if the release changed `.threadbear/` patch files, ask them to click the
+Land chip or switch to Full access after reviewing those files).
 
 ## 5. Land
 
-If the checks passed and every clash went the way you told them, `tb land`.
+If the checks passed and every clash went the way you told them, `tb land`
+(in the foreground below Full access so the approval card stays open).
 A change to their code for a check the release added or changed, as
 section 3 said, needs no second ask: show them its diff once it's landed.
 Ask again first, saying what and why, if a check that was there before

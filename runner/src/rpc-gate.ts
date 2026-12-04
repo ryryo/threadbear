@@ -62,7 +62,7 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'media.import',
 ]);
 
-type ThreadLike = { permissionMode?: PermissionMode; title: string; status?: string; privateBotId?: string };
+type ThreadLike = { permissionMode?: PermissionMode; title: string; status?: string; privateBotId?: string; outside?: { source: string } };
 
 export type CallerGateDeps = {
   runner: {
@@ -88,6 +88,8 @@ export type CallerGateDeps = {
 const ALL = ['inbox', 'snoozed', 'archived'] as const;
 const PRIVATE_OWNER_RESPONSES = new Set(['approvals.respond', 'plans.approve', 'secrets.answer', 'requests.answer', 'threads.tickAsk', 'buttons.press']);
 const PRIVATE_THREAD_WRITES = new Set(['threads.send', 'threads.update', 'threads.interrupt', 'threads.delete', 'threads.markSeen', 'threads.unsubscribe', 'threads.panelShown', 'threads.showPanel']);
+
+export const OUTSIDE_KEY_REFUSED = "This thread read something from outside (an email), so until the user next writes here it can only read from the command line. Use Threadbear's tools instead, which ask them on a card.";
 
 function str(p: Params, k: string): string | undefined {
   return typeof p[k] === 'string' ? (p[k] as string) : undefined;
@@ -257,8 +259,14 @@ export class CallerGate {
     // Nor Mike's answers to a card, which only his apps send: one answering
     // an "Add this rule" ask approves a rule (rule-cards.ts).
     if (method === 'threads.send' || method === 'threads.edit') {
-      const { origin: _o, wakeReason: _w, pageComments: _p, answers: _a, askViews: _v, ...rest } = p;
+      const { origin: _o, wakeReason: _w, pageComments: _p, answers: _a, askViews: _v, notOwner: _n, ...rest } = p;
       p = rest;
+      // Nor ever Mike's own (notOwner), which lifts outside content's hold on
+      // a thread (runner/outside.ts). One held back can't send (below).
+      if (method === 'threads.send') {
+        const { outside: given, ...rest2 } = p;
+        p = { ...rest2, notOwner: true, ...(typeof given === 'string' && given ? { outside: given.slice(0, 40) } : {}) };
+      }
     }
     const coordinatorInput = (input: Params): Params => {
       const target = str(input, 'threadId');
@@ -268,8 +276,17 @@ export class CallerGate {
       const title = this.deps.runner.has(threadId) ? this.deps.runner.get(threadId).title.replace(/\s+/g, ' ').trim() : 'Agent';
       return { ...rest, text: `${AGENT_MESSAGE_PREFIX}"${title}" (${threadId.slice(0, 8)})]\n\n${input.text}` };
     };
-    if (known?.mode === 'full') return method === 'threads.send' ? coordinatorInput(p) : p;
+    // A thread can only ask the runner to land its own worktree, never another's.
+    if (method === 'threads.land' && str(p, 'threadId') !== threadId) {
+      throw new RpcError(ErrorCode.notAllowed, "A thread can only ask to land its own worktree.");
+    }
+    // A thread outside content holds back (runner/outside.ts) only reads
+    // with its key, whatever its mode: its threadbear tools that reach
+    // other threads ask the user (the Claude adapter's outsideAsks), and a
+    // shell command can't hold a card open.
     if (GATED_READS.has(method)) return p;
+    if (this.deps.runner.has(threadId) && this.deps.runner.get(threadId).outside) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_KEY_REFUSED);
+    if (known?.mode === 'full') return method === 'threads.send' ? coordinatorInput(p) : p;
     if (!known) throw new RpcError(ErrorCode.notAllowed, "This thread isn't one the runner knows now, so it can only read. Ask the user to do it in the app.");
     const caller = known;
     const who = `This thread is on ${MODE_NAMES[caller.mode]}`;
@@ -343,6 +360,10 @@ export class CallerGate {
       }
       case 'threads.showPanel': {
         if (str(p, 'threadId') !== threadId) throw needs("opening another thread's panel", 'show_panel');
+        return p;
+      }
+      case 'threads.land': {
+        if (str(p, 'threadId') !== threadId) throw needs("landing another thread's worktree");
         return p;
       }
       case 'schedules.create':

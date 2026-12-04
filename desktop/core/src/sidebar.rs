@@ -1031,6 +1031,9 @@ impl SnoozePreset {
 pub fn snooze_until_restart() -> &'static str {
     crate::tr!("Until the runner restarts")
 }
+/// The tip on a Hibernate preset's trailing button: that time, or the Inbox
+/// emptying if that comes first (docs/protocol/hibernation.md, "Or if inbox empties").
+pub const OR_EMPTY_INBOX_TIP: &str = "Or if inbox empties";
 pub fn snooze_pick_title() -> &'static str {
     crate::tr!("Pick a time…")
 }
