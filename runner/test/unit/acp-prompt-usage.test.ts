@@ -11,3 +11,10 @@ test('ACP prompt usage accepts measured shapes, adds distinct prompts, rejects m
   assert.equal(acpPromptUsage('devin', { totalTokens: 10, inputTokens: 8, outputTokens: 1, cachedReadTokens: Number.NaN }), undefined);
   assert.equal(acpPromptUsage('antigravity', { totalTokens: 10, inputTokens: 8, outputTokens: 1 }), undefined);
 });
+
+test('Devin usage separates cached tokens from cache-inclusive input without counting them twice', () => {
+  const measured = { totalTokens: 18124, inputTokens: 17968, outputTokens: 156, cachedReadTokens: 640 };
+  assert.deepEqual(acpPromptUsage('devin', measured), { inputTokens: 17328, outputTokens: 156, cacheReadTokens: 640, cacheWriteTokens: 0 });
+  assert.equal(acpPromptUsage('antigravity', measured), undefined);
+  assert.equal(acpPromptUsage('devin', { ...measured, cachedReadTokens: 17969 }), undefined);
+});
