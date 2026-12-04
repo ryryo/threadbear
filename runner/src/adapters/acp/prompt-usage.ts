@@ -10,8 +10,15 @@ export function acpPromptUsage(provider: string, raw: unknown): AcpUsageCounts |
   const cacheRead = n('cachedReadTokens') ?? 0;
   const cacheWrite = n('cachedWriteTokens') ?? 0;
   if ((o.cachedReadTokens !== undefined && n('cachedReadTokens') === undefined) || (o.cachedWriteTokens !== undefined && n('cachedWriteTokens') === undefined)) return undefined;
-  if (input + output + cacheRead + cacheWrite !== total) return undefined;
-  return { inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite };
+  const cached = cacheRead + cacheWrite;
+  // Gemini reports input exclusive of cache. Devin also returns input
+  // inclusive of cache, in which case separating it must preserve the total.
+  let uncachedInput = input;
+  if (input + output + cached !== total) {
+    if (provider !== 'devin' || input + output !== total || cached > input) return undefined;
+    uncachedInput -= cached;
+  }
+  return { inputTokens: uncachedInput, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite };
 }
 export function addAcpPromptUsage(a: AcpUsageCounts | undefined, b: AcpUsageCounts | undefined): AcpUsageCounts | undefined {
   if (!a) return b;
