@@ -522,11 +522,7 @@ type UsageStats = {
   // `startMs` is the start of the UTC hour, so the app buckets today and
   // the last 7 days in its own time zone, as it does for `tokens`.
   spend?: { accountId: string, hours: [number, string, string, number, number][] }[]
-  // Optional (absent when empty). Logins whose providers are outside the
-  // token tally. They are not in `tokens`: no zero rows are invented for
-  // them, so a client can tell unsupported apart from a tracked login that
-  // simply has no records in the selected period.
-  untracked?: string[]
+  untracked?: string[] // login IDs outside the tally (Cursor and Grok)
 }
 ```
 
@@ -540,17 +536,9 @@ type UsageStats = {
   (`~/.local/share/opencode/opencode.db` by default, opened read-only;
   assistant steps' tokens, provider, model and estimated USD cost from
   `session_message` on OpenCode 2 or `message` on 1, never credentials or
-  prompt text). Gemini (Antigravity) and Devin turns run through Threadbear are counted when
-  their ACP prompt responses report totals that exactly match their input,
-  output and cache fields; there is no retroactive historical collection.
-  Those live counts are kept as counts-only rows in the runner-owned
-  `<data dir>/token-receipts.db` for the same 15-day retention. Cursor and
-  Grok have no accurate input/output/cache token source available
-  to the runner and are named in `untracked`. ACP's `usage_update.used`
-  remains context occupancy and is never counted. For the transcript sources,
-  the runner reads only what's new since its last look, once a minute, and keeps the hourly totals and where it got to in
-  each file in `<data dir>/token-tally.json`, so a restart doesn't read
-  everything again. The first read goes back 14 days and takes a while
+  prompt text). Gemini and Devin counts come from new ACP prompt responses in Threadbear
+  and stay 15 days in `<data dir>/token-receipts.db`. Transcript readers run once a minute,
+  recording hours and file offsets in `<data dir>/token-tally.json`. The first scan goes back 14 days
   (`ready: false` until it's done). Hours older than 15 days are dropped.
   `THREADBEAR_TOKEN_TALLY=off` turns the reading off (dev runners and the
   e2e tests set it): `tokens` stays empty and `ready` false.

@@ -1948,11 +1948,7 @@ pub fn chart<Tz: TimeZone>(
         }
     }
     let empty = bars.is_empty().then_some(if stats.ready {
-        if uncounted.is_empty() {
-            "No token data for this period"
-        } else {
-            "No token data for this period"
-        }
+        "No token data for this period"
     } else {
         "Reading the transcripts…"
     });
@@ -4993,7 +4989,7 @@ mod tests {
         let mut second_grok = grok;
         second_grok.id = "grok-backup".into();
         accounts.push(second_grok);
-        let mut with_untracked = s.clone();
+        let mut with_untracked = s;
         with_untracked.untracked = vec!["grok-main".into(), "grok-backup".into()];
         assert_eq!(
             chart(&with_untracked, &accounts, Range::Today, now, &z).uncounted,
@@ -5003,7 +4999,7 @@ mod tests {
             chart(&with_untracked, &accounts, Range::Week, now, &z).uncounted,
             vec!["Grok"]
         );
-        let mut no_bars = with_untracked.clone();
+        let mut no_bars = with_untracked;
         no_bars.tokens = vec![];
         let empty_untracked = chart(&no_bars, &accounts, Range::Today, now, &z);
         assert_eq!(empty_untracked.empty, Some("No token data for this period"));
@@ -5012,7 +5008,7 @@ mod tests {
             empty_untracked_week.empty,
             Some("No token data for this period")
         );
-        let mut tracked_no_bars = no_bars.clone();
+        let mut tracked_no_bars = no_bars;
         tracked_no_bars.untracked = vec![];
         assert_eq!(
             chart(&tracked_no_bars, &l.accounts, Range::Today, now, &z).empty,
