@@ -11,7 +11,7 @@
 // tests can pin one.
 use crate::inbox::parse_ms;
 use crate::logins::{provider_title, Account, Pool};
-use crate::new_thread::{clock, day_name, login_name, percent, pool_providers};
+use crate::new_thread::{account_label, clock, day_name, login_name, percent, pool_providers};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -3231,9 +3231,24 @@ pub fn lines_named<Tz: TimeZone>(
     out
 }
 
-/// The names in the chart's key and the hover's note (`AccountName.login`).
+/// The names in the chart's key and the hover's note.
 pub fn login_label(account: &str, accounts: &[Account]) -> String {
-    login_name(account, accounts)
+    let Some(login) = accounts.iter().find(|login| login.id == account) else {
+        return account.to_owned();
+    };
+    let provider = login.provider_id();
+    if !matches!(provider, "antigravity" | "devin") {
+        return login_name(account, accounts);
+    }
+    let title = provider_title(provider);
+    if accounts
+        .iter()
+        .any(|other| other.id != account && other.provider_id() == provider)
+    {
+        format!("{title} · {}", account_label(account, accounts))
+    } else {
+        title
+    }
 }
 
 #[cfg(test)]
@@ -4583,6 +4598,28 @@ mod tests {
         assert_eq!(login_colour("nobody", &l.accounts, false), None);
         assert_eq!(login_label("claude-main", &l.accounts), "alex");
         assert_eq!(login_label("codex-main", &l.accounts), "Codex");
+    }
+
+    #[test]
+    fn the_chart_labels_gemini_and_devin_by_service() {
+        let mut logins = RunnerLogins::from_hello(&json!({
+            "accounts": [
+                { "id": "antigravity-main", "provider": "antigravity", "email": "alex@gmail.com" },
+                { "id": "devin-main", "provider": "devin", "email": "alex@gmail.com" },
+            ],
+        }))
+        .accounts;
+        assert_eq!(login_label("antigravity-main", &logins), "Gemini");
+        assert_eq!(login_label("devin-main", &logins), "Devin");
+
+        logins.push(Account {
+            id: "devin-work".to_owned(),
+            provider: "devin".to_owned(),
+            email: Some("work@acme.example".to_owned()),
+            ..Account::default()
+        });
+        assert_eq!(login_label("devin-main", &logins), "Devin · alex");
+        assert_eq!(login_label("devin-work", &logins), "Devin · work");
     }
 
     #[test]

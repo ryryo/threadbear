@@ -690,20 +690,30 @@ fn tokens_chart(
             }))
     });
     let uncounted = (!chart.uncounted.is_empty()).then(|| {
-        div()
-            .text_size(px(11.))
-            .line_height(px(14.))
-            .text_color(p.tertiary)
-            .child(trf!(
-                "Not counted: {names}",
-                names = chart.uncounted.join(", ")
-            ))
+        crate::highlights::tipped_as(
+            div()
+                .id("usage-chart-uncounted")
+                .size(px(18.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center(),
+            trf!("Not counted: {names}", names = chart.uncounted.join(", ")),
+            gpui_kit::Role::GenericContainer,
+        )
+        .child(icon("info.circle", 13., p.tertiary))
+    });
+    let footer = (key.is_some() || uncounted.is_some()).then(|| {
+        h_flex()
+            .items_end()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().children(key))
+            .children(uncounted)
     });
     card_box(v_flex().gap(px(8.)).p(px(12.)), p)
         .child(header)
         .child(area)
-        .children(key)
-        .children(uncounted)
+        .children(footer)
         .into_any_element()
 }
 
