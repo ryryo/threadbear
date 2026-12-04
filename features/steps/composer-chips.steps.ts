@@ -115,6 +115,11 @@ Given('the runner also has logins outside any pool', async function (this: Threa
       configDir: '~/.codex-solo', defaultModel: codex.defaultModel, models: codex.models,
       usage: { readAt, source: 'live', windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 52 }] },
     },
+    {
+      id: 'devin-main', provider: 'devin', title: 'Devin', email: 'alex@gmail.example',
+      configDir: '~/.config/devin', defaultModel: 'swe-2-1-medium', defaultEffort: 'high',
+      models: [{ id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1', effortLevels: ['medium', 'high'], defaultEffort: 'high' }],
+    },
   ];
   await this.app.do({ cmd: 'mock', method: 'accounts', params: { accounts: [...accounts, ...extra] } });
   let lines: string[] = [];

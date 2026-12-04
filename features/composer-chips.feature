@@ -134,6 +134,17 @@ Feature: The chips under the message box
     Then the "model" menu has no row "[ ] High"
     And the "model" menu has no row "[x] High"
 
+  # Devin's email arrives with its quota reading; the pin still names the
+  # service while it's the only Devin login.
+  @composer.modelpicker @composer.devinpin
+  Scenario: A single pinned Devin login reads as Devin
+    Given the runner also has logins outside any pool
+    When I open the model picker
+    And I click "Pool: No pool" in the model picker
+    And I click "Provider: Devin" in the model picker
+    And I click "SWE-2.1" in the model picker
+    Then the model chip says "Devin · SWE-2.1 · High"
+
   # The Login line under the effort levels (Mike's pick, 12 Nov): the Swift
   # app is frozen with its "Pinned to … · Unpin" line, so these are GPUI's.
   @composer.modelpicker

@@ -734,6 +734,32 @@ pub struct ChipSettings<'a> {
     pub is_new: bool,
 }
 
+/// A pinned Devin login's chip owner: the service when it's the only one,
+/// else the service with its short account name, falling back to the id when
+/// several produce the same words (two config folders on one email, or no
+/// email yet).
+fn pinned_devin_name(logins: &RunnerLogins, account: &Account) -> String {
+    let devins: Vec<&Account> = logins
+        .accounts
+        .iter()
+        .filter(|a| a.provider_id() == "devin")
+        .collect();
+    if devins.len() == 1 {
+        return logins.provider_title("devin");
+    }
+    let title = logins.provider_title("devin");
+    let name = short_account_name(&account.id, &logins.accounts);
+    let label = if devins.iter().any(|other| {
+        other.id != account.id
+            && (short_account_name(&other.id, &logins.accounts) == name || other.id == name)
+    }) {
+        account.id.as_str()
+    } else {
+        name.as_str()
+    };
+    format!("{title} · {label}")
+}
+
 impl<'a> ChipSettings<'a> {
     pub fn choices(&self) -> &'a [ModelChoice] {
         self.logins
@@ -803,10 +829,13 @@ impl<'a> ChipSettings<'a> {
         }
         match self.pool() {
             Some(pool) => Some(pool.title.clone()),
-            None => self
-                .logins
-                .account(&self.account)
-                .map(|_| crate::new_thread::login_name(&self.account, &self.logins.accounts)),
+            None => self.logins.account(&self.account).map(|account| {
+                if account.provider_id() == "devin" {
+                    pinned_devin_name(self.logins, account)
+                } else {
+                    crate::new_thread::login_name(&self.account, &self.logins.accounts)
+                }
+            }),
         }
     }
 
@@ -1585,6 +1614,188 @@ mod tests {
         let mut l = logins();
         l.pools.clear();
         assert_eq!(settings(&l).model_chip_title(), "Fable 5.1 · High");
+    }
+
+    fn devin_logins(second: bool) -> RunnerLogins {
+        let devin = |id: &str, email: &str| {
+            json!({
+                "id": id,
+                "provider": "devin",
+                "title": "Devin",
+                "email": email,
+                "defaultModel": "swe-2-1-medium",
+                "defaultEffort": "high",
+                "models": [{
+                    "id": "swe-2-1-medium",
+                    "model": "swe-2-1-medium",
+                    "title": "SWE-2.1",
+                    "effortLevels": ["medium", "high"],
+                    "defaultEffort": "high"
+                }]
+            })
+        };
+        let mut accounts = vec![devin("devin-main", "alex@gmail.example")];
+        if second {
+            accounts.push(devin("devin-work", "work@gmail.example"));
+        }
+        RunnerLogins::from_hello(&json!({
+            "accounts": accounts,
+            "pools": [{ "id": "agents", "title": "Agents", "accountIds": ["devin-main"] }],
+            "defaults": { "cwd": "/x", "accountId": "devin-main" }
+        }))
+    }
+
+    fn devin_settings<'a>(
+        l: &'a RunnerLogins,
+        account: &str,
+        pool_id: Option<&str>,
+        is_new: bool,
+    ) -> ChipSettings<'a> {
+        ChipSettings {
+            logins: l,
+            account: account.into(),
+            provider: "devin".into(),
+            pool_id: pool_id.map(str::to_owned),
+            model: None,
+            model_in_use: None,
+            effort: Some("high".into()),
+            effort_in_use: None,
+            permission_mode: "full".into(),
+            cwd: "/x".into(),
+            is_new,
+        }
+    }
+
+    #[test]
+    fn a_single_pinned_devin_reads_as_devin_on_new_and_existing_threads() {
+        let l = devin_logins(false);
+        for is_new in [false, true] {
+            let s = devin_settings(&l, "devin-main", None, is_new);
+            assert_eq!(s.model_chip_title(), "Devin · SWE-2.1 · High");
+            assert!(
+                s.model_chip_help()
+                    .starts_with("Pinned to alex@gmail.example"),
+                "the tip keeps the login's account"
+            );
+        }
+    }
+
+    #[test]
+    fn several_pinned_devins_use_their_short_names() {
+        let l = devin_logins(true);
+        assert_eq!(
+            devin_settings(&l, "devin-main", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · alex")
+        );
+        assert_eq!(
+            devin_settings(&l, "devin-work", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · work")
+        );
+    }
+
+    #[test]
+    fn twin_devin_logins_use_note_or_id() {
+        let mut l = devin_logins(false);
+        let mut twin = l.accounts[0].clone();
+        twin.id = "devin-twin".into();
+        twin.note = Some("Hooks".into());
+        l.accounts.push(twin);
+        assert_eq!(
+            devin_settings(&l, "devin-main", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-main")
+        );
+        assert_eq!(
+            devin_settings(&l, "devin-twin", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · Hooks")
+        );
+    }
+
+    #[test]
+    fn indistinguishable_devin_short_names_use_ids() {
+        let mut l = devin_logins(false);
+        l.accounts[0].email = None;
+        let mut other = l.accounts[0].clone();
+        other.id = "devin-other".into();
+        l.accounts.push(other);
+        assert_eq!(
+            devin_settings(&l, "devin-main", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-main")
+        );
+        assert_eq!(
+            devin_settings(&l, "devin-other", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-other")
+        );
+
+        let mut l = devin_logins(false);
+        l.accounts[0].note = Some("Team".into());
+        let mut other = l.accounts[0].clone();
+        other.id = "devin-other".into();
+        l.accounts.push(other);
+        assert_eq!(
+            devin_settings(&l, "devin-main", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-main")
+        );
+        assert_eq!(
+            devin_settings(&l, "devin-other", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-other")
+        );
+
+        let mut l = devin_logins(false);
+        let mut other = l.accounts[0].clone();
+        other.id = "devin-other".into();
+        l.accounts.push(other);
+        let mut noted = l.accounts[0].clone();
+        noted.id = "devin-noted".into();
+        noted.note = Some("devin-main".into());
+        l.accounts.push(noted);
+        assert_eq!(
+            devin_settings(&l, "devin-main", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-main")
+        );
+        assert_eq!(
+            devin_settings(&l, "devin-noted", None, false)
+                .owner()
+                .as_deref(),
+            Some("Devin · devin-noted")
+        );
+    }
+
+    #[test]
+    fn pool_titles_and_other_providers_keep_their_chip_owner() {
+        let devin = devin_logins(false);
+        assert_eq!(
+            devin_settings(&devin, "devin-main", Some("agents"), false).model_chip_title(),
+            "Agents · SWE-2.1 · High"
+        );
+        let mut l = logins();
+        l.accounts.push(Account {
+            id: "claude-other".into(),
+            provider: "claude".into(),
+            email: Some("sam@example.com".into()),
+            ..Default::default()
+        });
+        l.pools[0].account_ids.push("claude-other".into());
+        let mut pinned = settings(&l);
+        pinned.pool_id = None;
+        assert_eq!(pinned.model_chip_title(), "alex · Fable 5.1 · High");
     }
 
     #[test]
