@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { loadConfig, readToken, runnerUrl } from '../../src/config.ts';
 import { nullLogger } from '../../src/log.ts';
-import { backgroundFlag } from '../../src/protocol.ts';
+import { backgroundFlag, type Account, type ThreadSummary } from '../../src/protocol.ts';
 import { patiently } from '../helpers/patience.ts';
 
 const TB = path.join(import.meta.dirname, '..', '..', 'bin', 'tb');
@@ -193,6 +193,28 @@ test('tb refuses flags its command does not read, explains one command with --he
   }
 });
 
+function selfSummary(extra: Partial<ThreadSummary>): ThreadSummary {
+  const ts = '2026-12-04T00:00:00.000Z';
+  return {
+    id: 'th_1', title: 'Hi', cwd: '/tmp', accountId: 'devin-main', provider: 'devin', permissionMode: 'full', status: 'idle', live: false,
+    needsYou: false, createdAt: ts, updatedAt: ts, lastActivityAt: ts, preview: '', lastSeq: 1, lastSeenSeq: 1,
+    ...extra,
+  };
+}
+
+test('formatSelf uses the same model and effort report as the thread detail tools', () => {
+  const devin: Account = {
+    id: 'devin-main', provider: 'devin', title: 'Devin · main@example.com', configDir: '/tmp/devin-main',
+    models: [{ id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1', effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+  };
+  const out = formatSelf(selfSummary({ model: 'swe-2-1-medium', effort: 'high', modelInUse: 'swe-2-1-medium', effortInUse: 'high' }), devin);
+  assert.match(out, /selected SWE-2\.1 · High \(id swe-2-1-medium\); last session reported SWE-2\.1 · High \(id swe-2-1-medium\)/);
+  assert.doesNotMatch(out, /running as swe-2-1-medium/);
+
+  const unknown = formatSelf(selfSummary({ model: 'custom-model', effort: 'high', modelInUse: 'custom-model', effortInUse: 'high' }), devin);
+  assert.match(unknown, /selected custom-model · High; last session reported custom-model · High/);
+});
+
 test('tb list says what a thread is still running in the background', () => {
   assert.equal(backgroundFlag(undefined), '');
   assert.equal(backgroundFlag([]), '');
@@ -218,7 +240,7 @@ test('tb new on codex-main with a model and effort, tb accounts with and without
     assert.equal(t.model, 'gpt-6-luna');
     assert.equal(t.effort, 'low');
     assert.equal(h.codex.last.opts.model, 'gpt-6-luna');
-    assert.match(formatSelf(t), /Account: codex-main \(Codex\), model gpt-6-luna/);
+    assert.match(formatSelf(t), /Account: codex-main \(Codex\), model\/effort selected gpt-6-luna · Low/);
 
     const m = tb(h, url, ['accounts', 'codex-main']);
     assert.equal(await m.exited, 0, m.out());

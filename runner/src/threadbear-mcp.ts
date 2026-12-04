@@ -60,6 +60,7 @@ import { above, ceilingMode, higherMode, LEAST, LOWERED_SINCE, raises, type Auth
 import { TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
+import { formatThreadModelEffort } from './runner/models.ts';
 
 // What the tools drive: the Runner itself, or during a handover
 // (docs/protocol.md) a ThreadRouter (handover.ts) that reaches threads on
@@ -916,8 +917,7 @@ export function buildThreadbearTools(
       `account: ${t.accountId} (${providerName(t.provider)})`,
       `pool: ${t.poolId ?? 'none (pinned to its account)'}`,
       t.waitingForRoom ? `waiting for room until: ${t.waitingForRoom.until}` : '',
-      `model: ${t.model ?? 'default'}${t.modelInUse ? ` (running as ${t.modelInUse})` : ''}`,
-      `effort: ${t.effort ?? 'default'}${t.effortInUse ? ` (${t.effortInUse} last turn)` : ''}`,
+      `model/effort: ${formatThreadModelEffort(t, control.hello().accounts.find((a) => a.id === t.accountId))}`,
       `permissions: ${t.permissionMode === 'full' ? 'full access' : t.permissionMode === 'auto' ? 'auto (a classifier checks each action)' : t.permissionMode === 'plan' ? 'plan first (changes nothing until the user approves its plan)' : 'ask before edits'}`,
       // Held back by outside content (runner/outside.ts): what's in it may
       // be someone else's words, so a reader is told to weigh them so.

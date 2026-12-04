@@ -13,6 +13,7 @@ import { realPathSync } from './platform.ts';
 import { RunnerClient, RpcClientError } from './client.ts';
 import { ErrorCode, type Account, type ImageRef, type PersistedEvent, type RunnerDefaults, type ThreadSummary } from './protocol.ts';
 import { providerName } from './providers.ts';
+import { formatThreadModelEffort } from './runner/models.ts';
 import { pushFailingText } from './push-failing.ts';
 import type { RestartResult, RunnerStatus } from './restart.ts';
 import type { UpstreamStatus } from './upstream.ts';
@@ -165,7 +166,8 @@ export async function runDev(client: RunnerClient, cmd: string, args: string[], 
         return 1;
       }
       if (f.json) return printJson(t);
-      process.stdout.write(formatSelf(t));
+      const hello = await client.call<{ accounts: Account[] }>('hello', { client: 'tb', version: '1' }).catch(() => undefined);
+      process.stdout.write(formatSelf(t, hello?.accounts.find((a) => a.id === t.accountId)));
       return 0;
     }
     case 'restart': {
@@ -669,12 +671,12 @@ export function formatModels(a: Account, defaults?: RunnerDefaults): string {
   return lines.join('\n');
 }
 
-export function formatSelf(t: ThreadSummary): string {
+export function formatSelf(t: ThreadSummary, account?: Account): string {
   const lines = [
     t.id,
     t.title,
     `Status: ${t.status}${t.live ? ', CLI live' : ''}`,
-    `Account: ${t.accountId} (${providerName(t.provider)}), ${t.model ? `model ${t.model}` : 'default model'}${t.modelInUse ? ` (${t.modelInUse})` : ''}, effort ${t.effort ?? 'default'}${t.effortInUse ? ` (${t.effortInUse})` : ''}, ${access(t)}`,
+    `Account: ${t.accountId} (${providerName(t.provider)}), model/effort ${formatThreadModelEffort(t, account)}, ${access(t)}`,
     `Folder: ${t.cwd}`,
     `Events: ${t.lastSeq}`,
   ];

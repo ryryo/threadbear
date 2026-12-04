@@ -77,3 +77,46 @@ const EFFORT_TITLES: Record<EffortLevel, string> = { low: 'Low', medium: 'Medium
 export function effortTitle(e: EffortLevel): string {
   return EFFORT_TITLES[e] ?? e;
 }
+
+export type ThreadModelEffort = {
+  model?: string;
+  effort?: EffortLevel;
+  modelInUse?: string;
+  effortInUse?: EffortLevel;
+};
+
+const compactId = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// The raw id only as a diagnostic, when the catalog title doesn't already
+// make it plain. Devin's SWE id names a level (`swe-2-1-medium`) which is not
+// the level the session reported, so it must never read as the effort.
+function idNote(id: string, title: string): string[] {
+  return compactId(id) === compactId(title) ? [] : [`id ${id}`];
+}
+
+function catalogTitle(account: Account | undefined, id: string): string {
+  return account ? modelTitle(account, id) : id;
+}
+
+function selectedText(account: Account | undefined, t: ThreadModelEffort): string {
+  const title = t.model ? catalogTitle(account, t.model) : 'default model';
+  const effort = t.effort ? effortTitle(t.effort) : 'default effort';
+  const notes = t.model ? idNote(t.model, title) : [];
+  return `${title} · ${effort}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+}
+
+function reportedText(account: Account | undefined, t: ThreadModelEffort): string | undefined {
+  if (!t.modelInUse) return t.effortInUse ? `effort ${effortTitle(t.effortInUse)} (model unknown)` : undefined;
+  const title = catalogTitle(account, t.modelInUse);
+  const notes = idNote(t.modelInUse, title);
+  if (!t.effortInUse) notes.push('effort unknown');
+  return `${title}${t.effortInUse ? ` · ${effortTitle(t.effortInUse)}` : ''}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+}
+
+// A thread detail's model and effort. The configured pick stays apart from
+// what the last session reported: neither is evidence of the model that
+// generated the answer, and a missing reported effort stays unknown.
+export function formatThreadModelEffort(t: ThreadModelEffort, account?: Account): string {
+  const reported = reportedText(account, t);
+  return `selected ${selectedText(account, t)}${reported ? `; last session reported ${reported}` : ''}`;
+}

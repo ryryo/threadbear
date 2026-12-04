@@ -1,9 +1,9 @@
 import { test } from 'node:test';
-import { ErrorCode, RpcError } from '../../src/protocol.ts';
+import { ErrorCode, RpcError, type Account } from '../../src/protocol.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
+import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { copySessionTranscript, projectDirName } from '../../src/transcripts.ts';
 import { buildThreadbearTools, parseWhen, threadbearMcpServer, type RemoteControl } from '../../src/threadbear-mcp.ts';
 import { Relay, type RelayRow } from '../../src/relay.ts';
@@ -234,6 +234,42 @@ test('list, read and account tools', async () => {
   assert.match((await t.call('list_threads', { query: 'Second' })).text, /Second thread/);
   const missing = await t.call('read_thread', { threadId: 'zzzz' });
   assert.equal(missing.error, true);
+});
+
+test('read_thread shows a Devin model with its reported effort, apart from the selected settings', async () => {
+  const devin: Account = {
+    id: 'devin-main',
+    provider: 'devin',
+    title: 'Devin · main@example.com',
+    email: 'main@example.com',
+    configDir: '/tmp/devin-main',
+    models: [{ id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' }],
+  };
+  const devinAdapter = new FakeAdapter('devin');
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts([devin]) });
+  h.runner.adapters.devin = devinAdapter;
+  const { thread } = h.runner.create({ text: 'Devin work', accountId: 'devin-main', model: 'swe-2-1-medium', effort: 'high' });
+  const s = devinAdapter.last;
+  s.init('ses-devin', 'swe-2-1-medium');
+  s.effort('high');
+  s.result();
+  const t = tools(h, thread.id);
+
+  const same = await t.call('read_thread');
+  assert.match(same.text, /model\/effort: selected SWE-2\.1 · High \(id swe-2-1-medium\); last session reported SWE-2\.1 · High \(id swe-2-1-medium\)/);
+  assert.doesNotMatch(same.text, /running as swe-2-1-medium/);
+
+  h.runner.update({ threadId: thread.id, effort: 'medium' });
+  const changed = await t.call('read_thread');
+  assert.match(changed.text, /selected SWE-2\.1 · Medium \(id swe-2-1-medium\); last session reported SWE-2\.1 · High \(id swe-2-1-medium\)/);
+
+  const second = h.runner.create({ text: 'Devin work again', accountId: 'devin-main', model: 'swe-2-1-medium', effort: 'high' }).thread;
+  const s2 = devinAdapter.last;
+  s2.init('ses-devin-2', 'swe-2-1-medium');
+  s2.result();
+  const unknown = await t.call('read_thread', { threadId: second.id });
+  assert.match(unknown.text, /last session reported SWE-2\.1 \(id swe-2-1-medium, effort unknown\)/);
+  assert.doesNotMatch(unknown.text, /last session reported SWE-2\.1 · High/);
 });
 
 test('create and send say where the message came from', async () => {
