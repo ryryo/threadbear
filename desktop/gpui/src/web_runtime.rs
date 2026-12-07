@@ -169,19 +169,31 @@ pub(crate) fn wants_runtime_in_bundle() -> bool {
         })
 }
 
-/// `threadbear-gpui --put-web-runtime-in <bundle>`: make-bundle.sh's step
-/// that puts the installed runtime into a bundle it's making, before it signs
-/// it (threadbear_core::web_runtime::put_in_app). Prints what it did; exits 0
-/// whether or not the runtime is installed, 1 if putting it in failed.
+/// `threadbear-gpui --put-web-runtime-in <bundle> [archive]`: make-bundle.sh's
+/// step that puts the runtime into a bundle it's making, before it signs it.
+/// Without an archive it uses the installed runtime, as upstream does; with one
+/// it checks and unpacks that pinned archive directly. Prints what it did; exits
+/// 0 whether or not the runtime is installed, 1 if putting it in failed.
 pub(crate) fn put_in_bundle_if_asked() {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--put-web-runtime-in")) {
         return;
     }
     let Some(bundle) = args.next().map(std::path::PathBuf::from) else {
-        say(true, "usage: threadbear-gpui --put-web-runtime-in <bundle>");
+        say(
+            true,
+            "usage: threadbear-gpui --put-web-runtime-in <bundle> [archive]",
+        );
         std::process::exit(2);
     };
+    let archive_file = args.next().map(std::path::PathBuf::from);
+    if args.next().is_some() {
+        say(
+            true,
+            "usage: threadbear-gpui --put-web-runtime-in <bundle> [archive]",
+        );
+        std::process::exit(2);
+    }
     let code = (|| {
         // Only the bundle this binary is in (make-bundle.sh runs it from
         // there), so the argument can't be pointed at another app.
@@ -197,9 +209,6 @@ pub(crate) fn put_in_bundle_if_asked() {
         if std::env::var_os("THREADBEAR_MAKING_BUNDLE").is_none() {
             return Err("only make-bundle.sh does this, as it makes a bundle".to_owned());
         }
-        let layout = Layout::default_root()
-            .map(Layout::new)
-            .ok_or("no data folder to find the web runtime in")?;
         let helper = bundle
             .join("Contents")
             .join("MacOS")
@@ -209,7 +218,14 @@ pub(crate) fn put_in_bundle_if_asked() {
         let Some(archive) = core::this_archive() else {
             return Ok(false);
         };
-        core::put_in_app(&layout, &archive.pin(), &bundle, &helper, &id)
+        if let Some(file) = archive_file {
+            core::put_archive_in_app(&file, &archive.pin(), &bundle, &helper, &id).map(|()| true)
+        } else {
+            let layout = Layout::default_root()
+                .map(Layout::new)
+                .ok_or("no data folder to find the web runtime in")?;
+            core::put_in_app(&layout, &archive.pin(), &bundle, &helper, &id)
+        }
     })();
     match code {
         Ok(true) => {
@@ -479,26 +495,38 @@ impl WebRuntime {
     }
 
     fn launch(&self, layout: &Layout) -> Result<threadbear_web::Launch, String> {
-        let (bundle, framework, helper, sandboxed) = if let Some(in_app) = in_app() {
-            (
-                in_app.bundle.clone(),
-                in_app.framework(),
-                in_app.helper_executable(),
-                true,
-            )
-        } else {
-            if crate::installed::launch()
-                .build
-                .as_ref()
-                .is_some_and(|build| !build.checkout.is_empty())
-            {
-                return Err("This installed copy is missing its bundled Chromium runtime.".into());
-            }
-            let bundle_id = threadbear_web::bundle_identifier()
-                .unwrap_or_else(|| "threadbear.desktop.dev".into());
-            let helper = core::make_helpers(layout, &helper_binary()?, &bundle_id)?;
-            (layout.runtime_bundle(), layout.framework(), helper, false)
-        };
+        let in_app = in_app();
+        let build_checkout = crate::installed::launch()
+            .build
+            .as_ref()
+            .map(|build| build.checkout.as_str());
+        let (bundle, framework, helper, sandboxed) =
+            match core::launch_policy(in_app.is_some(), build_checkout) {
+                core::LaunchPolicy::Bundled => {
+                    let Some(in_app) = in_app else {
+                        return Err(
+                            "This installed copy is missing its bundled Chromium runtime.".into(),
+                        );
+                    };
+                    (
+                        in_app.bundle.clone(),
+                        in_app.framework(),
+                        in_app.helper_executable(),
+                        true,
+                    )
+                }
+                core::LaunchPolicy::MissingBundled => {
+                    return Err(
+                        "This installed copy is missing its bundled Chromium runtime.".into(),
+                    );
+                }
+                core::LaunchPolicy::External => {
+                    let bundle_id = threadbear_web::bundle_identifier()
+                        .unwrap_or_else(|| "threadbear.desktop.dev".into());
+                    let helper = core::make_helpers(layout, &helper_binary()?, &bundle_id)?;
+                    (layout.runtime_bundle(), layout.framework(), helper, false)
+                }
+            };
         Ok(threadbear_web::Launch {
             bundle,
             framework,

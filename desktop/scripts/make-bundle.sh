@@ -47,13 +47,6 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$bins/threadbear-gpui" "$bundle/Contents/MacOS/threadbear-gpui"
 # Older Swift-to-GPUI installers check for this file to recognize an install.
 cp "$bins/threadbear-web-helper" "$bundle/Contents/MacOS/threadbear-web-helper"
-if [ "${THREADBEAR_PUBLIC_RELEASE:-}" != "1" ]; then
-  archive="${TB_WEB_RUNTIME_ARCHIVE:-}"
-  if [ -z "$archive" ]; then
-    archive="$("$root/desktop/scripts/web-runtime-archive.sh" "$HOME/Library/Caches/Threadbear/web-runtime-archive")"
-  fi
-  "$bins/threadbear-web-helper" --stage-runtime "$archive" "$bundle" "$bundle_id"
-fi
 bundle_version="${THREADBEAR_BUNDLE_VERSION:-0.1}"
 bundle_build="${THREADBEAR_BUNDLE_BUILD:-1}"
 [[ "$bundle_version" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "Invalid THREADBEAR_BUNDLE_VERSION: $bundle_version" >&2; exit 2; }
@@ -164,6 +157,20 @@ if [ -z "$identity" ]; then
   identity="-"
   requirements=(--requirements "=designated => identifier \"$bundle_id\"")
 fi
+# The web runtime into the bundle, where Chromium's sandbox can reach it, so
+# the app runs it sandboxed and runs agents' live pages. The app binary does it
+# as it knows the build it pins. A local signed build gets the pinned archive
+# directly, so it doesn't depend on a runtime already installed in the data
+# folder. A public release (CI) has no runtime, and gets none; its first use
+# keeps the external install route.
+if [ "${THREADBEAR_PUBLIC_RELEASE:-}" != "1" ] && [ "$(uname -s)" = Darwin ]; then
+  archive="${TB_WEB_RUNTIME_ARCHIVE:-}"
+  if [ -z "$archive" ]; then
+    archive="$("$root/desktop/scripts/web-runtime-archive.sh" "$HOME/Library/Caches/Threadbear/web-runtime-archive")"
+  fi
+  THREADBEAR_MAKING_BUNDLE=1 "$bundle/Contents/MacOS/threadbear-gpui" --put-web-runtime-in "$bundle" "$archive"
+fi
+
 # Sign inside out. The official archive has a flat framework, whose
 # original signature does not verify in an application's nested code.
 if [ -d "$bundle/Contents/Frameworks" ]; then

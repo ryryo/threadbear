@@ -357,34 +357,11 @@ test('make-bundle.sh public release clears checkout/origin and writes the tag ve
   const bins = path.join(dir, 'bins');
   const bundle = path.join(dir, 'Threadbear GPUI.app');
   const archive = path.join(dir, 'fixture-archive');
+  const calls = path.join(dir, 'calls');
   write(archive, 'fixture');
-  // The helper stages a tiny signable runtime without downloading Chromium.
-  // make-bundle.sh still signs and verifies the resulting app with codesign.
-  write(path.join(bins, 'threadbear-gpui'), '#!/bin/sh\nexit 0\n', 0o755);
-  write(path.join(bins, 'threadbear-web-helper'), `#!/bin/sh
-set -eu
-[ "$1" = --stage-runtime ] && [ -f "$2" ] || exit 2
-framework="$3/Contents/Frameworks/Chromium Embedded Framework.framework"
-helper="$3/Contents/Frameworks/Threadbear Helper.app"
-mkdir -p "$framework/Libraries" "$framework/Resources" "$helper/Contents/MacOS"
-cp /usr/bin/true "$framework/Chromium Embedded Framework"
-cp /usr/bin/true "$framework/Libraries/fixture.dylib"
-cp /usr/bin/true "$helper/Contents/MacOS/Threadbear Helper"
-cat > "$framework/Resources/Info.plist" <<'PLIST'
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>test.threadbear.framework</string>
-<key>CFBundleExecutable</key><string>Chromium Embedded Framework</string>
-<key>CFBundlePackageType</key><string>FMWK</string>
-</dict></plist>
-PLIST
-cat > "$helper/Contents/Info.plist" <<'PLIST'
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>test.threadbear.helper</string>
-<key>CFBundleExecutable</key><string>Threadbear Helper</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-</dict></plist>
-PLIST
-`, 0o755);
+  // A public release doesn't stage a runtime, even when an archive is named.
+  write(path.join(bins, 'threadbear-gpui'), `#!/bin/sh\necho "$*" >> '${calls}'\nexit 0\n`, 0o755);
+  write(path.join(bins, 'threadbear-web-helper'), '#!/bin/sh\nexit 0\n', 0o755);
   const r = spawnSync('bash', [MAKE_BUNDLE, bins, bundle], {
     encoding: 'utf8',
     env: {
@@ -409,6 +386,68 @@ PLIST
   assert.equal(build.checkout, '');
   assert.equal(build.origin, '');
   assert.equal(build.builtOn, 'github-macos');
+  assert.ok(!fs.existsSync(path.join(bundle, 'Contents', 'Frameworks')), 'a public release starts without the bundled runtime');
+  assert.ok(!fs.existsSync(path.join(bundle, 'Contents', 'Resources', 'threadbear-web-runtime')));
+  assert.ok(!fs.existsSync(calls), 'a public release never asks the app to stage a runtime');
+});
+
+test('make-bundle.sh local release stages the runtime through the app binary', () => {
+  if (process.platform !== 'darwin') return;
+  const dir = tmpDir();
+  const bins = path.join(dir, 'bins');
+  const bundle = path.join(dir, 'Threadbear GPUI.app');
+  const archive = path.join(dir, 'fixture-archive');
+  const calls = path.join(dir, 'calls');
+  write(archive, 'fixture');
+  // The app binary owns --put-web-runtime-in. This stand-in makes the smallest
+  // signable runtime shape and records the boundary make-bundle.sh uses.
+  write(path.join(bins, 'threadbear-gpui'), `#!/bin/sh
+set -eu
+if [ "$1" != --put-web-runtime-in ]; then exit 0; fi
+printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "\${THREADBEAR_MAKING_BUNDLE-}" >> '${calls}'
+[ -f "$3" ] || exit 2
+bundle="$2"
+framework="$bundle/Contents/Frameworks/Chromium Embedded Framework.framework"
+mkdir -p "$framework/Libraries" "$framework/Resources"
+cp /usr/bin/true "$framework/Chromium Embedded Framework"
+cp /usr/bin/true "$framework/Libraries/fixture.dylib"
+cat > "$framework/Resources/Info.plist" <<'PLIST'
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.threadbear.framework</string>
+<key>CFBundleExecutable</key><string>Chromium Embedded Framework</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+</dict></plist>
+PLIST
+for kind in '' ' (GPU)' ' (Renderer)' ' (Plugin)' ' (Alerts)'; do
+  helper="$bundle/Contents/Frameworks/Threadbear Helper$kind.app"
+  mkdir -p "$helper/Contents/MacOS"
+  cp /usr/bin/true "$helper/Contents/MacOS/Threadbear Helper$kind"
+  cat > "$helper/Contents/Info.plist" <<PLIST
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>test.threadbear.helper$kind</string>
+<key>CFBundleExecutable</key><string>Threadbear Helper$kind</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+done
+mkdir -p "$bundle/Contents/Resources"
+echo fixture > "$bundle/Contents/Resources/threadbear-web-runtime"
+`, 0o755);
+  write(path.join(bins, 'threadbear-web-helper'), '#!/bin/sh\nexit 0\n', 0o755);
+  const r = spawnSync('bash', [MAKE_BUNDLE, bins, bundle], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      TB_WEB_RUNTIME_ARCHIVE: archive,
+      THREADBEAR_BUILT_ON: 'builder',
+      THREADBEAR_SIGN_IDENTITY: '',
+    },
+  });
+  assert.equal(r.status, 0, `${r.error ?? ''}
+${r.stdout}${r.stderr}`.trim());
+  assert.equal(fs.readFileSync(calls, 'utf8').trim(), `--put-web-runtime-in|${bundle}|${archive}|1`);
+  assert.ok(fs.existsSync(path.join(bundle, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework')));
+  assert.equal(fs.readFileSync(path.join(bundle, 'Contents', 'Resources', 'threadbear-web-runtime'), 'utf8').trim(), 'fixture');
 });
 
 // The update clones and fetches the checkout's main; git starts
