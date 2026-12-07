@@ -5204,6 +5204,46 @@ test('page comments wait while the legacy fork probe is unanswered', async () =>
   }
 });
 
+test('page comments sent before the first heartbeat wait and arrive after legacy proof', async () => {
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const at = (after: number, value: string): [number, number] => [after, after + value.length];
+  const block: [number, number] = [0, text.length];
+  const title = at(16, 'T');
+  const url = at(title[1] + 1, 'https://example.test');
+  const target = at(url[1] + 1, 'Target');
+  const comment = at(target[1] + 1, 'Comment');
+  const refs = [{ block, title, url, target, comment }];
+  const row = toMessageDoc('t', { type: 'user.message', seq: 4, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: refs } as never)!;
+  let finishHeartbeat!: (value: unknown) => void;
+  let finishProbe!: (value: unknown) => void;
+  const heartbeat = new Promise((resolve) => { finishHeartbeat = resolve; });
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  const { sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkspaceMoves:pending') return probe;
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    await (sync as never as { appendMessages(m: MessageDoc[]): Promise<void> }).appendMessages([row]);
+    assert.equal(messagesSent(calls).length, 0, 'before any heartbeat the comment-bearing row waits');
+    finishHeartbeat({ apiVersion: 140 });
+    await tick();
+    assert.equal(messagesSent(calls).length, 0, 'the row still waits while the legacy proof is unanswered');
+    finishProbe(null);
+    await tick();
+    await sync.flushNow();
+    assert.deepEqual(messagesSent(calls).at(-1)?.pageComments, refs);
+  } finally {
+    finishHeartbeat({ apiVersion: 140 });
+    finishProbe(null);
+    await sync.stop();
+  }
+});
+
 test('page comments stripped before legacy proof are sent again once the probe succeeds', async () => {
   const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
   const at = (after: number, value: string): [number, number] => [after, after + value.length];
