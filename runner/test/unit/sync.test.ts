@@ -5127,10 +5127,25 @@ test('cached backend capabilities choose a wire shape but do not issue Bot autho
     assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'the cache keeps only the upstream wire shape');
     await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
     assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), false);
+    const schedules = sync.scheduleBackend();
+    assert.equal(schedules.supportsBotTargets, false, 'cached fork capabilities do not enable Bot schedule targets');
+    assert.equal(schedules.supportsBotIntervals, false, 'cached fork capabilities do not enable elapsed Bot schedules');
+    const botSchedule = {
+      id: 's-bot', runnerId: 'r1', title: 'Bot', text: 'Bot', whenText: 'Daily', paused: false,
+      createdAt: 'c', updatedAt: 'u', runs: 0, botTarget: {}, botTiming: {},
+    } as never;
+    await assert.rejects(schedules.save(botSchedule, undefined), /cannot store Bot schedule targets/);
+    assert.equal(calls.some(call => call.fn === 'sync:saveSchedule'), false);
+    await schedules.claim('s-bot', 'due', 'now');
+    assert.equal('intervalGuard' in (calls.find(call => call.fn === 'sync:claimSchedule')?.args ?? {}), false);
     finishHeartbeat(currentBackendHeartbeat());
     await tick();
     assert.equal(await sync.botWorkerTarget('workspace', 1, 'target-runner'), 'sealing-key');
     assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), true);
+    assert.equal(schedules.supportsBotTargets, true);
+    assert.equal(schedules.supportsBotIntervals, true);
+    await schedules.claim('s-bot', 'due', 'now');
+    assert.equal(calls.filter(call => call.fn === 'sync:claimSchedule').at(-1)?.args.intervalGuard, 1);
   } finally {
     await sync.stop();
   }

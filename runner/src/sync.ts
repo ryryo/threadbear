@@ -6079,8 +6079,13 @@ export class ConvexSync {
     const runnerId = this.runnerId;
     const holder = `${runnerId}:${process.pid}:${this.deps.startedAt}`;
     const call = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.backend(kind, fn, { key, ...args });
-    const supportsBotTargets = () => backendHasForkCapability(this.backendCaps, ForkCapability.botScheduleTargets);
-    const supportsBotIntervals = () => backendHasForkCapability(this.backendCaps, ForkCapability.botScheduleIntervals);
+    const confirmedCapabilities = (): BackendCapabilities => this.backendHeard ? this.backendCaps : {
+      ...this.backendCaps,
+      forkCapabilities: new Set<ForkCapability>(),
+      capabilitiesAdvertised: false,
+    };
+    const supportsBotTargets = () => this.confirmedForkCapability(ForkCapability.botScheduleTargets);
+    const supportsBotIntervals = () => this.confirmedForkCapability(ForkCapability.botScheduleIntervals);
     const intervalGuard = () => supportsBotIntervals() ? { intervalGuard: 1 } : {};
     this.schedulesTable = {
       get supportsBotTargets() { return supportsBotTargets(); },
@@ -6104,7 +6109,7 @@ export class ConvexSync {
         const safeSave = backendHasUpstreamApi(this.backendCaps, SCHEDULE_SAFE_SAVE_API_VERSION);
         await call('mutation', 'sync:saveSchedule', {
           ...intervalGuard(),
-          schedule: toOwnedScheduleDoc(sc, this.backendCaps),
+          schedule: toOwnedScheduleDoc(sc, confirmedCapabilities()),
           ...(expectedAuthority !== undefined ? { expectedAuthority } : {}),
           ...(opts?.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: opts.expectedUpdatedAt } : {}),
           ...(opts?.mustExist && safeSave ? { mustExist: true } : {}),
@@ -6127,7 +6132,7 @@ export class ConvexSync {
           }));
           if (held.length) return { held };
         }
-        return (await call('mutation', 'sync:adoptSchedules', { ...intervalGuard(), runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendCaps)) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
+        return (await call('mutation', 'sync:adoptSchedules', { ...intervalGuard(), runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, confirmedCapabilities())) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
       },
       claim: async (scheduleId, kind, expect) => (await call('mutation', 'sync:claimSchedule', { ...intervalGuard(), runnerId, scheduleId, holder, kind, expect, ...((this.backendApiVersion ?? 0) >= SCHEDULE_AUTHORITY_API_VERSION ? { authorityGuard: 1 } : {}) })) === true,
       release: async (scheduleId) => {

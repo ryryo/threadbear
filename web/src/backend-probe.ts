@@ -9,6 +9,25 @@ import { api } from '../../convex/_generated/api';
 import { ForkCapability, backendCapabilitiesOf, legacyForkFloor, type BackendAdvertisement, type BackendCapabilities } from './backend-api.ts';
 import { legacyWorkspaceProofMatches, type LegacyWorkspaceProof } from './backend-probe-proof.ts';
 
+const workspaceProbes = new WeakMap<object, Map<string, Promise<boolean>>>();
+
+// Several surfaces can mount the hook for the same pairing at once. They share
+// only the in-flight read, not its successful proof: each hook still ties the
+// proof it exposes to its own current connection, token and scalar.
+function probeWorkspace(connection: object, query: () => Promise<unknown>, token: string, legacy: number): Promise<boolean> {
+  const key = `${token}:${legacy}`;
+  let forConnection = workspaceProbes.get(connection);
+  if (!forConnection) workspaceProbes.set(connection, forConnection = new Map());
+  const existing = forConnection.get(key);
+  if (existing) return existing;
+  const request = query().then(answer => typeof answer === 'boolean', () => false)
+    .finally(() => {
+      if (forConnection.get(key) === request) forConnection.delete(key);
+    });
+  forConnection.set(key, request);
+  return request;
+}
+
 export function useBackendCapabilities(token: string, me: BackendAdvertisement | undefined): BackendCapabilities {
   const convex = useConvex();
   const plain = backendCapabilitiesOf(me ?? {});
@@ -23,9 +42,9 @@ export function useBackendCapabilities(token: string, me: BackendAdvertisement |
   useEffect(() => {
     if (!canProbe) return;
     let closed = false;
-    void convex.query(api.phone.botWorkspaceAvailable, { token }).then((answer) => {
-      if (!closed && typeof answer === 'boolean') setProof({ connection: convex, token, legacy });
-    }, () => {});
+    void probeWorkspace(convex, () => convex.query(api.phone.botWorkspaceAvailable, { token }), token, legacy).then((proven) => {
+      if (!closed && proven) setProof({ connection: convex, token, legacy });
+    });
     return () => { closed = true; };
   }, [convex, token, canProbe, legacy]);
 
