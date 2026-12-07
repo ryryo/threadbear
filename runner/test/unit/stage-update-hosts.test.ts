@@ -393,6 +393,7 @@ test('make-bundle.sh public release clears checkout/origin and writes the tag ve
 
 test('make-bundle.sh local release stages the runtime through the app binary', () => {
   if (process.platform !== 'darwin') return;
+  assert.doesNotMatch(fs.readFileSync(MAKE_BUNDLE, 'utf8'), /--stage-runtime/);
   const dir = tmpDir();
   const bins = path.join(dir, 'bins');
   const bundle = path.join(dir, 'Threadbear GPUI.app');
@@ -403,9 +404,13 @@ test('make-bundle.sh local release stages the runtime through the app binary', (
   // signable runtime shape and records the boundary make-bundle.sh uses.
   write(path.join(bins, 'threadbear-gpui'), `#!/bin/sh
 set -eu
-if [ "$1" != --put-web-runtime-in ]; then exit 0; fi
+if [ "$1" != --put-web-runtime-in ] || [ "$#" -ne 3 ]; then
+  echo "unexpected app binary invocation: $*" >&2
+  exit 2
+fi
 printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "\${THREADBEAR_MAKING_BUNDLE-}" >> '${calls}'
 [ -f "$3" ] || exit 2
+[ "\${THREADBEAR_MAKING_BUNDLE-}" = 1 ] || exit 2
 bundle="$2"
 framework="$bundle/Contents/Frameworks/Chromium Embedded Framework.framework"
 mkdir -p "$framework/Libraries" "$framework/Resources"
