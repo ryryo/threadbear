@@ -35,6 +35,7 @@ import type {
   Ask,
   AskAnswer,
   MessageOrigin,
+  ModelChoice,
   ShareAccess,
   PermissionMode,
   PersistedEvent,
@@ -292,7 +293,7 @@ export type AccountPicker = (accounts: Account[], lastUsedId: string | undefined
 
 // AccountRegistry, plus the onChange D adds (fired when a rescan finds a
 // different list).
-export type AccountSource = Pick<AccountRegistry, 'list' | 'get' | 'learn'> & { onChange?(fn: () => void): () => void };
+export type AccountSource = Pick<AccountRegistry, 'list' | 'get' | 'learn'> & Partial<Pick<AccountRegistry, 'forget'>> & { onChange?(fn: () => void): () => void };
 export type SignInSink = Pick<SignInState, 'noteRefused' | 'noteWorked' | 'onChange'> & Partial<Pick<SignInState, 'checkNow' | 'confirmedAfter'>>;
 type BotKickoffHold = { reason: 'auth' | 'usageLimit' | 'notDispatched'; at: number };
 
@@ -931,6 +932,15 @@ const WAKE_GRACE_MS = 15_000;
 // kickQueue's look for a turn on the live CLI, or why it couldn't look.
 type LiveLook = ClaudeLook[] | { failed: string };
 
+// Whether `next` is only a shorter part of `before`: one fallback answer can
+// be brief, so the runner asks for the same kind of short list twice before
+// believing it (probeModel).
+function strictlyShrinks(before: ModelChoice[] | undefined, next: ModelChoice[]): boolean {
+  if (!before?.length || next.length >= before.length) return false;
+  const ids = new Set(before.map((m) => m.id));
+  return next.every((m) => ids.has(m.id));
+}
+
 // The look of `looks` for this folder and kind of thread, if there is one.
 function lookFor(looks: ClaudeLook[] | undefined, cwd: string, opts: ClaudeOptions): ClaudeLook | undefined {
   return looks?.find((l) => l.cwd === cwd && l.grants === (opts.grants === true));
@@ -1102,6 +1112,8 @@ export class Runner {
   private modelProbes = new Map<string, Promise<void>>();
   private modelProbeAttempts = new Map<string, number>();
   private modelProbeCompletedAt = new Map<string, number>();
+  private modelProbeShrinkages = new Map<string, number>();
+  private modelProbeHomes = new Map<string, string>();
   private modelProbeFailures = new Map<string, number>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1385,22 +1397,28 @@ export class Runner {
     const targets = this.safeAccounts().filter((a) => !only || only(a));
     await Promise.all(targets.map(async (account) => {
       // A CLI upgrade still needs a fresh read if its old CLI was probing.
-      if (refresh) await this.modelProbes.get(account.id);
+      if (refresh) await this.modelProbes.get(this.modelProbeKey(account));
       await this.probeModel(account);
     }));
   }
 
+  private modelProbeKey(account: Account): string {
+    return `${account.id}\0${account.configDir}`;
+  }
+
   private probeModel(account: Account): Promise<void> {
-    const pending = this.modelProbes.get(account.id);
+    const key = this.modelProbeKey(account);
+    const pending = this.modelProbes.get(key);
     if (pending) return pending;
     this.probed.add(account.id);
     const adapter = this.adapters[account.provider];
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
+    if (account.provider === 'codex' && !this.modelProbeHomes.has(account.id)) this.modelProbeHomes.set(account.id, account.configDir);
 
     const probe = Promise.resolve().then(async () => {
       if (this.stopping) {
-        this.modelProbes.delete(account.id);
+        this.modelProbes.delete(key);
         return;
       }
       const abort = new AbortController();
@@ -1415,7 +1433,17 @@ export class Runner {
         });
         const list = await Promise.race([models(account, abort.signal), deadline]);
         this.modelProbeFailures.delete(account.id);
-        this.learnAccount(account.id, { models: list });
+        const current = this.accounts.get(account.id);
+        if (current?.configDir === account.configDir) {
+          const short = account.provider === 'codex' && strictlyShrinks(current.models, list);
+          const shrinkages = short ? (this.modelProbeShrinkages.get(account.id) ?? 0) + 1 : 0;
+          if (short) this.modelProbeShrinkages.set(account.id, shrinkages);
+          else this.modelProbeShrinkages.delete(account.id);
+          // A shorter answer can be Codex's bundled fallback while its online
+          // catalog is briefly unreadable. Believe it only when it repeats;
+          // a mixed or fuller answer is never a fallback of that kind.
+          if (!short || shrinkages >= 2) this.learnAccount(account.id, { models: list });
+        }
       } catch (e) {
         // A temporary read failure isn't a permanent fact about the login:
         // the next account rescan or login recheck may try it once more.
@@ -1430,14 +1458,14 @@ export class Runner {
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
       } finally {
         timer?.cancel();
-        if (account.provider === 'codex') {
+        if (account.provider === 'codex' && this.accounts.get(account.id)?.configDir === account.configDir) {
           this.modelProbeAttempts.set(account.id, (this.modelProbeAttempts.get(account.id) ?? 0) + 1);
           this.modelProbeCompletedAt.set(account.id, this.clock.now());
         }
-        this.modelProbes.delete(account.id);
+        this.modelProbes.delete(key);
       }
     });
-    this.modelProbes.set(account.id, probe);
+    this.modelProbes.set(key, probe);
     return probe;
   }
 
@@ -1612,14 +1640,29 @@ export class Runner {
   }
 
   rescanAccounts(): void {
-    const list = this.safeAccounts();
+    let list = this.safeAccounts();
+    let forgot = false;
+    for (const a of list) {
+      if (a.provider !== 'codex') continue;
+      const home = this.modelProbeHomes.get(a.id);
+      if (home !== undefined && home !== a.configDir) {
+        this.probed.delete(a.id);
+        this.modelProbeAttempts.delete(a.id);
+        this.modelProbeCompletedAt.delete(a.id);
+        this.modelProbeShrinkages.delete(a.id);
+        this.modelProbeFailures.delete(a.id);
+        forgot = this.accounts.forget?.(a.id) === true || forgot;
+      }
+      this.modelProbeHomes.set(a.id, a.configDir);
+    }
+    if (forgot) list = this.safeAccounts();
     const fresh = new Set(list.filter((a) => !this.probed.has(a.id)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id));
     const now = this.clock.now();
     const due = new Set(
       list
         .filter((a) => {
-          if (a.provider !== 'codex' || !this.probed.has(a.id)) return false;
+          if (a.provider !== 'codex' || !this.probed.has(a.id) || this.modelProbes.has(this.modelProbeKey(a))) return false;
           const attempts = this.modelProbeAttempts.get(a.id) ?? 0;
           const at = this.modelProbeCompletedAt.get(a.id);
           if (!attempts || at === undefined) return false;

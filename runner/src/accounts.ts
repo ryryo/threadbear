@@ -293,6 +293,14 @@ export class AccountRegistry {
     this.tokenWatchers.clear();
   }
 
+  // Forgets what a probe or a turn showed about an account whose login folder
+  // changed: those facts were the old login's. Returns whether there was any.
+  forget(id: string): boolean {
+    if (!this.learned.delete(id)) return false;
+    this.cache = this.cache.map((a) => (a.id === id ? this.enrich(a) : a));
+    return true;
+  }
+
   // Keeps what a probe or a turn showed about an account. Returns whether
   // anything changed, so the runner can tell its clients.
   learn(id: string, info: LearnedAccountInfo): boolean {

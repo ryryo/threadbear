@@ -204,6 +204,9 @@ export class FakeAccounts {
   get(id: string): Account | undefined {
     return this.list().find((a) => a.id === id);
   }
+  forget(id: string): boolean {
+    return this.learned.delete(id);
+  }
   learn(id: string, info: LearnedAccountInfo): boolean {
     const have = this.learned.get(id) ?? {};
     const next = { ...have, ...info };
