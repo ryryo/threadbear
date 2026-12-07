@@ -8,7 +8,7 @@ import { msg, T, useMessages } from 'gt-react';
 import { LanguageChoices } from './i18n/LanguageMenu';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
-import { hasForkApi } from './backend-api.ts';
+import { ForkCapability, backendCapabilitiesOf, backendHasForkCapability } from './backend-api.ts';
 import { useInbox } from './inbox';
 import { MenuChoice, Pop } from './menu';
 import { go, type RailView, type Route, viewPath } from './route';
@@ -29,8 +29,8 @@ export function Rail({ token, route }: { token: string; route: Route }) {
   // The small rows, not phone:schedules: this is on screen all the time.
   const wakes = useLiveQuery(api.phone.wakes, { token });
   const runners = useLiveQuery(api.phone.runners, { token });
-  const apiVersion = useLiveQuery(api.phone.me, { token })?.apiVersion ?? 0;
-  const botsAvailable = useLiveQuery(api.phone.botWorkspaceAvailable, hasForkApi(apiVersion, 131) ? { token } : 'skip');
+  const backend = backendCapabilitiesOf(useLiveQuery(api.phone.me, { token }) ?? {});
+  const botsAvailable = useLiveQuery(api.phone.botWorkspaceAvailable, backendHasForkCapability(backend, ForkCapability.botWorkspaceProjection) ? { token } : 'skip');
   const now = Date.now();
   if (route.page === 'thread') lastThread = route.threadId;
   const waiting = build(inbox ?? [], now, wakesOf(wakes ?? []), 'needsYou').inbox.length;

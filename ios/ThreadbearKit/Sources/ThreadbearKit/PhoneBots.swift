@@ -1,13 +1,14 @@
 import Foundation
 
-public let botWorkspaceAPIVersion = 132
-public let botNoteErasureAPIVersion = 134
-public let botDraftErasureAPIVersion = 136
+public enum ForkBackendCapability {
+    public static let botWorkspaceProjection = "bot.workspaceProjection"
+    public static let botNoteErasure = "bot.noteErasure"
+    public static let botNoteDraftErasure = "bot.noteDraftErasure"
+    public static let botScheduleIntervals = "bot.scheduleIntervals"
+}
 
-/// Backend versions 124 through 139 are this fork's pre-renumbering ranges.
-/// Overlapping versions conservatively read as the older generation.
-public func backendHasForkApi(_ version: Int, _ api: Int) -> Bool {
-    version >= api || ((124...126).contains(version) && version + 6 >= api) || ((127...137).contains(version) && version + 3 >= api) || ((138...139).contains(version) && version + 1 >= api)
+public func backendHasForkCapability(_ identity: PhoneIdentity?, _ capability: String) -> Bool {
+    identity?.hasForkCapability(capability) == true
 }
 
 public struct PhoneBotNoteTarget: Sendable, Hashable, Decodable {

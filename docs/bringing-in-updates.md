@@ -202,11 +202,16 @@ messages and diffs, and write code that does both:
   change back onto Mike's new code rather than keeping the old shape.
 - If you can't do both, stop and ask them which they'd rather have, with
   what each does.
-- If both sides used the same backend API numbers (`API_VERSION` in
-  `convex/version.ts`, `BACKEND_API_VERSION` in `runner/src/sync.ts`), keep
-  Mike's: phones from the App Store and every runner on his backend go by
-  them. Move this copy's own after his last, in both files and anything that
-  checks for its old numbers.
+- Backend API numbers belong to Mike's upstream contract. Never renumber
+  this copy's own backend features after his last number: that collides
+  with his next release and makes an old fork backend indistinguishable
+  from upstream. Keep `API_VERSION` in `convex/version.ts` and
+  `BACKEND_API_VERSION` in `runner/src/sync.ts` at Mike's exact upstream
+  version. Put this copy's additive abilities in `forkCapabilities` in
+  `runner/src/backend-capabilities.ts`, with a stable dotted name, and gate
+  them by that name on every client. `LEGACY_API_VERSION` stays frozen at
+  140 only so clients built before capabilities keep working during a
+  rolling upgrade; it is not upstream API 140 and must never increase.
 - A lint failure listing many old problems in one file is ESLint's
   suppressions: one over a file's count in `eslint-suppressions.json` shows
   every one of that rule there. Fix the new one; don't hand-edit the file.

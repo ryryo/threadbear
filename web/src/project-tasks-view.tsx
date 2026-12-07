@@ -19,7 +19,7 @@ import * as Icon from './icons';
 export function ProjectTasks({ token, runnerId, projectId, threads }: { token: string; runnerId: string; projectId: string; threads: Row[] }) {
   const translate = useMessages();
   const me = useQuery(api.phone.me, { token });
-  const live = useLiveQuery(api.phone.projectTasks, canReadTasks(me?.apiVersion) ? { token, runnerId, projectId } : 'skip');
+  const live = useLiveQuery(api.phone.projectTasks, canReadTasks(me) ? { token, runnerId, projectId } : 'skip');
   const setState = useMutation(api.phone.setTaskState);
   const createTask = useMutation(api.phone.createTask);
   const [draft, setDraft] = useState('');
@@ -29,7 +29,7 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const [closedOpen, setClosedOpen] = useState(false);
   const [problem, setProblem] = useState<string>();
-  const canAdd = canAddTasks(me?.apiVersion);
+  const canAdd = canAddTasks(me);
   // Still loading, or nothing yet on a backend too old to add one (or the
   // experiment off there): no section at all.
   if (!live || (!live.length && !canAdd && !adding.length)) return null;

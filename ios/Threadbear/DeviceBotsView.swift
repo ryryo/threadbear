@@ -48,10 +48,10 @@ struct DeviceBotsView: View {
         }
         .navigationTitle("Bots")
         .background {
-            if backendHasForkApi(model.apiVersion ?? 0, botNoteErasureAPIVersion) {
+            if model.hasForkCapability(ForkBackendCapability.botNoteErasure) {
                 StoredBotNoteSweep()
             }
-            if backendHasForkApi(model.apiVersion ?? 0, botDraftErasureAPIVersion) {
+            if model.hasForkCapability(ForkBackendCapability.botNoteDraftErasure) {
                 Color.clear.task { await confirmManagedNoteDrafts() }
             }
         }
@@ -236,7 +236,7 @@ private struct StoredBotNoteSweep: View {
             let batch = Array(drafts[start..<min(start + 32, drafts.count)])
             Color.clear.task(id: batch) {
                 guard let backend = model.backend else { return }
-                if backendHasForkApi(model.apiVersion ?? 0, botDraftErasureAPIVersion) {
+                if model.hasForkCapability(ForkBackendCapability.botNoteDraftErasure) {
                     let storeID = PhoneBotNoteDraft.storeID()
                     for target in Set(batch.map(\.target)) {
                         if (try? await backend.registerBotNoteDraft(storeID: storeID, target: target)) == false {
@@ -277,12 +277,12 @@ private struct DeviceBotNotes: View {
     }
 
     private var erasureTarget: PhoneBotNoteTarget? {
-        guard backendHasForkApi(model.apiVersion ?? 0, botNoteErasureAPIVersion) else { return nil }
+        guard model.hasForkCapability(ForkBackendCapability.botNoteErasure) else { return nil }
         return draft.target(workspaceId: workspace.id, kind: scope.scope, scopeId: scope.scopeId)
     }
 
     private var conflictTargets: [PhoneBotNoteTarget] {
-        guard backendHasForkApi(model.apiVersion ?? 0, botNoteErasureAPIVersion) else { return [] }
+        guard model.hasForkCapability(ForkBackendCapability.botNoteErasure) else { return [] }
         return (conflictRows ?? []).compactMap {
             PhoneBotNoteTarget(workspaceId: workspace.id, kind: scope.scope, scopeId: scope.scopeId, entryId: $0.id)
         }
@@ -416,8 +416,7 @@ private struct DeviceBotNotes: View {
     }
 
     private func storeDraft(_ next: PhoneBotNoteDraft, target: PhoneBotNoteTarget) async {
-        guard let version = model.apiVersion else { return }
-        if backendHasForkApi(version, botDraftErasureAPIVersion) {
+        if model.hasForkCapability(ForkBackendCapability.botNoteDraftErasure) {
             guard let backend = model.backend,
                   let registered = try? await backend.registerBotNoteDraft(storeID: PhoneBotNoteDraft.storeID(), target: target),
                   !Task.isCancelled, draft == next else { return }

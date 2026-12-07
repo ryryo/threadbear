@@ -10,6 +10,7 @@ import { useLiveQuery } from './live';
 import { InboxProvider, useInbox } from './inbox';
 import { useTranscript } from './transcript';
 import { ConvexError } from 'convex/values';
+import { backendCapabilitiesOf, backendHasUpstreamApi } from './backend-api.ts';
 import { api } from '../../convex/_generated/api';
 import { go, threadPath, useRoute } from './route';
 import { stillWorking } from './sections';
@@ -200,7 +201,7 @@ const ACCESS_REQUESTS_API = 129;
 
 function AccessRequestBanners({ token }: { token: string }) {
   const me = useQuery(api.phone.me, { token });
-  const supported = me?.apiVersion !== undefined && me.apiVersion >= ACCESS_REQUESTS_API;
+  const supported = me !== undefined && backendHasUpstreamApi(backendCapabilitiesOf(me), ACCESS_REQUESTS_API);
   const requests = useLiveQuery(api.phone.artifactAccessRequests, supported ? { token } : 'skip');
   const resolve = useMutation(api.phone.resolveArtifactAccessRequest);
   const [busy, setBusy] = useState<Record<string, 'makePublic' | 'ignore'>>({});

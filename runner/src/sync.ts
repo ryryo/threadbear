@@ -11,8 +11,8 @@
 // key the deployment's RUNNER_KEY was set to (`npx convex env set`).
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
-import { PAGE_COMMENTS_API, pageCommentsInText, type PageCommentRef } from './page-comments.ts';
-import { backendHasForkApi, backendHasUpstreamApi } from './backend-api.ts';
+import { pageCommentsInText, type PageCommentRef } from './page-comments.ts';
+import { CURRENT_BACKEND_CAPABILITIES, FORK_CAPABILITIES, ForkCapability, LEGACY_API_VERSION, UPSTREAM_API_VERSION, backendCapabilitiesOf, backendHasForkCapability, backendHasUpstreamApi, type BackendCapabilities } from './backend-api.ts';
 import { CommandIntake } from './command-intake.ts';
 import { MEMORY_API_VERSION, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -180,8 +180,7 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 140;
-export const BOT_SCHEDULE_INTERVAL_API_VERSION = 138;
+export const BACKEND_API_VERSION = UPSTREAM_API_VERSION;
 // From this one sync:artifactAccessRequests and sync:resolveArtifactAccessRequest
 // carry visitor access requests for private hosted HTML pages.
 export const ARTIFACT_ACCESS_REQUESTS_API_VERSION = 129;
@@ -212,13 +211,6 @@ const ARTIFACT_DATA_API_VERSION = 123;
 // sync:artifactDataWatch: an open Data view follows its page's rows.
 const ARTIFACT_WATCH_API_VERSION = 125;
 
-export const BOT_SCHEDULE_API_VERSION = 131;
-export const BOT_WORKSPACE_API_VERSION = 132;
-const BOT_CONVERSATION_START_API_VERSION = 140;
-export const BOT_WORKER_API_VERSION = 133;
-export const BOT_NOTE_ERASURE_API_VERSION = 134;
-const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 135;
-const BOT_DRAFT_ERASURE_API_VERSION = 136;
 export const INDEX_POOL_API_VERSION = 101;
 export const COORDINATORS_API_VERSION = 102;
 export const NEXT_PICK_API_VERSION = 103;
@@ -643,9 +635,11 @@ export type SyncStatus = {
   // The phone's commands: whether the runner is listening for them, how
   // many it has applied since start, and the last one that failed.
   commands?: { state: 'off' | 'on' | 'error'; applied: number; failed: number; lastError?: string };
-  // The backend's API version from the last heartbeat (0 for a backend from
-  // before there was one), and the one this runner expects.
-  backend?: { apiVersion: number; expected: number };
+  // The backend's legacy scalar and exact upstream version from the last
+  // heartbeat (0 for a backend from before there was one), with this fork's
+  // advertised capabilities. `expected` is the frozen legacy compatibility
+  // scalar; `expectedUpstream` is the upstream version this runner expects.
+  backend?: { apiVersion: number; upstreamApiVersion: number; forkCapabilities: string[]; capabilitiesAdvertised: boolean; expected: number; expectedUpstream: number };
   // The backend says RUNNER_KEY_NEXT is still set (the owner key only hears
   // it): a rotation (tb runner rotate-owner) waiting for --finish.
   ownerKeyRotating?: boolean;
@@ -1498,61 +1492,62 @@ const threadSchemaMemo = new Map<string, { sid: string; shape: FieldShape }>();
 // The field shape forBackend emits at API version v. Archived rows omit
 // earliestSeq (immutable once set, avoiding opening thousands of archived event
 // logs on startup) and links (already omitted by toThreadDoc).
-export function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: FieldShape } {
-  const key = `${v}:${archived ? 1 : 0}`;
+export function threadSchemaFor(v: BackendCapabilities | number, archived: boolean): { sid: string; shape: FieldShape } {
+  const backendKey = typeof v === 'number' ? `n:${v}` : `c:${v.upstreamApiVersion}:${[...v.forkCapabilities].join('|')}`;
+  const key = `${backendKey}:${archived ? 1 : 0}`;
   const cached = threadSchemaMemo.get(key);
   if (cached) return cached;
   const out: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE };
-  if (!backendHasForkApi(v, BOT_WORKSPACE_API_VERSION)) delete out.botLink;
+  if (!backendHasForkCapability(v, ForkCapability.botWorkspaceProjection)) delete out.botLink;
   if (archived) {
     delete out.earliestSeq;
     delete out.links;
   }
-  if (v < MOBILE_PICKER_API_VERSION) {
+  if (!backendHasUpstreamApi(v, MOBILE_PICKER_API_VERSION)) {
     delete out.poolId;
     delete out.modelInUse;
     delete out.effort;
     delete out.effortInUse;
   }
-  if (v < SECTIONS_API_VERSION) {
+  if (!backendHasUpstreamApi(v, SECTIONS_API_VERSION)) {
     delete out.needs;
     delete out.pendingReviews;
     delete out.waitingForRoom;
   }
-  if (v < SHARE_API_VERSION) delete out.share;
-  if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
-  if (v < WOKE_API_VERSION) delete out.woke;
-  if (v < STARTED_BY_API_VERSION) delete out.startedBy;
-  if (v < LINKS_API_VERSION) delete out.links;
-  if (v < ASKED_API_VERSION) delete out.asked;
-  if (v < KEYWORDS_API_VERSION) delete out.keywords;
-  if (v < WAKE_NOTE_API_VERSION) delete out.wakeNote;
-  if (v < WAIT_STATE_API_VERSION) delete out.waitState;
-  if (v < COORDINATORS_API_VERSION) delete out.coordinatorProjectId;
-  if (v < NEXT_PICK_API_VERSION) {
+  if (!backendHasUpstreamApi(v, SHARE_API_VERSION)) delete out.share;
+  if (!backendHasUpstreamApi(v, NETWORK_WAIT_API_VERSION)) delete out.waitingForNetwork;
+  if (!backendHasUpstreamApi(v, WOKE_API_VERSION)) delete out.woke;
+  if (!backendHasUpstreamApi(v, STARTED_BY_API_VERSION)) delete out.startedBy;
+  if (!backendHasUpstreamApi(v, LINKS_API_VERSION)) delete out.links;
+  if (!backendHasUpstreamApi(v, ASKED_API_VERSION)) delete out.asked;
+  if (!backendHasUpstreamApi(v, KEYWORDS_API_VERSION)) delete out.keywords;
+  if (!backendHasUpstreamApi(v, WAKE_NOTE_API_VERSION)) delete out.wakeNote;
+  if (!backendHasUpstreamApi(v, WAIT_STATE_API_VERSION)) delete out.waitState;
+  if (!backendHasUpstreamApi(v, COORDINATORS_API_VERSION)) delete out.coordinatorProjectId;
+  if (!backendHasUpstreamApi(v, NEXT_PICK_API_VERSION)) {
     delete out.nextPick;
     delete out.nextSuggested;
   }
-  if (v < STARS_API_VERSION) delete out.starredAt;
-  if (v < LOOSE_ENDS_API_VERSION) delete out.looseEnds;
-  if (v < RELAY_CARDS_API_VERSION) {
+  if (!backendHasUpstreamApi(v, STARS_API_VERSION)) delete out.starredAt;
+  if (!backendHasUpstreamApi(v, LOOSE_ENDS_API_VERSION)) delete out.looseEnds;
+  if (!backendHasUpstreamApi(v, RELAY_CARDS_API_VERSION)) {
     delete out.review;
     delete out.cardTurn;
   }
-  if (v < ASKS_API_VERSION) {
+  if (!backendHasUpstreamApi(v, ASKS_API_VERSION)) {
     delete out.asks;
     delete out.asksSeq;
     delete out.next;
     delete out.nextPick;
     delete out.nextSuggested;
-  } else if (v < OPTION_NOTES_API_VERSION) {
+  } else if (!backendHasUpstreamApi(v, OPTION_NOTES_API_VERSION)) {
     const { optionNotes: _notes, ...ask } = THREAD_DOC_SHAPE.asks[0];
     out.asks = [ask];
   }
   const pa: Record<string, FieldShape> = { ...THREAD_DOC_SHAPE.pendingApproval };
-  if (v < RELAY_API_VERSION) delete pa.seq;
-  if (v < PLAN_API_VERSION) delete pa.planSeq;
-  if (v < APPROVAL_REASON_API_VERSION) delete pa.reason;
+  if (!backendHasUpstreamApi(v, RELAY_API_VERSION)) delete pa.seq;
+  if (!backendHasUpstreamApi(v, PLAN_API_VERSION)) delete pa.planSeq;
+  if (!backendHasUpstreamApi(v, APPROVAL_REASON_API_VERSION)) delete pa.reason;
   out.pendingApproval = pa;
   const entry = { sid: schemaId(out), shape: out as FieldShape };
   threadSchemaMemo.set(key, entry);
@@ -1565,7 +1560,7 @@ export function threadSchemaFor(v: number, archived: boolean): { sid: string; sh
 // schema stored when last sent, so adding any new field (top-level or nested)
 // never rewrites unchanged archived rows while real edits to any field already
 // on the row still write immediately.
-export function rowDigest(row: ThreadDoc, v = BACKEND_API_VERSION): { entry: string; sid: string; shape: FieldShape } {
+export function rowDigest(row: ThreadDoc, v: BackendCapabilities | number = CURRENT_BACKEND_CAPABILITIES): { entry: string; sid: string; shape: FieldShape } {
   const archived = Boolean(row.archivedAt);
   const { sid, shape } = threadSchemaFor(v, archived);
   const hash = digest(stableStringify(archived ? projectByShape(row, shape) : row));
@@ -1617,71 +1612,71 @@ function phoneAnswers(raw: unknown): AskAnswer[] | undefined {
 
 // The row as a backend of version v takes it: without the fields its
 // validator doesn't know yet.
-export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
+export function forBackend(d: ThreadDoc, v: BackendCapabilities | number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((backendHasForkApi(v, BOT_WORKSPACE_API_VERSION) || !d.botLink) && (v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= COORDINATORS_API_VERSION || !d.coordinatorProjectId) && (v >= SHARE_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((backendHasForkCapability(v, ForkCapability.botWorkspaceProjection) || !d.botLink) && (backendHasUpstreamApi(v, MOBILE_PICKER_API_VERSION) || !mobilePicker) && (backendHasUpstreamApi(v, NEXT_PICK_API_VERSION) || (!d.nextPick && d.nextSuggested === undefined)) && (backendHasUpstreamApi(v, COORDINATORS_API_VERSION) || !d.coordinatorProjectId) && (backendHasUpstreamApi(v, SHARE_API_VERSION) || !d.share) && (backendHasUpstreamApi(v, WOKE_API_VERSION) || !d.woke) && (backendHasUpstreamApi(v, ASKS_API_VERSION) || !asks) && (backendHasUpstreamApi(v, OPTION_NOTES_API_VERSION) || !d.asks?.some((a) => a.optionNotes)) && (backendHasUpstreamApi(v, LOOSE_ENDS_API_VERSION) || !d.looseEnds) && (backendHasUpstreamApi(v, RELAY_CARDS_API_VERSION) || (!d.review && !d.cardTurn)) && (backendHasUpstreamApi(v, SECTIONS_API_VERSION) || !sections) && (backendHasUpstreamApi(v, STARTED_BY_API_VERSION) || !d.startedBy) && (backendHasUpstreamApi(v, STARS_API_VERSION) || !d.starredAt) && (backendHasUpstreamApi(v, LINKS_API_VERSION) || !d.links) && (backendHasUpstreamApi(v, ASKED_API_VERSION) || !d.asked) && (backendHasUpstreamApi(v, KEYWORDS_API_VERSION) || !d.keywords) && (backendHasUpstreamApi(v, WAKE_NOTE_API_VERSION) || !d.wakeNote) && (backendHasUpstreamApi(v, NETWORK_WAIT_API_VERSION) || !d.waitingForNetwork) && (backendHasUpstreamApi(v, WAIT_STATE_API_VERSION) || !d.waitState) && (backendHasUpstreamApi(v, SECRETS_API_VERSION) || d.pendingApproval?.kind !== 'secret') && (backendHasUpstreamApi(v, RELAY_API_VERSION) || d.pendingApproval?.seq === undefined) && (backendHasUpstreamApi(v, PLAN_API_VERSION) || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (backendHasUpstreamApi(v, APPROVAL_REASON_API_VERSION) || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
-  if (v < MOBILE_PICKER_API_VERSION) {
+  if (!backendHasUpstreamApi(v, MOBILE_PICKER_API_VERSION)) {
     delete out.poolId;
     delete out.modelInUse;
     delete out.effort;
     delete out.effortInUse;
   }
-  if (v < SECTIONS_API_VERSION) {
+  if (!backendHasUpstreamApi(v, SECTIONS_API_VERSION)) {
     delete out.needs;
     delete out.pendingReviews;
     delete out.waitingForRoom;
   }
-  if (v < SHARE_API_VERSION) delete out.share;
-  if (!backendHasForkApi(v, BOT_WORKSPACE_API_VERSION)) delete out.botLink;
-  if (v < NETWORK_WAIT_API_VERSION) delete out.waitingForNetwork;
-  if (v < SECRETS_API_VERSION && out.pendingApproval?.kind === 'secret') delete out.pendingApproval;
-  if (v < RELAY_API_VERSION && out.pendingApproval?.seq !== undefined) {
+  if (!backendHasUpstreamApi(v, SHARE_API_VERSION)) delete out.share;
+  if (!backendHasForkCapability(v, ForkCapability.botWorkspaceProjection)) delete out.botLink;
+  if (!backendHasUpstreamApi(v, NETWORK_WAIT_API_VERSION)) delete out.waitingForNetwork;
+  if (!backendHasUpstreamApi(v, SECRETS_API_VERSION) && out.pendingApproval?.kind === 'secret') delete out.pendingApproval;
+  if (!backendHasUpstreamApi(v, RELAY_API_VERSION) && out.pendingApproval?.seq !== undefined) {
     const { seq: _seq, ...rest } = out.pendingApproval;
     out.pendingApproval = rest as PendingApproval;
   }
-  if (v < PLAN_API_VERSION && out.pendingApproval?.kind === 'approval' && out.pendingApproval.planSeq !== undefined) {
+  if (!backendHasUpstreamApi(v, PLAN_API_VERSION) && out.pendingApproval?.kind === 'approval' && out.pendingApproval.planSeq !== undefined) {
     const { planSeq: _planSeq, ...rest } = out.pendingApproval;
     out.pendingApproval = rest as PendingApproval;
   }
-  if (v < APPROVAL_REASON_API_VERSION && out.pendingApproval?.kind === 'approval' && out.pendingApproval.reason !== undefined) {
+  if (!backendHasUpstreamApi(v, APPROVAL_REASON_API_VERSION) && out.pendingApproval?.kind === 'approval' && out.pendingApproval.reason !== undefined) {
     const { reason: _reason, ...rest } = out.pendingApproval;
     out.pendingApproval = rest as PendingApproval;
   }
-  if (v < WOKE_API_VERSION) delete out.woke;
-  if (v < STARTED_BY_API_VERSION) delete out.startedBy;
-  if (v < LINKS_API_VERSION) delete out.links;
-  if (v < ASKED_API_VERSION) delete out.asked;
-  if (v < KEYWORDS_API_VERSION) delete out.keywords;
-  if (v < WAKE_NOTE_API_VERSION) delete out.wakeNote;
-  if (v < WAIT_STATE_API_VERSION && out.waitState) {
+  if (!backendHasUpstreamApi(v, WOKE_API_VERSION)) delete out.woke;
+  if (!backendHasUpstreamApi(v, STARTED_BY_API_VERSION)) delete out.startedBy;
+  if (!backendHasUpstreamApi(v, LINKS_API_VERSION)) delete out.links;
+  if (!backendHasUpstreamApi(v, ASKED_API_VERSION)) delete out.asked;
+  if (!backendHasUpstreamApi(v, KEYWORDS_API_VERSION)) delete out.keywords;
+  if (!backendHasUpstreamApi(v, WAKE_NOTE_API_VERSION)) delete out.wakeNote;
+  if (!backendHasUpstreamApi(v, WAIT_STATE_API_VERSION) && out.waitState) {
     delete out.waitState;
     out.view = threadView(out, now);
   }
-  if (v < COORDINATORS_API_VERSION && out.coordinatorProjectId) {
+  if (!backendHasUpstreamApi(v, COORDINATORS_API_VERSION) && out.coordinatorProjectId) {
     delete out.coordinatorProjectId;
     out.view = threadView(out, now);
   }
-  if (v < NEXT_PICK_API_VERSION) {
+  if (!backendHasUpstreamApi(v, NEXT_PICK_API_VERSION)) {
     delete out.nextPick;
     delete out.nextSuggested;
   }
-  if (v < STARS_API_VERSION && out.starredAt) {
+  if (!backendHasUpstreamApi(v, STARS_API_VERSION) && out.starredAt) {
     // That backend's phones have no Starred section to show it in.
     delete out.starredAt;
     out.view = threadView(out, now);
   }
-  if (v < LOOSE_ENDS_API_VERSION) delete out.looseEnds;
-  if (v < RELAY_CARDS_API_VERSION) {
+  if (!backendHasUpstreamApi(v, LOOSE_ENDS_API_VERSION)) delete out.looseEnds;
+  if (!backendHasUpstreamApi(v, RELAY_CARDS_API_VERSION)) {
     delete out.review;
     delete out.cardTurn;
   }
-  if (v < OPTION_NOTES_API_VERSION && out.asks?.some((a) => a.optionNotes)) {
+  if (!backendHasUpstreamApi(v, OPTION_NOTES_API_VERSION) && out.asks?.some((a) => a.optionNotes)) {
     out.asks = out.asks.map(({ optionNotes: _notes, ...a }) => a);
   }
-  if (v < ASKS_API_VERSION) {
+  if (!backendHasUpstreamApi(v, ASKS_API_VERSION)) {
     delete out.asks;
     delete out.asksSeq;
     delete out.next;
@@ -1877,7 +1872,7 @@ export function toScheduleDoc(s: Schedule) {
 
 // A schedule as sync:saveSchedule and sync:adoptSchedules take it: the
 // validator's fields only.
-export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_VERSION) {
+export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion: BackendCapabilities | number = CURRENT_BACKEND_CAPABILITIES) {
   const out: Record<string, unknown> = {
     id: s.id,
     runnerId: s.runnerId,
@@ -1892,26 +1887,26 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion = BACKEND_API_V
   for (const k of ['at', 'cron', 'timezone', 'threadId', 'cwd', 'accountId', 'model', 'effort', 'permissionMode', 'createdBy', 'nextRunAt', 'finishedAt', 'runRequestedAt'] as const) {
     if (s[k] !== undefined) out[k] = s[k];
   }
-  if (apiVersion >= SCHEDULE_AUTHORITY_API_VERSION) {
+  if (backendHasUpstreamApi(apiVersion, SCHEDULE_AUTHORITY_API_VERSION)) {
     if (s.runRequestedAuthority !== undefined) out.runRequestedAuthority = s.runRequestedAuthority;
     if (s.runRequestedBy !== undefined) out.runRequestedBy = s.runRequestedBy;
   }
   // An older backend's validator would turn the whole schedule down.
-  if (s.poolId !== undefined && apiVersion >= SCHEDULE_POOLS_API_VERSION) out.poolId = s.poolId;
-  if (s.check !== undefined && apiVersion >= SCHEDULE_CHECK_API_VERSION) out.check = s.check;
-  if (s.checkTimeoutSecs !== undefined && apiVersion >= SCHEDULE_CHECK_TIMEOUT_API_VERSION) out.checkTimeoutSecs = s.checkTimeoutSecs;
-  if (s.provider !== undefined && apiVersion >= SCHEDULE_PROVIDER_API_VERSION) out.provider = s.provider;
-  if (s.starThreads && apiVersion >= SCHEDULE_STAR_API_VERSION) out.starThreads = true;
+  if (s.poolId !== undefined && backendHasUpstreamApi(apiVersion, SCHEDULE_POOLS_API_VERSION)) out.poolId = s.poolId;
+  if (s.check !== undefined && backendHasUpstreamApi(apiVersion, SCHEDULE_CHECK_API_VERSION)) out.check = s.check;
+  if (s.checkTimeoutSecs !== undefined && backendHasUpstreamApi(apiVersion, SCHEDULE_CHECK_TIMEOUT_API_VERSION)) out.checkTimeoutSecs = s.checkTimeoutSecs;
+  if (s.provider !== undefined && backendHasUpstreamApi(apiVersion, SCHEDULE_PROVIDER_API_VERSION)) out.provider = s.provider;
+  if (s.starThreads && backendHasUpstreamApi(apiVersion, SCHEDULE_STAR_API_VERSION)) out.starThreads = true;
   if (s.botTarget) {
-    if (!backendHasForkApi(apiVersion, BOT_SCHEDULE_API_VERSION)) throw new Error('This backend cannot store Bot schedule targets.');
+    if (!backendHasForkCapability(apiVersion, ForkCapability.botScheduleTargets)) throw new Error('This backend cannot store Bot schedule targets.');
     out.botTarget = s.botTarget;
     out.botCeiling = s.botCeiling;
   }
   if (s.botTiming) {
-    if (!backendHasForkApi(apiVersion, BOT_SCHEDULE_INTERVAL_API_VERSION)) throw new Error('This backend cannot store elapsed Bot schedule timing.');
+    if (!backendHasForkCapability(apiVersion, ForkCapability.botScheduleIntervals)) throw new Error('This backend cannot store elapsed Bot schedule timing.');
     out.botTiming = s.botTiming;
   }
-  if (s.modelFallback && apiVersion >= SCHEDULE_MODEL_FALLBACK_API_VERSION) out.modelFallback = true;
+  if (s.modelFallback && backendHasUpstreamApi(apiVersion, SCHEDULE_MODEL_FALLBACK_API_VERSION)) out.modelFallback = true;
   if (s.lastRun) {
     out.lastRun = { at: s.lastRun.at, outcome: s.lastRun.outcome, ...(s.lastRun.threadId ? { threadId: s.lastRun.threadId } : {}), ...(s.lastRun.note ? { note: s.lastRun.note } : {}) };
   }
@@ -2122,7 +2117,12 @@ export class ConvexSync {
   private stats?: RunnerStats;
   private presenceTimer?: TimerHandle;
   private sentAtMac?: boolean;
+  // Effective upstream version used by the numeric gates below. The exact
+  // advertisement, including fork capabilities, is in `backend`.
   private backendApiVersion?: number;
+  private backendCaps: BackendCapabilities = backendCapabilitiesOf(undefined);
+  private heartbeatSeq = 0;
+  private heartbeatAnsweredSeq = 0;
   private lastFlushAt = -Infinity;
   private flushing = false;
   // Flushes started and failed, for flushAll.
@@ -2274,7 +2274,7 @@ export class ConvexSync {
         clean.messages = (clean.messages as MessageDoc[]).map((m, index) => {
           const { answers, pageComments, ...rest } = m;
           const keptAnswers = answers ? answersInText(m.text, answers) : undefined;
-          const keptComments = backendHasForkApi(this.backendApiVersion ?? 0, PAGE_COMMENTS_API)
+          const keptComments = backendHasForkCapability(this.backendCaps, ForkCapability.pageComments)
             && original[index]?.text === m.text && m.role === 'user' && !m.origin
             ? pageCommentsInText(pageComments, m.text, m.pictures ?? 0) : undefined;
           return {
@@ -2440,17 +2440,29 @@ export class ConvexSync {
   }
 
   // Backends from before version.ts answer the heartbeat with null: version 0.
+  // New backends separate upstream's exact API version from this fork's
+  // additive capabilities; numeric-only backends get conservative lower bounds.
   private sawBackend(r: unknown): void {
-    const v = typeof (r as { apiVersion?: unknown } | null)?.apiVersion === 'number' ? (r as { apiVersion: number }).apiVersion : 0;
+    const heard = backendCapabilitiesOf((r ?? {}) as { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown });
+    const v = heard.upstreamApiVersion;
     // This deployment has never heard of this runner, though the file says
     // it's all up: a wiped or restored deployment. Everything goes again.
     if ((r as { firstSeen?: unknown } | null)?.firstSeen === true && this.seeded) this.forgetSent();
     // Once a start has heard, as a version read from the cache hasn't been checked.
-    if (v === this.backendApiVersion && this.backendHeard) return;
+    const heardKey = `${heard.legacyApiVersion}:${heard.upstreamApiVersion}:${[...heard.forkCapabilities].sort().join('|')}`;
+    const knownKey = `${this.backendCaps.legacyApiVersion}:${this.backendCaps.upstreamApiVersion}:${[...this.backendCaps.forkCapabilities].sort().join('|')}`;
+    const hadWorkspace = backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection);
+    if (heardKey === knownKey && this.backendHeard) return;
     this.backendHeard = true;
+    this.backendCaps = heard;
     this.backendApiVersion = v;
-    if (v < BACKEND_API_VERSION) {
-      this.deps.log.warn('the convex backend is older than this runner', { backend: v, expected: BACKEND_API_VERSION, url: this.deps.config.url });
+    const missing = FORK_CAPABILITIES.filter((capability) => !heard.forkCapabilities.has(capability));
+    if (v < BACKEND_API_VERSION || missing.length) {
+      this.deps.log.warn('the convex backend is older than this runner', { backend: heard.legacyApiVersion, upstream: v, expected: BACKEND_API_VERSION, missingCapabilities: missing, url: this.deps.config.url });
+    }
+    if (!hadWorkspace && backendHasForkCapability(heard, ForkCapability.botWorkspaceProjection) && this.running) {
+      for (const t of this.deps.runner.list(ALL)) if (!t.archivedAt) this.mark(t);
+      this.scheduleFlush();
     }
     if (v >= INDEX_STARTED_BY_API_VERSION) this.index?.refresh();
     if (v >= LOGIN_NOTES_API_VERSION && this.heldNotes.length) {
@@ -2502,7 +2514,7 @@ export class ConvexSync {
     if (this.lastSyncAt !== undefined) s.lastSyncAt = new Date(this.lastSyncAt).toISOString();
     if (this.lastError) s.lastError = this.lastError;
     if (this.retryAt !== undefined) s.retryAt = new Date(this.retryAt).toISOString();
-    if (this.backendApiVersion !== undefined) s.backend = { apiVersion: this.backendApiVersion, expected: BACKEND_API_VERSION };
+    if (this.backendApiVersion !== undefined) s.backend = { apiVersion: this.backendCaps.legacyApiVersion, upstreamApiVersion: this.backendCaps.upstreamApiVersion, forkCapabilities: [...this.backendCaps.forkCapabilities], capabilitiesAdvertised: this.backendCaps.capabilitiesAdvertised, expected: LEGACY_API_VERSION, expectedUpstream: BACKEND_API_VERSION };
     if (this.ownerKeyRotating) s.ownerKeyRotating = true;
     if (this.pushOff) s.pushOff = true;
     if (this.pushFailing) s.pushFailing = this.pushFailing;
@@ -2614,7 +2626,7 @@ export class ConvexSync {
   async artifactWatchSlug(source: string): Promise<string | undefined> {
     const key = this.deps.key;
     if (this.off || !this.running || !key || !this.ownerKey() || !this.subscriber) return undefined;
-    if (!backendHasUpstreamApi(this.backendApiVersion ?? 0, ARTIFACT_WATCH_API_VERSION)) return undefined;
+    if (!backendHasUpstreamApi(this.backendCaps, ARTIFACT_WATCH_API_VERSION)) return undefined;
     const status = (await this.backend('mutation', 'sync:manageArtifact', { key, source, change: { action: 'status' } })) as { url: string | null; hasTables?: boolean };
     if (!status.url || !status.hasTables) return undefined;
     return /\/a\/([a-f0-9]{32})$/.exec(new URL(status.url).pathname)?.[1];
@@ -3276,7 +3288,7 @@ export class ConvexSync {
       watch: (onMoves, onError) => subscriber.subscribe('moves:moves', { key, runnerId: this.runnerId }, (value) => onMoves(Array.isArray(value) ? (value as MoveRow[]) : []), onError),
       call: (fn, args) => this.post(fn === 'moveChunks' ? 'query' : 'mutation', `moves:${fn}`, { key, ...args }),
       move:
-        backendHasUpstreamApi(this.backendApiVersion ?? 0, MOVE_LOOKUP_API_VERSION)
+        backendHasUpstreamApi(this.backendCaps, MOVE_LOOKUP_API_VERSION)
           ? (moveId, threadId) => this.post('query', 'moves:move', { key, moveId, threadId }) as Promise<{ move: MoveRow | null; owner?: string }>
           : undefined,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
@@ -4055,7 +4067,6 @@ export class ConvexSync {
     this.noteShared(t);
     const end = this.lastEnd(t);
     const now = this.deps.clock.now();
-    const v = this.backendApiVersion ?? 0;
     const have = this.writing.get(t.id)?.digest ?? this.sent.get(t.id);
     const parsed = parseDigest(have);
     // An already-synced archived thread's schema omits earliestSeq, so skip
@@ -4079,8 +4090,8 @@ export class ConvexSync {
     // Against the row as this backend took it: `sent` holds that, without
     // the fields an older one doesn't know, which would otherwise make every
     // summary of a thread with one look new.
-    let row = forBackend(doc, v, now);
-    const curr = rowDigest(row, v);
+    let row = forBackend(doc, this.backendCaps, now);
+    const curr = rowDigest(row, this.backendCaps);
     if (have === curr.entry) {
       this.dirty.delete(t.id);
       this.held.delete(t.id);
@@ -4109,7 +4120,7 @@ export class ConvexSync {
     }
     if (archivedCached) {
       doc = build(this.earliestSeq(t));
-      row = forBackend(doc, v, now);
+      row = forBackend(doc, this.backendCaps, now);
     }
     // An archived thread isn't saying anything new, but a row about to go up
     // for the first time can still quote what its folder holds.
@@ -4193,7 +4204,7 @@ export class ConvexSync {
   // way after all when a backend turns down `cursor` (the first flush can go
   // before the heartbeat says which backend it is, Gemini's review).
   private pagesFirst(): boolean {
-    return this.backendApiVersion === undefined || backendHasUpstreamApi(this.backendApiVersion, LIST_PAGES_API_VERSION);
+    return this.backendApiVersion === undefined || backendHasUpstreamApi(this.backendCaps, LIST_PAGES_API_VERSION);
   }
 
   private async paged(kind: 'query' | 'mutation', fn: string, args: Record<string, unknown>, cursor: string | null): Promise<unknown> {
@@ -4308,7 +4319,7 @@ export class ConvexSync {
     return this.sharesDue && !this.settling && (this.backendApiVersion ?? 0) >= SHARED_THREADS_API_VERSION;
   }
 
-  private recordSent(row: ThreadDoc, v = this.backendApiVersion ?? 0): void {
+  private recordSent(row: ThreadDoc, v: BackendCapabilities | number = this.backendCaps): void {
     // Written, so the mirror's row has this link (or none): replace() takes
     // out a share the row leaves out.
     if (row.share?.access === 'link') this.linkSent.set(row.threadId, row.share.slug);
@@ -4380,7 +4391,10 @@ export class ConvexSync {
     }
     if (c.projects) this.projectsSent = new Map(Object.entries(c.projects));
     if (c.accounts) this.accountsSent = new Map(Object.entries(c.accounts));
-    if (c.apiVersion !== undefined) this.backendApiVersion = c.apiVersion;
+    if (c.apiVersion !== undefined || c.upstreamApiVersion !== undefined || c.forkCapabilities !== undefined) {
+      this.backendCaps = backendCapabilitiesOf(c);
+      this.backendApiVersion = this.backendCaps.upstreamApiVersion;
+    }
     if (this.deps.config.full) this.catchUpBodies(c.bodies);
     this.fullAt = c.at;
     this.full = false;
@@ -4443,7 +4457,11 @@ export class ConvexSync {
         v: 1,
         url,
         runnerId: this.runnerId,
-        ...(this.backendApiVersion !== undefined ? { apiVersion: this.backendApiVersion } : {}),
+        ...(this.backendApiVersion !== undefined ? {
+          apiVersion: this.backendCaps.legacyApiVersion,
+          upstreamApiVersion: this.backendCaps.upstreamApiVersion,
+          forkCapabilities: [...this.backendCaps.forkCapabilities],
+        } : {}),
         at: this.fullAt,
         threads: Object.fromEntries(this.sent),
         ...(threadSchemas ? { threadSchemas } : {}),
@@ -4476,12 +4494,11 @@ export class ConvexSync {
       this.mark(this.getThread(threadId), true);
       const doc = this.dirty.get(threadId);
       if (!doc) return;
-      const v = this.backendApiVersion ?? 0;
-      row = forBackend(doc, v, this.deps.clock.now());
+      row = forBackend(doc, this.backendCaps, this.deps.clock.now());
       // As a flush's batch is: a change while it's on its way is weighed
       // against this row, not the one before, or one back to that (a share
       // stopped again at once) was dropped as nothing new.
-      this.writing.set(threadId, { digest: rowDigest(row, v).entry, by: me });
+      this.writing.set(threadId, { digest: rowDigest(row, this.backendCaps).entry, by: me });
       this.linkOnItsWay(row);
       const left = this.noteSkipped('sync:upsertThreads', await this.post('mutation', 'sync:upsertThreads', { key: this.deps.key, threads: [row] }));
       // Left out (over what a runner key may write, its id's rows still
@@ -4494,7 +4511,7 @@ export class ConvexSync {
         this.noteSent();
         return;
       }
-      this.recordSent(row, v);
+      this.recordSent(row, this.backendCaps);
       if (this.dirty.get(threadId) === doc) this.dirty.delete(threadId);
       this.written++;
       if (this.historiesDue) this.scheduleFlush();
@@ -4810,10 +4827,10 @@ export class ConvexSync {
         // Not a thread that moved away since the flush began, as an earlier
         // batch was going up: its row is the other runner's now, and the
         // owner key's write would take it back (Codex's review, 19 Nov).
-        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, v, this.deps.clock.now()));
+        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, this.backendCaps, this.deps.clock.now()));
         if (!batch.length) continue;
         for (const d of batch) {
-          this.writing.set(d.threadId, { digest: rowDigest(d, v).entry, by: me });
+          this.writing.set(d.threadId, { digest: rowDigest(d, this.backendCaps).entry, by: me });
           this.linkOnItsWay(d);
         }
         unsure = batch.map((d) => d.threadId);
@@ -4823,7 +4840,7 @@ export class ConvexSync {
         // across starts), so its next change, or the next start, tries it again.
         for (const d of batch) {
           this.doneWriting(d.threadId, me);
-          if (!left.has(d.threadId)) this.recordSent(d, v);
+          if (!left.has(d.threadId)) this.recordSent(d, this.backendCaps);
           else {
             this.sent.delete(d.threadId);
             this.lastWrite.delete(d.threadId);
@@ -4959,9 +4976,8 @@ export class ConvexSync {
         } catch {
           // Not one this flush took off the backend, or the retry would put it back.
           if (!removedNow.has(d.threadId) && !this.dirty.has(d.threadId)) {
-            const vNow = this.backendApiVersion ?? 0;
-            const r = forBackend(d, vNow, this.deps.clock.now());
-            if (this.sent.get(d.threadId) !== rowDigest(r, vNow).entry) this.dirty.set(d.threadId, d);
+            const r = forBackend(d, this.backendCaps, this.deps.clock.now());
+            if (this.sent.get(d.threadId) !== rowDigest(r, this.backendCaps).entry) this.dirty.set(d.threadId, d);
           }
         }
       }
@@ -5651,8 +5667,13 @@ export class ConvexSync {
       ...(this.deps.box?.machineId ? { machineId: this.deps.box.machineId } : {}),
     };
     const sentAt = performance.now();
+    const seq = ++this.heartbeatSeq;
     void this.post('mutation', 'sync:heartbeat', { key: this.deps.key, runner, ...(this.deps.box?.held?.() ? { held: true } : {}) }).then(
       (r) => {
+        // Heartbeats can overlap while one is retried or the network is slow:
+        // an older answer must not restore older capabilities over a newer one.
+        if (seq < this.heartbeatAnsweredSeq) return;
+        this.heartbeatAnsweredSeq = seq;
         const boxState = (r as { box?: { state?: unknown } } | null)?.box?.state;
         if (typeof boxState === 'string') this.deps.box?.heard?.(boxState, sentAt);
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
@@ -5667,7 +5688,7 @@ export class ConvexSync {
         this.lookForReplyImages();
         this.retryCommands();
         this.publishBotWorkspace();
-        if (backendHasForkApi(this.backendApiVersion ?? 0, BOT_NOTE_ERASURE_API_VERSION) && this.running) {
+        if (backendHasForkCapability(this.backendCaps, ForkCapability.botNoteErasure) && this.running) {
           this.deps.resumeBotNoteErasures?.().catch(() => this.deps.log.debug('could not resume a Bot note erasure'));
         }
         this.publishBotWorkerResults();
@@ -5698,7 +5719,10 @@ export class ConvexSync {
         // back to assuming nothing is what a start without the file does.
         // Only that: while a network blip lasted, this would leave `turn` and
         // the like off message rows, and they're never written again.
-        if (!this.backendHeard && /validat/i.test(String(e))) this.backendApiVersion = undefined;
+        if (!this.backendHeard && /validat/i.test(String(e))) {
+          this.backendApiVersion = undefined;
+          this.backendCaps = backendCapabilitiesOf(undefined);
+        }
         // Schedules and the other runners' index wait for this handshake.
         // A single failed request at startup used to leave them unavailable
         // for a whole minute, even after the connection had recovered.
@@ -5809,7 +5833,7 @@ export class ConvexSync {
    * with the owner key only (a runner key can't read other runners' threads).
    * Undefined with sync off or before the backend is at RELAY_API_VERSION.
    */
-  relaySource(): { post: Post; subscribe?: Subscribe; key: string; apiVersion: number; upload: Upload; download: Download } | undefined {
+  relaySource(): { post: Post; subscribe?: Subscribe; key: string; apiVersion: number; backend: BackendCapabilities; upload: Upload; download: Download } | undefined {
     if (this.off || !this.deps.key || (this.backendApiVersion ?? 0) < RELAY_API_VERSION) return undefined;
     const subscriber = this.subscriber;
     return {
@@ -5817,6 +5841,7 @@ export class ConvexSync {
       ...(subscriber ? { subscribe: (fn: string, args: Record<string, unknown>, onUpdate: (v: unknown) => void, onError: (e: Error) => void) => subscriber.subscribe(fn, args, onUpdate, onError) } : {}),
       key: this.deps.key,
       apiVersion: this.backendApiVersion ?? 0,
+      backend: this.backendCaps,
       upload: (url: string, bytes: Uint8Array, mediaType: string) => this.upload(url, bytes, mediaType),
       // Pictures pasted into another runner's messages, for the app
       // (relay.ts readFile): from file storage, https or this Mac only, at
@@ -5956,8 +5981,8 @@ export class ConvexSync {
     const runnerId = this.runnerId;
     const holder = `${runnerId}:${process.pid}:${this.deps.startedAt}`;
     const call = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.backend(kind, fn, { key, ...args });
-    const supportsBotTargets = () => backendHasForkApi(this.backendApiVersion ?? 0, BOT_SCHEDULE_API_VERSION);
-    const supportsBotIntervals = () => backendHasForkApi(this.backendApiVersion ?? 0, BOT_SCHEDULE_INTERVAL_API_VERSION);
+    const supportsBotTargets = () => backendHasForkCapability(this.backendCaps, ForkCapability.botScheduleTargets);
+    const supportsBotIntervals = () => backendHasForkCapability(this.backendCaps, ForkCapability.botScheduleIntervals);
     const intervalGuard = () => supportsBotIntervals() ? { intervalGuard: 1 } : {};
     this.schedulesTable = {
       get supportsBotTargets() { return supportsBotTargets(); },
@@ -5978,10 +6003,10 @@ export class ConvexSync {
         if (sc.modelFallback && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
           throw new Error('The backend needs an update before this schedule can fall back to another model.');
         }
-        const safeSave = backendHasUpstreamApi(this.backendApiVersion ?? 0, SCHEDULE_SAFE_SAVE_API_VERSION);
+        const safeSave = backendHasUpstreamApi(this.backendCaps, SCHEDULE_SAFE_SAVE_API_VERSION);
         await call('mutation', 'sync:saveSchedule', {
           ...intervalGuard(),
-          schedule: toOwnedScheduleDoc(sc, this.backendApiVersion ?? 0),
+          schedule: toOwnedScheduleDoc(sc, this.backendCaps),
           ...(expectedAuthority !== undefined ? { expectedAuthority } : {}),
           ...(opts?.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: opts.expectedUpdatedAt } : {}),
           ...(opts?.mustExist && safeSave ? { mustExist: true } : {}),
@@ -6004,7 +6029,7 @@ export class ConvexSync {
           }));
           if (held.length) return { held };
         }
-        return (await call('mutation', 'sync:adoptSchedules', { ...intervalGuard(), runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendApiVersion ?? 0)) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
+        return (await call('mutation', 'sync:adoptSchedules', { ...intervalGuard(), runnerId, schedules: rows.map((r) => toOwnedScheduleDoc(r, this.backendCaps)) })) as { held?: { id: string; why: string }[] } | null ?? undefined;
       },
       claim: async (scheduleId, kind, expect) => (await call('mutation', 'sync:claimSchedule', { ...intervalGuard(), runnerId, scheduleId, holder, kind, expect, ...((this.backendApiVersion ?? 0) >= SCHEDULE_AUTHORITY_API_VERSION ? { authorityGuard: 1 } : {}) })) === true,
       release: async (scheduleId) => {
@@ -6015,7 +6040,7 @@ export class ConvexSync {
         await call('mutation', 'sync:scheduleRan', {
           holder,
           ...rest,
-          ...(expectAt !== undefined && backendHasUpstreamApi(this.backendApiVersion ?? 0, SCHEDULE_SAFE_SAVE_API_VERSION) ? { expectAt } : {}),
+          ...(expectAt !== undefined && backendHasUpstreamApi(this.backendCaps, SCHEDULE_SAFE_SAVE_API_VERSION) ? { expectAt } : {}),
         });
       },
       requestRun: async (scheduleId, at, authority, by) => {
@@ -6424,7 +6449,7 @@ export class ConvexSync {
 
   private advertiseBotWorker(): void {
     if (this.workerAdvertised || this.workerAdvertising || !this.running || !this.deps.botWorkers?.() ||
-        !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION) || !this.deps.secretBox) return;
+        !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership) || !this.deps.secretBox) return;
     this.workerAdvertising = true;
     this.post('mutation', 'botWorkerGrants:advertise', { ...this.workerProcess(), sealingKey: this.deps.secretBox.publicKey() })
       .then(() => { this.workerAdvertised = true; })
@@ -6433,7 +6458,7 @@ export class ConvexSync {
   }
 
   botWorkersAvailable(): boolean {
-    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION);
+    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership);
   }
 
   botWorkspaceMoveCall(
@@ -6444,7 +6469,7 @@ export class ConvexSync {
   }
 
   async botWorkerTarget(workspaceId: string, epoch: number, targetRunnerId: string): Promise<string> {
-    if (!this.running || !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) throw new Error('Sync needs an updated backend to start Bot workers.');
+    if (!this.running || !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to start Bot workers.');
     await this.writeBotWorkspaceOrdered();
     const key = await this.post('query', 'botWorkerGrants:target', { ...this.workerProcess(), workspaceId, epoch, targetRunnerId });
     if (typeof key !== 'string') throw new Error('That Runner is offline or cannot run Bot workers.');
@@ -6458,7 +6483,7 @@ export class ConvexSync {
   }
 
   async issueBotWorker({ ownerRunnerId, ...grant }: import('./bots/worker.ts').BotWorkerGrant): Promise<unknown> {
-    if (!this.running || ownerRunnerId !== this.runnerId || !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) {
+    if (!this.running || ownerRunnerId !== this.runnerId || !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) {
       throw new Error('This Runner cannot start the Bot worker through sync.');
     }
     return this.post('mutation', 'botWorkerGrants:issue', { ...this.workerProcess(), grant });
@@ -6487,7 +6512,7 @@ export class ConvexSync {
 
   private publishBotWorkerResults(): void {
     const workers = this.deps.botWorkers?.();
-    if (!workers || !this.running || this.botWorkersReporting || !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) return;
+    if (!workers || !this.running || this.botWorkersReporting || !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) return;
     this.botWorkersReporting = true;
     this.writeBotWorkerResults(workers).catch(() => this.deps.log.debug('could not mirror Bot worker results'))
       .finally(() => { this.botWorkersReporting = false; });
@@ -6516,7 +6541,7 @@ export class ConvexSync {
   private async writeBotWorkspace(): Promise<void> {
     if (!this.running) throw new Error('The Runner must reach sync to withdraw the shared Bot profile.');
     const snapshot = this.deps.botWorkspace?.(text => this.scrubber.safeText(text), new Set(this.botProfilesWithdrawing.keys())) ?? null;
-    const visible = snapshot && backendHasForkApi(this.backendApiVersion ?? 0, BOT_CONVERSATION_START_API_VERSION)
+    const visible = snapshot && backendHasForkCapability(this.backendCaps, ForkCapability.botWebConversationStart)
       ? { ...snapshot, canStartConversations: true } : snapshot;
     const signature = JSON.stringify(visible);
     if (signature === this.botProjection) return;
@@ -6540,15 +6565,15 @@ export class ConvexSync {
   }
 
   botNoteErasuresAvailable(): boolean {
-    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_NOTE_ERASURE_API_VERSION);
+    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botNoteErasure);
   }
 
   botRetiredNoteErasuresAvailable(): boolean {
-    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_RETIRED_NOTE_ERASURE_API_VERSION);
+    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botRetiredNoteErasure);
   }
 
   botManagedNoteErasuresAvailable(): boolean {
-    return this.running && backendHasForkApi(this.backendApiVersion ?? 0, BOT_DRAFT_ERASURE_API_VERSION);
+    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botNoteDraftErasure);
   }
 
   async eraseBotWorkspaceNote(input: import('./bots/device-workspace.ts').BotNoteErasure): Promise<import('./bots/device-workspace.ts').BotNoteErasureReply> {
@@ -6576,12 +6601,12 @@ export class ConvexSync {
 
   private publishBotWorkspace(): void {
     if (!this.running || this.botProjectionInFlight || !this.deps.botWorkspace ||
-        !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKSPACE_API_VERSION)) return;
+        !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection)) return;
     this.writeBotWorkspaceOrdered().catch(() => this.deps.log.debug('could not mirror Bot workspace'));
   }
 
   async withdrawBotProfile(botId: string): Promise<() => void> {
-    if (!backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKSPACE_API_VERSION)) {
+    if (!backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection)) {
       if (this.backendHeard) return () => {};
       throw new Error('The Runner must confirm the sync service before making this Bot private.');
     }
@@ -6651,7 +6676,7 @@ export class ConvexSync {
       case 'botWorker': {
         const workers = this.deps.botWorkers?.();
         if (!workers || typeof a.workspaceId !== 'string' || typeof a.requestId !== 'string' ||
-            !backendHasForkApi(this.backendApiVersion ?? 0, BOT_WORKER_API_VERSION)) throw new Error('This Runner cannot take a Bot worker request.');
+            !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) throw new Error('This Runner cannot take a Bot worker request.');
         const { workspaceId, requestId } = a;
         const grant = await this.post('mutation', 'botWorkerGrants:take', {
           ...this.workerProcess(), workspaceId, requestId, attempt: this.workerAttempt(workspaceId, requestId),

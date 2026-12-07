@@ -5,7 +5,7 @@ import type { FunctionArgs, FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { useLiveQuery } from './live';
-import { hasForkApi } from './backend-api.ts';
+import { ForkCapability, backendCapabilitiesOf, backendHasForkCapability } from './backend-api.ts';
 import { go, threadPath } from './route';
 import { CommandNote, useCommand } from './command-state';
 import { clearErasedDrafts, dropManagedNoteDraft, managedNoteStoreId, managedNoteWasErased, matchesManagedNoteDraft, matchesNoteTarget, noteDraftTarget,
@@ -533,10 +533,11 @@ function ManagedNoteSweep({ token }: { token: string }) {
 
 export default function BotsPage({ token }: { token: string }) {
   const me = useLiveQuery(api.phone.me, { token });
-  const capable = hasForkApi(me?.apiVersion ?? 0, 131);
-  const checkErasure = hasForkApi(me?.apiVersion ?? 0, 133);
-  const registerDrafts = hasForkApi(me?.apiVersion ?? 0, 135);
-  const activityAvailable = hasForkApi(me?.apiVersion ?? 0, 138);
+  const backend = backendCapabilitiesOf(me ?? {});
+  const capable = backendHasForkCapability(backend, ForkCapability.botWorkspaceProjection);
+  const checkErasure = backendHasForkCapability(backend, ForkCapability.botNoteErasure);
+  const registerDrafts = backendHasForkCapability(backend, ForkCapability.botNoteDraftErasure);
+  const activityAvailable = backendHasForkCapability(backend, ForkCapability.botScheduleIntervals);
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <header className="bot-device-header">

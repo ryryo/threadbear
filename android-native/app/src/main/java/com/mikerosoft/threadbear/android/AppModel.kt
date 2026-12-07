@@ -552,7 +552,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
     private val watchdog = ConnectionWatchdog(isForeground = false)
 
     /** The API version as a flow, 0 until phone:me has answered (backendAnd). */
-    val apiVersions: StateFlow<Int> = _identity.map { it?.apiVersion ?: 0 }.stateIn(scope, SharingStarted.Eagerly, 0)
+    val apiVersions: StateFlow<Int> = _identity.map { it?.effectiveUpstreamApiVersion ?: 0 }.stateIn(scope, SharingStarted.Eagerly, 0)
 
     /**
      * The backend with what `gate` makes of the API version, again whenever
@@ -566,7 +566,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
 
     private fun setIdentity(me: PhoneIdentity?) {
         _identity.value = me
-        knownApi = me?.apiVersion ?: 0
+        knownApi = me?.effectiveUpstreamApiVersion ?: 0
     }
 
     /**
@@ -993,7 +993,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
         if (!Push.available(appContext) || !Push.permitted(appContext)) return
         if (!Push.sentBy(_identity.value)) return
         val api = apiVersion
-        val locale = if (BackendApi.hasForkApi(api, BackendApi.NOTIFICATION_LOCALE))
+        val locale = if (_identity.value?.hasForkCapability(BackendApi.CAPABILITY_NOTIFICATION_LOCALE) == true)
             appContext.resources.configuration.locales.get(0)?.toLanguageTag()
         else null
         // App language can change while the process stays alive.

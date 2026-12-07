@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, convexPoster, convexUploader, pictureName, type ThreadDoc, BOT_NOTE_ERASURE_API_VERSION } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -20,7 +20,7 @@ import { ruleProposalHost } from '../../src/rule-cards.ts';
 import { SCRUB_API_VERSION, isConvexCloud, MESSAGE_PICTURES_API_VERSION, MESSAGE_WAKE_REASON_API_VERSION, LOGIN_STATE_API_VERSION, sendFrom } from '../../src/sync.ts';
 import { makePng } from '../helpers/png.ts';
 import { ConvexUseTally } from '../../src/convex-use.ts';
-import { backendHasForkApi, backendHasUpstreamApi } from '../../src/backend-api.ts';
+import { FORK_CAPABILITIES, ForkCapability, backendCapabilitiesOf, backendHasForkCapability, backendHasUpstreamApi, legacyForkFloor, legacyUpstreamFloor } from '../../src/backend-api.ts';
 
 
 type Call = { kind: string; fn: string; args: Record<string, unknown> };
@@ -5196,46 +5196,47 @@ test('Bot erasure cannot be acknowledged by an older backend or an unrecognized 
 });
 
 test('successful heartbeats retry the saved note erasure queue only on compatible backends', async () => {
-  for (const [apiVersion, expected] of [[123, 0], [127, 0], [128, 0], [134, 2], [BOT_NOTE_ERASURE_API_VERSION, 2]] as const) {
+  for (const [answer, expected] of [[{ apiVersion: 123 }, 0], [{ apiVersion: 134 }, 0], [{ apiVersion: 140 }, 0], [{ apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [ForkCapability.botNoteErasure] }, 2]] as const) {
     let runs = 0;
-    const { h, sync } = setup({ answer: method => method === 'sync:heartbeat' ? { apiVersion } : null,
+    const { h, sync } = setup({ answer: method => method === 'sync:heartbeat' ? answer : null,
       extra: { resumeBotNoteErasures: async () => { runs++; } } });
     sync.start();
     try {
       await tick(20);
       h.clock.advance(HEARTBEAT_MS);
       await tick(20);
-      assert.equal(runs, expected, `backend API ${apiVersion}`);
+      assert.equal(runs, expected, `backend heartbeat ${JSON.stringify(answer)}`);
     } finally {
       await sync.stop();
     }
   }
 });
 
-test('pre-renumbering fork backend versions keep only their fork capabilities', () => {
-  assert.equal(backendHasForkApi(124, 130), true);
-  assert.equal(backendHasForkApi(124, 131), false);
-  assert.equal(backendHasForkApi(125, 131), true);
-  assert.equal(backendHasForkApi(128, 131), true);
-  assert.equal(backendHasForkApi(128, 132), false);
-  assert.equal(backendHasForkApi(131, 134), true);
-  assert.equal(backendHasForkApi(135, 139), false);
-  assert.equal(backendHasForkApi(138, 139), true);
-  assert.equal(backendHasForkApi(139, 140), true);
+test('legacy backend numbers use conservative upstream floors and no unproven fork capabilities', () => {
+  assert.equal(legacyUpstreamFloor(123), 123);
+  assert.equal(legacyUpstreamFloor(129), 123);
+  assert.equal(legacyUpstreamFloor(134), 123);
+  assert.equal(legacyUpstreamFloor(137), 126);
+  assert.equal(legacyUpstreamFloor(139), 128);
+  assert.equal(legacyUpstreamFloor(140), 129);
+  assert.equal(legacyForkFloor(124), 1);
+  assert.equal(legacyForkFloor(129), 1);
+  assert.equal(legacyForkFloor(134), 5);
+  assert.equal(legacyForkFloor(140), 11);
 
-  for (const version of [124, 126, 134]) {
-    assert.equal(backendHasUpstreamApi(version, 124), false, `legacy fork API ${version} predates upstream 124`);
-    assert.equal(backendHasUpstreamApi(version, 125), false, `legacy fork API ${version} predates upstream 125`);
-    assert.equal(backendHasUpstreamApi(version, 126), false, `legacy fork API ${version} predates upstream 126`);
+  for (const version of [124, 129, 134, 140]) {
+    const legacy = backendCapabilitiesOf({ apiVersion: version });
+    assert.equal(legacy.forkCapabilities.size, 0, `numeric-only API ${version} does not prove a fork`);
   }
-  assert.equal(backendHasUpstreamApi(123, 124), false);
-  assert.equal(backendHasUpstreamApi(135, 126), true);
-  assert.equal(backendHasUpstreamApi(137, 126), true);
-  assert.equal(backendHasUpstreamApi(137, 127), false);
-  assert.equal(backendHasUpstreamApi(137, 128), false);
-  assert.equal(backendHasUpstreamApi(138, 128), true);
-  assert.equal(backendHasUpstreamApi(139, 129), false);
-  assert.equal(backendHasUpstreamApi(140, 129), true);
+  assert.equal(backendHasUpstreamApi(backendCapabilitiesOf({ apiVersion: 137 }), 126), true);
+  assert.equal(backendHasUpstreamApi(backendCapabilitiesOf({ apiVersion: 137 }), 127), false);
+  assert.equal(backendHasUpstreamApi(backendCapabilitiesOf({ apiVersion: 139 }), 128), true);
+  assert.equal(backendHasUpstreamApi(backendCapabilitiesOf({ apiVersion: 140 }), 129), true);
+
+  const exact = backendCapabilitiesOf({ apiVersion: 140, upstreamApiVersion: 129, forkCapabilities: [...FORK_CAPABILITIES] });
+  assert.equal(backendHasUpstreamApi(exact, 129), true);
+  assert.equal(backendHasForkCapability(exact, ForkCapability.botNoteErasure), true);
+  assert.equal(backendHasForkCapability(backendCapabilitiesOf({ apiVersion: 140 }), ForkCapability.botNoteErasure), false);
 });
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {

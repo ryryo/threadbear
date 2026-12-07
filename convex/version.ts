@@ -596,16 +596,7 @@
 // for anything new: phone:cancel refuses another token's send, and
 // phone:registerDevice, setNotifications and setViewing another token's phone
 // (registerDevice moves one with its pushKey).
-// 130 (this fork): phone:registerDevice accepts an optional locale for push notifications.
-// 131: native Bot schedule targets and compare-and-save for owned Bot schedules.
-// 132: owner-readable Bot workspace projection and commands.
-// 133: Bot workspace ownership, destination Project preview, staged Thread
-//    and schedule claim, and scoped worker grants.
-// 134: durable scoped note erasure in the mirror and retention of receipt provenance.
-// 135: retired Bot workspace sources must acknowledge local copies of note erasures.
-// 136: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
-// 137: page-comment display ranges in messages and desktop relay sends.
-// 138: elapsed Bot schedules and capability checks for their saves and claims.
-// 139: Bot conversation links and read-only Bot schedules for paired devices.
-// 140: paired Web can start an empty Bot conversation on its owning Runner.
-export const API_VERSION = 140;
+// This fork's own backend abilities are additive capabilities in
+// forkCapabilities.ts, not numbers here. Keeping this number aligned with
+// upstream lets upstream features merge without another renumbering.
+export const API_VERSION = 129;

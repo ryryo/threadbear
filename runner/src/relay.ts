@@ -39,8 +39,8 @@
 // an app has it subscribed, through a 15-row tail and its one threads row;
 // older rows are read once by page and kept here, and a tail that skips past
 // what's held reads the gap once rather than leave a hole.
-import { PAGE_COMMENTS_API, pageCommentsInText, type PageCommentRef } from './page-comments.ts';
-import { backendHasForkApi } from './backend-api.ts';
+import { pageCommentsInText, type PageCommentRef } from './page-comments.ts';
+import { ForkCapability, backendHasForkCapability, type BackendCapabilities } from './backend-api.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Notification } from './runner.ts';
@@ -382,8 +382,10 @@ export type RelaySource = {
   post: Post;
   subscribe?: Subscribe;
   key: string;
-  // The backend's API version, and file storage's upload, for pictures.
+  // The backend's effective upstream API version, its exact capabilities, and
+  // file storage's upload, for pictures.
   apiVersion?: number;
+  backend?: BackendCapabilities;
   upload?: Upload;
   // A file in file storage by its URL: pictures pasted into another
   // runner's messages, for the app (readFile).
@@ -1954,7 +1956,7 @@ export class Relay {
       case 'threads.send': {
         const text = typeof p.text === 'string' ? p.text : '';
         const started = this.deps.clock.now();
-        const pageComments = backendHasForkApi(this.src().apiVersion ?? 0, PAGE_COMMENTS_API)
+        const pageComments = backendHasForkCapability(this.src().backend ?? this.src().apiVersion ?? 0, ForkCapability.pageComments)
           ? pageCommentsInText(p.pageComments, text, Array.isArray(p.images) ? p.images.length : 0) : undefined;
         // The runner it was checked against (rpc.ts mustReachShown), held
         // through the uploads: the watch may follow a move meanwhile, and

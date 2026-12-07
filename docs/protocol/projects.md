@@ -415,12 +415,12 @@ pausing, and resuming keep the cycle. An interval does not use a time zone.
 An existing interval remains visible when a store cannot add new ones.
 
 The Runner protects Bot storage format 18 before saving the first interval.
-A synced store needs backend API 138, which preserves the timing and
+A synced store needs fork capability `bot.scheduleIntervals`, which preserves the timing and
 requires an interval-aware Runner for claims and saves. A move to another
 Runner waits until interval schedules are removed or changed to supported
 time-of-day rules.
 
-Paired Web clients on API 139 can read public Bot and Group
+Paired Web clients on a backend advertising `bot.conversationLinks` can read public Bot and Group
 schedules through `phone:botSchedules`. The read takes the active Runner ID,
 workspace ID and epoch from `phone:botWorkspaces` and returns a title,
 target name, timing, next run and state. Schedule messages and settings stay

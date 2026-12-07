@@ -156,14 +156,14 @@ fun rememberDictation(): Dictation {
 @Composable
 fun canSendPhotos(model: AppModel): Boolean {
     val identity by model.identity.collectAsStateWithLifecycle()
-    return (identity?.apiVersion ?: 0) >= BackendApi.PHOTOS
+    return (identity?.effectiveUpstreamApiVersion ?: 0) >= BackendApi.PHOTOS
 }
 
 /** Whether this backend takes videos, as Compose state (API 114). */
 @Composable
 fun canSendVideos(model: AppModel): Boolean {
     val identity by model.identity.collectAsStateWithLifecycle()
-    return (identity?.apiVersion ?: 0) >= BackendApi.VIDEOS
+    return (identity?.effectiveUpstreamApiVersion ?: 0) >= BackendApi.VIDEOS
 }
 
 /**

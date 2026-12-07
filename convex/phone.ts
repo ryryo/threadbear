@@ -12,6 +12,7 @@ import { command as commandMachine, queued } from './machines';
 import { messageButton, projectTask, runnerDefaults, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { API_VERSION } from './version';
+import { FORK_CAPABILITIES, LEGACY_API_VERSION } from './forkCapabilities';
 import { pushLocale } from './pushText';
 import { botDeviceAction, botNoteTarget, botProfileEdit, botWorkspaceProjection } from './botWorkspaceValues';
 import { botConversationStart, botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, safeBotNoteResult, visibleBotWorkspace, visibleStartedConversation } from './botWorkspaceAuthority';
@@ -180,11 +181,11 @@ async function stripThread(doc: Doc<'threads'>, owners: ProjectOwners): Promise<
 // none (an older backend) uses a cloud deployment's .convex.site twin.
 export const me = query({
   args: { token: v.string() },
-  returns: v.object({ name: v.string(), expiresAt: v.string(), apiVersion: v.number(), pushOff: v.optional(v.boolean()), site: v.optional(v.string()) }),
+  returns: v.object({ name: v.string(), expiresAt: v.string(), apiVersion: v.number(), upstreamApiVersion: v.optional(v.number()), forkCapabilities: v.optional(v.array(v.string())), pushOff: v.optional(v.boolean()), site: v.optional(v.string()) }),
   handler: async (ctx, { token }) => {
     const t = await checkPhoneToken(ctx, token);
     const site = siteUrl();
-    return { name: t.name, expiresAt: new Date(t.expiresAt).toISOString(), apiVersion: API_VERSION, ...(pushOff(process.env) ? { pushOff: true } : {}), ...(site ? { site } : {}) };
+    return { name: t.name, expiresAt: new Date(t.expiresAt).toISOString(), apiVersion: LEGACY_API_VERSION, upstreamApiVersion: API_VERSION, forkCapabilities: [...FORK_CAPABILITIES], ...(pushOff(process.env) ? { pushOff: true } : {}), ...(site ? { site } : {}) };
   },
 });
 

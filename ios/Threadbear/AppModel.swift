@@ -91,8 +91,12 @@ final class AppModel {
     private(set) var accessRequestError: String?
     /// Set when the Mac's backend is older than this app needs.
     private(set) var backendProblem: String?
-    /// The backend's API version once phone:me has answered (nil before).
+    /// The backend's effective upstream API version once phone:me has answered (nil before).
     private(set) var apiVersion: Int?
+    /// Capabilities explicitly advertised by phone:me; empty while unknown or numeric-only.
+    private(set) var forkCapabilities: Set<String> = []
+
+    func hasForkCapability(_ capability: String) -> Bool { isFake || forkCapabilities.contains(capability) }
     /// The website's address as phone:me says it, for share links (nil
     /// before it answers, and from a backend that doesn't say).
     private var siteSaid: String?
@@ -2088,6 +2092,7 @@ final class AppModel {
         authProblem = nil
         backendProblem = nil
         apiVersion = nil
+        forkCapabilities = []
         siteSaid = nil
         runners = []
         projects = [:]
@@ -2348,31 +2353,32 @@ final class AppModel {
             // Once the version's known, so a backend from before 45 isn't
             // asked for phone:wakes, and one since never reads every schedule
             // whole (Backend.wakes says why).
-            if !Task.isCancelled, let self { self.followWakes(backend, small: (identity.apiVersion ?? 0) >= BackendCompatibility.wakesAPIVersion) }
+            if !Task.isCancelled, let self { self.followWakes(backend, small: identity.effectiveUpstreamApiVersion >= BackendCompatibility.wakesAPIVersion) }
             self?.backendProblem = BackendCompatibility.problem(identity)
-            self?.apiVersion = identity.apiVersion ?? 0
+            self?.apiVersion = identity.effectiveUpstreamApiVersion
+            self?.forkCapabilities = Set(identity.forkCapabilities ?? [])
             self?.siteSaid = identity.site
             // The inbox started before this was known: over to following its
             // changes. The list on screen stays until the new one answers.
-            if (identity.apiVersion ?? 0) >= BackendCompatibility.threadChangesAPIVersion, !Task.isCancelled, let self {
+            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.threadChangesAPIVersion, !Task.isCancelled, let self {
                 self.listTasks[.inbox]?.cancel()
                 self.listTasks[.inbox] = nil
                 self.followLists()
             }
             // An older backend has no phone:counts, and asking would only
             // fail and retry.
-            if (identity.apiVersion ?? 0) >= BackendCompatibility.countsAPIVersion, !Task.isCancelled, let self {
+            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.countsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.counts()) { model, counts in
                     model.tucks.countsArrived(old: model.counts?.hibernating, new: counts.hibernating)
                     model.counts = counts
                 })
             }
-            if (identity.apiVersion ?? 0) >= BackendCompatibility.starredModelsAPIVersion, !Task.isCancelled, let self {
+            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.starredModelsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.starredModels()) { model, remote in
                     model.receiveStarredModels(remote)
                 })
             }
-            if (identity.apiVersion ?? 0) >= BackendCompatibility.userPrefsAPIVersion, !Task.isCancelled, let self {
+            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.userPrefsAPIVersion, !Task.isCancelled, let self {
                 if let pending = self.pendingReconnectUserPrefs {
                     self.pendingReconnectUserPrefs = nil
                     self.enqueueUserPrefsSave(pending.patch, onlyIfUnset: false, baseline: pending.baseline)
@@ -2381,7 +2387,7 @@ final class AppModel {
                     model.receiveUserPrefs(remote)
                 })
             }
-            if (identity.apiVersion ?? 0) >= BackendCompatibility.artifactAccessRequestsAPIVersion, !Task.isCancelled, let self {
+            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.artifactAccessRequestsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.artifactAccessRequests()) { model, list in
                     model.artifactAccessRequests = list
                     model.accessRequestsLoaded = true
@@ -2493,7 +2499,7 @@ final class AppModel {
         Task {
             // The relay key goes to a backend that takes it (API 4); an older
             // one would refuse the extra argument.
-            if apiVersion == nil, let identity = try? await backend.me() { apiVersion = identity.apiVersion ?? 0 }
+            if apiVersion == nil, let identity = try? await backend.me() { apiVersion = identity.effectiveUpstreamApiVersion; forkCapabilities = Set(identity.forkCapabilities ?? []) }
             let pushKey = (apiVersion ?? 0) >= BackendCompatibility.pushKeyAPIVersion ? PushKeyStore.loadOrCreate()?.base64EncodedString() : nil
             do { try await backend.registerDevice(apnsToken: hex, environment: environment, pushKey: pushKey) } catch {
                 self.lastError = "Couldn't turn on notifications: \(error.localizedDescription)"

@@ -5,7 +5,7 @@
 // with its subtasks nested under it whatever their own status. No React
 // here, so the tests can run it bare.
 import { showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
-import { hasUpstreamApi } from './backend-api.ts';
+import { backendCapabilitiesOf, backendHasUpstreamApi, type BackendAdvertisement } from './backend-api.ts';
 
 export type TaskState = 'todo' | 'doing' | 'waiting' | 'done' | 'dropped';
 export type TaskOwner = { kind: 'you' } | { kind: 'agent' } | { kind: 'person'; name: string };
@@ -128,8 +128,8 @@ export function withTicks(tasks: ProjectTask[], ticks: ReadonlyMap<string, Tick>
 // are older for these upstream calls here (backend-api.ts).
 export const CREATE_TASK_API = 126;
 export const PROJECT_TASKS_API = 124;
-export const canReadTasks = (apiVersion: number | undefined) => apiVersion !== undefined && hasUpstreamApi(apiVersion, PROJECT_TASKS_API);
-export const canAddTasks = (apiVersion: number | undefined) => apiVersion !== undefined && hasUpstreamApi(apiVersion, CREATE_TASK_API);
+export const canReadTasks = (backend: BackendAdvertisement | number | undefined) => backend !== undefined && backendHasUpstreamApi(backendCapabilitiesOf(typeof backend === 'number' ? { apiVersion: backend } : backend), PROJECT_TASKS_API);
+export const canAddTasks = (backend: BackendAdvertisement | number | undefined) => backend !== undefined && backendHasUpstreamApi(backendCapabilitiesOf(typeof backend === 'number' ? { apiVersion: backend } : backend), CREATE_TASK_API);
 
 // The server's limit (runner/src/project-task-limits.ts, TASK_TITLE_MAX).
 export const TASK_TITLE_MAX = 80;

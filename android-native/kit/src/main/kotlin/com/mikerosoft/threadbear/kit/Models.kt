@@ -554,14 +554,21 @@ data class PhoneRunner(
 }
 
 /** phone:me's answer. `site` is the website's address, from a backend that says it (ShareLinks.site). */
-data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersion: Int? = null, val pushOff: Boolean? = null, val site: String? = null) {
+data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersion: Int? = null, val upstreamApiVersion: Int? = null, val forkCapabilities: List<String>? = null, val pushOff: Boolean? = null, val site: String? = null) {
     val sendsNotifications get() = pushOff != true
+
+    /** Exact when advertised, otherwise the conservative upstream floor the legacy scalar proves. */
+    val effectiveUpstreamApiVersion get() = upstreamApiVersion ?: BackendApi.legacyUpstreamFloor(apiVersion ?: 0)
+
+    fun hasForkCapability(capability: String) = forkCapabilities?.contains(capability) == true
 
     companion object {
         fun read(o: JsonObject) = PhoneIdentity(
             name = o.needStr("name"),
             expiresAt = o.date("expiresAt"),
             apiVersion = o.num("apiVersion")?.wholeCount(),
+            upstreamApiVersion = o.num("upstreamApiVersion")?.wholeCount(),
+            forkCapabilities = o.arr("forkCapabilities")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
             pushOff = o.bool("pushOff"),
             site = o.str("site"),
         )
@@ -570,7 +577,7 @@ data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersi
 
 /** What the app relies on from the backend (BackendCompatibility). */
 object BackendApi {
-    const val NOTIFICATION_LOCALE = 130
+    const val CAPABILITY_NOTIFICATION_LOCALE = "phone.registerDevice.locale"
     const val MESSAGE_PAGES = 2
     const val ASKS = 14
     const val SECRETS = 35
@@ -623,9 +630,19 @@ object BackendApi {
     /** From 118 cross-device user preferences sync through Convex (`phone:userPrefs`, `phone:setUserPrefs`). */
     const val USER_PREFS = 118
 
-    /** Backend versions 124-139 are this fork's pre-renumbering ranges; overlapping versions use the lower reading. */
-    fun hasForkApi(version: Int, api: Int) =
-        version >= api || (version in 124..126 && version + 6 >= api) || (version in 127..137 && version + 3 >= api) || (version in 138..139 && version + 1 >= api)
+    /** Conservative upstream lower bound for a numeric-only legacy backend. Fork capabilities need explicit advertisement. */
+    fun legacyUpstreamFloor(version: Int): Int = when {
+        version <= 103 -> version
+        version <= 107 -> 103
+        version <= 113 -> 105
+        version <= 121 -> 113
+        version <= 123 -> version
+        version <= 134 -> 123
+        version <= 137 -> 126
+        version <= 139 -> 128
+        version == 140 -> 129
+        else -> version
+    }
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */

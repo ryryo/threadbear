@@ -1007,9 +1007,12 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
 public struct PhoneIdentity: Codable, Sendable, Hashable {
     public var name: String
     @OptionalFlexibleDate public var expiresAt: Date?
-    /// The backend's API version (convex/version.ts). Missing from backends
-    /// deployed before there was one.
+    /// The legacy backend scalar. Missing from backends deployed before there was one.
     public var apiVersion: Int?
+    /// Upstream's exact API version when the backend advertises it.
+    public var upstreamApiVersion: Int?
+    /// This fork's additive backend capabilities when advertised.
+    public var forkCapabilities: [String]?
     /// The backend can't send notifications (a self-hosted one, which the
     /// push relay doesn't reach: docs/self-hosting.md). Missing means it can.
     public var pushOff: Bool?
@@ -1017,12 +1020,23 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
     /// (ThreadSharing.site). Missing from older backends.
     public var site: String?
     public var sendsNotifications: Bool { pushOff != true }
-    public init(name: String, expiresAt: Date?, apiVersion: Int? = nil, pushOff: Bool? = nil, site: String? = nil) {
+    public init(name: String, expiresAt: Date?, apiVersion: Int? = nil, upstreamApiVersion: Int? = nil, forkCapabilities: [String]? = nil, pushOff: Bool? = nil, site: String? = nil) {
         self.name = name
         self._expiresAt = OptionalFlexibleDate(wrappedValue: expiresAt)
         self.apiVersion = apiVersion
+        self.upstreamApiVersion = upstreamApiVersion
+        self.forkCapabilities = forkCapabilities
         self.pushOff = pushOff
         self.site = site
+    }
+
+    /// Exact when advertised, otherwise the conservative upstream floor the legacy scalar proves.
+    public var effectiveUpstreamApiVersion: Int {
+        upstreamApiVersion ?? BackendCompatibility.legacyUpstreamFloor(apiVersion ?? 0)
+    }
+
+    public func hasForkCapability(_ capability: String) -> Bool {
+        forkCapabilities?.contains(capability) == true
     }
 }
 
@@ -1153,22 +1167,31 @@ public enum BackendCompatibility {
     /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
     public static let artifactAccessRequestsAPIVersion = 129
 
-    /// This fork's pre-renumbering backend ranges cover 124-139. Versions
-    /// through 134 can be first-generation backends from before upstream's
-    /// 124-126, while 135-139 are always later fork backends that had them.
-    /// Versions 138-139 are unmistakably the fork numbering that followed
-    /// upstream's 127-128. Neither range is evidence of upstream's 129.
+    /// Conservative upstream lower bound for a numeric-only legacy backend.
+    /// Fork capabilities need explicit advertisement.
+    public static func legacyUpstreamFloor(_ version: Int) -> Int {
+        switch version {
+        case ...103: return version
+        case ...107: return 103
+        case ...113: return 105
+        case ...121: return 113
+        case ...123: return version
+        case ...134: return 123
+        case ...137: return 126
+        case ...139: return 128
+        case 140: return 129
+        default: return version
+        }
+    }
+
+    /// `version` is the effective upstream version (PhoneIdentity.effectiveUpstreamApiVersion).
     public static func hasUpstreamApi(_ version: Int, _ api: Int) -> Bool {
-        if version < api { return false }
-        if api <= 126 { return version >= 135 || !(124...139).contains(version) }
-        if api <= 128 { return version >= 138 || !(124...139).contains(version) }
-        if api <= 129 { return !(124...139).contains(version) }
-        return true
+        version >= api
     }
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
-        let version = identity.apiVersion ?? 0
+        let version = identity.effectiveUpstreamApiVersion
         guard version < minimumAPIVersion else { return nil }
         return "Threadbear on your Mac is older than this app expects, so some things may not work. Update it on the Mac."
     }

@@ -174,12 +174,18 @@ all meet. So:
   update to main (cut to fit from a runner key, dropped from a box's), which
   the main key reads the same way and fixes on the main Mac
   (docs/dev-tools.md).
-- `convex/version.ts` has `API_VERSION`, returned by `sync:heartbeat` and
-  `phone:me`. Bump it when a client starts relying on something new, along
-  with `BACKEND_API_VERSION` in `runner/src/sync.ts` (a unit test keeps them
-  equal). The runner shows an older backend in `tb status`; the phone app
-  says "Update it on the Mac" when the backend is below
-  `BackendCompatibility.minimumAPIVersion` (ThreadbearKit).
+- `convex/version.ts` has `API_VERSION`, upstream's exact version. Along
+  with it, `sync:heartbeat` and `phone:me` return a frozen legacy
+  `apiVersion` of 140 and this fork's exact `forkCapabilities` names. New
+  clients use `upstreamApiVersion` for upstream gates and capability names
+  for fork-only features. The frozen scalar is only for clients built
+  before capabilities during a rolling upgrade; it is not upstream API 140
+  and must never increase. A numeric-only backend is ambiguous with old
+  fork numbering: it proves only its conservative upstream floor and no
+  fork capability. A failed or missing heartbeat is unknown too, never a
+  reason to enable one. The runner shows missing upstream support and
+  capabilities in `tb status`; the phone app still uses
+  `BackendCompatibility.minimumAPIVersion` for the upstream floor.
 
 Project coordinators (API 102) add optional `coordinatorProjectId` to the
 phone thread and sidebar index rows so desktop knows which project home to open.
@@ -200,8 +206,13 @@ function takes `token` (a phone token from `tokens:issue`) and throws
 
 Queries:
 
-- `phone:me({ token })` → `{ name, expiresAt, apiVersion, pushOff?, site? }`.
-  `pushOff` is true when this backend can't send notifications (a
+- `phone:me({ token })` → `{ name, expiresAt, apiVersion, upstreamApiVersion?, forkCapabilities?, pushOff?, site? }`.
+  `apiVersion` is frozen at 140 only for clients built before backend
+  capabilities; it is not upstream API 140. New clients use the exact
+  `upstreamApiVersion` for upstream numeric gates and the exact
+  `forkCapabilities` names for this fork's additive features. A numeric-only
+  backend is ambiguous with old fork numbering, so it proves only the
+  conservative upstream floor and no fork capability. `pushOff` is true when this backend can't send notifications (a
   self-hosted one, docs/self-hosting.md); the phone's Settings says so in
   place of the Notify me picker. `site` is the website's address
   (`CONVEX_SITE_URL`), which a shared thread's link starts with
@@ -419,7 +430,7 @@ phone names must be one that has heartbeated (or `"any"`), else
   stay.
 - `phone:registerDevice({ token, apnsToken, environment: "sandbox" |
   "production", pushKey?, platform?, locale? })`. `apnsToken` is the device token in hex.
-  `locale` (API 130) selects the language for standard notification text.
+  `locale` (fork capability `phone.registerDevice.locale`) selects the language for standard notification text.
   The backend uses Japanese for Japanese language tags and English for
   other tags. If the field is absent, a previously saved choice stays in use.
   `platform: "android"` (API 66) says it is instead the phone's Firebase token

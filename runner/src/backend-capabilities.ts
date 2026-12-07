@@ -1,0 +1,124 @@
+// Backend feature detection shared by the runner, the website, the phones
+// (in their own languages) and the Convex backend. Upstream owns API_VERSION's
+// numbering; this fork's abilities are additive capability names. A legacy
+// number is read only as evidence about what it can prove, never as a fork
+// version on its own.
+export const FORK_CAPABILITIES = [
+  'phone.registerDevice.locale',
+  'bot.scheduleTargets',
+  'bot.workspaceProjection',
+  'bot.workspaceOwnership',
+  'bot.noteErasure',
+  'bot.retiredNoteErasure',
+  'bot.noteDraftErasure',
+  'messages.pageComments',
+  'bot.scheduleIntervals',
+  'bot.conversationLinks',
+  'bot.webConversationStart',
+] as const;
+
+export type ForkCapability = (typeof FORK_CAPABILITIES)[number];
+export const ForkCapability = {
+  notificationLocale: 'phone.registerDevice.locale',
+  botScheduleTargets: 'bot.scheduleTargets',
+  botWorkspaceProjection: 'bot.workspaceProjection',
+  botWorkspaceOwnership: 'bot.workspaceOwnership',
+  botNoteErasure: 'bot.noteErasure',
+  botRetiredNoteErasure: 'bot.retiredNoteErasure',
+  botNoteDraftErasure: 'bot.noteDraftErasure',
+  pageComments: 'messages.pageComments',
+  botScheduleIntervals: 'bot.scheduleIntervals',
+  botConversationLinks: 'bot.conversationLinks',
+  botWebConversationStart: 'bot.webConversationStart',
+} as const satisfies Record<string, ForkCapability>;
+
+// Clients built before capabilities still read only `apiVersion`. Keep
+// answering 140, the last numeric release of this fork, so those clients keep
+// the features they already know during a rolling upgrade. This is not the
+// upstream API version and must never be incremented again.
+export const LEGACY_API_VERSION = 140;
+export const UPSTREAM_API_VERSION = 129;
+
+export type BackendAdvertisement = {
+  apiVersion?: unknown;
+  upstreamApiVersion?: unknown;
+  forkCapabilities?: unknown;
+};
+
+export type BackendCapabilities = {
+  /** The legacy scalar exactly as the backend sent it, or 0 when absent. */
+  legacyApiVersion: number;
+  /** The exact advertised upstream version, or a conservative legacy lower bound. */
+  upstreamApiVersion: number;
+  /** The exact advertised capabilities, or conservative legacy ones. */
+  forkCapabilities: ReadonlySet<ForkCapability>;
+  /** Whether upstreamApiVersion came from the backend rather than inference. */
+  upstreamAdvertised: boolean;
+  /** Whether forkCapabilities came from the backend rather than inference. */
+  capabilitiesAdvertised: boolean;
+};
+
+const numberField = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined);
+
+// The fork's numeric-only generations, from its first-parent version history.
+// Each generation was cumulative and started one after the upstream version it
+// then contained: 104 after 103, 106 after 105, 114 after 113, 124 after 123,
+// 127 after 126, 129 after 128 and 130 after 129. Overlaps mean the floor is
+// sometimes lower than one generation's own arithmetic would suggest.
+export function legacyUpstreamFloor(version: number): number {
+  if (version <= 103) return version;
+  if (version <= 107) return 103;
+  if (version <= 113) return 105;
+  if (version <= 121) return 113;
+  if (version <= 123) return version;
+  if (version <= 134) return 123;
+  if (version <= 137) return 126;
+  if (version <= 139) return 128;
+  if (version === LEGACY_API_VERSION) return UPSTREAM_API_VERSION;
+  return version;
+}
+
+// How many of the ordered fork capabilities every possible fork generation at
+// this scalar would have. Zero unless the caller separately has positive
+// evidence that the backend is this fork: pure upstream uses the same numbers.
+export function legacyForkFloor(version: number): number {
+  if (version < 104) return 0;
+  if (version <= 105) return version - 103;
+  if (version <= 121) {
+    if (version <= 107) return version - 105;
+    if (version <= 113) return version - 105;
+    return version - 113;
+  }
+  if (version <= 123) return 0;
+  if (version <= 126) return version - 123;
+  if (version <= 128) return version - 126;
+  if (version === 129) return 1;
+  if (version <= LEGACY_API_VERSION) return version - 129;
+  return 0;
+}
+
+export function backendCapabilitiesOf(raw: BackendAdvertisement | undefined, opts: { legacyForkProven?: boolean } = {}): BackendCapabilities {
+  const legacyApiVersion = numberField(raw?.apiVersion) ?? 0;
+  const explicitUpstream = numberField(raw?.upstreamApiVersion);
+  const explicitCapabilities = Array.isArray(raw?.forkCapabilities) ? new Set(raw.forkCapabilities.filter((x): x is ForkCapability => typeof x === 'string' && (FORK_CAPABILITIES as readonly string[]).includes(x))) : undefined;
+  const floor = legacyForkFloor(legacyApiVersion);
+  return {
+    legacyApiVersion,
+    upstreamApiVersion: explicitUpstream ?? legacyUpstreamFloor(legacyApiVersion),
+    forkCapabilities: explicitCapabilities ?? new Set(opts.legacyForkProven ? FORK_CAPABILITIES.slice(0, floor) : []),
+    upstreamAdvertised: explicitUpstream !== undefined,
+    capabilitiesAdvertised: explicitCapabilities !== undefined,
+  };
+}
+
+export const CURRENT_BACKEND_CAPABILITIES: BackendCapabilities = backendCapabilitiesOf({
+  apiVersion: LEGACY_API_VERSION,
+  upstreamApiVersion: UPSTREAM_API_VERSION,
+  forkCapabilities: [...FORK_CAPABILITIES],
+});
+
+export const backendCapabilitiesFor = (backend: BackendCapabilities | number): BackendCapabilities =>
+  typeof backend === 'number' ? backendCapabilitiesOf({ apiVersion: backend }) : backend;
+
+export const backendHasUpstreamApi = (backend: BackendCapabilities | number, api: number) => backendCapabilitiesFor(backend).upstreamApiVersion >= api;
+export const backendHasForkCapability = (backend: BackendCapabilities | number, capability: ForkCapability) => backendCapabilitiesFor(backend).forkCapabilities.has(capability);

@@ -45,7 +45,11 @@ export type SyncCacheFile = {
   v: 1;
   url: string;
   runnerId: string;
+  // The backend advertisement as last confirmed. apiVersion is the legacy
+  // scalar, never enough by itself to prove fork capabilities.
   apiVersion?: number;
+  upstreamApiVersion?: number;
+  forkCapabilities?: string[];
   at: number; // when the last full write finished
   threads: Record<string, string>;
   threadSchemas?: Record<string, FieldShape>;

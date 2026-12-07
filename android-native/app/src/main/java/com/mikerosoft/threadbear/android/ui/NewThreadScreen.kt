@@ -99,7 +99,7 @@ fun NewThreadScreen(close: () -> Unit) {
     val runners by model.runners.collectAsStateWithLifecycle()
     val accounts by model.accounts.collectAsStateWithLifecycle()
     val identity by model.identity.collectAsStateWithLifecycle()
-    val api = identity?.apiVersion ?: 0
+    val api = identity?.effectiveUpstreamApiVersion ?: 0
     val now = rememberNow(5000)
     val photosOn = api >= BackendApi.PHOTOS
     val canChooseRunner = runners.size > 1 && api >= BackendApi.RUNNER_ORDER
