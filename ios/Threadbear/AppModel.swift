@@ -95,6 +95,8 @@ final class AppModel {
     private(set) var apiVersion: Int?
     private var backendIdentity: PhoneIdentity?
     private var connectionGeneration = 0
+    /// False while a numeric-only backend's legacy probe can still widen these.
+    private(set) var forkCapabilitiesResolved = false
     /// Capabilities explicitly advertised by phone:me; empty while unknown or numeric-only.
     private(set) var forkCapabilities: Set<String> = []
 
@@ -2096,6 +2098,7 @@ final class AppModel {
         apiVersion = nil
         backendIdentity = nil
         forkCapabilities = []
+        forkCapabilitiesResolved = false
         siteSaid = nil
         runners = []
         projects = [:]
@@ -2295,8 +2298,15 @@ final class AppModel {
 
     private func connect(_ backend: any Backend, pairing: Pairing?, registerPush: Bool = true, automatic: Bool = false) {
         stop()
-        connectionGeneration += 1
         let generation = connectionGeneration
+        // Another deployment gets none of the old one's backend facts while
+        // its own phone:me is unanswered.
+        apiVersion = nil
+        backendIdentity = nil
+        forkCapabilities = []
+        forkCapabilitiesResolved = false
+        backendProblem = nil
+        siteSaid = nil
         // Another deployment (or the demo) has its own pins.
         pinnedThreads = []
         self.backend = backend
@@ -2351,21 +2361,23 @@ final class AppModel {
         })
         tasks.append(Task { [weak self] in
             defer {
-                if registerPush, let token = self?.apnsToken { self?.register(token) }
+                if registerPush, !Task.isCancelled, self?.connectionGeneration == generation, let token = self?.apnsToken { self?.register(token) }
             }
             guard let identity = try? await backend.me() else {
                 // Can't tell how new the backend is: the whole list works on any.
-                if !Task.isCancelled, let self { self.followWakes(backend, small: false) }
+                if !Task.isCancelled, let self, self.connectionGeneration == generation { self.followWakes(backend, small: false) }
                 return
             }
             // Once the version's known, so a backend from before 45 isn't
             // asked for phone:wakes, and one since never reads every schedule
             // whole (Backend.wakes says why).
-            if !Task.isCancelled, let self { self.followWakes(backend, small: identity.effectiveUpstreamApiVersion >= BackendCompatibility.wakesAPIVersion) }
+            if !Task.isCancelled, let self, self.connectionGeneration == generation { self.followWakes(backend, small: identity.effectiveUpstreamApiVersion >= BackendCompatibility.wakesAPIVersion) }
+            guard !Task.isCancelled, self?.connectionGeneration == generation else { return }
             self?.backendProblem = BackendCompatibility.problem(identity)
             self?.apiVersion = identity.effectiveUpstreamApiVersion
             self?.backendIdentity = identity
             self?.forkCapabilities = identity.resolvedForkCapabilities()
+            self?.forkCapabilitiesResolved = identity.forkCapabilities != nil || BackendCompatibility.legacyForkFloor(identity.apiVersion ?? 0) == 0
             self?.siteSaid = identity.site
             // The inbox started before this was known: over to following its
             // changes. The list on screen stays until the new one answers.
@@ -2417,6 +2429,7 @@ final class AppModel {
                               self.connectionGeneration == generation,
                               self.backendIdentity == identity else { break }
                         self.forkCapabilities = identity.resolvedForkCapabilities(botWorkspaceProven: true)
+                        self.forkCapabilitiesResolved = true
                         break
                     }
                 } catch {
@@ -2471,6 +2484,7 @@ final class AppModel {
     }
 
     private func stop() {
+        connectionGeneration += 1
         cancelProbe()
         tasks.forEach { $0.cancel() }
         tasks = []

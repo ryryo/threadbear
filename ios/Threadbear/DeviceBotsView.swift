@@ -381,6 +381,11 @@ private struct DeviceBotNotes: View {
                     Task { await storeDraft(next, target: target) }
                 } else { _ = PhoneBotNoteDraft.persist(next, key: draftKey) }
             }
+            .onChange(of: model.forkCapabilitiesResolved) { _, resolved in
+                if resolved, let target = draft.target(workspaceId: workspace.id, kind: scope.scope, scopeId: scope.scopeId) {
+                    Task { await storeDraft(draft, target: target) }
+                }
+            }
             .onChange(of: scope.revision) { _, revision in
                 guard !waiting && conflictRevision == nil else { return }
                 if draft.text.isEmpty && draft.removingEntryId == nil { draft.revision = revision }
@@ -421,6 +426,10 @@ private struct DeviceBotNotes: View {
                   let registered = try? await backend.registerBotNoteDraft(storeID: PhoneBotNoteDraft.storeID(), target: target),
                   !Task.isCancelled, draft == next else { return }
             if !registered { clearLocalDraft(target); return }
+        } else if !model.forkCapabilitiesResolved {
+            // A numeric-only backend may still prove the managed-draft
+            // capability. Don't keep an unregistered copy while that is unknown.
+            return
         }
         if draft == next { _ = PhoneBotNoteDraft.persist(next, key: draftKey) }
     }

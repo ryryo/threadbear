@@ -27,3 +27,9 @@ test('backend capability cases match the shared matrix', () => {
     assert.equal(legacyForkFloor(typeof c.input.apiVersion === 'number' ? c.input.apiVersion : 0), c.expect.legacyForkFloor, `${c.name}: legacy fork floor`);
   }
 });
+
+test('Bot schedules and conversations are gated by their conversation-links capability', () => {
+  const bots = readFileSync(new URL('./bots.tsx', import.meta.url), 'utf8');
+  assert.match(bots, /activityAvailable = backendHasForkCapability\(backend, ForkCapability\.botConversationLinks\)/);
+  assert.doesNotMatch(bots, /activityAvailable = backendHasForkCapability\(backend, ForkCapability\.botScheduleIntervals\)/);
+});

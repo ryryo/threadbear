@@ -538,7 +538,7 @@ export default function BotsPage({ token }: { token: string }) {
   const capable = backendHasForkCapability(backend, ForkCapability.botWorkspaceProjection);
   const checkErasure = backendHasForkCapability(backend, ForkCapability.botNoteErasure);
   const registerDrafts = backendHasForkCapability(backend, ForkCapability.botNoteDraftErasure);
-  const activityAvailable = backendHasForkCapability(backend, ForkCapability.botScheduleIntervals);
+  const activityAvailable = backendHasForkCapability(backend, ForkCapability.botConversationLinks);
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <header className="bot-device-header">

@@ -2576,7 +2576,8 @@ export class ConvexSync {
       }
       this.releaseHeldPageComments();
       if (this.running) this.scheduleFlush();
-    } else if (!backendHasForkCapability(heard, ForkCapability.pageComments) && (heard.capabilitiesAdvertised || legacyForkFloor(heard.legacyApiVersion) === 0)) {
+    } else if (!backendHasForkCapability(heard, ForkCapability.pageComments) &&
+        (heard.capabilitiesAdvertised || legacyForkFloor(heard.legacyApiVersion) === 0 || this.legacyForkProofFor === heard.legacyApiVersion)) {
       // No probe can widen this answer. The comment text still goes; only
       // the additive references are absent on a backend that cannot store them.
       this.releaseHeldPageComments();

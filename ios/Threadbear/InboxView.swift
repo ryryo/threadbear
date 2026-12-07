@@ -126,7 +126,7 @@ struct InboxView: View {
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
                 // The phone has only the newest 100 archived threads, so Convex
                 // looks through the rest, once typing pauses.
-                .task(id: model.apiVersion) {
+                .task(id: "\(model.apiVersion ?? -1):\(model.hasForkCapability(ForkBackendCapability.botWorkspaceProjection))") {
                     hasBotWorkspace = false
                     guard model.hasForkCapability(ForkBackendCapability.botWorkspaceProjection), let backend = model.backend else { return }
                     do {
