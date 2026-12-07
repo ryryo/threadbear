@@ -2018,6 +2018,7 @@ export class ConvexSync {
   // later numeric-only heartbeats from the same scalar. It is still not
   // positive evidence across a different scalar or a fresh process.
   private legacyForkProofFor?: number;
+  private legacyForkScalar?: number;
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -2458,6 +2459,11 @@ export class ConvexSync {
   private sawBackend(r: unknown): void {
     const raw = (r ?? {}) as { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown };
     const numeric = backendCapabilitiesOf(raw);
+    // Positive evidence belongs to one continuing numeric-only deployment
+    // story: an exact capability advertisement, or even a different scalar,
+    // means the deployment may have changed and the probe must answer again.
+    if (numeric.capabilitiesAdvertised || (this.legacyForkScalar !== undefined && this.legacyForkScalar !== numeric.legacyApiVersion)) this.legacyForkProofFor = undefined;
+    this.legacyForkScalar = numeric.capabilitiesAdvertised ? undefined : numeric.legacyApiVersion;
     const alreadyProven = !numeric.capabilitiesAdvertised && this.legacyForkProofFor === numeric.legacyApiVersion;
     const heard = alreadyProven
       ? backendCapabilitiesOf(raw, { legacyForkProven: true, provenCapabilities: [ForkCapability.botWorkspaceOwnership] })

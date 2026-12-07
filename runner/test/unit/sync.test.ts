@@ -5225,6 +5225,35 @@ test('a numeric-only 140 backend is proven by the runner read-only move probe', 
   }
 });
 
+test('an exact advertisement or a different scalar makes the runner probe again', async () => {
+  let heartbeat: Record<string, unknown> = { apiVersion: 140 };
+  let probes = 0;
+  const { h, sync } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkspaceMoves:pending') { probes++; return null; }
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(probes, 1);
+    assert.equal(sync.status().backend?.forkCapabilities?.length, FORK_CAPABILITIES.length);
+    heartbeat = { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.equal(sync.status().backend?.forkCapabilities?.length, 0);
+    heartbeat = { apiVersion: 140 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.equal(probes, 2, 'the intervening exact advertisement means numeric-only 140 is ambiguous again');
+    assert.equal(sync.status().backend?.forkCapabilities?.length, FORK_CAPABILITIES.length);
+  } finally {
+    await sync.stop();
+  }
+});
+
 test('a failed runner move probe proves nothing and keeps Bot authority closed', async () => {
   const { sync, calls } = setup({
     answer: fn => {
