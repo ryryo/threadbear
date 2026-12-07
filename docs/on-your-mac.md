@@ -1161,7 +1161,14 @@ output cannot renew image work. Rejected oversized output imports no images.
   transcripts, so it can show how much room each login has
   (`runner/src/accounts.ts`, `runner/src/token-tally.ts`;
   `THREADBEAR_TOKEN_TALLY=off` stops the counting). It never reads or
-  copies login tokens or the Keychain. A Codex login that reads as out of
+  copies login tokens or the Keychain. For the model picker, a Codex login is
+  asked for its models when it appears, again about 10 seconds later, then
+  every 5 minutes, by starting Codex's own `codex app-server`
+  for a moment (`runner/src/adapters/codex/adapter.ts`); no session is opened
+  and no tokens are spent. One shorter answer does not replace a fuller list
+  (Codex can answer from its bundled fallback for a moment), and a login
+  folder changing under the same account id forgets what was read and asks
+  again at once. A Codex login that reads as out of
   room is asked for its limits every 10 minutes, by starting Codex's own
   `codex app-server` for a moment (`runner/src/limit-recheck.ts`); that
   costs no tokens. A login with no reading at all (a Codex login

@@ -550,10 +550,165 @@ test('a login that appears later is noticed within 10 s and its models asked for
   const last = updates().at(-1);
   assert.ok(last && last.method === 'accounts.updated');
   assert.ok(h.runner.hello().accounts.find((a) => a.id === 'codex-main')?.models?.length);
-  // Nothing new on the next rescans.
+  // The follow-up read that catches Codex's catalog refresh, then nothing more.
   h.clock.advance(30 * SEC);
   await tick();
-  assert.deepEqual(asked, ['codex-main']);
+  assert.deepEqual(asked, ['codex-main', 'codex-main']);
+});
+
+test('codex reads its models again as the CLI catalog refreshes', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const sol = { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', title: 'GPT-6.2-Sol' };
+  const astra = { id: 'gpt-6.2-astra', model: 'gpt-6.2-astra', title: 'GPT-6.2-Astra' };
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  h.codex.models = async (a) => (reads.push(a.id), reads.length === 1 ? [luna] : [sol, astra, luna]);
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main']);
+  const models = () => h.runner.hello().accounts.find((a) => a.id === 'codex-main')?.models?.map((m) => m.id);
+  assert.deepEqual(models(), ['gpt-6-luna']);
+  // model/list can answer from Codex's disk cache before that app-server's
+  // own catalog refresh finishes, so a new login is read once more about ten
+  // seconds later.
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  assert.deepEqual(models(), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']);
+  // After that the list is kept current on Codex's five-minute cache cadence.
+  h.clock.advance(4 * 60 * SEC + 50 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
+});
+
+test('a failed codex model read is retried on the same cadence, not every sweep', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  h.codex.models = async (a) => {
+    reads.push(a.id);
+    if (reads.length === 1) return [luna];
+    throw new Error('codex did not answer');
+  };
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(30 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main'], 'a failed follow-up does not run every account sweep');
+  h.clock.advance(4 * 60 * SEC + 20 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
+});
+
+test('a one-off short codex model list does not hide models it already had', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const sol = { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', title: 'GPT-6.2-Sol' };
+  const astra = { id: 'gpt-6.2-astra', model: 'gpt-6.2-astra', title: 'GPT-6.2-Astra' };
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  h.codex.models = async (a) => (reads.push(a.id), reads.length === 1 ? [sol, astra, luna] : [luna]);
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  const models = () => h.runner.hello().accounts.find((a) => a.id === 'codex-main')?.models?.map((m) => m.id);
+  assert.deepEqual(models(), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  assert.deepEqual(models(), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna'], 'one fallback answer does not take models away');
+  h.clock.advance(5 * 60 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
+  assert.deepEqual(models(), ['gpt-6-luna'], 'the same short answer twice is the new list');
+});
+
+test('a codex login folder changing under the same id is probed again at once', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const sol = { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', title: 'GPT-6.2-Sol' };
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  h.codex.models = async (a) => (reads.push(a.id), reads.length < 3 ? [luna] : [sol, luna]);
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  const models = () => h.runner.hello().accounts.find((a) => a.id === 'codex-main')?.models?.map((m) => m.id);
+  assert.deepEqual(models(), ['gpt-6-luna']);
+  h.fake.base = withCodex(null).map((a) => (a.id === 'codex-main' ? { ...a, configDir: '/tmp/codex-other' } : a));
+  h.clock.advance(10 * SEC);
+  assert.deepEqual(reads, ['codex-main', 'codex-main'], 'the new probe is still starting');
+  assert.equal(models(), undefined, 'the old login folder\'s list does not stay behind');
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
+  assert.deepEqual(models(), ['gpt-6.2-sol', 'gpt-6-luna']);
+});
+
+test('a codex probe from the old login folder does not reset the new folder\'s cadence', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const sol = { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', title: 'GPT-6.2-Sol' };
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  const oldReads: ((m: { id: string; model: string; title: string }[]) => void)[] = [];
+  h.codex.models = (a) => {
+    reads.push(a.id);
+    if (reads.length === 1) return Promise.resolve([luna]);
+    if (reads.length === 2) return new Promise((resolve) => oldReads.push(resolve));
+    return Promise.resolve([sol, luna]);
+  };
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.fake.base = withCodex(null).map((a) => (a.id === 'codex-main' ? { ...a, configDir: '/tmp/codex-other' } : a));
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
+  oldReads[0]([luna]);
+  await tick();
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main', 'codex-main'], 'the new folder still gets its first recheck 10 s after its own read');
+});
+
+test('a slow codex model read is not duplicated by the next account sweep', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  const failures: ((e: Error) => void)[] = [];
+  h.codex.models = (a) => {
+    reads.push(a.id);
+    if (reads.length === 1) return Promise.resolve([luna]);
+    return new Promise((_, reject) => failures.push(reject));
+  };
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main'], 'the sweep does not queue behind the slow read');
+  failures[0](new Error('codex did not answer'));
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main'], 'finishing it does not start the queued one');
 });
 
 test('accounts.updated: the first at once, then at most every 5 s, ending on the latest list', () => {

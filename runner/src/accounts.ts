@@ -119,7 +119,7 @@ export function stripModelSuffix(model: string): string {
 }
 
 // What the runner has learned about an account since it started: the
-// CLI's model list (asked once), and the model a thread with none ran on.
+// CLI's latest model list, and the model a thread with none ran on.
 export type LearnedAccountInfo = { models?: ModelChoice[]; defaultModel?: string };
 
 // The full id a thread with no model runs on. A turn that showed it wins;
@@ -388,6 +388,14 @@ export class AccountRegistry {
     this.tokenWatchers.clear();
   }
 
+  // Forgets what a probe or a turn showed about an account whose login folder
+  // changed: those facts were the old login's. Returns whether there was any.
+  forget(id: string): boolean {
+    if (!this.learned.delete(id)) return false;
+    this.cache = this.cache.map((a) => (a.id === id ? this.enrich(a) : a));
+    return true;
+  }
+
   // Keeps what a probe or a turn showed about an account. Returns whether
   // anything changed, so the runner can tell its clients.
   learn(id: string, info: LearnedAccountInfo): boolean {
@@ -403,12 +411,14 @@ export class AccountRegistry {
 
   private enrich(account: Account): Account {
     const learned = this.learned.get(account.id);
-    if (!learned) return account;
     const out: Account = { ...account };
     const model = resolveDefaultModel(settingsModel(account), learned);
     if (model) out.defaultModel = model;
     else delete out.defaultModel;
-    if (learned.models) out.models = learned.models;
+    // `cache` is enriched again after a forget, so drop a list that was only
+    // learned rather than found in the login's own files.
+    if (learned?.models) out.models = learned.models;
+    else delete out.models;
     return out;
   }
 
