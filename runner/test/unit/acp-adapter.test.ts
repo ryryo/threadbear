@@ -605,7 +605,7 @@ test('Devin and OpenCode model probes get a longer outer deadline than other ACP
   const devin = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' } }).adapter as unknown as { modelListTimeoutMs?: number };
   const opencode = rig().adapter as unknown as { modelListTimeoutMs?: number };
   const grok = rig({ agent: ACP_AGENTS.grok, env: { FAKE_ACP_NAME: 'Grok' } }).adapter as unknown as { modelListTimeoutMs?: number };
-  assert.equal(devin.modelListTimeoutMs, 65_000);
+  assert.equal(devin.modelListTimeoutMs, 95_000);
   assert.equal(opencode.modelListTimeoutMs, 65_000);
   assert.equal(grok.modelListTimeoutMs, undefined);
 });

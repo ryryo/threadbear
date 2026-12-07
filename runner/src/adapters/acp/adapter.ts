@@ -597,11 +597,12 @@ const USAGE_PROMPT_MS = 30_000;
 const LIMITS_DEADLINE_MS = 50_000;
 // A short-lived models() read (OpenCode 2 probes ~100 models in ~400 ms).
 const MODELS_DEADLINE_MS = 20_000;
-// Devin 3000.16.11 probes its 121 models one at a time in about 27 s, and
-// 3000.16.16's 151 models take most of a minute. OpenCode's probe itself is
-// fast, but a cold start has passed the ordinary 20 s read. Both get a minute;
-// Gemini uses the longer session startup budget.
-const DEVIN_MODELS_DEADLINE_MS = 60_000;
+// Devin 3000.16.11 probes its 121 models one at a time in about 27 s;
+// 3000.16.16's 151 models take about 55 s on this Mac, so a cold or busy
+// read needs more than a minute. OpenCode's probe itself is fast, but a cold
+// start has passed the ordinary 20 s read and gets a minute. Gemini uses the
+// longer session startup budget.
+const DEVIN_MODELS_DEADLINE_MS = 90_000;
 const OPENCODE_MODELS_DEADLINE_MS = 60_000;
 const MODEL_PROBE_MS = 5_000;
 // Spare against the short-lived process's outer kill before another probe is

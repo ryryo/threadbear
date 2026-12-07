@@ -509,9 +509,10 @@ still `-32602`.)
   ids and aliases, and Codex can try `gpt-` ids, unless another provider
   already advertises the id. A new thread with no exact picker id and an
   unresolved ACP login in scope waits for the login's model probe (up to
-  25 seconds per login; OpenCode and Devin, whose cold start or per-model
-  effort probe can cover a full catalog, up to 65 seconds; Antigravity keeps
-  its existing slower-start budget of up to 95 seconds). If the needed
+  25 seconds per login; OpenCode, whose cold start can cover a full catalog,
+  up to 65 seconds; Devin, whose per-model effort probe covers its full
+  catalog, and Antigravity, whose existing slower-start budget is unchanged,
+  up to 95 seconds). If the needed
   lists are still unavailable when the probes finish, it returns `-32020`
   without making a thread.
 - A model the chosen account doesn't support is replaced by the provider's
