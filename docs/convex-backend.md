@@ -219,16 +219,20 @@ all meet. So:
   minimum modern capability count after separate positive evidence that the
   backend really is a recent numeric-only fork. No client may use the scalar
   alone for that proof, and 104-123 always have floor 0 because those were
-  earlier, different fork numbering. A network failure, timeout, malformed
-  answer or missing `forkCapabilities` field is unknown and enables none.
+  earlier, different fork numbering. Positive evidence of a later endpoint can
+  narrow the overlapping generations and raise the conservative count used,
+  while the endpoint's own capability is added directly. A network failure,
+  timeout, malformed answer or missing `forkCapabilities` field is unknown
+  and enables none.
 
   The positive evidence a phone or paired Web client may use is one normal
   answer from `phone:botWorkspaceAvailable`: it is authenticated, read-only,
   and fork-only, and even `false` proves that the endpoint itself exists.
   The answer does not prove authorization for any workspace; it only proves
-  that this is the fork. The client then uses the conservative numeric floor
-  and adds `bot.workspaceProjection`, which the endpoint's existence directly
-  proves. A missing function, authentication failure, network failure,
+  that this is the fork. The client then uses the conservative floor narrowed
+  by proof of capability 3 and adds `bot.workspaceProjection`, which the
+  endpoint's existence directly proves. A missing function, authentication
+  failure, network failure,
   timeout or malformed answer proves nothing and enables nothing. Clients
   must not use dummy workspace IDs, workspace data or error behavior as a
   probe.
