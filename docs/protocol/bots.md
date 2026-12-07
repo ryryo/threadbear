@@ -406,12 +406,9 @@ the Private identity on disk from creation, including after archive.
 Converting a Bot with existing conversations requires all affected threads
 to be stopped. It records a pending conversion and blocks further sync and
 execution before changing the folders. It reports success after the old
-mirror rows and their sidebar entries have been withdrawn. If the backend's
-mirror capability is unconfirmed, the Runner waits for a positive legacy probe
-when one is in flight; otherwise it fails the conversion with a usable error
-rather than reporting Private while the public rows may still exist. The same
-operation can resume a pending conversion after an interruption or a failed
-withdrawal.
+mirror rows and sidebar entries have been withdrawn. If capability is unknown,
+the Runner waits for an in-flight legacy probe and reports an error if support
+remains unconfirmed. A failed withdrawal or interruption can be retried.
 An agent's `send_message` from a Private Bot to a local ordinary thread
 requires a one-use approval card. The card carries the destination thread
 ID, the entire text and its SHA-256 hash. Approval is local and owner-only.
@@ -763,9 +760,7 @@ stopped separately in its Thread or Group.
 A capable backend can mirror the owning Runner's public Bot profiles, approved
 Bot and Group notes, Group history previews, and the status of requests and
 background tasks. The owning Runner removes Private Bot records before sending
-the view. It withdraws the earlier public profile before making a Bot private
-on a backend that can mirror Bot workspaces. A backend that cannot confirm
-that capability does not receive a successful Private conversion.
+the view and withdraws the earlier public profile before making a Bot private.
 
 An edit names its workspace, owner epoch, Bot ID, base revision and operation
 ID. The backend queues it through the ordinary command lifecycle. Only the
@@ -777,26 +772,10 @@ or a conflict: ID, name, role, instructions and revision. Local settings
 such as model bindings and work folders stay on the owning Runner. Editing in a
 connected browser or app keeps the draft until the owner settles it.
 
-Fork capability `bot.workspaceProjection` and Bot storage format 8 add device editing. A Bot Thread
-row sent to that backend carries `botLink` with its existing Bot,
-conversation, and optional task and Group IDs. Older backends receive
-the usual Thread row. Private Bot threads and their links stay local.
-
-`phone:botWorkspaceAvailable` is the authenticated read-only availability
-read for this projection. A normal `false` means no visible workspace, but
-still proves that the endpoint exists. Phone and paired Web clients may use
-only that normal Boolean answer as positive evidence when they must identify
-a numeric-only fork backend; authentication, network or malformed-answer
-failures prove nothing. They must not probe with dummy workspace IDs or infer
-support from errors.
-
-A runner instead uses the authenticated read-only `botWorkspaceMoves:pending`
-query. That query needs only the live runner process, not a workspace or dummy
-ID, and even a normal `null` proves that the endpoint exists. The proof is
-only about deployment identity: it does not create or widen workspace
-authority. Missing functions, authentication failures, network failures,
-timeouts and malformed answers prove nothing, and neither client nor runner
-treats the numeric scalar alone as fork evidence.
+Fork capability `bot.workspaceProjection` and Bot storage format 8 add device editing.
+Bot Thread rows carry `botLink` with Bot, conversation and optional task and Group IDs.
+Older backends receive the usual Thread row. Private Bot threads and their links stay local.
+See [backend capability detection](../convex-backend.md#5-whats-built-steps-1-to-5-and-how-to-work-on-it).
 
 With fork capability `bot.conversationLinks`, `phone:botConversations` lists a public Bot's conversations as ordinary Threads and paired clients can [view Bot and Group schedules](projects.md#schedules).
 Fork capability `bot.webConversationStart` adds [starting a Bot conversation from Web](keys.md#bot-conversations-on-paired-web).
