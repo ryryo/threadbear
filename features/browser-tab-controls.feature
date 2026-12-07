@@ -24,7 +24,7 @@ Feature: Browser tab controls and page navigation
   @browser.pages @panel.web @web-runtime
   Scenario: Browser asks for Japanese by default and remembers a different language
     Then the Browser requests websites in "ja"
-    When I open Settings on "general"
+    When I open Settings on "advanced"
     And I press "Prefer English on websites" in Settings
     And the app is quit and opened again
     Then the Browser requests websites in "en-US"
