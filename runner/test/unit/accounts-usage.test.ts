@@ -743,6 +743,18 @@ test("Codex defaults from config.toml's top-level keys only", () => {
   assert.equal(registry.get('codex-main')!.defaultModel, 'gpt-6-luna');
 });
 
+test('registry forget drops a learned model list', () => {
+  const d = discoveryRoot();
+  fs.writeFileSync(path.join(d.codexMain, 'auth.json'), '');
+  const registry = new AccountRegistry(d.cfg);
+  registry.list();
+  registry.learn('codex-main', { models: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' }] });
+  assert.equal(registry.get('codex-main')!.models?.length, 1);
+  assert.equal(registry.forget('codex-main'), true);
+  assert.equal(registry.get('codex-main')!.models, undefined);
+  assert.equal(registry.forget('codex-main'), false);
+});
+
 test('registry: titles, email and plan from limits.json, usage on every account, rescans reported', () => {
   const d = discoveryRoot();
   fs.writeFileSync(path.join(d.codexMain, 'auth.json'), '');

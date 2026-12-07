@@ -316,12 +316,14 @@ export class AccountRegistry {
 
   private enrich(account: Account): Account {
     const learned = this.learned.get(account.id);
-    if (!learned) return account;
     const out: Account = { ...account };
     const model = resolveDefaultModel(settingsModel(account), learned);
     if (model) out.defaultModel = model;
     else delete out.defaultModel;
-    if (learned.models) out.models = learned.models;
+    // `cache` is enriched again after a forget, so drop a list that was only
+    // learned rather than found in the login's own files.
+    if (learned?.models) out.models = learned.models;
+    else delete out.models;
     return out;
   }
 
