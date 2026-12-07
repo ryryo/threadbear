@@ -1036,7 +1036,7 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
     }
 
     public func hasForkCapability(_ capability: String) -> Bool {
-        forkCapabilities?.contains(capability) == true
+        BackendCompatibility.forkCapabilities.contains(capability) && forkCapabilities?.contains(capability) == true
     }
 }
 
@@ -1167,6 +1167,21 @@ public enum BackendCompatibility {
     /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
     public static let artifactAccessRequestsAPIVersion = 129
 
+    /// This fork's additive backend capability names, in their numeric-only order.
+    public static let forkCapabilities = [
+        "phone.registerDevice.locale",
+        "bot.scheduleTargets",
+        "bot.workspaceProjection",
+        "bot.workspaceOwnership",
+        "bot.noteErasure",
+        "bot.retiredNoteErasure",
+        "bot.noteDraftErasure",
+        "messages.pageComments",
+        "bot.scheduleIntervals",
+        "bot.conversationLinks",
+        "bot.webConversationStart",
+    ]
+
     /// Conservative upstream lower bound for a numeric-only legacy backend.
     /// Fork capabilities need explicit advertisement.
     public static func legacyUpstreamFloor(_ version: Int) -> Int {
@@ -1181,6 +1196,20 @@ public enum BackendCompatibility {
         case ...139: return 128
         case 140: return 129
         default: return version
+        }
+    }
+
+    /// How many modern capabilities a positively identified recent numeric-only
+    /// fork backend certainly had. Numbers 104-123 predate that numbering or
+    /// overlap its pre-support history and prove none.
+    public static func legacyForkFloor(_ version: Int) -> Int {
+        switch version {
+        case ...123: return 0
+        case ...126: return version - 123
+        case ...128: return version - 126
+        case 129: return 1
+        case ...140: return version - 129
+        default: return 0
         }
     }
 

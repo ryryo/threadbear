@@ -190,6 +190,47 @@ all meet. So:
   capabilities in `tb status`; the phone app still uses
   `BackendCompatibility.minimumAPIVersion` for the upstream floor.
 
+  The verification matrix is `shared/cases/backend-capabilities.json`, run
+  by Runner, Web, iOS and Android tests. G1 means the 124-134 fork generation
+  on upstream 123, G2 the 127-137 generation on upstream 126, G3 the 129-139
+  generation on upstream 128, and G4 the 130-140 generation on upstream 129.
+  Its numeric-only rows are:
+
+  | legacy scalar | possible generations | upstream floor | fork enabled without proof | floor if fork proven |
+  | ---: | --- | ---: | --- | ---: |
+  | 103 | upstream 103 | 103 | none | 0 |
+  | 104 | upstream 104, historic fork | 103 | none | 0 |
+  | 112 | upstream 112, historic fork | 105 | none | 0 |
+  | 121 | upstream 121, historic fork | 113 | none | 0 |
+  | 123 | upstream 123, historic fork tail | 123 | none | 0 |
+  | 124 | upstream 124, G1 fork 1 | 123 | none | 1 |
+  | 126 | upstream 126, G1 fork 1-3 | 123 | none | 3 |
+  | 127 | upstream 127, G1 fork 1-4, G2 fork 1 | 123 | none | 1 |
+  | 129 | upstream 129, G1 fork 1-6, G2 fork 1-3, G3 fork 1 | 123 | none | 1 |
+  | 131 | G1 fork 1-8, G2 fork 1-5, G3 fork 1-3, G4 fork 1-2 | 123 | none | 2 |
+  | 134 | G1 fork 1-11, G2 fork 1-8, G3 fork 1-6, G4 fork 1-5 | 123 | none | 5 |
+  | 137 | G2 fork 1-11, G3 fork 1-9, G4 fork 1-8 | 126 | none | 8 |
+  | 138 | G3 fork 1-10, G4 fork 1-9 | 128 | none | 9 |
+  | 139 | G3 fork 1-11, G4 fork 1-10 | 128 | none | 10 |
+  | 140 | G4 fork 1-11, future upstream 140 | 129 | none | 11 |
+  | 141+ | upstream 141 or newer | same number | none | 0 |
+
+  “Floor if fork proven” is not a probe result by itself. It is only the
+  minimum modern capability count after separate positive evidence that the
+  backend really is a recent numeric-only fork. No client may use the scalar
+  alone for that proof, and 104-123 always have floor 0 because those were
+  earlier, different fork numbering. A network failure, timeout, malformed
+  answer or missing `forkCapabilities` field is unknown and enables none.
+
+  This fallback deliberately replaces the old numeric helpers, whose answers
+  depended on which copy a client used. For example, for old scalar 138 and
+  upstream API 127 the Runner helper answered true while the Web helper
+  answered false. For old scalar 137 and fork feature 140 both helpers
+  answered true even though scalar 137 can mean a G4 fork with only features
+  1-8 (or a G3 fork with only 1-9). Those rows are ambiguous,
+  so the new contract treats them as unproven rather than picking either
+  numeric answer.
+
 Project coordinators (API 102) add optional `coordinatorProjectId` to the
 phone thread and sidebar index rows so desktop knows which project home to open.
 Quiet coordinators sort through the ordinary sections (Hibernating when idle,

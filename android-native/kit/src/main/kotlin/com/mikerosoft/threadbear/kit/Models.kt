@@ -560,7 +560,7 @@ data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersi
     /** Exact when advertised, otherwise the conservative upstream floor the legacy scalar proves. */
     val effectiveUpstreamApiVersion get() = upstreamApiVersion ?: BackendApi.legacyUpstreamFloor(apiVersion ?: 0)
 
-    fun hasForkCapability(capability: String) = forkCapabilities?.contains(capability) == true
+    fun hasForkCapability(capability: String) = capability in BackendApi.FORK_CAPABILITIES && forkCapabilities?.contains(capability) == true
 
     companion object {
         fun read(o: JsonObject) = PhoneIdentity(
@@ -578,6 +578,19 @@ data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersi
 /** What the app relies on from the backend (BackendCompatibility). */
 object BackendApi {
     const val CAPABILITY_NOTIFICATION_LOCALE = "phone.registerDevice.locale"
+    val FORK_CAPABILITIES = listOf(
+        "phone.registerDevice.locale",
+        "bot.scheduleTargets",
+        "bot.workspaceProjection",
+        "bot.workspaceOwnership",
+        "bot.noteErasure",
+        "bot.retiredNoteErasure",
+        "bot.noteDraftErasure",
+        "messages.pageComments",
+        "bot.scheduleIntervals",
+        "bot.conversationLinks",
+        "bot.webConversationStart",
+    )
     const val MESSAGE_PAGES = 2
     const val ASKS = 14
     const val SECRETS = 35
@@ -642,6 +655,16 @@ object BackendApi {
         version <= 139 -> 128
         version == 140 -> 129
         else -> version
+    }
+
+    /** Capability count a positively identified recent numeric-only fork backend certainly had. */
+    fun legacyForkFloor(version: Int): Int = when {
+        version <= 123 -> 0
+        version <= 126 -> version - 123
+        version <= 128 -> version - 126
+        version == 129 -> 1
+        version <= 140 -> version - 129
+        else -> 0
     }
 }
 
