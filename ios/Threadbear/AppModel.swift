@@ -2544,8 +2544,11 @@ final class AppModel {
             // one would refuse the extra argument.
             if apiVersion == nil, let identity = try? await backend.me() {
                 guard connectionGeneration == generation else { return }
-                apiVersion = identity.effectiveUpstreamApiVersion
-                forkCapabilities = identity.resolvedForkCapabilities()
+                // connect's own answer can have landed while this waited.
+                if apiVersion == nil {
+                    apiVersion = identity.effectiveUpstreamApiVersion
+                    forkCapabilities = identity.resolvedForkCapabilities()
+                }
             }
             guard connectionGeneration == generation else { return }
             let pushKey = (apiVersion ?? 0) >= BackendCompatibility.pushKeyAPIVersion ? PushKeyStore.loadOrCreate()?.base64EncodedString() : nil
