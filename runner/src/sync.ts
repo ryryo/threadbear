@@ -2494,15 +2494,18 @@ export class ConvexSync {
     }
   }
 
-  private capHeldPageComments(): void {
+  private capHeldPageComments(): MessageDoc[] {
     const newest = new Map<string, MessageDoc>();
     for (const m of this.heldPageComments) {
       const key = this.pageCommentKey(m);
       newest.delete(key);
       newest.set(key, m);
     }
-    this.heldPageComments = [...newest.values()].slice(-HELD_PAGE_COMMENTS);
+    const rows = [...newest.values()];
+    const overflow = rows.slice(0, Math.max(0, rows.length - HELD_PAGE_COMMENTS)).map(({ pageComments: _, ...body }) => body);
+    this.heldPageComments = rows.slice(-HELD_PAGE_COMMENTS);
     while (this.strippedPageComments.size > HELD_PAGE_COMMENTS) this.strippedPageComments.delete(this.strippedPageComments.keys().next().value!);
+    return overflow;
   }
 
   private dropPageComments(threadId: string): void {
@@ -5441,8 +5444,9 @@ export class ConvexSync {
         for (const m of messages) if (m.pageComments?.length) held.set(`${m.threadId}:${m.seq}`, m);
         if (held.size) {
           this.heldPageComments.push(...held.values());
-          this.capHeldPageComments();
+          const overflow = this.capHeldPageComments();
           messages = messages.filter((m) => !held.has(`${m.threadId}:${m.seq}`));
+          messages.push(...overflow);
         }
       } else {
         for (const m of messages) if (m.pageComments?.length) this.strippedPageComments.set(`${m.threadId}:${m.seq}`, m);

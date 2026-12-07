@@ -5290,10 +5290,52 @@ test('page comments held for legacy proof do not resurrect a deleted thread or g
     assert.equal(inner.heldPageComments.length, 200, 'only the newest held comment rows are kept');
     inner.forgetThread('t');
     assert.equal(inner.heldPageComments.length, 0, 'deleting the thread drops its held rows');
+    const beforeProof = calls.filter(call => call.fn === 'sync:appendMessages').length;
     finishProbe(null);
     await tick();
     await sync.flushNow();
-    assert.equal(calls.some(call => call.fn === 'sync:appendMessages'), false, 'proof does not resurrect rows for the deleted thread');
+    assert.equal(calls.filter(call => call.fn === 'sync:appendMessages').length, beforeProof, 'proof does not resurrect rows for the deleted thread');
+  } finally {
+    finishProbe(null);
+    await sync.stop();
+  }
+});
+
+test('page comments over the held limit still sync their bodies and the kept attachments after proof', async () => {
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const at = (after: number, value: string): [number, number] => [after, after + value.length];
+  const block: [number, number] = [0, text.length];
+  const title = at(16, 'T');
+  const url = at(title[1] + 1, 'https://example.test');
+  const target = at(url[1] + 1, 'Target');
+  const comment = at(target[1] + 1, 'Comment');
+  const refs = [{ block, title, url, target, comment }];
+  const rowFor = (seq: number) => toMessageDoc('t', { type: 'user.message', seq, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: refs } as never)!;
+  let finishProbe!: (value: unknown) => void;
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  const { sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+      if (fn === 'botWorkspaceMoves:pending') return probe;
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    const inner = sync as never as { appendMessages(m: MessageDoc[]): Promise<void>; heldPageComments: MessageDoc[] };
+    await inner.appendMessages(Array.from({ length: 250 }, (_, i) => rowFor(i + 1)));
+    assert.equal(inner.heldPageComments.length, 200);
+    const overflow = messagesSent(calls);
+    assert.deepEqual(overflow.map((m) => m.seq), Array.from({ length: 50 }, (_, i) => i + 1), 'the rows over the limit still sync their text');
+    assert.equal(overflow.every((m) => m.pageComments === undefined), true, 'only their additive references are dropped');
+    finishProbe(null);
+    await tick();
+    await sync.flushNow();
+    const sent = messagesSent(calls);
+    assert.equal(sent.length, 250);
+    assert.deepEqual(sent.slice(50).map((m) => m.seq), Array.from({ length: 200 }, (_, i) => i + 51));
+    assert.equal(sent.slice(50).every((m) => m.pageComments?.length === 1), true, 'the rows still held gain their references after proof');
   } finally {
     finishProbe(null);
     await sync.stop();
