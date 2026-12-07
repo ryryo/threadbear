@@ -4,6 +4,10 @@ import Foundation
 /// Reads are live; writes are commands the owning runner picks up and
 /// applies, each returning a command id the app can watch.
 public extension Backend {
+    func registerDevice(apnsToken: String, environment: String, pushKey: String?, locale: String?) async throws {
+        try await registerDevice(apnsToken: apnsToken, environment: environment, pushKey: pushKey)
+    }
+
     func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String {
         throw TransportError.server("Bot actions are unavailable on this backend.")
     }
@@ -208,6 +212,8 @@ public protocol Backend: Sendable {
     func loadEarlier(threadId: String, beforeSeq: Int) async throws -> String
     /// pushKey (backend API 4): base64 of this phone's relay key (PushKeyStore).
     func registerDevice(apnsToken: String, environment: String, pushKey: String?) async throws
+    /// Fork capability `phone.registerDevice.locale`: the language for standard notification text.
+    func registerDevice(apnsToken: String, environment: String, pushKey: String?, locale: String?) async throws
     /// Backend API 3: when this phone (by its APNs token) is notified.
     func setNotifications(apnsToken: String, notify: NotifyMode) async throws
     /// This phone has `threadId` open on screen (`open`), or has left it: no
@@ -713,8 +719,13 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func registerDevice(apnsToken: String, environment: String, pushKey: String?) async throws {
+        try await registerDevice(apnsToken: apnsToken, environment: environment, pushKey: pushKey, locale: nil)
+    }
+
+    public func registerDevice(apnsToken: String, environment: String, pushKey: String?, locale: String?) async throws {
         var extra: [String: JSONValue] = ["apnsToken": .string(apnsToken), "environment": .string(environment)]
         if let pushKey { extra["pushKey"] = .string(pushKey) }
+        if let locale { extra["locale"] = .string(locale) }
         _ = try await transport.mutation("phone:registerDevice", args(extra))
     }
 

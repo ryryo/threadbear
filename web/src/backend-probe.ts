@@ -1,0 +1,33 @@
+// Positive legacy fork detection for the website. A numeric-only backend is
+// never evidence on its own; only a normal answer from this authenticated,
+// read-only, fork-only endpoint proves the workspace projection exists. Even
+// `false` is proof: the endpoint itself answered. Auth, network and missing
+// function failures leave the backend unproven and enable nothing.
+import { useConvex } from 'convex/react';
+import { useEffect, useMemo, useState } from 'react';
+import { api } from '../../convex/_generated/api';
+import { ForkCapability, backendCapabilitiesOf, legacyForkFloor, type BackendAdvertisement, type BackendCapabilities } from './backend-api.ts';
+
+export function useBackendCapabilities(token: string, me: BackendAdvertisement | undefined): BackendCapabilities {
+  const convex = useConvex();
+  const plain = backendCapabilitiesOf(me ?? {});
+  const legacy = plain.legacyApiVersion;
+  const canProbe = me !== undefined && !plain.capabilitiesAdvertised && legacyForkFloor(legacy) > 0;
+  const probeKey = `${token}:${legacy}`;
+  const [proof, setProof] = useState<{ key: string }>();
+  const workspaceProven = canProbe && proof?.key === probeKey;
+
+  useEffect(() => {
+    if (!canProbe) return;
+    let closed = false;
+    void convex.query(api.phone.botWorkspaceAvailable, { token }).then((answer) => {
+      if (!closed && typeof answer === 'boolean') setProof({ key: probeKey });
+    }, () => {});
+    return () => { closed = true; };
+  }, [convex, token, canProbe, probeKey]);
+
+  return useMemo(() => backendCapabilitiesOf(me ?? {}, {
+    legacyForkProven: workspaceProven,
+    provenCapabilities: workspaceProven ? [ForkCapability.botWorkspaceProjection] : [],
+  }), [me, workspaceProven]);
+}

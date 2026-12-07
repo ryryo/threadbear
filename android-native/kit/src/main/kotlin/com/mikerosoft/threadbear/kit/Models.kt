@@ -562,6 +562,16 @@ data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersi
 
     fun hasForkCapability(capability: String) = capability in BackendApi.FORK_CAPABILITIES && forkCapabilities?.contains(capability) == true
 
+    /** Exact advertised capabilities, or conservative legacy ones after the authenticated workspace probe succeeds. */
+    fun resolvedForkCapabilities(botWorkspaceProven: Boolean = false): List<String> {
+        forkCapabilities?.let { advertised -> return BackendApi.FORK_CAPABILITIES.filter { it in advertised } }
+        if (!botWorkspaceProven) return emptyList()
+        val floor = BackendApi.legacyForkFloor(apiVersion ?: 0)
+        val proven = BackendApi.FORK_CAPABILITIES.take(floor).toMutableSet()
+        proven += "bot.workspaceProjection"
+        return BackendApi.FORK_CAPABILITIES.filter { it in proven }
+    }
+
     companion object {
         fun read(o: JsonObject) = PhoneIdentity(
             name = o.needStr("name"),

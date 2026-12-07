@@ -6444,12 +6444,19 @@ export class ConvexSync {
     return out;
   }
 
+  // Bot workspace and worker calls can create, take or use authority. A
+  // cached or numeric-only advertisement is enough for choosing a wire shape,
+  // but not for starting one of these operations in this process.
+  private confirmedForkCapability(capability: ForkCapability): boolean {
+    return this.backendHeard && backendHasForkCapability(this.backendCaps, capability);
+  }
+
   private workerAdvertised = false;
   private workerAdvertising = false;
 
   private advertiseBotWorker(): void {
     if (this.workerAdvertised || this.workerAdvertising || !this.running || !this.deps.botWorkers?.() ||
-        !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership) || !this.deps.secretBox) return;
+        !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership) || !this.deps.secretBox) return;
     this.workerAdvertising = true;
     this.post('mutation', 'botWorkerGrants:advertise', { ...this.workerProcess(), sealingKey: this.deps.secretBox.publicKey() })
       .then(() => { this.workerAdvertised = true; })
@@ -6464,12 +6471,12 @@ export class ConvexSync {
   botWorkspaceMoveCall(
     kind: 'query' | 'mutation', method: import('./bots/workspace-wire.ts').WorkspaceMoveCall, params: Record<string, unknown>,
   ): Promise<unknown> {
-    if (!this.botWorkersAvailable()) throw new Error('Sync needs an updated backend to move Bot workspaces.');
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to move Bot workspaces.');
     return this.post(kind, method, { ...params, ...this.workerProcess() });
   }
 
   async botWorkerTarget(workspaceId: string, epoch: number, targetRunnerId: string): Promise<string> {
-    if (!this.running || !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to start Bot workers.');
+    if (!this.running || !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to start Bot workers.');
     await this.writeBotWorkspaceOrdered();
     const key = await this.post('query', 'botWorkerGrants:target', { ...this.workerProcess(), workspaceId, epoch, targetRunnerId });
     if (typeof key !== 'string') throw new Error('That Runner is offline or cannot run Bot workers.');
@@ -6477,25 +6484,25 @@ export class ConvexSync {
   }
 
   async botWorkerTargets(workspaceId: string, epoch: number, forMove: boolean): Promise<unknown> {
-    if (!this.botWorkersAvailable()) throw new Error('Sync needs an updated backend to list Bot Runners.');
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to list Bot Runners.');
     await this.writeBotWorkspaceOrdered();
     return this.post('query', 'botWorkerGrants:targets', { ...this.workerProcess(), workspaceId, epoch, forMove });
   }
 
   async issueBotWorker({ ownerRunnerId, ...grant }: import('./bots/worker.ts').BotWorkerGrant): Promise<unknown> {
-    if (!this.running || ownerRunnerId !== this.runnerId || !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) {
+    if (!this.running || ownerRunnerId !== this.runnerId || !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) {
       throw new Error('This Runner cannot start the Bot worker through sync.');
     }
     return this.post('mutation', 'botWorkerGrants:issue', { ...this.workerProcess(), grant });
   }
 
   botWorkerResult(workspaceId: string, threadId: string, requestId: string): Promise<unknown> {
-    if (!this.botWorkersAvailable()) throw new Error('Sync needs an updated backend to read Bot worker results.');
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to read Bot worker results.');
     return this.post('query', 'botWorkerGrants:result', { ...this.workerProcess(), workspaceId, threadId, requestId });
   }
 
   botWorkerHistory(workspaceId: string, threadId: string): Promise<unknown> {
-    if (!this.botWorkersAvailable()) throw new Error('Sync needs an updated backend to read Bot worker history.');
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to read Bot worker history.');
     return this.post('query', 'botWorkerGrants:history', { ...this.workerProcess(), workspaceId, threadId });
   }
 
@@ -6512,7 +6519,7 @@ export class ConvexSync {
 
   private publishBotWorkerResults(): void {
     const workers = this.deps.botWorkers?.();
-    if (!workers || !this.running || this.botWorkersReporting || !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) return;
+    if (!workers || !this.running || this.botWorkersReporting || !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) return;
     this.botWorkersReporting = true;
     this.writeBotWorkerResults(workers).catch(() => this.deps.log.debug('could not mirror Bot worker results'))
       .finally(() => { this.botWorkersReporting = false; });
@@ -6565,15 +6572,15 @@ export class ConvexSync {
   }
 
   botNoteErasuresAvailable(): boolean {
-    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botNoteErasure);
+    return this.running && this.confirmedForkCapability(ForkCapability.botNoteErasure);
   }
 
   botRetiredNoteErasuresAvailable(): boolean {
-    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botRetiredNoteErasure);
+    return this.running && this.confirmedForkCapability(ForkCapability.botRetiredNoteErasure);
   }
 
   botManagedNoteErasuresAvailable(): boolean {
-    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botNoteDraftErasure);
+    return this.running && this.confirmedForkCapability(ForkCapability.botNoteDraftErasure);
   }
 
   async eraseBotWorkspaceNote(input: import('./bots/device-workspace.ts').BotNoteErasure): Promise<import('./bots/device-workspace.ts').BotNoteErasureReply> {
@@ -6601,12 +6608,12 @@ export class ConvexSync {
 
   private publishBotWorkspace(): void {
     if (!this.running || this.botProjectionInFlight || !this.deps.botWorkspace ||
-        !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection)) return;
+        !this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) return;
     this.writeBotWorkspaceOrdered().catch(() => this.deps.log.debug('could not mirror Bot workspace'));
   }
 
   async withdrawBotProfile(botId: string): Promise<() => void> {
-    if (!backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection)) {
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) {
       if (this.backendHeard) return () => {};
       throw new Error('The Runner must confirm the sync service before making this Bot private.');
     }
@@ -6676,7 +6683,7 @@ export class ConvexSync {
       case 'botWorker': {
         const workers = this.deps.botWorkers?.();
         if (!workers || typeof a.workspaceId !== 'string' || typeof a.requestId !== 'string' ||
-            !backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership)) throw new Error('This Runner cannot take a Bot worker request.');
+            !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('This Runner cannot take a Bot worker request.');
         const { workspaceId, requestId } = a;
         const grant = await this.post('mutation', 'botWorkerGrants:take', {
           ...this.workerProcess(), workspaceId, requestId, attempt: this.workerAttempt(workspaceId, requestId),

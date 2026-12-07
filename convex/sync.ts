@@ -1852,8 +1852,9 @@ export const heartbeat = mutation({
     // heartbeat makes no work, so it doesn't mark the box as holding any.
     held: v.optional(v.boolean()),
   },
-  // The backend's API version (version.ts), so the runner can tell when it's
-  // talking to an older backend than it was built for. firstSeen (API 37):
+  // The frozen legacy scalar, exact upstream API version and additive fork
+  // capabilities (version.ts, forkCapabilities.ts), so the runner can tell
+  // what it's talking to without renumbering fork features. firstSeen (API 37):
   // this deployment had no row for this runner, so a runner that thinks it has
   // written everything (sync-cache.ts) knows to write it again.
   // ownerKeyRotating (owner key only): RUNNER_KEY_NEXT is still set, which

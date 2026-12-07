@@ -61,6 +61,12 @@ function setup(
   return { h, sync, calls, upserts, docs };
 }
 
+// A heartbeat from the current backend. Numeric BACKEND_API_VERSION alone is
+// deliberately ambiguous now, so tests that mean the current backend advertise
+// its exact upstream version and fork capabilities.
+const currentBackendHeartbeat = () => ({ apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [...FORK_CAPABILITIES] });
+const upstreamOnly = (apiVersion: number) => backendCapabilitiesOf({ apiVersion, upstreamApiVersion: apiVersion, forkCapabilities: [] });
+
 test('the remote index stays unready before the first heartbeat and row answer', async () => {
   let finish!: (value: unknown) => void;
   const heartbeat = new Promise((resolve) => { finish = resolve; });
@@ -204,7 +210,7 @@ test('view follows hibernate and den; cost is to the cent; working comes from ba
   const older = forBackend(asleep, STARS_API_VERSION - 1, now);
   assert.equal(older.view, 'hibernating');
   assert.ok(!('starredAt' in older));
-  assert.equal(forBackend(asleep, STARS_API_VERSION, now), asleep);
+  assert.equal(forBackend(asleep, upstreamOnly(STARS_API_VERSION), now), asleep);
   // A patch's link buttons go up for the phone to open; its command and
   // prompt chips don't, and nor does a picture icon (a file on the Mac).
   const linked = toThreadDoc({
@@ -222,13 +228,13 @@ test('view follows hibernate and den; cost is to the cent; working comes from ba
   ]);
   assert.ok(!('links' in inbox));
   assert.ok(!('links' in forBackend(linked, LINKS_API_VERSION - 1, now)));
-  assert.equal(forBackend(linked, LINKS_API_VERSION, now), linked);
+  assert.equal(forBackend(linked, upstreamOnly(LINKS_API_VERSION), now), linked);
   // What Alex last said goes up for the phone's row, to a backend that takes it.
   const asked = toThreadDoc({ ...base, asked: 'try the GPU route' }, 'r', now);
   assert.equal(asked.asked, 'try the GPU route');
   assert.ok(!('asked' in inbox));
   assert.ok(!('asked' in forBackend(asked, ASKED_API_VERSION - 1, now)));
-  assert.equal(forBackend(asked, ASKED_API_VERSION, now), asked);
+  assert.equal(forBackend(asked, upstreamOnly(ASKED_API_VERSION), now), asked);
   const woke = { at: '2026-10-27T10:00:00.000Z', since: '2026-10-26T10:00:00.000Z' };
   assert.deepEqual(toThreadDoc({ ...base, woke }, 'r', now).woke, woke);
   assert.ok(!('woke' in inbox));
@@ -243,7 +249,7 @@ test('view follows hibernate and den; cost is to the cent; working comes from ba
   assert.deepEqual(offline.waitingForNetwork, { since: '2026-11-03T03:59:55.000Z' });
   assert.ok(!('waitingForNetwork' in inbox));
   assert.ok(!('waitingForNetwork' in forBackend(offline, NETWORK_WAIT_API_VERSION - 1, now)));
-  assert.equal(forBackend(offline, NETWORK_WAIT_API_VERSION, now), offline);
+  assert.equal(forBackend(offline, upstreamOnly(NETWORK_WAIT_API_VERSION), now), offline);
   // What each answer does goes up with the card, so a Mac reading this
   // thread through the relay draws rows, not plain buttons (8 Nov).
   const card = toThreadDoc({ ...base, needs: 'you', asksSeq: 50, asks: [
@@ -255,7 +261,7 @@ test('view follows hibernate and den; cost is to the cent; working comes from ba
   const noNotes = forBackend(card, OPTION_NOTES_API_VERSION - 1, now);
   assert.ok(noNotes.asks?.every((a) => !('optionNotes' in a)));
   assert.deepEqual(noNotes.asks?.[0]?.options, ['Same thread', 'New thread']);
-  assert.equal(forBackend(card, OPTION_NOTES_API_VERSION, now), card);
+  assert.equal(forBackend(card, upstreamOnly(OPTION_NOTES_API_VERSION), now), card);
   // Done card pick-one follow-ups go up from NEXT_PICK_API_VERSION and are stripped for older backends.
   const pickNext = toThreadDoc({ ...base, needs: 'nothing', asksSeq: 51 }, 'r', now, undefined, undefined, ['Option A', 'Option B'], undefined, undefined, undefined, 'one', 1);
   assert.deepEqual(pickNext.next, ['Option A', 'Option B']);
@@ -264,7 +270,7 @@ test('view follows hibernate and den; cost is to the cent; working comes from ba
   const olderNext = forBackend(pickNext, NEXT_PICK_API_VERSION - 1, now);
   assert.deepEqual(olderNext.next, ['Option A', 'Option B']);
   assert.ok(!('nextPick' in olderNext) && !('nextSuggested' in olderNext));
-  assert.equal(forBackend(pickNext, NEXT_PICK_API_VERSION, now), pickNext);
+  assert.equal(forBackend(pickNext, upstreamOnly(NEXT_PICK_API_VERSION), now), pickNext);
   // Nothing the phone doesn't need.
   assert.ok(!('lastSeq' in inbox) && !('contextTokens' in inbox) && !('panels' in inbox));
 });
@@ -1118,7 +1124,7 @@ test('plans: an older backend gets the plan as an ordinary reply', async () => {
 
 test('approvals: the row says what made the card ask, for a backend that takes it', async () => {
   const { h, sync, docs } = (() => {
-    const f = setupFull({ apiVersion: BACKEND_API_VERSION });
+    const f = setupFull({ answer: fn => fn === 'sync:heartbeat' ? currentBackendHeartbeat() : undefined });
     return { ...f, docs: () => f.calls.filter((c) => c.fn === 'sync:upsertThreads').flatMap((c) => c.args.threads as ThreadDoc[]) };
   })();
   sync.start();
@@ -1135,7 +1141,7 @@ test('approvals: the row says what made the card ask, for a backend that takes i
   // An older backend's validator would turn the row down: it goes without.
   assert.equal(BACKEND_API_VERSION >= APPROVAL_REASON_API_VERSION, true);
   assert.equal((forBackend(last, APPROVAL_REASON_API_VERSION - 1, h.clock.now()).pendingApproval as { reason?: string }).reason, undefined);
-  assert.equal((forBackend(last, APPROVAL_REASON_API_VERSION, h.clock.now()).pendingApproval as { reason?: string }).reason, card.reason);
+  assert.equal((forBackend(last, upstreamOnly(APPROVAL_REASON_API_VERSION), h.clock.now()).pendingApproval as { reason?: string }).reason, card.reason);
   await sync.stop();
 });
 
@@ -1619,8 +1625,8 @@ test('API 107: account descriptions/planEnded and thread poolId/effort/modelInUs
     lastActivityMs: 0,
     view: 'inbox',
   };
-  assert.equal(forBackend(doc, MOBILE_PICKER_API_VERSION, 0).poolId, 'main');
-  assert.equal(forBackend(doc, MOBILE_PICKER_API_VERSION, 0).effort, 'high');
+  assert.equal(forBackend(doc, upstreamOnly(MOBILE_PICKER_API_VERSION), 0).poolId, 'main');
+  assert.equal(forBackend(doc, upstreamOnly(MOBILE_PICKER_API_VERSION), 0).effort, 'high');
   const stripped = forBackend(doc, MOBILE_PICKER_API_VERSION - 1, 0);
   assert.equal(stripped.poolId, undefined);
   assert.equal(stripped.modelInUse, undefined);
@@ -2148,11 +2154,11 @@ test('paging: the row says where the thread starts, and a page command writes ea
 });
 
 test('the backend API version from the heartbeat shows in status, and an old backend counts as 0', async () => {
-  const fresh = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null) });
+  const fresh = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? currentBackendHeartbeat() : null) });
   fresh.sync.start();
   await fresh.sync.flushNow();
   await tick();
-  assert.deepEqual(fresh.sync.status().backend, { apiVersion: BACKEND_API_VERSION, expected: BACKEND_API_VERSION });
+  assert.deepEqual(fresh.sync.status().backend, { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [...FORK_CAPABILITIES], capabilitiesAdvertised: true, expected: 140, expectedUpstream: BACKEND_API_VERSION });
   await fresh.sync.stop();
 
   // A backend deployed before convex/version.ts answers the heartbeat with null.
@@ -2160,7 +2166,7 @@ test('the backend API version from the heartbeat shows in status, and an old bac
   old.sync.start();
   await old.sync.flushNow();
   await tick();
-  assert.deepEqual(old.sync.status().backend, { apiVersion: 0, expected: BACKEND_API_VERSION });
+  assert.deepEqual(old.sync.status().backend, { apiVersion: 0, upstreamApiVersion: 0, forkCapabilities: [], capabilitiesAdvertised: false, expected: 140, expectedUpstream: BACKEND_API_VERSION });
   await old.sync.stop();
 });
 
@@ -4524,7 +4530,7 @@ test("loose ends go up on a done thread's row for the phone's done card, and not
   // Only on the done card it was checked for.
   assert.equal(toThreadDoc({ ...base, status: 'running' }, 'r', now).looseEnds, undefined);
   assert.equal(toThreadDoc({ ...base, archivedAt: '2026-11-11T09:40:00.000Z' }, 'r', now).looseEnds, undefined);
-  assert.deepEqual(forBackend(doc, LOOSE_ENDS_API_VERSION, now).looseEnds, doc.looseEnds);
+  assert.deepEqual(forBackend(doc, upstreamOnly(LOOSE_ENDS_API_VERSION), now).looseEnds, doc.looseEnds);
   assert.equal(forBackend(doc, LOOSE_ENDS_API_VERSION - 1, now).looseEnds, undefined);
 });
 
@@ -5084,10 +5090,48 @@ test('the compatible owner mirror carries public Bot links and removes them for 
   const link = { botId: 'bot-identity', conversationId: 'chat-identity', taskId: 'task-identity' };
   const linked = { ...ordinary, botLink: link };
   assert.equal(toThreadDoc(ordinary, 'runner', now).botLink, undefined);
-  assert.deepEqual(forBackend(toThreadDoc(linked, 'runner', now), BACKEND_API_VERSION, now).botLink, link);
+  assert.deepEqual(forBackend(toThreadDoc(linked, 'runner', now), backendCapabilitiesOf(currentBackendHeartbeat()), now).botLink, link);
   assert.equal(forBackend(toThreadDoc(linked, 'runner', now), 123, now).botLink, undefined);
-  assert.deepEqual(forBackend(toThreadDoc(linked, 'runner', now), 126, now).botLink, link, 'a pre-renumbering fork backend still takes its Bot links');
+  assert.equal(forBackend(toThreadDoc(linked, 'runner', now), 126, now).botLink, undefined, 'a numeric-only pre-renumbering backend is ambiguous and proves no Bot links');
+  assert.deepEqual(forBackend(toThreadDoc(linked, 'runner', now), backendCapabilitiesOf({ apiVersion: 126 }, { legacyForkProven: true, provenCapabilities: [ForkCapability.botWorkspaceProjection] }), now).botLink, link, 'positive fork evidence keeps the conservative fallback');
   assert.equal(toThreadDoc({ ...linked, privateBotId: link.botId }, 'runner', now).botLink, undefined);
+});
+
+test('cached backend capabilities choose a wire shape but do not issue Bot authority before a fresh heartbeat', async () => {
+  let finishHeartbeat!: (value: unknown) => void;
+  const heartbeat = new Promise((resolve) => { finishHeartbeat = resolve; });
+  const dir = tmpDir('tb-caps-cache-');
+  const cachePath = path.join(dir, 'sync-sent.json');
+  fs.writeFileSync(cachePath, JSON.stringify({
+    v: 1,
+    url: 'https://x.convex.cloud',
+    runnerId: 'r1',
+    apiVersion: 140,
+    upstreamApiVersion: BACKEND_API_VERSION,
+    forkCapabilities: [...FORK_CAPABILITIES],
+    at: Date.parse('2026-10-26T12:00:00.000Z'),
+    threads: {},
+    heads: {},
+  }));
+  const { sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkerGrants:target') return 'sealing-key';
+      return null;
+    },
+    extra: { cachePath },
+  });
+  sync.start();
+  try {
+    await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
+    assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), false);
+    finishHeartbeat(currentBackendHeartbeat());
+    await tick();
+    assert.equal(await sync.botWorkerTarget('workspace', 1, 'target-runner'), 'sealing-key');
+    assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), true);
+  } finally {
+    await sync.stop();
+  }
 });
 
 test('making a Bot private waits for an older projection and then excludes it until the local change ends', async () => {
@@ -5096,7 +5140,7 @@ test('making a Bot private waits for an older projection and then excludes it un
   const firstWrite = new Promise<void>(resolve => { release = resolve; });
   const { h, sync, calls } = setup({
     answer: (method) => {
-      if (method === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION };
+      if (method === 'sync:heartbeat') return currentBackendHeartbeat();
       if (method === 'sync:setBotWorkspace' && open) return firstWrite;
       return null;
     },
@@ -5135,7 +5179,7 @@ test('Bot note erasure waits for the previous projection and retries the exact i
   let attempts = 0;
   const { sync, calls } = setup({
     answer: method => {
-      if (method === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION };
+      if (method === 'sync:heartbeat') return currentBackendHeartbeat();
       if (method === 'sync:setBotWorkspace') return previous;
       if (method === 'sync:eraseBotWorkspaceNote') {
         attempts++;
@@ -5180,15 +5224,15 @@ test('Bot note erasure waits for the previous projection and retries the exact i
 });
 
 test('Bot erasure cannot be acknowledged by an older backend or an unrecognized reply', async () => {
-  for (const apiVersion of [117, 119, BACKEND_API_VERSION]) {
-    const { sync, calls } = setup({ answer: fn => fn === 'sync:heartbeat' ? { apiVersion } : null });
+  for (const [heartbeat, capable] of [[{ apiVersion: 117 }, false], [{ apiVersion: 119 }, false], [currentBackendHeartbeat(), true]] as const) {
+    const { sync, calls } = setup({ answer: fn => fn === 'sync:heartbeat' ? heartbeat : null });
     sync.start();
     try {
       await tick();
       await assert.rejects(sync.eraseBotWorkspaceNote({ workspaceId: 'workspace', epoch: 1,
         scope: { kind: 'group', id: 'room' }, entryId: 'abcd' }),
-      apiVersion < BACKEND_API_VERSION ? /updated backend/ : /did not acknowledge/);
-      assert.equal(calls.some(call => call.fn === 'sync:eraseBotWorkspaceNote'), apiVersion >= BACKEND_API_VERSION);
+      capable ? /did not acknowledge/ : /updated backend/);
+      assert.equal(calls.some(call => call.fn === 'sync:eraseBotWorkspaceNote'), capable);
     } finally {
       await sync.stop();
     }
@@ -5244,8 +5288,8 @@ test('legacy backend numbers use conservative upstream floors and no unproven fo
 });
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {
-  for (const apiVersion of [110, 111]) {
-    const { h, sync, calls } = setup({ answer: (fn) => fn === 'sync:heartbeat' ? { apiVersion } : null });
+  for (const [apiVersion, heartbeat] of [[110, { apiVersion: 110 }], [111, { apiVersion: 111, upstreamApiVersion: 111, forkCapabilities: [] }]] as const) {
+    const { h, sync, calls } = setup({ answer: (fn) => fn === 'sync:heartbeat' ? heartbeat : null });
     h.cfg.pools = [{ id: 'custom', title: 'Custom', accountIds: ['claude-3'], backup: { 'claude-3': true } }];
     sync.start();
     await tick();
@@ -5263,7 +5307,8 @@ test('backup pool fields and shared member writes are gated on backend API 111',
 });
 
 for (const apiVersion of [undefined, 119, 120]) test(`schedule authority binding is negotiated before mutations (backend ${apiVersion ?? 'unknown'})`, async () => {
-  const { sync, calls } = setup({ answer: (fn) => fn === 'sync:heartbeat' ? { apiVersion } : true });
+  const heartbeat = apiVersion === undefined ? { apiVersion } : { apiVersion, upstreamApiVersion: apiVersion, forkCapabilities: [] };
+  const { sync, calls } = setup({ answer: (fn) => fn === 'sync:heartbeat' ? heartbeat : true });
   if (apiVersion !== undefined) { sync.start(); await tick(); }
   const backend = sync.scheduleBackend();
   const sc = { id: 's-bound', runnerId: 'r1', title: 'Safe', text: 'Safe', whenText: 'Daily', paused: false, createdAt: 'c', updatedAt: 'u', runs: 0 };

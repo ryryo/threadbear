@@ -55,7 +55,11 @@ function setup(opts: { apiVersion?: number; firstSeen?: () => boolean; heads?: {
         if (fn === 'sync:upsertThreads' && failUpsert.value) throw new Error('down');
         if (fn === 'sync:heartbeat') {
           if (rejectIcon.value && (args.runner as { icon?: string }).icon) throw new Error('ArgumentValidationError: icon');
-          return { apiVersion: apiVersion.value, ...(firstSeen.value || opts.firstSeen?.() ? { firstSeen: true } : {}) };
+          // These tests mean an exact upstream backend of this version. A
+          // bare scalar is ambiguous with historic fork numbering and would
+          // only prove the conservative floor.
+          const backend = { apiVersion: 140, upstreamApiVersion: apiVersion.value, forkCapabilities: [] };
+          return { ...backend, ...(firstSeen.value || opts.firstSeen?.() ? { firstSeen: true } : {}) };
         }
         // A backend of API 128 or later answers a call with a cursor a page
         // (one item here) at a time, and prune a batch at a time (three).
@@ -459,7 +463,8 @@ test('a heartbeat lost to the network keeps the version from the file', async ()
   const again = s.make();
   again.start();
   await settle();
-  assert.equal(again.status().backend?.apiVersion, BACKEND_API_VERSION);
+  assert.equal(again.status().backend?.apiVersion, 140);
+  assert.equal(again.status().backend?.upstreamApiVersion, BACKEND_API_VERSION);
   s.failing.value = undefined;
   await again.stop();
 });
@@ -481,7 +486,8 @@ test('a backend older than the file says can still be learned', async () => {
   s.h.clock.advance(HEARTBEAT_MS);
   await settle();
   assert.equal((s.named('sync:heartbeat').at(-1)!.args.runner as { icon?: string }).icon, undefined, 'then without');
-  assert.equal(again.status().backend?.apiVersion, 5);
+  assert.equal(again.status().backend?.apiVersion, 140);
+  assert.equal(again.status().backend?.upstreamApiVersion, 5);
   await again.stop();
 });
 

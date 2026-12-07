@@ -1,6 +1,7 @@
 import Foundation
 
 public enum ForkBackendCapability {
+    public static let notificationLocale = "phone.registerDevice.locale"
     public static let botWorkspaceProjection = "bot.workspaceProjection"
     public static let botNoteErasure = "bot.noteErasure"
     public static let botNoteDraftErasure = "bot.noteDraftErasure"

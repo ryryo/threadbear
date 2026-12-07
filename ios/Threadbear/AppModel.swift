@@ -2345,6 +2345,9 @@ final class AppModel {
             for await up in backend.connectionStates() { self?.connected = up }
         })
         tasks.append(Task { [weak self] in
+            defer {
+                if registerPush, let token = self?.apnsToken { self?.register(token) }
+            }
             guard let identity = try? await backend.me() else {
                 // Can't tell how new the backend is: the whole list works on any.
                 if !Task.isCancelled, let self { self.followWakes(backend, small: false) }
@@ -2356,7 +2359,7 @@ final class AppModel {
             if !Task.isCancelled, let self { self.followWakes(backend, small: identity.effectiveUpstreamApiVersion >= BackendCompatibility.wakesAPIVersion) }
             self?.backendProblem = BackendCompatibility.problem(identity)
             self?.apiVersion = identity.effectiveUpstreamApiVersion
-            self?.forkCapabilities = Set(identity.forkCapabilities ?? [])
+            self?.forkCapabilities = identity.resolvedForkCapabilities()
             self?.siteSaid = identity.site
             // The inbox started before this was known: over to following its
             // changes. The list on screen stays until the new one answers.
@@ -2395,9 +2398,21 @@ final class AppModel {
                     model.resolvingAccessRequests = model.resolvingAccessRequests.filter { live.contains($0.key) }
                 })
             }
+            // A normal answer from this read-only authenticated fork-only
+            // endpoint proves a numeric-only backend is the fork, even when
+            // the answer is false. Errors and missing functions prove nothing.
+            if identity.forkCapabilities == nil, BackendCompatibility.legacyForkFloor(identity.apiVersion ?? 0) > 0, !Task.isCancelled, let self {
+                do {
+                    for try await _ in backend.botWorkspaceAvailable() {
+                        self.forkCapabilities = identity.resolvedForkCapabilities(botWorkspaceProven: true)
+                        break
+                    }
+                } catch {
+                    // Unproven stays incapable; a later reconnect may try again.
+                }
+            }
         })
         for row in starting where row.failed == nil { watchStarting(row.id) }
-        if registerPush, let apnsToken { register(apnsToken) }
     }
 
     /// Which threads a schedule will message, for the Hibernating section.
@@ -2499,9 +2514,10 @@ final class AppModel {
         Task {
             // The relay key goes to a backend that takes it (API 4); an older
             // one would refuse the extra argument.
-            if apiVersion == nil, let identity = try? await backend.me() { apiVersion = identity.effectiveUpstreamApiVersion; forkCapabilities = Set(identity.forkCapabilities ?? []) }
+            if apiVersion == nil, let identity = try? await backend.me() { apiVersion = identity.effectiveUpstreamApiVersion; forkCapabilities = identity.resolvedForkCapabilities() }
             let pushKey = (apiVersion ?? 0) >= BackendCompatibility.pushKeyAPIVersion ? PushKeyStore.loadOrCreate()?.base64EncodedString() : nil
-            do { try await backend.registerDevice(apnsToken: hex, environment: environment, pushKey: pushKey) } catch {
+            let locale = hasForkCapability(ForkBackendCapability.notificationLocale) ? Bundle.main.preferredLocalizations.first : nil
+            do { try await backend.registerDevice(apnsToken: hex, environment: environment, pushKey: pushKey, locale: locale) } catch {
                 self.lastError = "Couldn't turn on notifications: \(error.localizedDescription)"
                 return
             }

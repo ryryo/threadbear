@@ -776,6 +776,24 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
                     setIdentity(me)
                     registerPush()
                     sendNotifyMode(b)
+                    // A normal Boolean answer from this read-only authenticated
+                    // fork-only endpoint proves a numeric-only backend is the
+                    // fork, even when the answer is false. Errors prove nothing.
+                    if (me.forkCapabilities == null && BackendApi.legacyForkFloor(me.apiVersion ?: 0) > 0) {
+                        scope.launch {
+                            try {
+                                b.botWorkspaceAvailable()
+                                if (_backend.value === b && _identity.value == me) {
+                                    setIdentity(me.copy(forkCapabilities = me.resolvedForkCapabilities(botWorkspaceProven = true)))
+                                    registerPush()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Unproven stays incapable; a reconnect may try again.
+                            }
+                        }
+                    }
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
@@ -1007,13 +1025,19 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
             // for a pairing that's since changed is dropped, not finished.
             pushLock.withLock {
                 if (epoch != pairingEpoch) return@withLock
-                if (fresh == null && _pushToken.value != null && registeredPushLocale == locale && !pushRetry) return@withLock
+                // Probe completion can make the locale capability known while an
+                // earlier registration is still waiting for this lock. Decide at
+                // the write, not at the call, so the older try can't unregister it.
+                val currentLocale = if (_identity.value?.hasForkCapability(BackendApi.CAPABILITY_NOTIFICATION_LOCALE) == true)
+                    appContext.resources.configuration.locales.get(0)?.toLanguageTag()
+                else null
+                if (fresh == null && _pushToken.value != null && registeredPushLocale == currentLocale && !pushRetry) return@withLock
                 val address = fresh ?: Push.transport.address(appContext, b, api, cacheKey) ?: return@withLock
                 val key = PushKeyStore(appContext).loadOrCreate()?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
                 try {
-                    b.registerDevice(address.token, "production", address.platform, key, address.webPush, locale)
+                    b.registerDevice(address.token, "production", address.platform, key, address.webPush, currentLocale)
                     if (epoch == pairingEpoch) {
-                        registeredPushLocale = locale
+                        registeredPushLocale = currentLocale
                         pushRetry = false
                         _pushToken.value = address.token
                         // Settings' Notify me picker shows once there's a token.

@@ -94,15 +94,23 @@ export function legacyForkFloor(version: number): number {
   return 0;
 }
 
-export function backendCapabilitiesOf(raw: BackendAdvertisement | undefined, opts: { legacyForkProven?: boolean } = {}): BackendCapabilities {
+export function backendCapabilitiesOf(
+  raw: BackendAdvertisement | undefined,
+  opts: { legacyForkProven?: boolean; provenCapabilities?: readonly ForkCapability[] } = {},
+): BackendCapabilities {
   const legacyApiVersion = numberField(raw?.apiVersion) ?? 0;
   const explicitUpstream = numberField(raw?.upstreamApiVersion);
   const explicitCapabilities = Array.isArray(raw?.forkCapabilities) ? new Set(raw.forkCapabilities.filter((x): x is ForkCapability => typeof x === 'string' && (FORK_CAPABILITIES as readonly string[]).includes(x))) : undefined;
   const floor = legacyForkFloor(legacyApiVersion);
+  const legacy = new Set<ForkCapability>(opts.legacyForkProven ? FORK_CAPABILITIES.slice(0, floor) : []);
+  // A read-only endpoint that answered normally is direct evidence of its own
+  // capability, independently of the numeric floor. It never widens authority:
+  // the backend still checks every token, runner key, workspace and epoch.
+  for (const capability of opts.provenCapabilities ?? []) legacy.add(capability);
   return {
     legacyApiVersion,
     upstreamApiVersion: explicitUpstream ?? legacyUpstreamFloor(legacyApiVersion),
-    forkCapabilities: explicitCapabilities ?? new Set(opts.legacyForkProven ? FORK_CAPABILITIES.slice(0, floor) : []),
+    forkCapabilities: explicitCapabilities ?? legacy,
     upstreamAdvertised: explicitUpstream !== undefined,
     capabilitiesAdvertised: explicitCapabilities !== undefined,
   };
@@ -114,8 +122,12 @@ export const CURRENT_BACKEND_CAPABILITIES: BackendCapabilities = backendCapabili
   forkCapabilities: [...FORK_CAPABILITIES],
 });
 
-export const backendCapabilitiesFor = (backend: BackendCapabilities | number): BackendCapabilities =>
-  typeof backend === 'number' ? backendCapabilitiesOf({ apiVersion: backend }) : backend;
+export const backendCapabilitiesFor = (backend: BackendCapabilities | BackendAdvertisement | number): BackendCapabilities => {
+  if (typeof backend === 'number') return backendCapabilitiesOf({ apiVersion: backend });
+  const maybe = backend as Partial<BackendCapabilities>;
+  if (typeof maybe.legacyApiVersion === 'number' && backend?.forkCapabilities instanceof Set) return backend as BackendCapabilities;
+  return backendCapabilitiesOf(backend);
+};
 
-export const backendHasUpstreamApi = (backend: BackendCapabilities | number, api: number) => backendCapabilitiesFor(backend).upstreamApiVersion >= api;
-export const backendHasForkCapability = (backend: BackendCapabilities | number, capability: ForkCapability) => backendCapabilitiesFor(backend).forkCapabilities.has(capability);
+export const backendHasUpstreamApi = (backend: BackendCapabilities | BackendAdvertisement | number, api: number) => backendCapabilitiesFor(backend).upstreamApiVersion >= api;
+export const backendHasForkCapability = (backend: BackendCapabilities | BackendAdvertisement | number, capability: ForkCapability) => backendCapabilitiesFor(backend).forkCapabilities.has(capability);

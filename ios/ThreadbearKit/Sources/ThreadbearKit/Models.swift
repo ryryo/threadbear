@@ -1038,6 +1038,19 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
     public func hasForkCapability(_ capability: String) -> Bool {
         BackendCompatibility.forkCapabilities.contains(capability) && forkCapabilities?.contains(capability) == true
     }
+
+    /// Exact advertised capabilities, or the conservative legacy ones after a
+    /// normal answer from the authenticated fork-only workspace probe. The
+    /// probe also proves `bot.workspaceProjection` itself, even when the
+    /// numeric floor is lower. Failures prove nothing and pass false here.
+    public func resolvedForkCapabilities(botWorkspaceProven: Bool = false) -> Set<String> {
+        if let advertised = forkCapabilities { return Set(advertised.filter(BackendCompatibility.forkCapabilities.contains)) }
+        guard botWorkspaceProven else { return [] }
+        let scalar = apiVersion ?? 0
+        var resolved = Set(BackendCompatibility.forkCapabilities.prefix(BackendCompatibility.legacyForkFloor(scalar)))
+        resolved.insert(ForkBackendCapability.botWorkspaceProjection)
+        return resolved
+    }
 }
 
 /// Whether the backend on the Mac is new enough for this build of the app.

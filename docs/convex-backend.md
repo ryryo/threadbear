@@ -222,6 +222,25 @@ all meet. So:
   earlier, different fork numbering. A network failure, timeout, malformed
   answer or missing `forkCapabilities` field is unknown and enables none.
 
+  The positive evidence a phone or paired Web client may use is one normal
+  answer from `phone:botWorkspaceAvailable`: it is authenticated, read-only,
+  and fork-only, and even `false` proves that the endpoint itself exists.
+  The answer does not prove authorization for any workspace; it only proves
+  that this is the fork. The client then uses the conservative numeric floor
+  and adds `bot.workspaceProjection`, which the endpoint's existence directly
+  proves. A missing function, authentication failure, network failure,
+  timeout or malformed answer proves nothing and enables nothing. Clients
+  must not use dummy workspace IDs, workspace data or error behavior as a
+  probe.
+
+  The runner has no equally safe general probe of its own: its fork-only
+  reads need real workspace ownership or other rights, and a dummy ID or an
+  error is not evidence. A numeric-only backend therefore stays without fork
+  capabilities for the runner. Existing deployments keep full behavior by
+  upgrading in this order: deploy the backend advertisement first, then the
+  runners and clients. Clients that reach an older numeric-only backend may
+  use only the phone/Web probe above; runners wait for the backend upgrade.
+
   This fallback deliberately replaces the old numeric helpers, whose answers
   depended on which copy a client used. For example, for old scalar 138 and
   upstream API 127 the Runner helper answered true while the Web helper
@@ -262,6 +281,11 @@ Queries:
   (`CONVEX_SITE_URL`), which a shared thread's link starts with
   (`<site>/s/<slug>`); the iPhone and Android apps use it, and without it
   (an older backend) take a cloud deployment's `.convex.site` twin.
+- `phone:botWorkspaceAvailable({ token })` → `true` when a Bot workspace is
+  visible to this token, otherwise `false` (fork capability
+  `bot.workspaceProjection`). It is authenticated and read-only. Because the
+  endpoint itself is fork-only, either normal Boolean answer is positive
+  evidence that a numeric-only backend is this fork; errors prove nothing.
 - `phone:runners({ token })` → `[{ runnerId, name, version, lastSeenAt,
   draining }]`. Offline is `lastSeenAt` older than 3 minutes (a runner
   that stopped for good has `lastSeenAt` of 1970).

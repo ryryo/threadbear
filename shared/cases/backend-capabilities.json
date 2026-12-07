@@ -243,6 +243,56 @@
       }
     },
     {
+      "name": "numeric-only 131 with a successful workspace probe",
+      "input": {
+        "apiVersion": 131
+      },
+      "proof": {
+        "botWorkspaceAvailable": true
+      },
+      "generations": [
+        "positively identified fork backend; scalar itself still ambiguous"
+      ],
+      "expect": {
+        "upstreamApiVersion": 123,
+        "forkCapabilities": [
+          "phone.registerDevice.locale",
+          "bot.scheduleTargets",
+          "bot.workspaceProjection"
+        ],
+        "legacyForkFloor": 2
+      }
+    },
+    {
+      "name": "numeric-only 140 with a successful workspace probe",
+      "input": {
+        "apiVersion": 140
+      },
+      "proof": {
+        "botWorkspaceAvailable": true
+      },
+      "generations": [
+        "positively identified recent fork backend"
+      ],
+      "expect": {
+        "upstreamApiVersion": 129,
+        "forkCapabilities": [
+          "phone.registerDevice.locale",
+          "bot.scheduleTargets",
+          "bot.workspaceProjection",
+          "bot.workspaceOwnership",
+          "bot.noteErasure",
+          "bot.retiredNoteErasure",
+          "bot.noteDraftErasure",
+          "messages.pageComments",
+          "bot.scheduleIntervals",
+          "bot.conversationLinks",
+          "bot.webConversationStart"
+        ],
+        "legacyForkFloor": 11
+      }
+    },
+    {
       "name": "ambiguous 134",
       "input": {
         "apiVersion": 134

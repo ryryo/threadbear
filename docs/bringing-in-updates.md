@@ -214,7 +214,13 @@ messages and diffs, and write code that does both:
   rolling upgrade; it is not upstream API 140 and must never increase.
   The numeric compatibility guarantee covers the recent 124-140 fork
   clients. Older fork numbers 104-121 were earlier, different numbering and
-  overlap upstream, so they prove no modern fork capability.
+  overlap upstream, so they prove no modern fork capability. When a client
+  must keep working against a numeric-only fork backend, use only positive
+  evidence: for phones and paired Web the normal Boolean answer from
+  `phone:botWorkspaceAvailable`, never the scalar, an authentication/network
+  failure, a dummy workspace ID or error behavior. The runner has no general
+  probe of that kind, so rolling upgrades put the new backend advertisement
+  first and the runners after it.
 - A lint failure listing many old problems in one file is ESLint's
   suppressions: one over a file's count in `eslint-suppressions.json` shows
   every one of that rule there. Fix the new one; don't hand-edit the file.

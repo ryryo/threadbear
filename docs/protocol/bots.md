@@ -777,6 +777,15 @@ row sent to that backend carries `botLink` with its existing Bot,
 conversation, and optional task and Group IDs. Older backends receive
 the usual Thread row. Private Bot threads and their links stay local.
 
+`phone:botWorkspaceAvailable` is the authenticated read-only availability
+read for this projection. A normal `false` means no visible workspace, but
+still proves that the endpoint exists. Phone and paired Web clients may use
+only that normal Boolean answer as positive evidence when they must identify
+a numeric-only fork backend; authentication, network or malformed-answer
+failures prove nothing. They must not probe with dummy workspace IDs or infer
+support from errors. Runners have no equivalent general read-only probe and
+do not treat numeric-only answers as fork evidence.
+
 With fork capability `bot.conversationLinks`, `phone:botConversations` lists a public Bot's conversations as ordinary Threads and paired clients can [view Bot and Group schedules](projects.md#schedules).
 Fork capability `bot.webConversationStart` adds [starting a Bot conversation from Web](keys.md#bot-conversations-on-paired-web).
 
