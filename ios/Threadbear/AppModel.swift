@@ -2412,7 +2412,7 @@ final class AppModel {
                         // while it still belongs to this backend and identity.
                         guard !Task.isCancelled,
                               let current = self.backend,
-                              current !== backend,
+                              current === backend,
                               self.backendIdentity == identity else { break }
                         self.forkCapabilities = identity.resolvedForkCapabilities(botWorkspaceProven: true)
                         break
