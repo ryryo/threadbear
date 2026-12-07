@@ -446,10 +446,13 @@ echo fixture > "$bundle/Contents/Resources/threadbear-web-runtime"
       TB_WEB_RUNTIME_ARCHIVE: archive,
       THREADBEAR_BUILT_ON: 'builder',
       THREADBEAR_SIGN_IDENTITY: '',
+      THREADBEAR_PUBLIC_RELEASE: '',
     },
   });
   assert.equal(r.status, 0, `${r.error ?? ''}
 ${r.stdout}${r.stderr}`.trim());
+  const signed = spawnSync('codesign', ['--verify', '--deep', '--strict', bundle], { encoding: 'utf8' });
+  assert.equal(signed.status, 0, `${signed.error ?? ''}\n${signed.stdout}${signed.stderr}`.trim());
   assert.equal(fs.readFileSync(calls, 'utf8').trim(), `--put-web-runtime-in|${bundle}|${archive}|1`);
   assert.ok(fs.existsSync(path.join(bundle, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework')));
   assert.equal(fs.readFileSync(path.join(bundle, 'Contents', 'Resources', 'threadbear-web-runtime'), 'utf8').trim(), 'fixture');
