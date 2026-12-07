@@ -233,13 +233,46 @@ all meet. So:
   must not use dummy workspace IDs, workspace data or error behavior as a
   probe.
 
-  The runner has no equally safe general probe of its own: its fork-only
-  reads need real workspace ownership or other rights, and a dummy ID or an
-  error is not evidence. A numeric-only backend therefore stays without fork
-  capabilities for the runner. Existing deployments keep full behavior by
-  upgrading in this order: deploy the backend advertisement first, then the
-  runners and clients. Clients that reach an older numeric-only backend may
-  use only the phone/Web probe above; runners wait for the backend upgrade.
+  Without positive proof on the current scalar 140, the lost fork paths are:
+  notification locale registration, Bot schedule targets and intervals,
+  public Bot workspace projection and conversation links, workspace ownership
+  moves and workers, note/draft/retired-note erasure, page comments in the
+  message mirror, and starting Bot conversations from paired Web. The probes
+  above recover these paths on a recent numeric-only fork; they remain closed
+  on upstream or on an older fork generation that does not have the probe
+  endpoint.
+
+  The runner's general probe is the authenticated read-only
+  `botWorkspaceMoves:pending` query. It needs only this live runner process,
+  not a real workspace, dummy ID or workspace data. Even its normal `null`
+  answer proves that the endpoint exists; a missing function, authentication
+  failure, network failure, timeout or malformed answer proves nothing. The
+  runner makes this probe after a numeric-only heartbeat in the supported
+  124-140 range. When it succeeds, the conservative numeric floor applies and
+  `bot.workspaceOwnership` is directly proven. A scalar 140 fork therefore
+  recovers all eleven current capabilities without waiting for a backend
+  upgrade, while a future numeric-only upstream 140 fails the probe and gets
+  none.
+
+  The probe does not prove or create workspace authority. Every later
+  projection, move, worker, device command and erasure still passes the
+  backend's owner-runner, workspace and epoch checks. While the probe is
+  unanswered, comment-bearing user messages wait instead of being mirrored
+  without their references. If such a row was already mirrored without them
+  (for example before this safeguard), the runner remembers that shape and
+  sends it again after proof; the backend patches the existing message row at
+  the same thread/sequence rather than duplicating it.
+
+  Some very early numeric-only forks still cannot be positively identified
+  this way. Scalars 124-125 cannot have either probe endpoint, scalar 126 can
+  have the phone projection probe but not the runner ownership probe, and a
+  scalar whose actual generation predates the probe endpoint remains
+  indistinguishable from upstream when the probe is absent. Those backends
+  keep only upstream behavior until the backend is upgraded. The supported
+  rolling-upgrade order is therefore still backend first whenever possible:
+  deploy the backend advertisement first, then the runners and clients. The
+  probes are a compatibility recovery path for backends already at recent
+  numeric-only fork versions, not a replacement for the explicit contract.
 
   This fallback deliberately replaces the old numeric helpers, whose answers
   depended on which copy a client used. For example, for old scalar 138 and

@@ -783,8 +783,15 @@ still proves that the endpoint exists. Phone and paired Web clients may use
 only that normal Boolean answer as positive evidence when they must identify
 a numeric-only fork backend; authentication, network or malformed-answer
 failures prove nothing. They must not probe with dummy workspace IDs or infer
-support from errors. Runners have no equivalent general read-only probe and
-do not treat numeric-only answers as fork evidence.
+support from errors.
+
+A runner instead uses the authenticated read-only `botWorkspaceMoves:pending`
+query. That query needs only the live runner process, not a workspace or dummy
+ID, and even a normal `null` proves that the endpoint exists. The proof is
+only about deployment identity: it does not create or widen workspace
+authority. Missing functions, authentication failures, network failures,
+timeouts and malformed answers prove nothing, and neither client nor runner
+treats the numeric scalar alone as fork evidence.
 
 With fork capability `bot.conversationLinks`, `phone:botConversations` lists a public Bot's conversations as ordinary Threads and paired clients can [view Bot and Group schedules](projects.md#schedules).
 Fork capability `bot.webConversationStart` adds [starting a Bot conversation from Web](keys.md#bot-conversations-on-paired-web).

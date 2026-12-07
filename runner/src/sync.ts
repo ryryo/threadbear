@@ -12,7 +12,7 @@
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
 import { pageCommentsInText, type PageCommentRef } from './page-comments.ts';
-import { CURRENT_BACKEND_CAPABILITIES, FORK_CAPABILITIES, ForkCapability, LEGACY_API_VERSION, UPSTREAM_API_VERSION, backendCapabilitiesOf, backendHasForkCapability, backendHasUpstreamApi, type BackendCapabilities } from './backend-api.ts';
+import { CURRENT_BACKEND_CAPABILITIES, FORK_CAPABILITIES, ForkCapability, LEGACY_API_VERSION, UPSTREAM_API_VERSION, backendCapabilitiesOf, backendHasForkCapability, backendHasUpstreamApi, legacyForkFloor, type BackendCapabilities } from './backend-api.ts';
 import { CommandIntake } from './command-intake.ts';
 import { MEMORY_API_VERSION, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -2009,6 +2009,15 @@ export class ConvexSync {
   private cacheTimer?: TimerHandle;
   private cacheChanged = false;
   private backendHeard = false;
+  // Comment-bearing rows already mirrored without their additive references
+  // while the backend was unproven. appendMessages is idempotent at a seq and
+  // the backend patches these references when the row is sent again.
+  private strippedPageComments = new Map<string, MessageDoc>();
+  private heldPageComments: MessageDoc[] = [];
+  // A successful read-only probe is deployment evidence, so it survives
+  // later numeric-only heartbeats from the same scalar. It is still not
+  // positive evidence across a different scalar or a fresh process.
+  private legacyForkProofFor?: number;
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -2439,19 +2448,73 @@ export class ConvexSync {
     if (opts.bye) await this.post('mutation', 'sync:bye', { key: this.deps.key, runnerId: this.runnerId }).catch(() => {});
   }
 
+  private backendKey(caps: BackendCapabilities): string {
+    return `${caps.legacyApiVersion}:${caps.upstreamApiVersion}:${[...caps.forkCapabilities].sort().join('|')}`;
+  }
+
   // Backends from before version.ts answer the heartbeat with null: version 0.
   // New backends separate upstream's exact API version from this fork's
   // additive capabilities; numeric-only backends get conservative lower bounds.
   private sawBackend(r: unknown): void {
-    const heard = backendCapabilitiesOf((r ?? {}) as { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown });
+    const raw = (r ?? {}) as { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown };
+    const numeric = backendCapabilitiesOf(raw);
+    const alreadyProven = !numeric.capabilitiesAdvertised && this.legacyForkProofFor === numeric.legacyApiVersion;
+    const heard = alreadyProven
+      ? backendCapabilitiesOf(raw, { legacyForkProven: true, provenCapabilities: [ForkCapability.botWorkspaceOwnership] })
+      : numeric;
+    this.probeLegacyBackend(raw, numeric);
+    this.acceptBackend(heard, (r as { firstSeen?: unknown } | null)?.firstSeen === true);
+  }
+
+  // The runner does have one general read-only fork probe:
+  // botWorkspaceMoves:pending needs only this live runner's authenticated
+  // process, not a real workspace or a dummy id. Even its normal null answer
+  // proves the endpoint exists. A missing function, auth failure, network
+  // failure or malformed answer proves nothing.
+  private legacyBackendProbe?: Promise<void>;
+
+  private releaseHeldPageComments(): void {
+    if (!this.heldPageComments.length) return;
+    this.messages.push(...this.heldPageComments.splice(0));
+    if (this.running) this.scheduleFlush();
+  }
+
+  private probeLegacyBackend(raw: { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown }, heard: BackendCapabilities): void {
+    if (!this.running || this.legacyBackendProbe || heard.capabilitiesAdvertised || this.legacyForkProofFor === heard.legacyApiVersion || legacyForkFloor(heard.legacyApiVersion) === 0) return;
+    const key = this.backendKey(heard);
+    this.legacyBackendProbe = this.post('query', 'botWorkspaceMoves:pending', { ...this.workerProcess() })
+      .then((answer) => {
+        if (answer !== null && (typeof answer !== 'object' || Array.isArray(answer))) {
+          this.releaseHeldPageComments();
+          return;
+        }
+        if (!this.running || this.backendKey(this.backendCaps) !== key) return;
+        this.legacyForkProofFor = heard.legacyApiVersion;
+        this.acceptBackend(backendCapabilitiesOf(raw, {
+          legacyForkProven: true,
+          provenCapabilities: [ForkCapability.botWorkspaceOwnership],
+        }), false);
+        this.publishBotWorkspace();
+        if (backendHasForkCapability(this.backendCaps, ForkCapability.botNoteErasure)) {
+          this.deps.resumeBotNoteErasures?.().catch(() => this.deps.log.debug('could not resume a Bot note erasure'));
+        }
+        this.publishBotWorkerResults();
+        this.advertiseBotWorker();
+      })
+      .catch(() => { this.releaseHeldPageComments(); })
+      .finally(() => { this.legacyBackendProbe = undefined; });
+  }
+
+  private acceptBackend(heard: BackendCapabilities, firstSeen: boolean): void {
     const v = heard.upstreamApiVersion;
     // This deployment has never heard of this runner, though the file says
     // it's all up: a wiped or restored deployment. Everything goes again.
-    if ((r as { firstSeen?: unknown } | null)?.firstSeen === true && this.seeded) this.forgetSent();
+    if (firstSeen && this.seeded) this.forgetSent();
     // Once a start has heard, as a version read from the cache hasn't been checked.
-    const heardKey = `${heard.legacyApiVersion}:${heard.upstreamApiVersion}:${[...heard.forkCapabilities].sort().join('|')}`;
-    const knownKey = `${this.backendCaps.legacyApiVersion}:${this.backendCaps.upstreamApiVersion}:${[...this.backendCaps.forkCapabilities].sort().join('|')}`;
+    const heardKey = this.backendKey(heard);
+    const knownKey = this.backendKey(this.backendCaps);
     const hadWorkspace = backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection);
+    const hadPageComments = backendHasForkCapability(this.backendCaps, ForkCapability.pageComments);
     if (heardKey === knownKey && this.backendHeard) return;
     this.backendHeard = true;
     this.backendCaps = heard;
@@ -2463,6 +2526,18 @@ export class ConvexSync {
     if (!hadWorkspace && backendHasForkCapability(heard, ForkCapability.botWorkspaceProjection) && this.running) {
       for (const t of this.deps.runner.list(ALL)) if (!t.archivedAt) this.mark(t);
       this.scheduleFlush();
+    }
+    if (!hadPageComments && backendHasForkCapability(heard, ForkCapability.pageComments)) {
+      if (this.strippedPageComments.size) {
+        this.messages.push(...this.strippedPageComments.values());
+        this.strippedPageComments.clear();
+      }
+      this.releaseHeldPageComments();
+      if (this.running) this.scheduleFlush();
+    } else if (!backendHasForkCapability(heard, ForkCapability.pageComments) && (heard.capabilitiesAdvertised || legacyForkFloor(heard.legacyApiVersion) === 0)) {
+      // No probe can widen this answer. The comment text still goes; only
+      // the additive references are absent on a backend that cannot store them.
+      this.releaseHeldPageComments();
     }
     if (v >= INDEX_STARTED_BY_API_VERSION) this.index?.refresh();
     if (v >= LOGIN_NOTES_API_VERSION && this.heldNotes.length) {
@@ -5313,6 +5388,19 @@ export class ConvexSync {
     // the runner, so this only matters when that deploy was skipped.
     const v = this.backendApiVersion;
     let messages = v !== undefined && v < 2 ? all.filter((m) => m.role !== 'tool') : all;
+    if (!backendHasForkCapability(this.backendCaps, ForkCapability.pageComments)) {
+      const uncertain = !this.backendHeard || this.legacyBackendProbe !== undefined;
+      if (uncertain) {
+        const held = new Map<string, MessageDoc>();
+        for (const m of messages) if (m.pageComments?.length) held.set(`${m.threadId}:${m.seq}`, m);
+        if (held.size) {
+          this.heldPageComments.push(...held.values());
+          messages = messages.filter((m) => !held.has(`${m.threadId}:${m.seq}`));
+        }
+      } else {
+        for (const m of messages) if (m.pageComments?.length) this.strippedPageComments.set(`${m.threadId}:${m.seq}`, m);
+      }
+    }
     // Nor a login's note before API 78: the validator refuses the role, and
     // the whole batch with it.
     // Kept for when it does (sawBackend): the rows after it go up meanwhile

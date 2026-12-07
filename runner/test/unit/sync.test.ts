@@ -5134,6 +5134,121 @@ test('cached backend capabilities choose a wire shape but do not issue Bot autho
   }
 });
 
+test('page comments wait while the legacy fork probe is unanswered', async () => {
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const title: [number, number] = [16, 17];
+  const url: [number, number] = [18, 38];
+  const target: [number, number] = [39, 45];
+  const comment: [number, number] = [46, 53];
+  const refs = [{ block: [0, text.length] as [number, number], title, url, target, comment }];
+  const row = toMessageDoc('t', { type: 'user.message', seq: 4, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: refs } as never)!;
+  let finishProbe!: (value: unknown) => void;
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  const { sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+      if (fn === 'botWorkspaceMoves:pending') return probe;
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    await (sync as never as { appendMessages(m: MessageDoc[]): Promise<void> }).appendMessages([row]);
+    assert.equal(messagesSent(calls).length, 0, 'the whole user row waits rather than losing its references');
+    finishProbe(null);
+    await tick();
+    await sync.flushNow();
+    assert.deepEqual(messagesSent(calls).at(-1)?.pageComments, refs);
+  } finally {
+    finishProbe(null);
+    await sync.stop();
+  }
+});
+
+test('page comments stripped before legacy proof are sent again once the probe succeeds', async () => {
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const at = (after: number, value: string): [number, number] => [after, after + value.length];
+  const block: [number, number] = [0, text.length];
+  const title = at(16, 'T');
+  const url = at(title[1] + 1, 'https://example.test');
+  const target = at(url[1] + 1, 'Target');
+  const comment = at(target[1] + 1, 'Comment');
+  const refs = [{ block, title, url, target, comment }];
+  const row = toMessageDoc('t', { type: 'user.message', seq: 4, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: refs } as never)!;
+  assert.ok(row.pageComments?.length);
+  const { sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+      if (fn === 'botWorkspaceMoves:pending') throw new Error('missing function');
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    const inner = sync as never as { appendMessages(m: MessageDoc[]): Promise<void>; acceptBackend(caps: unknown, firstSeen: boolean): void };
+    await inner.appendMessages([row]);
+    assert.equal(messagesSent(calls).at(-1)?.pageComments, undefined);
+    inner.acceptBackend(backendCapabilitiesOf({ apiVersion: 140 }, { legacyForkProven: true }), false);
+    await sync.flushNow();
+    assert.deepEqual(messagesSent(calls).at(-1)?.pageComments, refs);
+  } finally {
+    await sync.stop();
+  }
+});
+
+test('a numeric-only 140 backend is proven by the runner read-only move probe', async () => {
+  const { h, sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+      if (fn === 'botWorkspaceMoves:pending') return null;
+      return null;
+    },
+    extra: { botWorkspace: () => ({
+      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1,
+      profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }],
+      notes: [], tasks: [], requests: [], groups: [],
+    }) },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(calls.some(call => call.fn === 'botWorkspaceMoves:pending'), true);
+    assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), true);
+    assert.deepEqual(sync.status().backend?.forkCapabilities?.sort(), [...FORK_CAPABILITIES].sort());
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.deepEqual(sync.status().backend?.forkCapabilities?.sort(), [...FORK_CAPABILITIES].sort(), 'a later numeric-only heartbeat does not flap back to unproven');
+  } finally {
+    await sync.stop();
+  }
+});
+
+test('a failed runner move probe proves nothing and keeps Bot authority closed', async () => {
+  const { sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+      if (fn === 'botWorkspaceMoves:pending') throw new Error('missing function');
+      return null;
+    },
+    extra: { botWorkspace: () => ({
+      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1,
+      profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }],
+      notes: [], tasks: [], requests: [], groups: [],
+    }) },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(calls.some(call => call.fn === 'botWorkspaceMoves:pending'), true);
+    assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false);
+    await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
+  } finally {
+    await sync.stop();
+  }
+});
+
 test('making a Bot private waits for an older projection and then excludes it until the local change ends', async () => {
   let open = true;
   let release: (() => void) | undefined;
@@ -5240,16 +5355,27 @@ test('Bot erasure cannot be acknowledged by an older backend or an unrecognized 
 });
 
 test('successful heartbeats retry the saved note erasure queue only on compatible backends', async () => {
-  for (const [answer, expected] of [[{ apiVersion: 123 }, 0], [{ apiVersion: 134 }, 0], [{ apiVersion: 140 }, 0], [{ apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [ForkCapability.botNoteErasure] }, 2]] as const) {
+  for (const { answer, probe, expected } of [
+    { answer: { apiVersion: 123 }, probe: false, expected: 0 },
+    { answer: { apiVersion: 134 }, probe: false, expected: 0 },
+    { answer: { apiVersion: 134 }, probe: true, expected: 2 },
+    { answer: { apiVersion: 140 }, probe: false, expected: 0 },
+    { answer: { apiVersion: 140 }, probe: true, expected: 2 },
+    { answer: { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [ForkCapability.botNoteErasure] }, probe: false, expected: 2 },
+  ]) {
     let runs = 0;
-    const { h, sync } = setup({ answer: method => method === 'sync:heartbeat' ? answer : null,
+    const { h, sync } = setup({ answer: method => {
+      if (method === 'sync:heartbeat') return answer;
+      if (method === 'botWorkspaceMoves:pending' && !probe) throw new Error('missing function');
+      return null;
+    },
       extra: { resumeBotNoteErasures: async () => { runs++; } } });
     sync.start();
     try {
       await tick(20);
       h.clock.advance(HEARTBEAT_MS);
       await tick(20);
-      assert.equal(runs, expected, `backend heartbeat ${JSON.stringify(answer)}`);
+      assert.equal(runs, expected, `backend heartbeat ${JSON.stringify(answer)}, probe ${probe}`);
     } finally {
       await sync.stop();
     }
