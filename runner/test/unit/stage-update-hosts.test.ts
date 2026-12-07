@@ -408,10 +408,14 @@ if [ "$1" != --put-web-runtime-in ] || [ "$#" -ne 3 ]; then
   echo "unexpected app binary invocation: $*" >&2
   exit 2
 fi
+bundle="$2"
+if [ "$0" != "$bundle/Contents/MacOS/threadbear-gpui" ]; then
+  echo "runtime staging must run from inside the bundle" >&2
+  exit 2
+fi
 printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "\${THREADBEAR_MAKING_BUNDLE-}" >> '${calls}'
 [ -f "$3" ] || exit 2
 [ "\${THREADBEAR_MAKING_BUNDLE-}" = 1 ] || exit 2
-bundle="$2"
 framework="$bundle/Contents/Frameworks/Chromium Embedded Framework.framework"
 mkdir -p "$framework/Libraries" "$framework/Resources"
 cp /usr/bin/true "$framework/Chromium Embedded Framework"
@@ -445,7 +449,7 @@ echo fixture > "$bundle/Contents/Resources/threadbear-web-runtime"
       ...process.env,
       TB_WEB_RUNTIME_ARCHIVE: archive,
       THREADBEAR_BUILT_ON: 'builder',
-      THREADBEAR_SIGN_IDENTITY: '',
+      THREADBEAR_SIGN_IDENTITY: '-',
       THREADBEAR_PUBLIC_RELEASE: '',
     },
   });
