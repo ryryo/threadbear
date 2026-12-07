@@ -7,7 +7,7 @@ import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } fro
 import { copyVideoInto, placeVideoPaths, sniffVideo } from '../../src/media.ts';
 import { pastedImagesInEvent } from '../../src/share-images.ts';
 import { titleFrom } from '../../src/runner/messages.ts';
-import { ConvexSync, type CommandHost } from '../../src/sync.ts';
+import { ConvexSync, PHONE_VIDEOS_API_VERSION, type CommandHost } from '../../src/sync.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { createLogger } from '../../src/log.ts';
 
@@ -256,7 +256,7 @@ test('ConvexSync stitches multi-chunk phone videos into inbox, passes them to se
       home,
       commands,
       post: async (_kind, fn, args) => {
-        if (fn === 'sync:heartbeat') return { apiVersion: 114 };
+        if (fn === 'sync:heartbeat') return { apiVersion: PHONE_VIDEOS_API_VERSION, upstreamApiVersion: PHONE_VIDEOS_API_VERSION, forkCapabilities: [] };
         if (fn === 'sync:takeCommand') {
           takes.push(args);
           return true;
