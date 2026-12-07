@@ -94,6 +94,7 @@ final class AppModel {
     /// The backend's effective upstream API version once phone:me has answered (nil before).
     private(set) var apiVersion: Int?
     private var backendIdentity: PhoneIdentity?
+    private var connectionGeneration = 0
     /// Capabilities explicitly advertised by phone:me; empty while unknown or numeric-only.
     private(set) var forkCapabilities: Set<String> = []
 
@@ -2294,6 +2295,8 @@ final class AppModel {
 
     private func connect(_ backend: any Backend, pairing: Pairing?, registerPush: Bool = true, automatic: Bool = false) {
         stop()
+        connectionGeneration += 1
+        let generation = connectionGeneration
         // Another deployment (or the demo) has its own pins.
         pinnedThreads = []
         self.backend = backend
@@ -2411,8 +2414,7 @@ final class AppModel {
                         // reach it after the stream yielded. Apply proof only
                         // while it still belongs to this backend and identity.
                         guard !Task.isCancelled,
-                              let current = self.backend,
-                              current === backend,
+                              self.connectionGeneration == generation,
                               self.backendIdentity == identity else { break }
                         self.forkCapabilities = identity.resolvedForkCapabilities(botWorkspaceProven: true)
                         break
