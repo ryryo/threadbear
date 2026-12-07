@@ -78,17 +78,14 @@ export function legacyUpstreamFloor(version: number): number {
   return version;
 }
 
-// How many of the ordered fork capabilities every possible fork generation at
-// this scalar would have. Zero unless the caller separately has positive
-// evidence that the backend is this fork: pure upstream uses the same numbers.
+// How many of the ordered fork capabilities every possible recent fork
+// generation at this scalar would have. Zero unless the caller separately has
+// positive evidence that the backend is this fork: pure upstream uses the same
+// numbers. The guaranteed numeric-only fork range is 124-140, the range the
+// pre-capability clients and helpers actually used. Older fork numbers
+// (104-121) belong to earlier, different numbering and overlap upstream too;
+// they prove none of the modern capabilities below.
 export function legacyForkFloor(version: number): number {
-  if (version < 104) return 0;
-  if (version <= 105) return version - 103;
-  if (version <= 121) {
-    if (version <= 107) return version - 105;
-    if (version <= 113) return version - 105;
-    return version - 113;
-  }
   if (version <= 123) return 0;
   if (version <= 126) return version - 123;
   if (version <= 128) return version - 126;

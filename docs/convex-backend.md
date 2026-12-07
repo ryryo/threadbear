@@ -182,7 +182,10 @@ all meet. So:
   before capabilities during a rolling upgrade; it is not upstream API 140
   and must never increase. A numeric-only backend is ambiguous with old
   fork numbering: it proves only its conservative upstream floor and no
-  fork capability. A failed or missing heartbeat is unknown too, never a
+  fork capability. The numeric compatibility guarantee covers only the
+  recent fork clients that used numbers 124-140; older fork numbers 104-121
+  belonged to earlier numbering, overlap upstream and prove no modern fork
+  capability. A failed or missing heartbeat is unknown too, never a
   reason to enable one. The runner shows missing upstream support and
   capabilities in `tb status`; the phone app still uses
   `BackendCompatibility.minimumAPIVersion` for the upstream floor.

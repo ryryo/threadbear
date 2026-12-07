@@ -5219,6 +5219,10 @@ test('legacy backend numbers use conservative upstream floors and no unproven fo
   assert.equal(legacyUpstreamFloor(137), 126);
   assert.equal(legacyUpstreamFloor(139), 128);
   assert.equal(legacyUpstreamFloor(140), 129);
+  assert.equal(legacyForkFloor(104), 0);
+  assert.equal(legacyForkFloor(112), 0);
+  assert.equal(legacyForkFloor(121), 0);
+  assert.equal(legacyForkFloor(123), 0);
   assert.equal(legacyForkFloor(124), 1);
   assert.equal(legacyForkFloor(129), 1);
   assert.equal(legacyForkFloor(134), 5);

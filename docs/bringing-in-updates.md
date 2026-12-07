@@ -212,6 +212,9 @@ messages and diffs, and write code that does both:
   them by that name on every client. `LEGACY_API_VERSION` stays frozen at
   140 only so clients built before capabilities keep working during a
   rolling upgrade; it is not upstream API 140 and must never increase.
+  The numeric compatibility guarantee covers the recent 124-140 fork
+  clients. Older fork numbers 104-121 were earlier, different numbering and
+  overlap upstream, so they prove no modern fork capability.
 - A lint failure listing many old problems in one file is ESLint's
   suppressions: one over a file's count in `eslint-suppressions.json` shows
   every one of that rule there. Fix the new one; don't hand-edit the file.
