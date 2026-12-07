@@ -111,16 +111,6 @@ test('a big change to ios/ still goes to a Mac', () => {
   assert.deepEqual(r.copies, ['h2']);
 });
 
-test('shared cases still route the iPhone Kit check to a Mac', () => {
-  const s = setup({ h1: { state: 'free', os: 'Linux' }, h2: { state: 'free' } });
-  const cases = path.join(s.repo, 'shared/cases');
-  fs.mkdirSync(cases, { recursive: true });
-  fs.writeFileSync(path.join(cases, 'routing.json'), '[]\n');
-  const r = s.run('h1,h2', 3600);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.copies, ['h2']);
-});
-
 test('a run of only named steps can take a Linux host when each is one it runs, whatever changed', () => {
   // tb land runs what failed in a group's check on main by itself, on the
   // host the group failed on: nothing has changed there, which otherwise

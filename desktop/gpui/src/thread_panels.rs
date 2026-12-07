@@ -176,6 +176,28 @@ pub(crate) struct MainContext {
     pub(crate) page: Option<SidebarMode>,
 }
 
+fn forget_place_panel(place: &mut Place, panel: &str) -> bool {
+    let mut changed = false;
+    if let Some(home) = &mut place.home {
+        let before = home.panels.len();
+        home.panels.retain(|id| id != panel);
+        changed |= before != home.panels.len();
+        if home.selected == panel {
+            home.selected = home
+                .panels
+                .first()
+                .cloned()
+                .unwrap_or_else(|| HIGHLIGHTS.into());
+            changed = true;
+        }
+    }
+    if place.selected.as_deref() == Some(panel) {
+        place.selected = None;
+        changed = true;
+    }
+    changed
+}
+
 impl ThreadPanels {
     fn home_tabs_to_save(&mut self, layout: &DockLayout) -> Option<HomeTabs> {
         let tabs = home_tabs(layout);
@@ -806,6 +828,27 @@ impl Threadbear {
         .unwrap_or_default()
     }
 
+    /// Forgets a panel saved for a thread or page while it was away. Reviews
+    /// close themselves after their answer lands even if Mike moved to another
+    /// thread before the send came back; without this the saved home tabs put
+    /// the finished review back on his return.
+    pub(crate) fn forget_saved_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
+        for place in self.thread_panels.page_places.values_mut() {
+            forget_place_panel(place, panel);
+        }
+        if let Some(thread) = crate::review_window::review_panel_thread(panel).map(str::to_owned) {
+            self.side.update(cx, |side, _| {
+                if let Some(place) = side.places.get_mut(&thread) {
+                    if forget_place_panel(place, panel) {
+                        place.at = crate::pane_store::now();
+                        crate::pane_store::save(&side.places);
+                    }
+                }
+            });
+        }
+        cx.notify();
+    }
+
     /// Show Panels uses the current context's tabs even if Hide Panels was
     /// pressed while a different thread was on screen.
     pub(crate) fn show_home_tabs(&mut self, cx: &mut Context<Self>) {
@@ -982,10 +1025,46 @@ pub(crate) fn automation(
 
 #[cfg(test)]
 mod home_tests {
-    use super::{apply_home_tabs, home_tabs, start_showing_home, ThreadPanels};
-    use crate::pane_store::HomeTabs;
+    use super::{apply_home_tabs, forget_place_panel, home_tabs, start_showing_home, ThreadPanels};
+    use crate::pane_store::{HomeTabs, Place};
     use crate::shell::{BROWSER, FILES, HIGHLIGHTS, HOME_PANE, TERMINAL};
     use threadbear_dock::{DockDrop, DockEdge};
+
+    #[test]
+    fn forgetting_a_saved_panel_takes_its_tab_and_selection() {
+        let review = "threadbear.review:thread-a".to_owned();
+        let mut place = Place {
+            home: Some(HomeTabs {
+                panels: vec![HIGHLIGHTS.into(), review.clone()],
+                selected: review.clone(),
+                ..Default::default()
+            }),
+            selected: Some(review.clone()),
+            ..Default::default()
+        };
+        assert!(forget_place_panel(&mut place, &review));
+        let home = place.home.unwrap();
+        assert_eq!(home.panels, vec![HIGHLIGHTS]);
+        assert_eq!(home.selected, HIGHLIGHTS);
+        assert_eq!(place.selected, None);
+    }
+
+    #[test]
+    fn forgetting_a_saved_panel_leaves_another_selection() {
+        let review = "threadbear.review:thread-a".to_owned();
+        let mut place = Place {
+            home: Some(HomeTabs {
+                panels: vec![HIGHLIGHTS.into(), FILES.into(), review.clone()],
+                selected: FILES.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(forget_place_panel(&mut place, &review));
+        let home = place.home.unwrap();
+        assert_eq!(home.panels, vec![HIGHLIGHTS, FILES]);
+        assert_eq!(home.selected, FILES);
+    }
 
     #[test]
     fn switching_replaces_only_home_tabs_and_keeps_the_split() {

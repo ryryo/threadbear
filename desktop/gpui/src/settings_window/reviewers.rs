@@ -509,7 +509,7 @@ impl SettingsWindow {
                 .anchor(Anchor::TopLeft)
                 .trigger(
                     Button::new(SharedString::from(id))
-                        .label("Add Reviewer")
+                        .label(threadbear_core::tr!("Add Reviewer"))
                         .small()
                         .secondary()
                         .dropdown_caret(true)

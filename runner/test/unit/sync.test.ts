@@ -5213,13 +5213,15 @@ test('successful heartbeats retry the saved note erasure queue only on compatibl
 });
 
 test('pre-renumbering fork backend versions keep only their fork capabilities', () => {
-  assert.equal(backendHasForkApi(124, 129), true);
-  assert.equal(backendHasForkApi(124, 130), false);
-  assert.equal(backendHasForkApi(125, 130), true);
-  assert.equal(backendHasForkApi(128, 131), false);
-  assert.equal(backendHasForkApi(131, 133), true);
+  assert.equal(backendHasForkApi(124, 130), true);
+  assert.equal(backendHasForkApi(124, 131), false);
+  assert.equal(backendHasForkApi(125, 131), true);
+  assert.equal(backendHasForkApi(128, 131), true);
+  assert.equal(backendHasForkApi(128, 132), false);
+  assert.equal(backendHasForkApi(131, 134), true);
   assert.equal(backendHasForkApi(135, 139), false);
-  assert.equal(backendHasForkApi(137, 139), true);
+  assert.equal(backendHasForkApi(138, 139), true);
+  assert.equal(backendHasForkApi(139, 140), true);
 
   for (const version of [124, 126, 134]) {
     assert.equal(backendHasUpstreamApi(version, 124), false, `legacy fork API ${version} predates upstream 124`);
@@ -5231,7 +5233,9 @@ test('pre-renumbering fork backend versions keep only their fork capabilities', 
   assert.equal(backendHasUpstreamApi(137, 126), true);
   assert.equal(backendHasUpstreamApi(137, 127), false);
   assert.equal(backendHasUpstreamApi(137, 128), false);
-  assert.equal(backendHasUpstreamApi(139, 128), true);
+  assert.equal(backendHasUpstreamApi(138, 128), true);
+  assert.equal(backendHasUpstreamApi(139, 129), false);
+  assert.equal(backendHasUpstreamApi(140, 129), true);
 });
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {

@@ -473,7 +473,8 @@ impl Threadbear {
         crate::terminal::install(&cx.entity(), cx);
         // A key with ⌘ held puts the keys shown beside the buttons away.
         crate::key_hints::install(cx.entity().downgrade(), cx);
-        let initial_search_placeholder: SharedString = threadbear_core::tr!("Search threads (⌘P)").into();
+        let initial_search_placeholder: SharedString =
+            threadbear_core::tr!("Search threads (⌘P)").into();
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder(initial_search_placeholder.clone()));
         // The filter is worked out at render, so a change only needs a redraw.

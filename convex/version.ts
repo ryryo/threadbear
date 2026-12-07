@@ -596,16 +596,16 @@
 // for anything new: phone:cancel refuses another token's send, and
 // phone:registerDevice, setNotifications and setViewing another token's phone
 // (registerDevice moves one with its pushKey).
-// 129 (this fork): phone:registerDevice accepts an optional locale for push notifications.
-// 130: native Bot schedule targets and compare-and-save for owned Bot schedules.
-// 131: owner-readable Bot workspace projection and commands.
-// 132: Bot workspace ownership, destination Project preview, staged Thread
+// 130 (this fork): phone:registerDevice accepts an optional locale for push notifications.
+// 131: native Bot schedule targets and compare-and-save for owned Bot schedules.
+// 132: owner-readable Bot workspace projection and commands.
+// 133: Bot workspace ownership, destination Project preview, staged Thread
 //    and schedule claim, and scoped worker grants.
-// 133: durable scoped note erasure in the mirror and retention of receipt provenance.
-// 134: retired Bot workspace sources must acknowledge local copies of note erasures.
-// 135: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
-// 136: page-comment display ranges in messages and desktop relay sends.
-// 137: elapsed Bot schedules and capability checks for their saves and claims.
-// 138: Bot conversation links and read-only Bot schedules for paired devices.
-// 139: paired Web can start an empty Bot conversation on its owning Runner.
-export const API_VERSION = 139;
+// 134: durable scoped note erasure in the mirror and retention of receipt provenance.
+// 135: retired Bot workspace sources must acknowledge local copies of note erasures.
+// 136: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
+// 137: page-comment display ranges in messages and desktop relay sends.
+// 138: elapsed Bot schedules and capability checks for their saves and claims.
+// 139: Bot conversation links and read-only Bot schedules for paired devices.
+// 140: paired Web can start an empty Bot conversation on its owning Runner.
+export const API_VERSION = 140;

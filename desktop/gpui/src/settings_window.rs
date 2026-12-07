@@ -468,6 +468,10 @@ impl SettingsWindow {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "appearance colour pickers and window lifecycle subscriptions are wired here so their state and callbacks stay together"
+    )]
     fn new(
         app: WeakEntity<Threadbear>,
         client: std::sync::Arc<threadbear_client::runner::Client>,
@@ -1903,9 +1907,9 @@ impl SettingsWindow {
         backgrounds = backgrounds.child(Self::custom_colour_dot(
             "settings-background-custom",
             if dark_now {
-                "Pick your own dark background colour"
+                tr!("Pick your own dark background colour")
             } else {
-                "Pick your own light background colour"
+                tr!("Pick your own light background colour")
             },
             style::custom_background(dark_now),
             bg_custom_on,
@@ -1915,12 +1919,16 @@ impl SettingsWindow {
         let bg_label = h_flex()
             .gap(px(6.))
             .items_center()
-            .child(div().text_size(px(13.)).child("Background"))
+            .child(div().text_size(px(13.)).child(tr!("Background")))
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(style::secondary_text(cx))
-                    .child(if dark_now { "(Dark)" } else { "(Light)" }),
+                    .child(if dark_now {
+                        tr!("(Dark)")
+                    } else {
+                        tr!("(Light)")
+                    }),
             )
             .into_any_element();
         let mut bg_row = v_flex().child(row_with(bg_label, backgrounds.into_any_element(), cx));
@@ -1957,13 +1965,13 @@ impl SettingsWindow {
             }))
             .child(Self::custom_colour_dot(
                 "settings-accent-custom",
-                "Pick your own accent colour",
+                tr!("Pick your own accent colour"),
                 style::custom_accent(),
                 accent_now == style::Accent::Custom,
                 &self.accent_picker,
                 cx,
             ));
-        let mut accent_row = v_flex().child(row("Accent", accents, cx));
+        let mut accent_row = v_flex().child(row(tr!("Accent"), accents, cx));
         if style::accent_hard_to_see(cx) {
             accent_row = accent_row.child(
                 div()
@@ -1972,7 +1980,7 @@ impl SettingsWindow {
                     .pb(px(8.))
                     .text_size(px(12.))
                     .text_color(style::needs_you_text(cx))
-                    .child("Hard to see on this background"),
+                    .child(tr!("Hard to see on this background")),
             );
         }
         accent_row.into_any_element()

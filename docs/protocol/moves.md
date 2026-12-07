@@ -686,7 +686,7 @@ default ports are normalized and trailing slashes removed. An invalid
 configured site prevents browser sign-in before any code is issued; sync
 continues using its API address. A blank site uses the cloud twin.
 
-On a backend with API 129 or later, a phone may send its language tag as
+On a backend with API 130 or later, a phone may send its language tag as
 `locale` with `phone:registerDevice`. A Japanese tag (such as `ja-JP`)
 selects Japanese for standard push notification text. Other tags use
 English. When the same phone omits the field, its saved language is

@@ -1139,12 +1139,6 @@ impl Composer {
         self.page_notes_changed(cx);
         self.clear_picks(cx);
         let composer = cx.entity().downgrade();
-        let restore = RestoreDraft {
-            text: draft_text,
-            images,
-            card: picks,
-            as_sent: None,
-        };
         let is_command = text.trim_start().starts_with('/');
         pane.update(cx, |p, cx| {
             p.send_message(
@@ -2603,8 +2597,8 @@ impl Composer {
                     .shortcut_display(threadbear_core::shortcuts::ShortcutCommand::Stop)
             });
             let stop_tip = match &stop_key {
-                Some(key) => format!("Stop ({key})"),
-                None => "Stop".to_owned(),
+                Some(key) => threadbear_core::trf!("Stop ({key})", key = key),
+                None => tr!("Stop").to_owned(),
             };
             return circle()
                 .id("composer-stop")

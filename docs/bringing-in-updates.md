@@ -218,9 +218,7 @@ use), and fix them if not.
 
 Then `./check.sh --all` runs every check (several minutes; up to ten for
 the app in a folder that has never built it). All of it must pass before
-you land. This includes the Runner deploy, GPUI and iPhone Kit checks. Use
-`./check.sh --app` when verifying an explicit change to the frozen Swift
-Mac app or BearDock. If this thread is below Full access (Claude's Ask or
+you land. This includes the Runner deploy, GPUI and iPhone Kit checks. If this thread is below Full access (Claude's Ask or
 Auto shell sandbox), `./check.sh --all` stops at once when running locally
 without a check host because Seatbelt blocks nested `sandbox-exec`, `ps`
 and `ditto`: run any targeted checks you can with `--only`, and tell them

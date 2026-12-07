@@ -1039,7 +1039,9 @@ fn a_swipe_over_a_tab_strip_takes_the_windows_offset() {
     // The dock starts 100 pt into the window, so 800 is 700 in its own.
     c.window_rect = Some(Rect::new(-100., 0., 1200., 800.));
     assert!(c.scrolls_tabs_at(Point::new(800., 16.)));
+}
 
+#[test]
 fn widening_with_per_panel_minimums_shrinks_a_narrow_threads_sidebar() {
     // 1426pt laptop dock (356 | 712 | 356, less two 1pt gaps): with a single
     // 400pt floor the threads sidebar couldn't budge; with its own 200pt floor

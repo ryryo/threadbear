@@ -641,7 +641,7 @@ files_ok=1
 # A quick check stays on Linux unless iPhone Kit's Swift checks need a Mac.
 linux_ok=0
 if [ "$QUICK" = 1 ] && [ "$ALL" = 0 ] && [ -s "$changed" ] \
-  && ! grep -E '^ios/|^shared/cases/' "$changed" >/dev/null; then linux_ok=1; fi
+  && ! grep -qE '^ios/|^check\.sh$' "$changed"; then linux_ok=1; fi
 # --runner is only Node, whatever changed: the runner's self-update sends
 # it from a clone on main, where nothing has, and with Tinker Desk away a
 # Linux host should still take it rather than this Mac (Codex, 9 Nov).
@@ -656,7 +656,7 @@ if [ "$RUNNER_ONLY" = 1 ]; then linux_ok=1; fi
 # and with --only it only forces the steps named (Codex's review, 17 Nov).
 # check.sh --part reads this line too (keep it one line, in single quotes):
 # its Linux half runs exactly these, its Mac half the rest.
-LINUX_STEPS='^(runner typecheck|mock runner parse|convex typecheck|web typecheck|web tests|lint|site build|bot profile assets|feature pairing|features typecheck|localization|localization tests|runner unit tests|desktop format|desktop lint|desktop core tests|desktop app check|desktop app check \(as installed\)|[a-z ]+ packages)$'
+LINUX_STEPS='^(runner typecheck|mock runner parse|convex typecheck|web typecheck|web tests|lint|site build|bot profile assets|bot creation assets|feature pairing|features typecheck|localization|localization tests|runner unit tests|desktop format|desktop lint|desktop core tests|desktop app check|desktop app check \(as installed\)|[a-z ]+ packages)$'
 if [ -n "$ONLY" ] && [ "$QUICK" = 1 ]; then
   linux_ok=1
   only_rest="$ONLY;"
@@ -674,7 +674,7 @@ if [ "$QUICK" = 1 ]; then
   if [ -n "$ONLY" ]; then MAC_WHY="--only names a step that needs one"
   elif [ "$ALL" = 1 ]; then MAC_WHY="--all"
   elif [ ! -s "$changed" ]; then MAC_WHY="nothing changed from main, so it runs everything"
-  else MAC_WHY="it changes iPhone Kit inputs"; fi
+  else MAC_WHY="it changes ios/ or check.sh"; fi
 fi
 
 # The disk a run wants free on its host. On 7 Nov Tinker Desk fell under 1 GiB

@@ -906,7 +906,7 @@ impl Composer {
             .id("sticky-decision-bar")
             .test_support()
             .role(Role::Button)
-            .aria_label("Jump to decision card")
+            .aria_label(tr!("Jump to decision card"))
             .w_full()
             .px(px(style::COMPOSER_PADDING))
             .py(px(7.))
@@ -916,7 +916,7 @@ impl Composer {
             .rounded_t(px(style::COMPOSER_RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(style::hover_fill(cx)))
-            .tip("Jump to decision card")
+            .tip(tr!("Jump to decision card"))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 cx.stop_propagation();
                 window.prevent_default();
@@ -2758,11 +2758,11 @@ impl Composer {
 fn asks_card_title(card: &AsksCard) -> &'static str {
     let decisions = card.asks.iter().all(|a| !a.options.is_empty());
     if !decisions {
-        "Needed from you"
+        tr!("Needed from you")
     } else if card.asks.len() == 1 {
-        "Decision needed"
+        tr!("Decision needed")
     } else {
-        "Decisions needed"
+        tr!("Decisions needed")
     }
 }
 

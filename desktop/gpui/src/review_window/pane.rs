@@ -1201,12 +1201,7 @@ impl Threadbear {
             self.dock.update(cx, |m, cx| m.close(&p, cx));
             return;
         }
-        for saved in self.thread_panels.saved_thread_tabs.values_mut() {
-            saved.panels.retain(|id| id != &p);
-            if saved.selected.as_deref() == Some(p.as_str()) {
-                saved.selected = None;
-            }
-        }
+        self.forget_saved_panel(&p, cx);
         if let Some(pane) = panes(cx).open.remove(thread_id) {
             let widened = pane.update(cx, |pane, _| {
                 pane.rest();

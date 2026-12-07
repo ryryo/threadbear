@@ -180,8 +180,8 @@ export type SyncConfig = {
 // lower one means its backend hasn't been deployed since this runner was:
 // said in runner.status, tb status and the log rather than stopping, since
 // the runner only adds to what it sends while the number stays the same.
-export const BACKEND_API_VERSION = 139;
-export const BOT_SCHEDULE_INTERVAL_API_VERSION = 137;
+export const BACKEND_API_VERSION = 140;
+export const BOT_SCHEDULE_INTERVAL_API_VERSION = 138;
 // From this one sync:artifactAccessRequests and sync:resolveArtifactAccessRequest
 // carry visitor access requests for private hosted HTML pages.
 export const ARTIFACT_ACCESS_REQUESTS_API_VERSION = 129;
@@ -212,13 +212,13 @@ const ARTIFACT_DATA_API_VERSION = 123;
 // sync:artifactDataWatch: an open Data view follows its page's rows.
 const ARTIFACT_WATCH_API_VERSION = 125;
 
-export const BOT_SCHEDULE_API_VERSION = 130;
-export const BOT_WORKSPACE_API_VERSION = 131;
-const BOT_CONVERSATION_START_API_VERSION = 139;
-export const BOT_WORKER_API_VERSION = 132;
-export const BOT_NOTE_ERASURE_API_VERSION = 133;
-const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 134;
-const BOT_DRAFT_ERASURE_API_VERSION = 135;
+export const BOT_SCHEDULE_API_VERSION = 131;
+export const BOT_WORKSPACE_API_VERSION = 132;
+const BOT_CONVERSATION_START_API_VERSION = 140;
+export const BOT_WORKER_API_VERSION = 133;
+export const BOT_NOTE_ERASURE_API_VERSION = 134;
+const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 135;
+const BOT_DRAFT_ERASURE_API_VERSION = 136;
 export const INDEX_POOL_API_VERSION = 101;
 export const COORDINATORS_API_VERSION = 102;
 export const NEXT_PICK_API_VERSION = 103;

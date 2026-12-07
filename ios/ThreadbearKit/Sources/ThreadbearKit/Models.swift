@@ -1153,14 +1153,16 @@ public enum BackendCompatibility {
     /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
     public static let artifactAccessRequestsAPIVersion = 129
 
-    /// This fork's pre-renumbering backend ranges cover 124-137. Versions
+    /// This fork's pre-renumbering backend ranges cover 124-139. Versions
     /// through 134 can be first-generation backends from before upstream's
-    /// 124-126, while 135-137 are always second-generation backends that had
-    /// them. Neither range is evidence of upstream's 127-128.
+    /// 124-126, while 135-139 are always later fork backends that had them.
+    /// Versions 138-139 are unmistakably the fork numbering that followed
+    /// upstream's 127-128. Neither range is evidence of upstream's 129.
     public static func hasUpstreamApi(_ version: Int, _ api: Int) -> Bool {
         if version < api { return false }
-        if api <= 126 { return version >= 135 || !(124...137).contains(version) }
-        if api <= 128 { return !(124...137).contains(version) }
+        if api <= 126 { return version >= 135 || !(124...139).contains(version) }
+        if api <= 128 { return version >= 138 || !(124...139).contains(version) }
+        if api <= 129 { return !(124...139).contains(version) }
         return true
     }
 

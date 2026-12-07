@@ -2638,8 +2638,8 @@ impl Threadbear {
             .shortcut_display(C::OpenAnythingAlso)
             .or_else(|| self.shortcut_display(C::OpenAnything))
         {
-            Some(key) => format!("Search threads ({key})"),
-            None => "Search threads".to_owned(),
+            Some(key) => threadbear_core::trf!("Search threads ({key})", key = key),
+            None => tr!("Search threads").to_owned(),
         }
     }
 
@@ -2652,8 +2652,8 @@ impl Threadbear {
             .shortcut_display(C::OpenAnything)
             .or_else(|| self.shortcut_display(C::OpenAnythingAlso));
         let tip = match &open_key {
-            Some(key) => format!("Search threads ({key})"),
-            None => "Search threads".to_owned(),
+            Some(key) => threadbear_core::trf!("Search threads ({key})", key = key),
+            None => tr!("Search threads").to_owned(),
         };
         h_flex()
             .id("search-field")

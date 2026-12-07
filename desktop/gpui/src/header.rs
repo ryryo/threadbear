@@ -2959,7 +2959,7 @@ impl Threadbear {
                         .gap(px(7.))
                         .items_center()
                         .cursor_pointer(),
-                    "Open this thread"
+                    threadbear_core::tr!("Open this thread")
                 )
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, window, cx| on_open(this, window, cx)),
@@ -3033,12 +3033,12 @@ impl Threadbear {
     ) -> AnyElement {
         let undo_key = cfg!(target_os = "macos").then_some("⌘Z");
         let undo_tip = match undo_key {
-            Some(key) => format!("Put it back in the inbox ({key})"),
-            None => "Put it back in the inbox".to_owned(),
+            Some(key) => threadbear_core::trf!("Put it back in the inbox ({key})", key = key),
+            None => threadbear_core::tr!("Put it back in the inbox").to_owned(),
         };
         let dismiss_tip = match undo_key {
-            Some(key) => format!("Dismiss ({key} still brings it back)"),
-            None => "Dismiss".to_owned(),
+            Some(key) => threadbear_core::trf!("Dismiss ({key} still brings it back)", key = key),
+            None => threadbear_core::tr!("Dismiss").to_owned(),
         };
         self.render_undo_toast(
             UndoToastSpec {
@@ -3052,9 +3052,9 @@ impl Threadbear {
                     "archivebox"
                 },
                 verb: if note.hibernated {
-                    "Hibernated"
+                    threadbear_core::tr!("Hibernated")
                 } else {
-                    "Archived"
+                    threadbear_core::tr!("Archived")
                 },
                 title: note.title,
                 undo_key,
