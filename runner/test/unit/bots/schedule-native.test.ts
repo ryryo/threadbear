@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { backendCapabilitiesOf, ForkCapability } from '../../../src/backend-api.ts';
 import { BotConversations } from '../../../src/bots/conversations.ts';
 import { conversationSchedulePanel } from '../../../src/bots/conversation-schedule-panel.ts';
 import { ProfilePanelServer } from '../../../src/bots/profile-panel.ts';
@@ -307,8 +308,11 @@ test('the backend projection keeps elapsed timing only when it supports the full
   const row = await scheduler.create({ text: 'Review the draft', botTiming: { kind: 'every', everySeconds: 60 },
     botTarget: { kind: 'newConversation', botId: chief.id } });
   const stored = { ...row, runnerId: 'runner' };
-  assert.throws(() => toOwnedScheduleDoc(stored, 134), /cannot store elapsed/);
-  assert.deepEqual(toOwnedScheduleDoc(stored, 135).botTiming, row.botTiming);
+  const targetsOnly = backendCapabilitiesOf({ forkCapabilities: [ForkCapability.botScheduleTargets] });
+  const targetsAndIntervals = backendCapabilitiesOf({ forkCapabilities: [ForkCapability.botScheduleTargets, ForkCapability.botScheduleIntervals] });
+  assert.throws(() => toOwnedScheduleDoc(stored, 135), /cannot store Bot schedule targets/);
+  assert.throws(() => toOwnedScheduleDoc(stored, targetsOnly), /cannot store elapsed/);
+  assert.deepEqual(toOwnedScheduleDoc(stored, targetsAndIntervals).botTiming, row.botTiming);
 });
 
 test('refusing to protect the data leaves elapsed reservations unsaved', async () => {
