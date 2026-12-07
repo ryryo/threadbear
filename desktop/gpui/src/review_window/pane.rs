@@ -213,6 +213,12 @@ pub(crate) fn is_open(thread_id: &str, cx: &App) -> bool {
     open_for(thread_id, cx).is_some()
 }
 
+/// Whether that living pane is still pending. Automatic restoration uses
+/// this, while an answered review can still be opened again from its card.
+pub(crate) fn is_pending(thread_id: &str, cx: &App) -> bool {
+    open_for(thread_id, cx).is_some_and(|pane| pane.read(cx).review().is_pending())
+}
+
 /// A `review.updated` from the runner (app.rs): the thread's pane takes the
 /// newer copy, or the agent's next review in place of the one it shows.
 pub(crate) fn receive_event(params: &Value, cx: &mut App) {
@@ -1138,6 +1144,10 @@ impl Threadbear {
         {
             return false;
         }
+        // Opening it explicitly puts an away review back under the user's
+        // control: its old away mark must not make a later close look like a
+        // context switch.
+        self.thread_panels.reviews_away.remove(thread_id);
         match open_for(thread_id, cx) {
             Some(pane) => pane.update(cx, |p, cx| p.show(review.clone(), option, cx)),
             None => {
@@ -1153,12 +1163,11 @@ impl Threadbear {
         true
     }
 
-    /// The panel as a tab of the thread's, wide enough for a page.
-    fn dock_review_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
+    /// Widens the dock for a review panel already where the user put it.
+    fn widen_review_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
         let Some(pane) = panel_thread(panel).and_then(|thread| open_for(thread, cx)) else {
             return;
         };
-        self.open_home_tab(panel, cx);
         // Worked out here and handed over, where the dock's view would ask
         // its content: that reads this app, which is in the middle of this
         // update.
@@ -1192,16 +1201,25 @@ impl Threadbear {
         }
     }
 
+    /// The panel as a tab of the thread's, wide enough for a page.
+    fn dock_review_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
+        self.open_home_tab(panel, cx);
+        self.widen_review_panel(panel, cx);
+    }
+
     /// Closes a thread's review panel once its answer has landed, freeing its
     /// widened space. If the user switched threads while the send was in
     /// flight, forgets the saved tab so it doesn't reopen when they return.
     pub(crate) fn close_review_pane(&mut self, thread_id: &str, cx: &mut Context<Self>) {
         let p = panel(thread_id);
+        // Whether the tab is here or away with its thread, it never comes
+        // back by itself once closed. This also ends its away mark before
+        // the pane below goes away, so the mark can't outlive it.
+        self.forget_saved_panel(&p, cx);
         if self.dock.read(cx).layout().contains(&p) {
             self.dock.update(cx, |m, cx| m.close(&p, cx));
             return;
         }
-        self.forget_saved_panel(&p, cx);
         if let Some(pane) = panes(cx).open.remove(thread_id) {
             let widened = pane.update(cx, |pane, _| {
                 pane.rest();
@@ -1232,8 +1250,46 @@ impl Threadbear {
 
     /// A thread's review panel again, when the main panel comes back to the
     /// thread or the panels are shown again (thread_panels.rs, shell.rs).
+    /// The tab is already where the restore put it: bringing it forward here
+    /// would overwrite the tab the user had selected when they left.
     pub(crate) fn reopen_review_panel(&mut self, panel: &str, cx: &mut Context<Self>) {
-        self.dock_review_panel(panel, cx);
+        let Some(thread) = panel_thread(panel).map(str::to_owned) else {
+            return;
+        };
+        self.thread_panels.reviews_away.remove(&thread);
+        if open_for(&thread, cx).is_none() {
+            return;
+        }
+        let layout = self.dock.read(cx).layout();
+        let in_home = layout
+            .group(crate::shell::HOME_PANE)
+            .is_some_and(|group| group.panels.iter().any(|p| p == panel));
+        if in_home {
+            self.widen_review_panel(panel, cx);
+        }
+    }
+
+    /// Reopens the restored reviews, then settles the reviews that went away
+    /// with the last context. `display_context` deliberately doesn't report
+    /// its layout edit, so this lifecycle pass can't wait for `dock_changed`.
+    pub(crate) fn reopen_review_panels(&mut self, panels: &[String], cx: &mut Context<Self>) {
+        for panel in panels {
+            self.reopen_review_panel(panel, cx);
+        }
+        let layout = self.dock.read(cx).layout().clone();
+        self.review_panels_layout_changed(&layout, cx);
+        // An away mark without its living pane would make a later review of
+        // the same thread survive being closed.
+        let stale: Vec<String> = self
+            .thread_panels
+            .reviews_away
+            .iter()
+            .filter(|thread| open_for(thread, cx).is_none())
+            .cloned()
+            .collect();
+        for thread in stale {
+            self.thread_panels.reviews_away.remove(&thread);
+        }
     }
 
     /// After a dock layout change: a review's panel that's gone was closed
@@ -1247,21 +1303,33 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         let current = self.dock.read(cx).layout().clone();
-        let gone: Vec<(String, Entity<ReviewPane>)> = cx
+        let open: Vec<(String, Entity<ReviewPane>)> = cx
             .try_global::<Panes>()
             .map(|p| {
                 p.open
                     .iter()
-                    .filter(|(thread, _)| !current.contains(&panel(thread)))
                     .map(|(thread, pane)| (thread.clone(), pane.clone()))
                     .collect()
             })
             .unwrap_or_default();
+        // A floated review still shows in its window, so it doesn't rest, but
+        // it no longer needs the dock widened for it.
+        for (thread, pane) in &open {
+            if current.is_floating(&panel(thread)) {
+                if let Some(widened) = pane.update(cx, |p, _| p.widened.take()) {
+                    self.dock.update(cx, |m, cx| m.restore_width(&widened, cx));
+                }
+            }
+        }
+        let gone: Vec<(String, Entity<ReviewPane>)> = open
+            .into_iter()
+            .filter(|(thread, _)| !current.contains(&panel(thread)))
+            .collect();
         let active_review = current
             .panels()
             .into_iter()
+            .filter(|p| !current.is_floating(p))
             .find_map(|p| panel_thread(&p).and_then(|t| open_for(t, cx)));
-        let hiding_panels = std::mem::take(&mut self.thread_panels.hiding_panels);
         for (thread, pane) in gone {
             let widened = pane.update(cx, |p, _| {
                 p.rest();
@@ -1281,7 +1349,10 @@ impl Threadbear {
                     self.dock.update(cx, |m, cx| m.restore_width(&widened, cx));
                 }
             }
-            if !hiding_panels && self.selected.as_deref() == Some(thread.as_str()) {
+            if !self.thread_panels.reviews_away.contains(&thread)
+                || !pane.read(cx).review().is_pending()
+            {
+                self.thread_panels.reviews_away.remove(&thread);
                 panes(cx).open.remove(&thread);
                 if let Some(composer) = self.composers.get(&thread) {
                     composer.update(cx, |_, cx| cx.notify());

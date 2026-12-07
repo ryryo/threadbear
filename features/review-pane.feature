@@ -68,6 +68,95 @@ Feature: A design review beside its thread
     Then the review beside the thread is closed
     And the dock widths are back to how they were
 
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: Coming back to a thread restores its review without stealing the chosen tab
+    When I press "Compare 4 images"
+    And I show the "threadbear.files" section of the pane
+    Then the pane is showing "threadbear.files"
+    When I open the thread "Morning brief"
+    And I open the thread "Compare account picker designs"
+    Then the pane is showing "threadbear.files"
+    And the review tab is open but not showing
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: A review answered while its thread is away doesn't come back with it
+    Given the runner takes its time to answer reviews
+    When I press "Compare 4 images"
+    And I tick "B · One picker" in the review beside the thread
+    And I send "Prefer B"
+    And I open the thread "Morning brief"
+    And the delayed review answer lands
+    And I open the thread "Compare account picker designs"
+    Then the review beside the thread is closed
+    When I show the "threadbear.files" section of the pane
+    When the agent shows options with several shots each
+    And I press "Compare 4 options"
+    Then the review is beside the thread on option "A"
+    When I close the review tab beside the thread
+    Then the review beside the thread is closed
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: An answered review opens again from its card
+    When I press "Compare 4 images"
+    And I tick "B · One picker" in the review beside the thread
+    And I send "Prefer B"
+    Then the review beside the thread is closed
+    When I press the picture of "B. One picker" on the review's card
+    Then the review is beside the thread on option "B"
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: An answered review opens again from a review link
+    When I press "Compare 4 images"
+    And I tick "B · One picker" in the review beside the thread
+    And I send "Prefer B"
+    Then the review beside the thread is closed
+    When I follow the link "review:review_account" in the agent's last reply
+    Then the review is beside the thread on option "A"
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: A restored review closed by hand is gone until it's opened again
+    When I show the "threadbear.files" section of the pane
+    And I press "Compare 4 images"
+    And I open the thread "Morning brief"
+    And I open the thread "Compare account picker designs"
+    Then the review is beside the thread on option "A"
+    When I close the review tab beside the thread
+    Then the review beside the thread is closed
+    And the message box doesn't say what I'm looking at
+    When I press the picture of "B. One picker" on the review's card
+    Then the review is beside the thread on option "B"
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: Hiding and showing panels keeps a review behind the chosen tab
+    When I press "Compare 4 images"
+    And I show the "threadbear.files" section of the pane
+    And I choose "Hide Panels" from the menu bar
+    And I choose "Show Panels" from the menu bar
+    Then the pane is showing "threadbear.files"
+    And the review tab is open but not showing
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: A review's width goes away with its thread and comes back with it
+    When I note the dock widths before opening the review
+    And I press "Compare 4 images"
+    Then the review beside the thread widened the sidebar and narrowed the threads list
+    When I open the thread "Morning brief"
+    Then the dock widths are back to how they were
+    When I open the thread "Compare account picker designs"
+    Then the review is beside the thread on option "A"
+    And the review beside the thread widened the sidebar and narrowed the threads list
+
+  @review.pane @review.thread-tabs @windows-pending @linux-pending
+  Scenario: A review survives a page in the main panel and its width comes back
+    When I note the dock widths before opening the review
+    And I press "Compare 4 images"
+    Then the review beside the thread widened the sidebar and narrowed the threads list
+    When I click "Scheduled" in the activity bar
+    Then the dock widths are back to how they were
+    When I click "Threads" in the activity bar
+    And I open the thread "Compare account picker designs"
+    Then the review is beside the thread on option "A"
+
   @review.pane @windows-pending @linux-pending
   Scenario: Ticking it again takes it back
     When I press "Compare 4 images"

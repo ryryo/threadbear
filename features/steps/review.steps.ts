@@ -90,7 +90,12 @@ async function press(world: ThreadbearWorld, tip: string): Promise<void> {
 // An option's small picture on the card in the thread, by its tooltip,
 // scrolled to if a narrow window has it out of view.
 When('I press the picture of {string} on the review\'s card', async function (this: ThreadbearWorld, label: string) {
-  await clickInTranscript(this, { tip: `Open the review on ${label}` });
+  try {
+    await clickInTranscript(this, { tip: `Open the review on ${label}` });
+  } catch (error) {
+    if (!String((error as Error).message).includes('no control with the tip')) throw error;
+    await clickInTranscript(this, { tip: `Look at ${label} and what was sent` });
+  }
 });
 
 When('I open the review', async function (this: ThreadbearWorld) {

@@ -38,8 +38,9 @@ pub(crate) struct ThreadPanels {
     page_places: HashMap<MainContext, Place>,
     /// Distinguishes closing the last tab from walking away with panels hidden.
     home_was_open: bool,
-    /// Hide Panels is taking the home tabs away: a review in one rests rather than closing.
-    pub(crate) hiding_panels: bool,
+    /// Reviews whose panels went with a context switch or Hide Panels. They
+    /// rest and keep their state for the thread's return rather than closing.
+    pub(crate) reviews_away: HashSet<String>,
     /// PR panel views, by panel id, let go when the panel closes (pr_view.rs).
     pub(crate) pr_views: HashMap<String, Entity<crate::pr_view::PrPanelView>>,
     /// File panel views, by panel id, let go when the panel closes (files.rs).
@@ -211,7 +212,29 @@ impl ThreadPanels {
         self.home_was_open = false;
         if let Some(group) = showing_home_group(layout) {
             for panel in group.panels.iter().filter(|p| home_tab_or_slot(p)) {
+                if let Some(thread) = crate::review_window::review_panel_thread(panel) {
+                    self.reviews_away.insert(thread.to_owned());
+                }
                 layout.close(panel);
+            }
+        }
+    }
+
+    /// Marks reviews whose home tabs `after` no longer has. They went with
+    /// the context being replaced, so they are kept rather than closed.
+    fn note_reviews_away(&mut self, before: &DockLayout, after: &DockLayout) {
+        let Some(group) = showing_home_group(before) else {
+            return;
+        };
+        for panel in group
+            .panels
+            .iter()
+            .filter(|p| crate::review_window::review_panel_thread(p).is_some())
+        {
+            if !after.contains(panel) {
+                if let Some(thread) = crate::review_window::review_panel_thread(panel) {
+                    self.reviews_away.insert(thread.to_owned());
+                }
             }
         }
     }
@@ -837,6 +860,7 @@ impl Threadbear {
             forget_place_panel(place, panel);
         }
         if let Some(thread) = crate::review_window::review_panel_thread(panel).map(str::to_owned) {
+            self.thread_panels.reviews_away.remove(&thread);
             self.side.update(cx, |side, _| {
                 if let Some(place) = side.places.get_mut(&thread) {
                     if forget_place_panel(place, panel) {
@@ -857,9 +881,7 @@ impl Threadbear {
         start_showing_home(&mut layout);
         let reviews = self.restore_home_tabs(&mut layout, &place, cx);
         self.dock.update(cx, |m, cx| m.set_layout(layout, cx));
-        for panel in reviews {
-            self.reopen_review_panel(&panel, cx);
-        }
+        self.reopen_review_panels(&reviews, cx);
     }
 
     fn restore_home_tabs(
@@ -868,9 +890,13 @@ impl Threadbear {
         place: &Place,
         cx: &mut Context<Self>,
     ) -> Vec<String> {
+        let before = layout.clone();
         apply_home_tabs(layout, &place.home_tabs(), |id| {
-            id == HIGHLIGHTS || self.panel_available(id, cx)
+            (id == HIGHLIGHTS || self.panel_available(id, cx))
+                && crate::review_window::review_panel_thread(id)
+                    .is_none_or(|thread| crate::review_window::review_pane_is_pending(thread, cx))
         });
+        self.thread_panels.note_reviews_away(&before, layout);
         let reviews: Vec<String> = layout
             .group(HOME_PANE)
             .map(|group| {
@@ -942,9 +968,7 @@ impl Threadbear {
         if &layout != self.dock.read(cx).layout() {
             self.dock.update(cx, |m, cx| m.display_context(layout, cx));
         }
-        for panel in restored_reviews {
-            self.reopen_review_panel(&panel, cx);
-        }
+        self.reopen_review_panels(&restored_reviews, cx);
     }
 
     /// The panels for the dump: each thread in a panel of its own, whether
@@ -988,6 +1012,23 @@ pub(crate) fn automation(
         .as_str()
         .ok_or("id is the thread's id, or its start")?;
     let id = app.read(cx).thread_id_from(start)?;
+    // `closePanel`: the same dock close a tab's × or middle-click performs,
+    // for lifecycle specs that aren't about hit-testing the tab strip.
+    if let Some(panel) = cmd["closePanel"].as_str() {
+        let panel = if panel.starts_with("threadbear.") {
+            panel.to_owned()
+        } else {
+            format!("threadbear.{panel}")
+        };
+        if !app.read(cx).dock.read(cx).layout().contains(&panel) {
+            return Err(format!("{panel} isn't in the layout"));
+        }
+        app.update(cx, |t, cx| {
+            t.dock.update(cx, |m, cx| m.close(&panel, cx));
+        });
+        window.render_frame(cx);
+        return Ok(serde_json::json!(format!("ok closed {panel}")));
+    }
     match cmd["cmd"].as_str() {
         Some("move-to-main") => {
             app.update(cx, |t, cx| t.move_to_main_panel(id.clone(), window, cx))
@@ -1143,6 +1184,37 @@ mod home_tests {
         apply_home_tabs(&mut layout, &thread_a, |_| true);
         assert_eq!(home_tabs(&layout), Some(thread_a));
         assert_eq!(layout.group(HOME_PANE).unwrap().selected, FILES);
+    }
+
+    #[test]
+    fn replacing_home_tabs_marks_a_review_as_away() {
+        let review = "threadbear.review:thread-a".to_owned();
+        let mut layout = crate::shell::default_layout();
+        layout.add(&review, DockDrop::tab(HOME_PANE));
+        let before = layout.clone();
+        apply_home_tabs(
+            &mut layout,
+            &HomeTabs {
+                panels: vec![HIGHLIGHTS.into()],
+                selected: HIGHLIGHTS.into(),
+                ..Default::default()
+            },
+            |_| true,
+        );
+        let mut panels = ThreadPanels::default();
+        panels.note_reviews_away(&before, &layout);
+        assert!(panels.reviews_away.contains("thread-a"));
+    }
+
+    #[test]
+    fn hiding_home_tabs_marks_a_review_as_away() {
+        let review = "threadbear.review:thread-a".to_owned();
+        let mut layout = crate::shell::default_layout();
+        layout.add(&review, DockDrop::tab(HOME_PANE));
+        let mut panels = ThreadPanels::default();
+        panels.hide_home_tabs(&mut layout);
+        assert!(!layout.contains(&review));
+        assert!(panels.reviews_away.contains("thread-a"));
     }
 
     #[test]

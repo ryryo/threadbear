@@ -1059,7 +1059,6 @@ impl Threadbear {
                 })
                 .cloned()
                 .collect();
-            self.thread_panels.hiding_panels = true;
             self.thread_panels.hide_home_tabs(&mut layout);
             for panel in &open {
                 layout.close(panel);

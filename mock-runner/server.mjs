@@ -904,8 +904,8 @@ const startedAt = iso();
 // resumeThreadId?, requestedAt, waitingFor: string[] }.
 let pendingRestart;
 // A runner on a loaded Mac (mock.slow): `ms` holds threads.send,
-// threads.create and threads.update that long before they're handled, as
-// a stalled event loop does; `queueMs` answers threads.send at once but
+// threads.create, threads.update and reviews.respond that long before
+// they're handled, as a stalled event loop does; `queueMs` answers threads.send at once but
 // starts its turn (and its user.message) that much later, as a message
 // queued behind a running turn is. Both 0 by default.
 let slow = { ms: 0, queueMs: 0 };
@@ -1021,7 +1021,7 @@ async function handle(client, { id, method, params = {} }) {
     // Not the specs' own mock.* calls: they set up a scenario in order, and a
     // real runner never sees them.
     if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
-    if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update'].includes(method)) {
+    if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update', 'reviews.respond'].includes(method)) {
       await new Promise((resolve) => setTimeout(resolve, slow.ms));
     }
     // If the client disconnected or the runner restarted while this delayed

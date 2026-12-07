@@ -3,13 +3,22 @@
 // dump's `reviewPane` says what it shows, and the message box's chips are
 // `composer.reviewPicks` and `composer.reviewAt`.
 import assert from 'node:assert/strict';
-import { Then, When } from '@cucumber/cucumber';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Given, Then, When } from '@cucumber/cucumber';
 import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Pane = { review: string; status: string; option?: string | null; recommended?: string | null; shot: number; marks: boolean; picked: string[]; showing: boolean; page: boolean; error?: string | null };
 const pane = (d: Dump) => (d as { reviewPane?: Pane | null }).reviewPane ?? null;
 const box = (d: Dump) => d.composer as { reviewPicks?: string[]; reviewAt?: string };
+
+Given('the runner takes its time to answer reviews', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'slow', params: { ms: 2500 } });
+});
+
+When('the delayed review answer lands', async function (this: ThreadbearWorld) {
+  await delay(3000);
+});
 
 // The bar's tooltips (review_window/pane.rs).
 const MARKS_ON = "Hide the agent's marks. One still shows while you point at its note";
@@ -81,12 +90,26 @@ When('I open the comparison window from the review\'s bar', async function (this
   await this.app.do({ cmd: 'click', tip: WINDOW });
 });
 
+When('I close the review tab beside the thread', async function (this: ThreadbearWorld) {
+  await this.until('the review beside the thread', (d) => pane(d) !== null);
+  const thread = (await this.app.dump()).selection?.id;
+  assert.ok(thread, 'no thread open');
+  await this.app.do({ cmd: 'open-panel', id: thread, closePanel: `review:${thread}` });
+});
+
 Then('{string} is marked recommended in the review beside the thread', async function (this: ThreadbearWorld, id: string) {
   await this.until(`${id} marked recommended on the strip`, (d) => pane(d)?.recommended === id);
 });
 
 Then('the review beside the thread is closed', async function (this: ThreadbearWorld) {
-  await this.until('the review beside the thread closed', (d) => pane(d) === null);
+  await this.until('the review beside the thread closed', (d) => pane(d) == null);
+});
+
+Then('the review tab is open but not showing', async function (this: ThreadbearWorld) {
+  await this.until('the review tab open behind another tab', (d) => {
+    const thread = d.selection?.id;
+    return thread !== undefined && (d.dock ?? '').includes(`review:${thread}`) && pane(d)?.showing === false;
+  });
 });
 
 const dockWidths = (d: Dump): { threads: number; side: number } | null => {

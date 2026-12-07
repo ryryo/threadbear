@@ -42,9 +42,9 @@ mod pane;
 mod parts;
 pub(crate) use band::inline_note;
 pub(crate) use pane::{
-    is_open as review_pane_is_open, panel_thread as review_panel_thread,
-    receive_event as review_pane_event, set_on as set_review_pane_on, sweep as sweep_review_panes,
-    EXPERIMENT as REVIEW_PANE,
+    is_open as review_pane_is_open, is_pending as review_pane_is_pending,
+    panel_thread as review_panel_thread, receive_event as review_pane_event,
+    set_on as set_review_pane_on, sweep as sweep_review_panes, EXPERIMENT as REVIEW_PANE,
 };
 mod reply_pictures;
 mod stage;
