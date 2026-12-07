@@ -1100,8 +1100,8 @@ export class Runner {
   // Accounts whose CLI has been asked for its models (or is being asked).
   probed = new Set<string>();
   private modelProbes = new Map<string, Promise<void>>();
-  private modelProbeCounts = new Map<string, number>();
-  private modelProbedAt = new Map<string, number>();
+  private modelProbeAttempts = new Map<string, number>();
+  private modelProbeCompletedAt = new Map<string, number>();
   private modelProbeFailures = new Map<string, number>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1415,8 +1415,6 @@ export class Runner {
         });
         const list = await Promise.race([models(account, abort.signal), deadline]);
         this.modelProbeFailures.delete(account.id);
-        this.modelProbeCounts.set(account.id, (this.modelProbeCounts.get(account.id) ?? 0) + 1);
-        this.modelProbedAt.set(account.id, this.clock.now());
         this.learnAccount(account.id, { models: list });
       } catch (e) {
         // A temporary read failure isn't a permanent fact about the login:
@@ -1432,6 +1430,10 @@ export class Runner {
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
       } finally {
         timer?.cancel();
+        if (account.provider === 'codex') {
+          this.modelProbeAttempts.set(account.id, (this.modelProbeAttempts.get(account.id) ?? 0) + 1);
+          this.modelProbeCompletedAt.set(account.id, this.clock.now());
+        }
         this.modelProbes.delete(account.id);
       }
     });
@@ -1618,10 +1620,10 @@ export class Runner {
       list
         .filter((a) => {
           if (a.provider !== 'codex' || !this.probed.has(a.id)) return false;
-          const count = this.modelProbeCounts.get(a.id) ?? 0;
-          const at = this.modelProbedAt.get(a.id);
-          if (!count || at === undefined) return false;
-          return now - at >= (count === 1 ? CODEX_MODEL_FIRST_RECHECK_MS : CODEX_MODEL_REFRESH_MS);
+          const attempts = this.modelProbeAttempts.get(a.id) ?? 0;
+          const at = this.modelProbeCompletedAt.get(a.id);
+          if (!attempts || at === undefined) return false;
+          return now - at >= (attempts === 1 ? CODEX_MODEL_FIRST_RECHECK_MS : CODEX_MODEL_REFRESH_MS);
         })
         .map((a) => a.id),
     );

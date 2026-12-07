@@ -585,6 +585,33 @@ test('codex reads its models again as the CLI catalog refreshes', async () => {
   assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
 });
 
+test('a failed codex model read is retried on the same cadence, not every sweep', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  h.codex.models = async (a) => {
+    reads.push(a.id);
+    if (reads.length === 1) return [luna];
+    throw new Error('codex did not answer');
+  };
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(30 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main'], 'a failed follow-up does not run every account sweep');
+  h.clock.advance(4 * 60 * SEC + 20 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
+});
+
 test('accounts.updated: the first at once, then at most every 5 s, ending on the latest list', () => {
   let onUsage: (ids: string[]) => void = () => {};
   const usage: UsageSink = { record() {}, onChange: (fn) => ((onUsage = fn), () => {}) };
