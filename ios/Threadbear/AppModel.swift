@@ -2533,20 +2533,29 @@ final class AppModel {
 
     private func register(_ hex: String) {
         guard let backend, !isFake else { return }
+        let generation = connectionGeneration
         // A development-signed build (every install-phone.sh build) talks to
         // APNs' sandbox; an App Store build would say production.
         let environment = Bundle.main.object(forInfoDictionaryKey: "ThreadbearAPSEnvironment") as? String == "production"
             ? "production" : "sandbox"
         Task {
+            guard connectionGeneration == generation else { return }
             // The relay key goes to a backend that takes it (API 4); an older
             // one would refuse the extra argument.
-            if apiVersion == nil, let identity = try? await backend.me() { apiVersion = identity.effectiveUpstreamApiVersion; forkCapabilities = identity.resolvedForkCapabilities() }
+            if apiVersion == nil, let identity = try? await backend.me() {
+                guard connectionGeneration == generation else { return }
+                apiVersion = identity.effectiveUpstreamApiVersion
+                forkCapabilities = identity.resolvedForkCapabilities()
+            }
+            guard connectionGeneration == generation else { return }
             let pushKey = (apiVersion ?? 0) >= BackendCompatibility.pushKeyAPIVersion ? PushKeyStore.loadOrCreate()?.base64EncodedString() : nil
             let locale = hasForkCapability(ForkBackendCapability.notificationLocale) ? Bundle.main.preferredLocalizations.first : nil
             do { try await backend.registerDevice(apnsToken: hex, environment: environment, pushKey: pushKey, locale: locale) } catch {
+                guard connectionGeneration == generation else { return }
                 self.lastError = "Couldn't turn on notifications: \(error.localizedDescription)"
                 return
             }
+            guard connectionGeneration == generation else { return }
             // A backend before API 3 has no setting; it notifies every time.
             try? await backend.setNotifications(apnsToken: hex, notify: self.notifyMode)
         }
