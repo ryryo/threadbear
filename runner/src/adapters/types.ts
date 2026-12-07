@@ -260,8 +260,11 @@ export interface SessionSink {
   output(o: AdapterOutput): void;
   requestApproval(req: ToolApprovalRequest): Promise<ToolApprovalAnswer>;
   requestQuestion(req: QuestionRequest): Promise<QuestionAnswer>;
-  // The CLI process is gone (input ended, crashed or killed).
-  exited(error?: Error): void;
+  // The CLI process is gone (input ended, crashed or killed). unreceived:
+  // the messages sent to it that it never took (held for its next turn,
+  // or the turn's own before its prompt went), which the runner saves for
+  // the next message as it does after Stop (Runner.onExited).
+  exited(error?: Error, unreceived?: string[]): void;
 }
 
 // id is the runner's turnId; the CLI echoes it so its turns can be told
@@ -283,11 +286,20 @@ export class SessionUsageLimitError extends Error {
   override name = 'SessionUsageLimitError';
 }
 
+// A CLI that exits before returning a TurnResult (or is stopped after a
+// network- or sleep-caused stall) can still report a lost connection.
+export class SessionNetworkError extends Error {
+  override name = 'SessionNetworkError';
+}
+
 export interface AgentSession {
   // Starts a turn, or, sent while one runs, goes into it (steering): the
   // CLI then lists it in TurnResult.answered or counts it in queuedTurns.
   send(input: UserInput): void;
   interrupt(): Promise<void>;
+  // The Mac woke from sleep (ClockJumpWatch): active turns can treat the
+  // jump as a network disruption rather than a normal silence stall.
+  onClockJump?(gapMs: number): void;
   setModel(model: string | undefined): Promise<void>;
   setEffort(effort: EffortLevel | undefined): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;

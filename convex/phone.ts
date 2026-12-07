@@ -23,6 +23,13 @@ import { HEADS_MARK } from './projectHeads';
 import { badProjectTask, TASK_NUMBER_MAX, TASK_TITLE_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { notesOf } from './projectNotes';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import {
+  artifactAccessRequestItem,
+  artifactAccessResolveAction,
+  artifactAccessResolveResult,
+  listPendingArtifactAccessRequests,
+  resolveArtifactAccessRequest as settleArtifactAccessRequest,
+} from './artifacts';
 
 // A runner not heard from for this long is offline, and a command with no
 // runnerId goes to the main one still online (mainRunner).
@@ -483,11 +490,11 @@ export const requestPicture = mutation({
   args: { token: v.string(), threadId: v.string(), seq: v.number(), index: v.number() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, seq, index }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(index) || seq < 0 || index < 0 || index > 100) throw new ConvexError({ kind: 'invalid', message: 'no such picture' });
     const t = await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
     if (!t) throw new ConvexError({ kind: 'notFound', message: 'no such thread' });
-    return queue(ctx, t.runnerId, 'picture', threadId, { seq, index });
+    return queue(ctx, me.id, t.runnerId, 'picture', threadId, { seq, index });
   },
 });
 
@@ -1006,7 +1013,7 @@ export const editBotProfile = mutation({
   args: { token: v.string(), runnerId: v.string(), edit: botProfileEdit },
   returns: v.id('commands'),
   handler: async (ctx, { token, runnerId, edit }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
     if (!row || row.workspace.workspaceId !== edit.workspaceId || row.workspace.epoch !== edit.epoch ||
         !row.workspace.profiles.some(bot => bot.id === edit.botId)) {
@@ -1016,7 +1023,7 @@ export const editBotProfile = mutation({
         (edit.settings.name?.length ?? 0) > 120 || (edit.settings.role?.length ?? 0) > 120) {
       throw new ConvexError({ kind: 'badArgs', message: 'The Bot settings edit is too long.' });
     }
-    return queue(ctx, runnerId, 'botProfileEdit', undefined, edit);
+    return queue(ctx, me.id, runnerId, 'botProfileEdit', undefined, edit);
   },
 });
 
@@ -1024,7 +1031,7 @@ export const actOnBotWorkspace = mutation({
   args: { token: v.string(), runnerId: v.string(), input: botDeviceAction },
   returns: v.id('commands'),
   handler: async (ctx, { token, runnerId, input }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const action = input.action;
     if (action.kind === 'conversation.start') {
       const workspace = await visibleBotWorkspace(ctx, { runnerId, workspaceId: input.workspaceId, epoch: input.epoch });
@@ -1037,7 +1044,7 @@ export const actOnBotWorkspace = mutation({
       if (input.operationId.length === 0 || input.operationId.length > 128) {
         throw new ConvexError({ kind: 'badArgs', message: 'Invalid Bot operation ID.' });
       }
-      return queue(ctx, runnerId, 'botDeviceAction', undefined, input);
+      return queue(ctx, me.id, runnerId, 'botDeviceAction', undefined, input);
     }
     const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
     const workspace = row?.workspace;
@@ -1055,7 +1062,7 @@ export const actOnBotWorkspace = mutation({
     if (input.operationId.length > 128 || ('text' in action && action.text.length > (action.kind === 'group.post' ? 30_000 : 300))) {
       throw new ConvexError({ kind: 'badArgs', message: 'The Bot action is too long.' });
     }
-    return queue(ctx, runnerId, 'botDeviceAction', undefined, input, botNoteCommand(input));
+    return queue(ctx, me.id, runnerId, 'botDeviceAction', undefined, input, botNoteCommand(input));
   },
 });
 
@@ -1132,10 +1139,10 @@ export const schedule = mutation({
   args: { token: v.string(), scheduleId: v.string(), action: v.union(v.literal('pause'), v.literal('resume'), v.literal('run')) },
   returns: v.id('commands'),
   handler: async (ctx, { token, scheduleId, action }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const s = await ctx.db.query('schedules').withIndex('by_scheduleId', (q) => q.eq('id', scheduleId)).unique();
     if (!s) throw new ConvexError({ kind: 'notFound', message: 'no such schedule' });
-    return queue(ctx, s.runnerId, 'schedule', undefined, { scheduleId, action });
+    return queue(ctx, me.id, s.runnerId, 'schedule', undefined, { scheduleId, action });
   },
 });
 
@@ -1151,7 +1158,7 @@ export const send = mutation({
     const t = await findThread(ctx, threadId);
     const photoArgs = await commandImages(ctx, me.id, images);
     const videoArgs = await commandVideos(ctx, me.id, videos, images?.length ?? 0);
-    return queue(ctx, t.runnerId, 'send', threadId, { text, ...(answers?.length ? { answers } : {}), ...photoArgs, ...videoArgs });
+    return queue(ctx, me.id, t.runnerId, 'send', threadId, { text, ...(answers?.length ? { answers } : {}), ...photoArgs, ...videoArgs });
   },
 });
 
@@ -1181,13 +1188,18 @@ export const waiting = query({
 // Takes back a message the runner hasn't taken yet (API 57). false once it
 // has: sync:takeCommand and this both check `pending` in one transaction, so
 // only one of them wins. The photos and videos go too, as nothing will fetch them now.
+// Only the token that sent it may (issuerTokenId): every token sees a thread's
+// waiting messages, and another's cancel would drop its words and photos. A
+// row from before issuerTokenId (7 Dec 2026) has no sender to match, so no
+// token can take it back; it runs, or expires, as before.
 export const cancel = mutation({
   args: { token: v.string(), commandId: v.id('commands') },
   returns: v.boolean(),
   handler: async (ctx, { token, commandId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const c = await ctx.db.get(commandId);
     if (!c || c.kind !== 'send' || c.args?.from === 'mac' || c.state !== 'pending') return false;
+    if (c.issuerTokenId !== me.id) throw new ConvexError({ kind: 'forbidden', message: 'Only the device that sent this message can take it back.' });
     if ((await commandMachine.send(ctx, commandId, { type: 'CANCEL' })).status !== 'done') return false;
     await ctx.db.patch(commandId, { note: 'Cancelled', args: finishedArgs(c.args) });
     await endCommandFiles(ctx, commandId);
@@ -1203,10 +1215,10 @@ export const press = mutation({
   args: { token: v.string(), threadId: v.string(), buttonId: v.string() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, buttonId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (!/^[a-z0-9]{8}$/.test(buttonId)) throw new ConvexError({ kind: 'invalid', message: 'no such button' });
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'press', threadId, { buttonId });
+    return queue(ctx, me.id, t.runnerId, 'press', threadId, { buttonId });
   },
 });
 
@@ -1217,9 +1229,9 @@ export const slashCommands = mutation({
   args: { token: v.string(), threadId: v.string() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'slashCommands', threadId, {});
+    return queue(ctx, me.id, t.runnerId, 'slashCommands', threadId, {});
   },
 });
 
@@ -1252,10 +1264,10 @@ export const designReviews = mutation({
   args: { token: v.string(), threadId: v.string(), reviewId: v.optional(v.string()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, reviewId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (reviewId !== undefined && !/^[a-zA-Z0-9-]{1,200}$/.test(reviewId)) throw new ConvexError('Invalid review id.');
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'designReviews', threadId, reviewId ? { reviewId } : {});
+    return queue(ctx, me.id, t.runnerId, 'designReviews', threadId, reviewId ? { reviewId } : {});
   },
 });
 
@@ -1312,7 +1324,7 @@ export const respondReview = mutation({
     let next = 0;
     const sent = marks?.length ? { marks: marks.map(({ storageId, ...m }) => ({ ...m, ...(storageId ? { image: next++ } : {}) })) } : {};
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respondReview', threadId, { reviewId, revision, draft: { ...draft, ...sent }, ...images });
+    return queue(ctx, me.id, t.runnerId, 'respondReview', threadId, { reviewId, revision, draft: { ...draft, ...sent }, ...images });
   },
 });
 
@@ -1323,9 +1335,9 @@ export const interrupt = mutation({
   args: { token: v.string(), threadId: v.string() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'interrupt', threadId, {});
+    return queue(ctx, me.id, t.runnerId, 'interrupt', threadId, {});
   },
 });
 
@@ -1333,9 +1345,9 @@ export const respond = mutation({
   args: { token: v.string(), threadId: v.string(), approvalId: v.string(), decision: v.union(v.literal('allow'), v.literal('allowAlways'), v.literal('deny')), message: v.optional(v.string()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, approvalId, decision, message }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respond', threadId, { approvalId, decision, ...(message ? { message } : {}) });
+    return queue(ctx, me.id, t.runnerId, 'respond', threadId, { approvalId, decision, ...(message ? { message } : {}) });
   },
 });
 
@@ -1346,9 +1358,9 @@ export const answer = mutation({
   args: { token: v.string(), threadId: v.string(), approvalId: v.string(), answers: v.record(v.string(), v.string()), message: v.optional(v.string()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, approvalId, answers, message }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respond', threadId, { approvalId, decision: 'answered', answers, message: message ?? Object.values(answers).join('; ') });
+    return queue(ctx, me.id, t.runnerId, 'respond', threadId, { approvalId, decision: 'answered', answers, message: message ?? Object.values(answers).join('; ') });
   },
 });
 
@@ -1365,10 +1377,10 @@ export const secret = mutation({
   },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, approvalId, sealed, decline }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (!decline && !sealed) throw new Error('sealed or decline is required');
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'respond', threadId, decline ? { approvalId, decision: 'deny', secret: true } : { approvalId, decision: 'answered', secret: true, sealed });
+    return queue(ctx, me.id, t.runnerId, 'respond', threadId, decline ? { approvalId, decision: 'deny', secret: true } : { approvalId, decision: 'answered', secret: true, sealed });
   },
 });
 
@@ -1397,7 +1409,7 @@ export const update = mutation({
   },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, change }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     if (
       !('snooze' in change || 'wake' in change || 'archive' in change || 'unarchive' in change || 'markSeen' in change || 'title' in change || 'star' in change) &&
       change.accountId === undefined &&
@@ -1412,7 +1424,7 @@ export const update = mutation({
       const existing = await existingMarkSeen(ctx, t);
       if (existing) return existing;
     }
-    return queue(ctx, t.runnerId, 'update', threadId, change);
+    return queue(ctx, me.id, t.runnerId, 'update', threadId, change);
   },
 });
 
@@ -1446,6 +1458,25 @@ async function existingMarkSeen(ctx: QueryCtx, t: Doc<'threads'>) {
   return undefined;
 }
 
+// Pending visitor requests to view private hosted HTML pages (API 129).
+export const artifactAccessRequests = query({
+  args: { token: v.string() },
+  returns: v.array(artifactAccessRequestItem),
+  handler: async (ctx, { token }) => {
+    await checkPhoneToken(ctx, token);
+    return listPendingArtifactAccessRequests(ctx);
+  },
+});
+
+export const resolveArtifactAccessRequest = mutation({
+  args: { token: v.string(), id: v.string(), action: artifactAccessResolveAction, expectedUpdatedAt: v.optional(v.number()) },
+  returns: artifactAccessResolveResult,
+  handler: async (ctx, { token, id, action, expectedUpdatedAt }) => {
+    await checkPhoneToken(ctx, token);
+    return settleArtifactAccessRequest(ctx, { id, action, ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
+  },
+});
+
 // Shares the thread by link, stops sharing it, or gives it a new link
 // (API 8; docs/website.md, "Sharing"), from the website. The runner
 // applies it as the Mac app's share button does.
@@ -1453,9 +1484,9 @@ export const share = mutation({
   args: { token: v.string(), threadId: v.string(), access: v.union(v.literal('off'), v.literal('link')), newLink: v.optional(v.boolean()) },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, access, newLink }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'share', threadId, { access, ...(newLink ? { newLink: true } : {}) });
+    return queue(ctx, me.id, t.runnerId, 'share', threadId, { access, ...(newLink ? { newLink: true } : {}) });
   },
 });
 
@@ -1470,7 +1501,7 @@ export const create = mutation({
     const target = runnerId ? await knownRunner(ctx, runnerId) : await mainRunner(ctx);
     const photoArgs = await commandImages(ctx, me.id, images);
     const videoArgs = await commandVideos(ctx, me.id, videos, images?.length ?? 0);
-    return queue(ctx, target, 'create', undefined, { text, ...(cwd ? { cwd } : {}), ...(accountId ? { accountId } : {}), ...(poolId ? { poolId } : {}), ...(poolId && provider ? { provider } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...photoArgs, ...videoArgs });
+    return queue(ctx, me.id, target, 'create', undefined, { text, ...(cwd ? { cwd } : {}), ...(accountId ? { accountId } : {}), ...(poolId ? { poolId } : {}), ...(poolId && provider ? { provider } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...photoArgs, ...videoArgs });
   },
 });
 
@@ -1663,9 +1694,9 @@ export const loadEarlier = mutation({
   args: { token: v.string(), threadId: v.string(), beforeSeq: v.number() },
   returns: v.id('commands'),
   handler: async (ctx, { token, threadId, beforeSeq }) => {
-    await checkPhoneToken(ctx, token);
+    const me = await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
-    return queue(ctx, t.runnerId, 'page', threadId, { beforeSeq });
+    return queue(ctx, me.id, t.runnerId, 'page', threadId, { beforeSeq });
   },
 });
 
@@ -1689,10 +1720,11 @@ export const registerDevice = mutation({
   // and webPush has the subscription's p256dh and auth, base64url.
   args: { token: v.string(), apnsToken: v.string(), environment: v.union(v.literal('sandbox'), v.literal('production')), pushKey: v.optional(v.string()), platform: v.optional(v.union(v.literal('android'), v.literal('webpush'))), webPush: v.optional(v.object({ p256dh: v.string(), auth: v.string() })), locale: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { token, apnsToken, environment, pushKey, platform, webPush, locale }) => {
+  handler: async (ctx, { token, apnsToken: given, environment, pushKey, platform, webPush, locale }) => {
     if (pushKey !== undefined && !/^[A-Za-z0-9+/]{43}=$/.test(pushKey)) throw new ConvexError({ kind: 'invalid', message: 'pushKey must be base64 of 32 bytes' });
+    const apnsToken = pushAddress(given, platform);
     if (platform === 'webpush') {
-      const problem = endpointProblem(apnsToken);
+      const problem = endpointProblem(given) ?? endpointProblem(apnsToken);
       if (problem) throw new ConvexError({ kind: 'invalid', message: `apnsToken must be a public https UnifiedPush endpoint (it's ${problem})` });
       if (!webPush || !P256DH.test(webPush.p256dh) || !AUTH_SECRET.test(webPush.auth)) throw new ConvexError({ kind: 'invalid', message: 'webPush needs p256dh (65 bytes) and auth (16 bytes), base64url' });
     } else if (webPush) {
@@ -1701,10 +1733,27 @@ export const registerDevice = mutation({
       if (!FCM_TOKEN.test(apnsToken)) throw new ConvexError({ kind: 'invalid', message: 'apnsToken must be the phone\'s Firebase token' });
     } else if (!APNS_TOKEN.test(apnsToken)) throw new ConvexError({ kind: 'invalid', message: 'apnsToken must be the device token in hex' });
     const t = await checkPhoneToken(ctx, token);
-    const existing = await ctx.db
+    const found = await ctx.db
       .query('devices')
       .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
       .unique();
+    // A row whose token is revoked, expired or gone (or an old one with no
+    // token) gets no pushes (pushTargets.ts) and nobody can use it: it counts
+    // as no registration, and a new one starts afresh, keeping none of it.
+    const owner = found?.tokenId && found.tokenId !== t.id ? await ctx.db.get('tokens', found.tokenId) : null;
+    const existing = found && (found.tokenId === t.id || (owner && !owner.revokedAt && owner.expiresAt >= Date.now())) ? found : null;
+    // A live token's registration moves to this one only with proof it's the
+    // same install: the pushKey it registered with, made on the phone and
+    // kept in its keychain, which no query returns. And only forward, to a
+    // token paired after it, as re-pairing a phone does: an older pairing
+    // (a late registration from before the re-pair) can't take it back.
+    // Knowing the push address alone isn't enough: that let any token take a
+    // phone's pushes over.
+    if (existing && owner) {
+      const me = await ctx.db.get('tokens', t.id);
+      const proven = existing.pushKey !== undefined && pushKey !== undefined && sameSecret(pushKey, existing.pushKey);
+      if (!proven || !me || me._creationTime <= owner._creationTime) throw new ConvexError({ kind: 'forbidden', message: 'this push address is registered to another pairing' });
+    }
     const key = pushKey ?? existing?.pushKey;
     const language = locale === undefined ? existing?.locale : pushLocale(locale);
     const row = { apnsToken, environment, tokenName: t.name, tokenId: t.id, updatedAt: Date.now(), ...(existing?.notify ? { notify: existing.notify } : {}), ...(key ? { pushKey: key } : {}), ...(language ? { locale: language } : {}), ...(platform ? { platform } : {}), ...(webPush ? { webPush } : {}) };
@@ -1718,7 +1767,7 @@ export const registerDevice = mutation({
       const over = mine.length - MAX_DEVICES_PER_TOKEN + 1;
       if (over > 0) for (const old of mine.slice(0, over)) await ctx.db.delete(old._id);
     }
-    if (existing) await ctx.db.replace(existing._id, row);
+    if (found) await ctx.db.replace(found._id, row);
     else await ctx.db.insert('devices', row);
     return null;
   },
@@ -1770,11 +1819,7 @@ export const setNotifications = mutation({
   args: { token: v.string(), apnsToken: v.string(), notify: v.union(v.literal('away'), v.literal('always'), v.literal('off')) },
   returns: v.null(),
   handler: async (ctx, { token, apnsToken, notify }) => {
-    await checkPhoneToken(ctx, token);
-    const row = await ctx.db
-      .query('devices')
-      .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
-      .unique();
+    const row = await myDevice(ctx, await checkPhoneToken(ctx, token), apnsToken);
     if (!row) throw new ConvexError({ kind: 'notFound', message: 'this phone has not registered for notifications' });
     await ctx.db.patch(row._id, { notify });
     return null;
@@ -1792,18 +1837,53 @@ export const setViewing = mutation({
   args: { token: v.string(), apnsToken: v.string(), threadId: v.string(), open: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { token, apnsToken, threadId, open }) => {
-    await checkPhoneToken(ctx, token);
-    const row = await ctx.db
-      .query('devices')
-      .withIndex('by_apnsToken', (q) => q.eq('apnsToken', apnsToken))
-      .unique();
-    // Not registered for notifications: nothing to hold back.
+    const row = await myDevice(ctx, await checkPhoneToken(ctx, token), apnsToken);
+    // Not registered for notifications (by this token): nothing to hold back.
     if (!row) return null;
     if (open) await ctx.db.patch('devices', row._id, { viewing: { threadId, at: Date.now() } });
     else if (row.viewing?.threadId === threadId) await ctx.db.patch('devices', row._id, { viewing: undefined });
     return null;
   },
 });
+
+// The device row for this push address, if this token registered it. Another
+// token's (or an old row with no token) is as good as none: knowing a phone's
+// push address mustn't let a token turn its notifications off or hold them back.
+async function myDevice(ctx: QueryCtx, me: { id: Id<'tokens'> }, apnsToken: string) {
+  const address = pushAddress(apnsToken);
+  const row = await ctx.db
+    .query('devices')
+    .withIndex('by_apnsToken', (q) => q.eq('apnsToken', address))
+    .unique();
+  return row?.tokenId === me.id ? row : null;
+}
+
+// One spelling per push address, so another token can't register the same
+// phone again under a second row (and its own notify setting) by writing it
+// differently: Apple's hex in lower case, as the iPhone sends it and APNs
+// doesn't mind; a UnifiedPush endpoint as the URL parser writes it, without
+// a fragment. A Firebase token is case-sensitive and stays as it is.
+function pushAddress(address: string, platform?: 'android' | 'webpush'): string {
+  if (platform === 'android') return address;
+  if (platform === 'webpush' || (platform === undefined && /^https:/i.test(address))) {
+    try {
+      const u = new URL(address);
+      u.hash = '';
+      return u.href;
+    } catch {
+      return address;
+    }
+  }
+  return APNS_TOKEN.test(address) ? address.toLowerCase() : address;
+}
+
+// Compares two secrets in time that doesn't depend on where they differ.
+function sameSecret(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 
 async function findThread(ctx: QueryCtx, threadId: string) {
   const t = await ctx.db
@@ -1886,14 +1966,16 @@ async function knownRunner(ctx: QueryCtx, runnerId: string): Promise<string> {
 // what the runner's own pendingCommands reads. One that waits too long goes
 // (sync:pruneFiles, COMMAND_KEEP_MS). Its photos are recorded in commandFiles
 // so a delete elsewhere sees they're still on their way (sync.ts storageInUse).
-async function queue(ctx: MutationCtx, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'botProfileEdit' | 'botDeviceAction', threadId: string | undefined, args: Record<string, unknown>, botNote?: Doc<'commands'>['botNote']) {
+// `issuer`: the phone or browser token that asked, kept on the row as
+// issuerTokenId so only that token can take it back (cancel).
+async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'botProfileEdit' | 'botDeviceAction', threadId: string | undefined, args: Record<string, unknown>, botNote?: Doc<'commands'>['botNote']) {
   let n = 0;
   let bytes = docBytes(args);
   for await (const c of ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', runnerId).eq('state', 'pending'))) {
     bytes += docBytes(c);
     if (++n >= WAITING_PER_RUNNER || bytes > WAITING_BYTES_PER_RUNNER) throw new ConvexError({ kind: 'tooMany', message: 'Too much is waiting for that runner: it takes it when it next comes online.' });
   }
-  const commandId = await queued(ctx, { runnerId, ...(threadId ? { threadId } : {}), kind, args, createdAt: Date.now(),
+  const commandId = await queued(ctx, { runnerId, ...(threadId ? { threadId } : {}), kind, args, issuerTokenId: issuer, createdAt: Date.now(),
     ...(kind === 'botDeviceAction' ? { botDeviceReceiptVersion: 1 } : {}), ...(botNote ? { botNote } : {}) });
   for (const storageId of new Set(commandStorageIds(args))) await ctx.db.insert('commandFiles', { storageId, commandId });
   return commandId;

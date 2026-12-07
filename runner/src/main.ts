@@ -678,6 +678,8 @@ async function main(): Promise<void> {
         extraGuidance: () => richGuidance(),
         dataDir: cfg.home,
         mcpServers: sessionMcpServers,
+        reachable: (provider, model) => runner.reachable(provider, model),
+        hadNetworkDisruptionSince: (sinceMs) => runner.hadNetworkDisruptionSince(sinceMs),
       }),
     ]),
   );
@@ -847,6 +849,7 @@ async function main(): Promise<void> {
         }),
     }),
     projects,
+    crossThreadOn: () => !box && experimentOn(cfg.home, 'crossThreadSharing'),
     atMac: () => atMac,
     config: cfg,
     store,
@@ -1068,6 +1071,7 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
     home: cfg.home,
+    crossThread: { on: () => !box && experimentOn(cfg.home, 'crossThreadSharing') },
     vault: {
       on: () => vaultOn(),
       read: (rel) => memoryVault.read(rel),
@@ -1374,6 +1378,7 @@ async function main(): Promise<void> {
     virtualRunners: () => !box && experimentOn(cfg.home, 'virtualRunners'),
     followProblem: () => (updaterReady ? updater.status().followProblem : undefined),
     updateFailed: () => reportedFailure(),
+    onNetworkError: () => runner.noteNetworkDisruption(),
     // A thread past a move's switch is the other runner's: never written
     // from here again (runner/moves.ts).
     runner: {
@@ -1541,9 +1546,13 @@ async function main(): Promise<void> {
     onJump: (gapMs) => {
       log.info('the clock jumped: reconnecting', { gapMs });
       sync.reconnectNow('clock jumped');
+      runner.onClockJump(gapMs);
       // Not a box's save hold: only the backend lets that go (box-save.ts SaveHold).
     },
   });
+  runner.checkClockJump = () => {
+    clockJumps.tick();
+  };
   // Counts only, and off unless runner.json asks (src/secret-check.ts).
   const secretCheck = new SecretCheck({ home: cfg.home, enabled: cfg.secretCheck === true, log });
   if (secretCheck.on) {
@@ -2094,6 +2103,17 @@ async function main(): Promise<void> {
     }
     const source = crypto.createHash('sha256').update(p.path).digest('hex');
     return artifactWatches.watch(p.path, source, p.view, p.on !== false);
+  };
+  methods['artifacts.accessRequests'] = () => ({ requests: sync.artifactAccessRequests() });
+  methods['artifacts.resolveAccessRequest'] = (p) => {
+    if (typeof p.id !== 'string' || !p.id || p.id.length > 128) {
+      throw new RpcError(ErrorCode.badParams, 'Give the access request id.');
+    }
+    if (p.action !== 'makePublic' && p.action !== 'ignore') {
+      throw new RpcError(ErrorCode.badParams, 'Choose makePublic or ignore.');
+    }
+    const expectedUpdatedAt = typeof p.expectedUpdatedAt === 'number' && Number.isFinite(p.expectedUpdatedAt) ? p.expectedUpdatedAt : undefined;
+    return sync.resolveArtifactAccessRequest(p.id, p.action, expectedUpdatedAt);
   };
   methods['artifacts.manage'] = (p) => {
     if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {

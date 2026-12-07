@@ -584,10 +584,19 @@
 //    than one call may read (Daybreak 230); without it, the old answers,
 //    bounded for a runner key. A runner key's project tasks are capped in rows
 //    and bytes, a task past them answered `full` by putProjectTasks (231).
+// 129: visitor access requests on private hosted HTML pages
+//    (`artifactAccessRequests` table, `/a/<slug>/access-request`,
+//    `/a/<slug>/access-status`, sync:artifactAccessRequests,
+//    sync:resolveArtifactAccessRequest, phone:artifactAccessRequests,
+//    phone:resolveArtifactAccessRequest).
 // Note: Pocket and Quick Ask were removed without bumping API_VERSION;
 // `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
 // legacy stubs for older mobile clients.
-// 129: phone:registerDevice accepts an optional locale for push notifications.
+// Note: since 7 Dec 2026 (Daybreak 240, 241), with no bump as no client asks
+// for anything new: phone:cancel refuses another token's send, and
+// phone:registerDevice, setNotifications and setViewing another token's phone
+// (registerDevice moves one with its pushKey).
+// 129 (this fork): phone:registerDevice accepts an optional locale for push notifications.
 // 130: native Bot schedule targets and compare-and-save for owned Bot schedules.
 // 131: owner-readable Bot workspace projection and commands.
 // 132: Bot workspace ownership, destination Project preview, staged Thread

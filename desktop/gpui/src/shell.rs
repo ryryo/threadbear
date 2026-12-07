@@ -83,18 +83,21 @@ pub(crate) struct NavPlace {
     pub(crate) project: Option<String>,
 }
 
-/// How many archives ⌘Z can take back, newest first: a run of archiving
-/// down the Inbox, with room to change your mind about the last few.
+/// How many archives and hibernates ⌘Z can take back, newest first: a run
+/// of putting threads away down the Inbox, with room to change your mind
+/// about the last few.
 pub(crate) const ARCHIVE_UNDO_DEPTH: usize = 7;
 
-/// "Archived" and the thread's name, floating over the main panel with Undo
-/// (`ArchivedNote`).
+/// "Archived" (or "Hibernated") and the thread's name, floating over the
+/// main panel with Undo (`ArchivedNote`).
 #[derive(Clone, Debug)]
 pub(crate) struct ArchivedNote {
     pub(crate) id: u64,
     pub(crate) thread: String,
     pub(crate) title: String,
     pub(crate) was_open: bool,
+    /// Put to sleep rather than archived: Undo wakes it.
+    pub(crate) hibernated: bool,
 }
 
 /// Next Inbox Thread with nowhere to go (`InboxEndNote`).
@@ -439,6 +442,7 @@ actions!(
         ShowScheduled,
         ShowProjects,
         ShowLibrarian,
+        ShowRecipes,
         ShowHibernating,
         ShowArchived,
         OpenSettings,
@@ -575,6 +579,7 @@ commands!(
         ShowLibrarian,
         Some(ShortcutCommand::ShowLibrarian)
     ),
+    (ShowRecipes, ShowRecipes, Some(ShortcutCommand::ShowRecipes)),
     (
         ShowHibernating,
         ShowHibernating,
@@ -1069,9 +1074,11 @@ impl Threadbear {
             .update(cx, |m, cx| m.set_layout(default_layout(), cx));
     }
 
-    /// Saves the dock's geometry and independent panels. The home tabs
-    /// themselves are written to desktop-pane.json, per thread.
-    fn layout_for_save(layout: &DockLayout) -> DockLayout {
+    /// The layout as persisted to disk: transient per-thread panels (PRs,
+    /// files, folders, reviews) are omitted so they don't pile up across
+    /// launches, and any temporary review widening is undone in the saved
+    /// copy, while panels Mike dragged out stay saved where he put them.
+    pub(crate) fn layout_for_save(&self, layout: &DockLayout, cx: &App) -> DockLayout {
         let mut saved = layout.clone();
         if let Some(mut group) = showing_home_group(layout) {
             group.panels.retain(|p| {
@@ -1087,6 +1094,7 @@ impl Threadbear {
             }
             saved.replace_group(HOME_PANE, group);
         }
+        self.restore_review_widths(&mut saved, cx);
         saved
     }
 
@@ -1099,7 +1107,8 @@ impl Threadbear {
         self.remember_home_tabs(&layout, cx);
         self.prune_preview_panels(&layout, cx);
         self.review_panels_layout_changed(&layout, cx);
-        self.settings.saved.dock_layout = serde_json::to_value(Self::layout_for_save(&layout)).ok();
+        self.settings.saved.dock_layout =
+            serde_json::to_value(self.layout_for_save(&layout, cx)).ok();
         self.save_settings_soon(cx);
         // A patch panel come into sight goes in ⌘K's Recent.
         self.note_panels_shown(&layout, cx);
@@ -1284,6 +1293,7 @@ impl Threadbear {
             | Command::ShowScheduled
             | Command::ShowProjects
             | Command::ShowLibrarian
+            | Command::ShowRecipes
             | Command::ShowHibernating
             | Command::ShowArchived => {
                 self.unfold_threads(cx);
@@ -1291,6 +1301,10 @@ impl Threadbear {
                     Command::ShowScheduled => self.set_mode(SidebarMode::Scheduled, cx),
                     Command::ShowProjects => self.set_mode(SidebarMode::Projects, cx),
                     Command::ShowLibrarian => self.set_mode(SidebarMode::Librarian, cx),
+                    Command::ShowRecipes => {
+                        let page = self.recipes.open.clone();
+                        self.show_recipes(page, cx);
+                    }
                     Command::ShowHibernating => self.show_folded_section("hibernating", cx),
                     Command::ShowArchived => self.show_folded_section("archived", cx),
                     _ => self.set_mode(SidebarMode::Inbox, cx),
@@ -1693,6 +1707,31 @@ impl Threadbear {
         was_open: bool,
         cx: &mut Context<Self>,
     ) {
+        self.show_put_away_note(thread, title, was_open, false, cx);
+    }
+
+    /// The same note for a thread just hibernated here, from an awake one:
+    /// Undo wakes it. One already asleep is only having its time changed,
+    /// and waking it would be no undo, so it gets none.
+    pub(crate) fn show_hibernated_note(&mut self, thread: &str, cx: &mut Context<Self>) {
+        let Some(t) = self.threads.get(thread) else {
+            return;
+        };
+        if t.snoozed(crate::now_ms()) {
+            return;
+        }
+        let (title, was_open) = (t.title.clone(), self.selected.as_deref() == Some(thread));
+        self.show_put_away_note(thread.to_owned(), title, was_open, true, cx);
+    }
+
+    fn show_put_away_note(
+        &mut self,
+        thread: String,
+        title: String,
+        was_open: bool,
+        hibernated: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.note_counter += 1;
         let id = self.note_counter;
         let note = ArchivedNote {
@@ -1700,6 +1739,7 @@ impl Threadbear {
             thread,
             title,
             was_open,
+            hibernated,
         };
         // Newest last, one entry a thread, the oldest dropped past the depth.
         self.archive_history.retain(|n| n.thread != note.thread);
@@ -1742,21 +1782,25 @@ impl Threadbear {
         self.bring_back(note, window, cx);
     }
 
-    /// ⌘Z: the last thread archived here that's still archived comes back,
-    /// as the note's Undo would, then the one before, up to
+    /// ⌘Z: the last thread archived or hibernated here that's still away
+    /// comes back, as the note's Undo would, then the one before, up to
     /// `ARCHIVE_UNDO_DEPTH`. False with none left, so the key goes on.
     pub(crate) fn undo_last_archive(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // Ones unarchived or deleted some other way since are passed over.
+        // Ones brought back or deleted some other way since are passed over.
+        let now = crate::now_ms();
         while let Some(note) = self.archive_history.pop() {
-            if self
-                .threads
-                .get(&note.thread)
-                .is_some_and(|t| t.archived_at.is_some())
-            {
+            let away = self.threads.get(&note.thread).is_some_and(|t| {
+                if note.hibernated {
+                    t.archived_at.is_none() && t.snoozed(now)
+                } else {
+                    t.archived_at.is_some()
+                }
+            });
+            if away {
                 if self
                     .archived_note
                     .as_ref()
@@ -1819,7 +1863,11 @@ impl Threadbear {
     }
 
     fn bring_back(&mut self, note: ArchivedNote, window: &mut Window, cx: &mut Context<Self>) {
-        self.unarchive_row(&note.thread, cx);
+        if note.hibernated {
+            self.wake_row(&note.thread, cx);
+        } else {
+            self.unarchive_row(&note.thread, cx);
+        }
         if note.was_open {
             self.mode = SidebarMode::Inbox;
             self.open(note.thread, window, cx);
@@ -1841,7 +1889,12 @@ impl Threadbear {
         let Some(note) = self.archived_note.take() else {
             return;
         };
-        self.show_folded_section("archived", cx);
+        let section = if note.hibernated {
+            "hibernating"
+        } else {
+            "archived"
+        };
+        self.show_folded_section(section, cx);
         self.open(note.thread, window, cx);
         cx.notify();
     }
@@ -2192,6 +2245,7 @@ impl Threadbear {
                         .enabled(self.projects_supported),
                     item(tr!("Show Librarian"), Command::ShowLibrarian)
                         .enabled(self.projects_supported),
+                    item(tr!("Show Recipes"), Command::ShowRecipes),
                     Separator,
                     item(tr!("Show Hibernating"), Command::ShowHibernating),
                     item(tr!("Show Archived"), Command::ShowArchived),
@@ -2710,6 +2764,7 @@ impl Threadbear {
             main
         };
         let toasts = self.render_toasts(window, cx);
+        let hud = self.render_key_hints_hud(cx);
         div()
             .relative()
             .size_full()
@@ -2720,6 +2775,7 @@ impl Threadbear {
                     .child(div().flex_1().min_h_0().child(main)),
             )
             .child(toasts)
+            .children(hud)
     }
 
     fn render_pane_placeholder(&mut self, panel: &str, cx: &mut Context<Self>) -> impl IntoElement {

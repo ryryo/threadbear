@@ -817,9 +817,9 @@ export class RpcServer {
       }
       if (n.method === 'thread.event' && !c.subs.has(n.params.threadId)) continue;
       if (n.method === 'drain.projectWait' && (!c.projectWaitReports || !c.subs.has(n.params.threadId))) continue;
-      // Which page's Data view is open, and when its rows change: the app's
-      // and tb's business, not an agent's.
-      if (n.method === 'artifacts.dataChanged' && c.owner !== true) continue;
+      // Which page's Data view is open, its rows, and visitor access requests:
+      // the app's and tb's business, not an agent's.
+      if ((n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged') && c.owner !== true) continue;
       if (n.method === 'schedules.updated' && c.caller !== undefined) {
         const params = this.visibleMethodResult(c.caller, 'schedules.list', n.params);
         this.write(c, JSON.stringify({ jsonrpc: '2.0', method: n.method, params }), false);
