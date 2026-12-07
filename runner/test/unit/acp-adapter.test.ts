@@ -19,7 +19,7 @@ import { remoteCardShowsAll } from '../../src/tools.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { FakeAccounts, makeHarness } from '../helpers/fakes.ts';
 import type { AdapterOutput, QuestionAnswer, QuestionRequest, SessionSink, StartSessionOptions, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
-import { SessionUsageLimitError } from '../../src/adapters/types.ts';
+import { modelListRows, SessionUsageLimitError } from '../../src/adapters/types.ts';
 import type { Account, PermissionMode } from '../../src/protocol.ts';
 import { nullLogger } from '../../src/log.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
@@ -454,7 +454,7 @@ test('Devin remembers a new session’s initial model default before applying Hi
 
 test('Devin resets GPT-5.4 to its native none default without offering none as a level', async () => {
   const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1' }, opts: { model: 'gpt-5-4-none', effort: 'high' } });
-  const row = (await r.adapter.models(r.account)).find((m) => m.id === 'gpt-5-4-none');
+  const row = modelListRows(await r.adapter.models(r.account)).find((m) => m.id === 'gpt-5-4-none');
   assert.deepEqual(row, { id: 'gpt-5-4-none', model: 'gpt-5-4-none', title: 'GPT-5.4', effortLevels: ['low', 'medium', 'high', 'xhigh'] });
   assert.equal(row?.effortLevels?.includes('none' as never), false);
   const before = r.log().length;
@@ -567,7 +567,7 @@ test('Devin accepts a correct probe answer that legitimately omits thought_level
     agent: ACP_AGENTS.devin,
     env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_DEVIN_SKIP_THOUGHT_ONCE_FOR: 'gpt-5-4-none' },
   });
-  const models = await r.adapter.models(r.account);
+  const models = modelListRows(await r.adapter.models(r.account));
   const row = models.find((m) => m.id === 'gpt-5-4-none');
   assert.equal(row?.effortLevels, undefined);
   assert.equal(r.log().filter((entry) => entry.set && (entry.set as { model?: string }).model === 'gpt-5-4-none').length, 1);
@@ -580,15 +580,26 @@ for (const [name, env] of [
 ] as const) {
   test(`Devin keeps its model catalog without effort metadata when ${name}`, async () => {
     const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', ...env } });
-    const models = await r.adapter.models(r.account);
-    assert.deepEqual([...models], [
-      { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' },
-      { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2' },
-      { id: 'gpt-5-4-none', model: 'gpt-5-4-none', title: 'GPT-5.4' },
-    ]);
-    assert.equal(models.effortComplete, false);
+    const result = await r.adapter.models(r.account);
+    assert.deepEqual(result, {
+      effortComplete: false,
+      models: [
+        { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' },
+        { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2' },
+        { id: 'gpt-5-4-none', model: 'gpt-5-4-none', title: 'GPT-5.4' },
+      ],
+    });
   });
 }
+
+test('another ACP agent keeps its partial effort fallback when a probe is refused', async () => {
+  const agent = { ...ACP_AGENTS.opencode, provider: 'antigravity' as const, identifies: () => true };
+  const r = rig({ agent, env: { FAKE_ACP_OPENCODE_EFFORTS: '1', FAKE_ACP_REFUSE_MODEL: 'fake/two' } });
+  const result = await r.adapter.models(r.account);
+  assert.ok(Array.isArray(result));
+  assert.ok(result.find((m) => m.id === 'fake/one')?.effortLevels?.length);
+  assert.equal(result.find((m) => m.id === 'fake/two')?.effortLevels, undefined);
+});
 
 test('Devin and OpenCode model probes get a longer outer deadline than other ACP agents', () => {
   const devin = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' } }).adapter as unknown as { modelListTimeoutMs?: number };
@@ -733,7 +744,7 @@ test('Stop cancels the turn and answers an open card as cancelled', async () => 
 
 test('models come from session/new', async () => {
   const r = rig();
-  const models = await r.adapter.models(r.account);
+  const models = modelListRows(await r.adapter.models(r.account));
   assert.deepEqual(models.map((m) => m.id), ['fake/one', 'fake/two']);
 });
 
@@ -1431,7 +1442,7 @@ test('Antigravity: an initialize slower than an ordinary request can still start
 
 test('Antigravity: the model list allows a slow initialize without sending a prompt', async () => {
   const r = agy({ mode: 'full', env: { FAKE_ACP_SLOW_INITIALIZE: '400' }, timings: { requestMs: 200 } });
-  const models = await r.adapter.models(r.account);
+  const models = modelListRows(await r.adapter.models(r.account));
   assert.ok(models.some((model) => model.id === 'gemini-4-neon'));
   assert.equal(r.adapter.modelListTimeoutMs, 95_000);
   assert.ok(!r.log().some((entry) => 'prompt' in entry));

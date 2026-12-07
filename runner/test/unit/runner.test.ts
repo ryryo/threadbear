@@ -1226,7 +1226,7 @@ test('an incomplete Devin effort probe keeps the model ids and is retried', asyn
   let calls = 0;
   devin.models = async () => {
     calls++;
-    if (calls === 1) return Object.assign([row], { effortComplete: false });
+    if (calls === 1) return { models: [row], effortComplete: false as const };
     return [{ ...row, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' }];
   };
   const h = makeHarness(undefined, {}, {
@@ -1244,6 +1244,34 @@ test('an incomplete Devin effort probe keeps the model ids and is retried', asyn
   h.clock.advance(15 * 60_000);
   await tick(8);
   assert.equal(calls, 2, 'a completed effort probe stops the retries');
+});
+
+test('an incomplete Devin effort probe does not overwrite a complete list of the same models', async () => {
+  const devin = new FakeAdapter('devin');
+  const row = { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' };
+  const complete: ModelChoice[] = [{ ...row, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' }];
+  let calls = 0;
+  devin.models = async () => {
+    calls++;
+    if (calls === 2) return { models: [row], effortComplete: false as const };
+    return complete;
+  };
+  const h = makeHarness(undefined, {}, {
+    adapters: { devin },
+    accounts: new FakeAccounts([{ id: 'devin-main', provider: 'devin', title: 'Devin', configDir: '/tmp/devin' }]),
+  });
+  await h.runner.probeModels();
+  assert.equal(calls, 1);
+  assert.deepEqual(h.runner.hello().accounts[0]?.models, complete);
+
+  await h.runner.probeModels();
+  assert.equal(calls, 2);
+  assert.deepEqual(h.runner.hello().accounts[0]?.models, complete, 'the confirmed effort metadata survives the incomplete retry');
+
+  h.clock.advance(60_000);
+  await tick(8);
+  assert.equal(calls, 3, 'the incomplete result is still retried');
+  assert.deepEqual(h.runner.hello().accounts[0]?.models, complete);
 });
 
 test('concurrent ACP model probes share the in-flight read', async () => {

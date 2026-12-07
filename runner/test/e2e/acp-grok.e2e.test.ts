@@ -17,6 +17,7 @@ import { AcpAdapter, type AcpSession } from '../../src/adapters/acp/adapter.ts';
 import { ACP_AGENTS } from '../../src/adapters/acp/agents.ts';
 import { acpAsker } from '../../src/models/acp-oneshot.ts';
 import type { AdapterOutput, SessionSink, ToolApprovalRequest } from '../../src/adapters/types.ts';
+import { modelListRows } from '../../src/adapters/types.ts';
 import type { Account, EffortLevel, PermissionMode } from '../../src/protocol.ts';
 import { nullLogger } from '../../src/log.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
@@ -136,7 +137,7 @@ describe('Grok threads end to end (real grok agent stdio)', { concurrency: false
     const r = rig('full', false, { effort: 'medium' });
     await r.turn('Reply with just the word pong.');
     assert.ok(r.outputs.some((o) => o.kind === 'effort' && o.level === 'medium'));
-    const models = await r.adapter.models(account);
+    const models = modelListRows(await r.adapter.models(account));
     const row = models.find((m) => m.id === MODEL);
     assert.ok(row?.effortLevels?.includes('low'));
   });

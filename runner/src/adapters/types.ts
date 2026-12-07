@@ -385,11 +385,15 @@ export type UseResetResult = { outcome: UseResetOutcome; limits?: Extract<Adapte
 
 export const MODEL_LIST_TIMEOUT_MS = 25_000;
 
-// A model list inside the runner. It is still a plain array on the wire;
-// effortComplete is only an in-memory note from the adapter. false means the
-// model ids were read but a per-model effort pass was not finished, so the
-// list deliberately carries no partial effort claims.
-export type ModelList = ModelChoice[] & { effortComplete?: boolean };
+// A model list inside the runner. The ordinary form is a plain array. An
+// adapter that read the ids but could not finish a per-model effort pass uses
+// the object form, so that fact cannot be mistaken for a model row or lost in
+// an array copy.
+export type ModelList = ModelChoice[] | { models: ModelChoice[]; effortComplete: false };
+
+export function modelListRows(list: ModelList): ModelChoice[] {
+  return Array.isArray(list) ? list : list.models;
+}
 
 export interface AgentAdapter {
   readonly provider: Provider;

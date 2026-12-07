@@ -69,7 +69,7 @@ import type {
   ToolApprovalAnswer,
   TurnResult,
 } from './adapters/types.ts';
-import { MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
+import { MODEL_LIST_TIMEOUT_MS, modelListRows, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
 import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
@@ -1449,6 +1449,10 @@ export class Runner {
     return account.provider === 'opencode' || account.provider === 'devin';
   }
 
+  private tracksModelProbeHome(account: Account): boolean {
+    return account.provider === 'codex' || this.retriesModelProbe(account);
+  }
+
   private noteModelProbeRetry(account: Account): void {
     const count = (this.modelProbeFailures.get(account.id) ?? 0) + 1;
     this.modelProbeFailures.set(account.id, count);
@@ -1469,7 +1473,7 @@ export class Runner {
     const adapter = this.adapters[account.provider];
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
-    if (!this.modelProbeHomes.has(account.id)) this.modelProbeHomes.set(account.id, account.configDir);
+    if (this.tracksModelProbeHome(account) && !this.modelProbeHomes.has(account.id)) this.modelProbeHomes.set(account.id, account.configDir);
 
     const probe = Promise.resolve().then(async () => {
       if (this.stopping) {
@@ -1487,11 +1491,12 @@ export class Runner {
             abort.abort(error);
           }, adapter.modelListTimeoutMs ?? MODEL_LIST_TIMEOUT_MS);
         });
-        const list = await Promise.race([models(account, abort.signal), deadline]);
+        const result = await Promise.race([models(account, abort.signal), deadline]);
+        const list = modelListRows(result);
         const current = this.accounts.get(account.id);
         if (current?.configDir === account.configDir) {
           const empty = this.retriesModelProbe(account) && list.length === 0;
-          const incompleteEfforts = this.retriesModelProbe(account) && list.effortComplete === false;
+          const incompleteEfforts = this.retriesModelProbe(account) && !Array.isArray(result) && result.effortComplete === false;
           retry = empty || incompleteEfforts;
           const short = account.provider === 'codex' && strictlyShrinks(current.models, list);
           const shrinkages = short ? (this.modelProbeShrinkages.get(account.id) ?? 0) + 1 : 0;
@@ -1502,7 +1507,9 @@ export class Runner {
           // a mixed or fuller answer is never a fallback of that kind.
           // OpenCode and Devin do not answer an empty catalog when signed in:
           // keep the list unknown rather than treating a startup artifact as fact.
-          if (!empty && (!short || shrinkages >= 2)) this.learnAccount(account.id, { models: incompleteEfforts ? [...list] : list });
+          const sameIds = current.models?.length === list.length && current.models.every((m) => list.some((n) => n.id === m.id));
+          const keepComplete = incompleteEfforts && sameIds;
+          if (!empty && !keepComplete && (!short || shrinkages >= 2)) this.learnAccount(account.id, { models: list });
           if (empty) this.log.warn('the model list was empty; will retry', { accountId: account.id });
           if (incompleteEfforts) this.log.warn('the model effort probe was incomplete; will retry', { accountId: account.id });
         }
@@ -1712,6 +1719,7 @@ export class Runner {
       this.renewTokens(listed);
       let forgot = false;
       for (const a of list) {
+        if (!this.tracksModelProbeHome(a)) continue;
         const home = this.modelProbeHomes.get(a.id);
         if (home !== undefined && home !== a.configDir) {
           this.probed.delete(a.id);

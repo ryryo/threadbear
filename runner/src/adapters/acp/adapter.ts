@@ -417,12 +417,13 @@ export class AcpAdapter implements AgentAdapter {
           // or not. Leave enough room for the last per-model request to answer
           // inside it, so a slow effort pass degrades to unknown effort rather
           // than losing the model ids.
-          if (Date.now() + MODEL_PROBE_MS + MODEL_PROBE_RESERVE_MS >= started + this.modelsDeadlineMs) {
+          const remainingMs = started + this.modelsDeadlineMs - Date.now() - MODEL_PROBE_RESERVE_MS;
+          if (remainingMs <= 0) {
             incomplete = true;
             break;
           }
           try {
-            const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, MODEL_PROBE_MS);
+            const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, Math.max(1, Math.min(MODEL_PROBE_MS, Math.floor(remainingMs))));
             const answered = next?.configOptions?.find((o) => o.category === 'model')?.currentValue;
             if (this.provider === 'devin' && answered !== c.id) {
               // Once Devin answers as another model, later effort answers can't
@@ -439,16 +440,19 @@ export class AcpAdapter implements AgentAdapter {
             // the session is alive and there is time. The row is left unconfirmed.
           }
         }
-        if (incomplete || unconfirmed.size) {
+        if ((incomplete || unconfirmed.size) && (this.provider === 'opencode' || this.provider === 'devin')) {
           // effortLevels is a positive claim, and a mixed list makes an
           // unprobed row look like a model that takes no effort. Until every
           // row has answered, return the usable catalog with no effort claims.
-          return Object.assign(choices.map((c) => {
+          // Other ACP agents keep their older partial-probe fallback: their
+          // rows never drive Devin/OpenCode's dense per-model picker.
+          const models = choices.map((c) => {
             const copy = { ...c };
             delete copy.effortLevels;
             delete copy.defaultEffort;
             return copy;
-          }), { effortComplete: false as const });
+          });
+          return { models, effortComplete: false as const };
         }
         if (!probed.size) return choices;
         return choices.map((c) => {
@@ -459,7 +463,7 @@ export class AcpAdapter implements AgentAdapter {
       {
         deadlineMs: this.modelsDeadlineMs,
         // A cold Antigravity start can exceed the normal initialize timeout.
-        initializeTimeoutMs: this.provider === 'antigravity' ? this.modelsDeadlineMs : undefined,
+        initializeTimeoutMs: this.provider === 'antigravity' || this.provider === 'opencode' || this.provider === 'devin' ? this.modelsDeadlineMs : undefined,
         signal,
       },
     );

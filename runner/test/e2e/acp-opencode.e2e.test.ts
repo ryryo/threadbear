@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { AcpAdapter, type AcpSession } from '../../src/adapters/acp/adapter.ts';
 import { ACP_AGENTS, opencodeMajor } from '../../src/adapters/acp/agents.ts';
 import type { AdapterOutput, QuestionAnswer, QuestionRequest, SessionSink, ToolApprovalRequest } from '../../src/adapters/types.ts';
+import { modelListRows } from '../../src/adapters/types.ts';
 import type { Account, PermissionMode } from '../../src/protocol.ts';
 import { nullLogger } from '../../src/log.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
@@ -198,7 +199,7 @@ describe('ACP threads end to end (real opencode acp)', { concurrency: false, ski
     // After the session's first turn: OpenCode sets up its database on a first
     // run, and two processes doing that at once in one new home can collide.
     await r.turn('Reply with just the word pong.');
-    const models = await r.adapter.models(r.account);
+    const models = modelListRows(await r.adapter.models(r.account));
     assert.ok(models.some((m) => m.id === MODEL));
   });
 });

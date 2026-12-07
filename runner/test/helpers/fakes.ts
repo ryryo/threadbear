@@ -4,7 +4,7 @@ export { isMadeTmp, tmpDir } from './tmp.ts';
 import { tmpDir } from './tmp.ts';
 export { testConfig } from './test-config.ts';
 import { testConfig } from './test-config.ts';
-import type { AgentAdapter, AgentSession, SessionSink, StartSessionOptions, UserInput, AdapterOutput, TurnResult, RewindRequest, RewindResult } from '../../src/adapters/types.ts';
+import type { AgentAdapter, AgentSession, ModelList, SessionSink, StartSessionOptions, UserInput, AdapterOutput, TurnResult, RewindRequest, RewindResult } from '../../src/adapters/types.ts';
 import type { Account, EffortLevel, ModelChoice, PermissionMode, Provider } from '../../src/protocol.ts';
 import type { Config } from '../../src/config.ts';
 import { ensureHome } from '../../src/config.ts';
@@ -116,7 +116,7 @@ export class FakeAdapter implements AgentAdapter {
   // Set by a test of an adapter whose model probe takes longer than usual.
   modelListTimeoutMs?: number;
   // Set by a test that wants the runner's model probe to find something.
-  models?: (account: Account, signal?: AbortSignal) => Promise<ModelChoice[]>;
+  models?: (account: Account, signal?: AbortSignal) => Promise<ModelList>;
   // Set by a test of the composer's command picker.
   commands?: (account: Account, cwd: string, untrusted?: Record<string, unknown>) => Promise<import('../../src/slash-commands.ts').SlashCommand[]>;
   archived: { accountId: string; nativeSessionId: string }[] = [];
