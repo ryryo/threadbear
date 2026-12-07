@@ -4406,7 +4406,7 @@ test('commands: an update with snooze.said hibernates the thread in those words 
 });
 
 test('the phone asks for a thread\'s slash commands: the list goes back as the command\'s result', async () => {
-  const { h, sync, calls, push, applied } = setupFull({ apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] });
+  const { h, sync, calls, push, applied } = setupFull({ apiVersion: BACKEND_API_VERSION });
   h.adapter.commands = async () => [{ name: 'compact', source: 'cli' }, { name: 'deslop', source: 'skill', description: 'Clean up' }];
   sync.start();
   await sync.flushNow();
