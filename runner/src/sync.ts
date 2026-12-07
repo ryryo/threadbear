@@ -234,6 +234,7 @@ export const REMOVE_OWN_ROWS_API_VERSION = 92;
 // that moved to another login or is waiting for room says so on another Mac.
 export const LOGIN_NOTES_API_VERSION = 78;
 const HELD_NOTES = 200;
+const HELD_PAGE_COMMENTS = 200;
 // From this one sync:sharedThreads lists a runner's rows shared by link, which
 // it checks against its own threads on every start and every
 // SHARE_RECONCILE_MS (reconcileShares).
@@ -2479,10 +2480,41 @@ export class ConvexSync {
   // failure or malformed answer proves nothing.
   private legacyBackendProbe?: Promise<void>;
 
+  private pageCommentKey(m: MessageDoc): string {
+    return `${m.threadId}:${m.seq}`;
+  }
+
+  private pageCommentLive(m: MessageDoc): boolean {
+    try {
+      return !(this.deps.runner.cuts?.(m.threadId) ?? []).some((c) => m.seq >= c.from && m.seq <= c.to);
+    } catch {
+      // Tests can append a row without making its thread first. Real deletes
+      // are removed from both queues by forgetThread before this filter runs.
+      return true;
+    }
+  }
+
+  private capHeldPageComments(): void {
+    const newest = new Map<string, MessageDoc>();
+    for (const m of this.heldPageComments) {
+      const key = this.pageCommentKey(m);
+      newest.delete(key);
+      newest.set(key, m);
+    }
+    this.heldPageComments = [...newest.values()].slice(-HELD_PAGE_COMMENTS);
+    while (this.strippedPageComments.size > HELD_PAGE_COMMENTS) this.strippedPageComments.delete(this.strippedPageComments.keys().next().value!);
+  }
+
+  private dropPageComments(threadId: string): void {
+    this.heldPageComments = this.heldPageComments.filter((m) => m.threadId !== threadId);
+    for (const key of [...this.strippedPageComments.keys()]) if (key.startsWith(`${threadId}:`)) this.strippedPageComments.delete(key);
+  }
+
   private releaseHeldPageComments(): void {
     if (!this.heldPageComments.length) return;
-    this.messages.push(...this.heldPageComments.splice(0));
-    if (this.running) this.scheduleFlush();
+    const kept = this.heldPageComments.splice(0).filter((m) => this.pageCommentLive(m));
+    this.messages.push(...kept);
+    if (kept.length && this.running) this.scheduleFlush();
   }
 
   private probeLegacyBackend(raw: { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown }, heard: BackendCapabilities): void {
@@ -2535,8 +2567,9 @@ export class ConvexSync {
     }
     if (!hadPageComments && backendHasForkCapability(heard, ForkCapability.pageComments)) {
       if (this.strippedPageComments.size) {
-        this.messages.push(...this.strippedPageComments.values());
+        const kept = [...this.strippedPageComments.values()].filter((m) => this.pageCommentLive(m));
         this.strippedPageComments.clear();
+        this.messages.push(...kept);
       }
       this.releaseHeldPageComments();
       if (this.running) this.scheduleFlush();
@@ -4082,6 +4115,7 @@ export class ConvexSync {
     // Nor anything still queued for it: with the owner key, a message or a
     // picture drop would land on the other runner's thread.
     this.messages = this.messages.filter((m) => m.threadId !== threadId);
+    this.dropPageComments(threadId);
     this.imagesDue.delete(threadId);
     this.imagesDrop.delete(threadId);
     this.pendingImages = this.pendingImages.filter((i) => i.threadId !== threadId);
@@ -4107,6 +4141,8 @@ export class ConvexSync {
     this.bodyCollector.forget(id);
     this.bodies = this.bodies.filter((b) => b.threadId !== id);
     this.closedBodies = this.closedBodies.filter((b) => b.threadId !== id);
+    this.messages = this.messages.filter((m) => m.threadId !== id);
+    this.dropPageComments(id);
     this.bodyQueueChars = this.bodies.reduce((n, b) => n + rawChars(b), 0);
   }
 
@@ -5405,10 +5441,12 @@ export class ConvexSync {
         for (const m of messages) if (m.pageComments?.length) held.set(`${m.threadId}:${m.seq}`, m);
         if (held.size) {
           this.heldPageComments.push(...held.values());
+          this.capHeldPageComments();
           messages = messages.filter((m) => !held.has(`${m.threadId}:${m.seq}`));
         }
       } else {
         for (const m of messages) if (m.pageComments?.length) this.strippedPageComments.set(`${m.threadId}:${m.seq}`, m);
+        this.capHeldPageComments();
       }
     }
     // Nor a login's note before API 78: the validator refuses the role, and
