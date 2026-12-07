@@ -2820,7 +2820,7 @@ test('end-of-turn cards: next steps come from the last turn.completed while the 
       // The heartbeat answers after the first write, as it can at start,
       // so that write can't know the backend takes next yet.
       if (fn === 'sync:heartbeat') await heartbeatGate;
-      return fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null;
+      return fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null;
     },
   });
   let openGate!: () => void;
@@ -3545,7 +3545,7 @@ const FAKE_KEY = `sk-${'a1b2'.repeat(12)}`;
 const planted = (fn: string, calls: Call[]) => calls.filter((c) => c.fn === fn && JSON.stringify({ ...c.args, key: undefined }).includes(FAKE_KEY));
 
 test('no text the mirror sends carries a secret, in any field', async () => {
-  const { h, sync, calls } = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null) });
+  const { h, sync, calls } = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null) });
   sync.start();
   await sync.flushNow();
   const t = h.runner.create({ text: `please use ${FAKE_KEY}`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
@@ -3665,7 +3665,7 @@ test("an archived thread's folder is looked at for its history", async () => {
     scrubber: new Scrubber({ env: {}, home: dir }),
     post: async (kind, fn, args) => {
       calls.push({ kind, fn, args });
-      return fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null;
+      return fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null;
     },
   });
   sync.start();
@@ -3689,7 +3689,7 @@ test('every mutation is counted for the estimate of Convex use, and the warning 
       clock: h.clock,
       log: nullLogger,
       use: new ConvexUseTally({ home }),
-      post: async (_kind, fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null),
+      post: async (_kind, fn) => (fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null),
     });
   const sync = make({ full: true });
   sync.start();
@@ -3719,7 +3719,7 @@ test('every mutation is counted for the estimate of Convex use, and the warning 
     use: new ConvexUseTally({ home: tmpDir() }),
     post: async (_kind, fn) => {
       if (fn === 'sync:somethingElse' && failing) throw new Error('down');
-      return fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null;
+      return fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null;
     },
   });
   flaky.start();
@@ -3783,7 +3783,7 @@ test('text waits rather than go up while .env files are still being read', async
     scrubber,
     post: async (kind, fn, args) => {
       calls.push({ kind, fn, args });
-      return fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null;
+      return fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null;
     },
   });
   h.runner.create({ text: 'waits', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' });
@@ -3812,7 +3812,7 @@ test("a command for another runner keeps the user's words, and everything else t
     scrubber: new Scrubber({ env: {}, folders: false }),
     post: async (kind, fn, args) => {
       calls.push({ kind, fn, args });
-      return fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null;
+      return fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null;
     },
   });
   sync.start();
@@ -3844,7 +3844,7 @@ test("a call's answer is still JSON after scrubbing, whatever a file is called",
     scrubber: new Scrubber({ env: {}, folders: false }),
     post: async (kind, fn, args) => {
       calls.push({ kind, fn, args });
-      return fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null;
+      return fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null;
     },
   });
   sync.start();
@@ -3882,7 +3882,7 @@ test('a key the backend turns down is said once, plainly, and a new key on disk 
   const log: Logger = { ...nullLogger, error: (msg: string) => void errors.push(msg) };
   const { h, sync } = setup({
     fail: () => (bad ? rejected() : undefined),
-    answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null),
+    answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null),
     extra: { log, notice: (level, message) => void notices.push({ level, message }), restart: (reason) => void restarts.push(reason), readKey: () => onDisk },
   });
   sync.start();
@@ -3978,7 +3978,7 @@ test("other runners' usage readings are read now, then every five minutes, witho
   const got: unknown[][] = [];
   const reading = (runnerId: string) => ({ runnerId, provider: 'claude', email: 'alex@example.net', usage: { windows: [], readAt: '2026-11-06T00:00:00.000Z', source: 'live' } });
   const { h, sync, calls } = setup({
-    answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : fn === 'sync:sharedUsage' ? [reading('r1'), reading('mac-mini')] : null),
+    answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : fn === 'sync:sharedUsage' ? [reading('r1'), reading('mac-mini')] : null),
     extra: { sharedUsage: { setShared: (rows) => got.push(rows) } },
   });
   const reads = () => calls.filter((c) => c.fn === 'sync:sharedUsage');
@@ -4406,7 +4406,7 @@ test('commands: an update with snooze.said hibernates the thread in those words 
 });
 
 test('the phone asks for a thread\'s slash commands: the list goes back as the command\'s result', async () => {
-  const { h, sync, calls, push, applied } = setupFull({ apiVersion: BACKEND_API_VERSION });
+  const { h, sync, calls, push, applied } = setupFull({ apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] });
   h.adapter.commands = async () => [{ name: 'compact', source: 'cli' }, { name: 'deslop', source: 'skill', description: 'Clean up' }];
   sync.start();
   await sync.flushNow();
@@ -5044,7 +5044,7 @@ test("sharing: a thread moving away while a picture goes up leaves the others' p
 // one already delivered stayed. Put away, the row says it doesn't; a
 // hibernation ending writes the row again, so the thread can push then.
 test("a thread Mike puts away doesn't need him on the phone's row, and does again when its hibernation ends", async () => {
-  const { h, sync, docs } = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null) });
+  const { h, sync, docs } = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] } : null) });
   const a = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
   h.adapter.last.init();
   h.adapter.last.result();

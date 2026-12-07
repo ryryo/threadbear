@@ -191,7 +191,7 @@ describe('sync-share-order', () => {
         home: h.home,
         subscriber: { subscribe: () => () => {}, close: async () => {} },
         post: async (_kind, fn, args) => {
-          if (fn === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION };
+          if (fn === 'sync:heartbeat') return { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
           if (fn === 'sync:upsertThreads') {
             if (failUpsert.value) throw new Error('down');
             const skipped: string[] = [];
