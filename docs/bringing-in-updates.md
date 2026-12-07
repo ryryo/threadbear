@@ -217,10 +217,16 @@ messages and diffs, and write code that does both:
   overlap upstream, so they prove no modern fork capability. When a client
   must keep working against a numeric-only fork backend, use only positive
   evidence: for phones and paired Web the normal Boolean answer from
-  `phone:botWorkspaceAvailable`, never the scalar, an authentication/network
-  failure, a dummy workspace ID or error behavior. The runner has no general
-  probe of that kind, so rolling upgrades put the new backend advertisement
-  first and the runners after it.
+  `phone:botWorkspaceAvailable`, and for a runner the normal answer from
+  `botWorkspaceMoves:pending` (even `null`), never the scalar, an
+  authentication/network failure, a dummy workspace ID or error behavior.
+  These probes are recovery paths, not the usual update mechanism. This
+  copy's normal runner updater and `deploy.mjs` put the backend deploy before
+  the runner build or restart, and a failed automatic backend deploy holds
+  the runner back. Self-hosted setups without that deploy step, manual
+  ordering and explicit `--skip-backend` runs do not get that guarantee, so
+  they must keep the same backend-first ordering themselves or accept the
+  narrower legacy-probe behavior.
 - A lint failure listing many old problems in one file is ESLint's
   suppressions: one over a file's count in `eslint-suppressions.json` shows
   every one of that rule there. Fix the new one; don't hand-edit the file.

@@ -283,11 +283,23 @@ all meet. So:
   have the phone projection probe but not the runner ownership probe, and a
   scalar whose actual generation predates the probe endpoint remains
   indistinguishable from upstream when the probe is absent. Those backends
-  keep only upstream behavior until the backend is upgraded. The supported
-  rolling-upgrade order is therefore still backend first whenever possible:
-  deploy the backend advertisement first, then the runners and clients. The
-  probes are a compatibility recovery path for backends already at recent
-  numeric-only fork versions, not a replacement for the explicit contract.
+  keep only upstream behavior until the backend is upgraded.
+
+  The normal distribution path is already backend first. `RunnerUpdater.check`
+  runs `runBackendDeploy` for each new main commit before building the runner,
+  and a failed backend deploy stops that runner update. A manual `deploy.mjs`
+  run also deploys the backend and website before restarting the runner. In
+  that normal path the explicit advertisement is the compatibility mechanism;
+  no client needs a legacy probe merely because a routine update rolled out.
+
+  The probes are the recovery and interop path outside that normal ordering:
+  a client meets a backend that is already numeric-only, an operator uses
+  `--skip-backend` or updates pieces by hand, or a self-hosted/sandboxed
+  setup has no deploy key for the automatic backend step. Explicit skips and
+  self-hosted deployments therefore still have to deploy the backend before
+  their runners and clients if they need exact capability advertisement. The
+  probes widen what can be recovered safely from recent numeric-only fork
+  backends, but they are not a replacement for the explicit contract.
 
   This fallback deliberately replaces the old numeric helpers, whose answers
   depended on which copy a client used. For example, for old scalar 138 and

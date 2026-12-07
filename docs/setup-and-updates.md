@@ -205,9 +205,11 @@ not a ref name a later fetch could move.
 - **Agents can ask too.** `tb updates` shows the same thing, and `tb updates check`
   fetches now, so a thread that hits a bug can see that Mike's latest release fixes it
   and offer to bring it in.
-- **Each release deploys its backend first.** The release pipeline gains a step: deploy
-  the Convex functions (and the website) to your backend, then restart the runner. Today
-  nothing does this, so a runner can quietly get ahead of its backend.
+- **Each release deploys its backend first.** The normal updater and release pipeline
+  deploy the Convex functions (and the website) to your backend before building or
+  restarting the runner. A failed backend deploy holds the runner back. Explicit
+  `--skip-backend` runs and self-hosted setups without the automatic deploy step are
+  the exception: they have to preserve the same ordering themselves.
 - **Changes stay compatible both ways.** For a while an older runner, a newer backend and
   a phone app from the App Store all coexist. Schema changes widen first and narrow
   later. The backend reports an `apiVersion` and the phone checks it.
