@@ -550,10 +550,39 @@ test('a login that appears later is noticed within 10 s and its models asked for
   const last = updates().at(-1);
   assert.ok(last && last.method === 'accounts.updated');
   assert.ok(h.runner.hello().accounts.find((a) => a.id === 'codex-main')?.models?.length);
-  // Nothing new on the next rescans.
+  // The follow-up read that catches Codex's catalog refresh, then nothing more.
   h.clock.advance(30 * SEC);
   await tick();
-  assert.deepEqual(asked, ['codex-main']);
+  assert.deepEqual(asked, ['codex-main', 'codex-main']);
+});
+
+test('codex reads its models again as the CLI catalog refreshes', async () => {
+  const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
+  const sol = { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', title: 'GPT-6.2-Sol' };
+  const astra = { id: 'gpt-6.2-astra', model: 'gpt-6.2-astra', title: 'GPT-6.2-Astra' };
+  const luna = { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna' };
+  const reads: string[] = [];
+  h.codex.models = async (a) => (reads.push(a.id), reads.length === 1 ? [luna] : [sol, astra, luna]);
+  h.fake.base = withCodex(null);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main']);
+  const models = () => h.runner.hello().accounts.find((a) => a.id === 'codex-main')?.models?.map((m) => m.id);
+  assert.deepEqual(models(), ['gpt-6-luna']);
+  // model/list can answer from Codex's disk cache before that app-server's
+  // own catalog refresh finishes, so a new login is read once more about ten
+  // seconds later.
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  assert.deepEqual(models(), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']);
+  // After that the list is kept current on Codex's five-minute cache cadence.
+  h.clock.advance(4 * 60 * SEC + 50 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main']);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
 });
 
 test('accounts.updated: the first at once, then at most every 5 s, ending on the latest list', () => {

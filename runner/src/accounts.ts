@@ -58,7 +58,7 @@ export function stripModelSuffix(model: string): string {
 }
 
 // What the runner has learned about an account since it started: the
-// CLI's model list (asked once), and the model a thread with none ran on.
+// CLI's latest model list, and the model a thread with none ran on.
 export type LearnedAccountInfo = { models?: ModelChoice[]; defaultModel?: string };
 
 // The full id a thread with no model runs on. A turn that showed it wins;

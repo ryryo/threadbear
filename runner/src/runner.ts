@@ -950,6 +950,11 @@ function looksCover(looks: ClaudeLook[] | undefined, rec: ThreadRecord, forStart
 
 // (and its models asked for) without a client asking.
 const ACCOUNT_RESCAN_MS = 10_000;
+// Codex's model/list can answer from its disk cache before that app-server's
+// own catalog refresh finishes. Read a new list once more about ten seconds
+// later, then on the cache's five-minute cadence while the runner stays up.
+const CODEX_MODEL_FIRST_RECHECK_MS = 10_000;
+const CODEX_MODEL_REFRESH_MS = 5 * 60_000;
 // accounts.updated: the first change goes out at once, then at most one
 // this often, always ending on the latest list.
 const ACCOUNTS_THROTTLE_MS = 5_000;
@@ -1095,6 +1100,8 @@ export class Runner {
   // Accounts whose CLI has been asked for its models (or is being asked).
   probed = new Set<string>();
   private modelProbes = new Map<string, Promise<void>>();
+  private modelProbeCounts = new Map<string, number>();
+  private modelProbedAt = new Map<string, number>();
   private modelProbeFailures = new Map<string, number>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1408,6 +1415,8 @@ export class Runner {
         });
         const list = await Promise.race([models(account, abort.signal), deadline]);
         this.modelProbeFailures.delete(account.id);
+        this.modelProbeCounts.set(account.id, (this.modelProbeCounts.get(account.id) ?? 0) + 1);
+        this.modelProbedAt.set(account.id, this.clock.now());
         this.learnAccount(account.id, { models: list });
       } catch (e) {
         // A temporary read failure isn't a permanent fact about the login:
@@ -1604,6 +1613,19 @@ export class Runner {
     const list = this.safeAccounts();
     const fresh = new Set(list.filter((a) => !this.probed.has(a.id)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id));
+    const now = this.clock.now();
+    const due = new Set(
+      list
+        .filter((a) => {
+          if (a.provider !== 'codex' || !this.probed.has(a.id)) return false;
+          const count = this.modelProbeCounts.get(a.id) ?? 0;
+          const at = this.modelProbedAt.get(a.id);
+          if (!count || at === undefined) return false;
+          return now - at >= (count === 1 ? CODEX_MODEL_FIRST_RECHECK_MS : CODEX_MODEL_REFRESH_MS);
+        })
+        .map((a) => a.id),
+    );
+    if (due.size) void this.probeModels((a) => due.has(a.id), true);
     if (accountsKey(list) !== this.accountsShown) this.accountsChanged();
   }
 
