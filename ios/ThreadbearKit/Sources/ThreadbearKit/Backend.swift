@@ -104,7 +104,7 @@ public extension Backend {
     }
 }
 
-public protocol Backend: Sendable {
+public protocol Backend: AnyObject, Sendable {
     func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String
     func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error>
     func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error>

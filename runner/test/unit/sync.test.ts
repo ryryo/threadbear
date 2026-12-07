@@ -5395,6 +5395,61 @@ test('making a Bot private waits for an older projection and then excludes it un
   sync.stop();
 });
 
+test('making a Bot private on numeric-only 140 waits for proof and then withdraws the mirror', async () => {
+  let finishProbe!: (value: unknown) => void;
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  const { sync, calls } = setup({
+    answer: method => {
+      if (method === 'sync:heartbeat') return { apiVersion: 140 };
+      if (method === 'botWorkspaceMoves:pending') return probe;
+      return null;
+    },
+    extra: { botWorkspace: (_scrub, ignored) => ({
+      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1,
+      profiles: ignored?.has('editor') ? [] : [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }],
+      notes: [], tasks: [], requests: [], groups: [],
+    }) },
+  });
+  sync.start();
+  try {
+    await tick();
+    let settled = false;
+    const pending = sync.withdrawBotProfile('editor').then(resume => { settled = true; return resume; });
+    await tick();
+    assert.equal(settled, false, 'the privacy change waits while the legacy probe is unanswered');
+    finishProbe(null);
+    const resume = await pending;
+    assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), true);
+    resume();
+  } finally {
+    finishProbe(null);
+    await sync.stop();
+  }
+});
+
+test('making a Bot private fails usefully when numeric-only 140 cannot be proven', async () => {
+  const { sync, calls } = setup({
+    answer: method => {
+      if (method === 'sync:heartbeat') return { apiVersion: 140 };
+      if (method === 'botWorkspaceMoves:pending') throw new Error('missing function');
+      return null;
+    },
+    extra: { botWorkspace: () => ({
+      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1,
+      profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }],
+      notes: [], tasks: [], requests: [], groups: [],
+    }) },
+  });
+  sync.start();
+  try {
+    await tick();
+    await assert.rejects(sync.withdrawBotProfile('editor'), /cannot confirm the public Bot workspace mirror/);
+    assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false, 'an unproven backend is not treated as able to withdraw the mirror');
+  } finally {
+    await sync.stop();
+  }
+});
+
 test('Bot note erasure waits for the previous projection and retries the exact identity after a lost reply', async () => {
   let release!: () => void;
   const previous = new Promise<void>(resolve => { release = resolve; });

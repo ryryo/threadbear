@@ -93,6 +93,7 @@ final class AppModel {
     private(set) var backendProblem: String?
     /// The backend's effective upstream API version once phone:me has answered (nil before).
     private(set) var apiVersion: Int?
+    private var backendIdentity: PhoneIdentity?
     /// Capabilities explicitly advertised by phone:me; empty while unknown or numeric-only.
     private(set) var forkCapabilities: Set<String> = []
 
@@ -2092,6 +2093,7 @@ final class AppModel {
         authProblem = nil
         backendProblem = nil
         apiVersion = nil
+        backendIdentity = nil
         forkCapabilities = []
         siteSaid = nil
         runners = []
@@ -2359,6 +2361,7 @@ final class AppModel {
             if !Task.isCancelled, let self { self.followWakes(backend, small: identity.effectiveUpstreamApiVersion >= BackendCompatibility.wakesAPIVersion) }
             self?.backendProblem = BackendCompatibility.problem(identity)
             self?.apiVersion = identity.effectiveUpstreamApiVersion
+            self?.backendIdentity = identity
             self?.forkCapabilities = identity.resolvedForkCapabilities()
             self?.siteSaid = identity.site
             // The inbox started before this was known: over to following its
@@ -2404,6 +2407,13 @@ final class AppModel {
             if identity.forkCapabilities == nil, BackendCompatibility.legacyForkFloor(identity.apiVersion ?? 0) > 0, !Task.isCancelled, let self {
                 do {
                     for try await _ in backend.botWorkspaceAvailable() {
+                        // A reconnect cancels this task, but cancellation can
+                        // reach it after the stream yielded. Apply proof only
+                        // while it still belongs to this backend and identity.
+                        guard !Task.isCancelled,
+                              let current = self.backend,
+                              current !== backend,
+                              self.backendIdentity == identity else { break }
                         self.forkCapabilities = identity.resolvedForkCapabilities(botWorkspaceProven: true)
                         break
                     }

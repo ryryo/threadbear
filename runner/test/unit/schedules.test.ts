@@ -13,11 +13,16 @@ import { nullLogger } from '../../src/log.ts';
 import type { CheckResult } from '../../src/schedule-check.ts';
 import { readRunnerJson } from '../../src/config.ts';
 import { convexPoster, toOwnedScheduleDoc, SCHEDULE_MODEL_FALLBACK_API_VERSION, SCHEDULE_POOLS_API_VERSION, SCHEDULE_PROVIDER_API_VERSION, SCHEDULE_STAR_API_VERSION } from '../../src/sync.ts';
+import { LEGACY_API_VERSION, backendCapabilitiesOf } from '../../src/backend-capabilities.ts';
 import { keptCheckFile } from '../../src/schedule-check.ts';
 import { dropScheduled, scheduleRouter, scheduledSendMethods, sendScheduled } from '../../src/handover.ts';
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
+
+const exactUpstream = (upstreamApiVersion: number) => backendCapabilitiesOf({
+  apiVersion: LEGACY_API_VERSION, upstreamApiVersion, forkCapabilities: [],
+});
 
 const MIN = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -891,8 +896,8 @@ test('a new-thread schedule can run on a pool instead of one login', async () =>
 
   // A backend older than 36 would turn the whole row down.
   const row = { ...sched.find(sc.id), poolId: 'claude', runnerId: 'r1' };
-  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_POOLS_API_VERSION).poolId, 'claude');
-  assert.ok(!('poolId' in toOwnedScheduleDoc(row, SCHEDULE_POOLS_API_VERSION - 1)));
+  assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_POOLS_API_VERSION)).poolId, 'claude');
+  assert.ok(!('poolId' in toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_POOLS_API_VERSION - 1))));
   sched.stop();
 });
 
@@ -930,8 +935,8 @@ test("a schedule on a pool of several kinds keeps the kind its model was picked 
 
   // A backend older than 97 would turn the whole row down.
   const row = { ...sched.find(sc.id), poolId: 'claude', provider: 'codex' as const, runnerId: 'r1' };
-  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_PROVIDER_API_VERSION).provider, 'codex');
-  assert.ok(!('provider' in toOwnedScheduleDoc(row, SCHEDULE_PROVIDER_API_VERSION - 1)));
+  assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_PROVIDER_API_VERSION)).provider, 'codex');
+  assert.ok(!('provider' in toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_PROVIDER_API_VERSION - 1))));
   sched.stop();
 });
 
@@ -944,8 +949,8 @@ test('only a schedule with a named pool and model can opt in to model fallback',
   const { schedule } = await rpc['schedules.create']({ ...draft, poolId: 'claude' }) as { schedule: StoredSchedule };
   const row = { ...schedule, runnerId: 'r1' };
   assert.equal(row.modelFallback, true);
-  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_MODEL_FALLBACK_API_VERSION).modelFallback, true);
-  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_MODEL_FALLBACK_API_VERSION - 1).modelFallback, undefined);
+  assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_MODEL_FALLBACK_API_VERSION)).modelFallback, true);
+  assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_MODEL_FALLBACK_API_VERSION - 1)).modelFallback, undefined);
   await sched.update({ scheduleId: row.id, model: null });
   assert.equal(sched.find(row.id).modelFallback, undefined);
   await assert.rejects(sched.update({ scheduleId: row.id, modelFallback: true }), /needs a named pool and model/);
@@ -1062,8 +1067,8 @@ test('a new-thread schedule can start each of its threads starred', async () => 
 
   // A backend older than 100 would turn the whole row down.
   const row = { ...sched.find(sc.id), starThreads: true, runnerId: 'r1' };
-  assert.equal(toOwnedScheduleDoc(row, SCHEDULE_STAR_API_VERSION).starThreads, true);
-  assert.ok(!('starThreads' in toOwnedScheduleDoc(row, SCHEDULE_STAR_API_VERSION - 1)));
+  assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_STAR_API_VERSION)).starThreads, true);
+  assert.ok(!('starThreads' in toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_STAR_API_VERSION - 1))));
   sched.stop();
 });
 

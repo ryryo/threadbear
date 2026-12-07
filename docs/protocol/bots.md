@@ -406,8 +406,12 @@ the Private identity on disk from creation, including after archive.
 Converting a Bot with existing conversations requires all affected threads
 to be stopped. It records a pending conversion and blocks further sync and
 execution before changing the folders. It reports success after the old
-mirror rows and their sidebar entries have been withdrawn. The same operation
-can resume a pending conversion after an interruption or a failed withdrawal.
+mirror rows and their sidebar entries have been withdrawn. If the backend's
+mirror capability is unconfirmed, the Runner waits for a positive legacy probe
+when one is in flight; otherwise it fails the conversion with a usable error
+rather than reporting Private while the public rows may still exist. The same
+operation can resume a pending conversion after an interruption or a failed
+withdrawal.
 An agent's `send_message` from a Private Bot to a local ordinary thread
 requires a one-use approval card. The card carries the destination thread
 ID, the entire text and its SHA-256 hash. Approval is local and owner-only.
@@ -760,7 +764,8 @@ A capable backend can mirror the owning Runner's public Bot profiles, approved
 Bot and Group notes, Group history previews, and the status of requests and
 background tasks. The owning Runner removes Private Bot records before sending
 the view. It withdraws the earlier public profile before making a Bot private
-on a backend that can mirror Bot workspaces.
+on a backend that can mirror Bot workspaces. A backend that cannot confirm
+that capability does not receive a successful Private conversion.
 
 An edit names its workspace, owner epoch, Bot ID, base revision and operation
 ID. The backend queues it through the ordinary command lifecycle. Only the

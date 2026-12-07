@@ -6711,9 +6711,10 @@ export class ConvexSync {
   }
 
   async withdrawBotProfile(botId: string): Promise<() => void> {
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection) && this.legacyBackendProbe) await this.legacyBackendProbe;
     if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) {
-      if (this.backendHeard) return () => {};
-      throw new Error('The Runner must confirm the sync service before making this Bot private.');
+      if (!this.backendHeard) throw new Error('The Runner must confirm the sync service before making this Bot private.');
+      throw new Error('The sync service cannot confirm the public Bot workspace mirror, so the Bot was not made private. Update the backend and try again.');
     }
     this.botProfilesWithdrawing.set(botId, (this.botProfilesWithdrawing.get(botId) ?? 0) + 1);
     const resume = () => {
