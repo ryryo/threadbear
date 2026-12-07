@@ -4473,7 +4473,11 @@ export class ConvexSync {
     if (c.projects) this.projectsSent = new Map(Object.entries(c.projects));
     if (c.accounts) this.accountsSent = new Map(Object.entries(c.accounts));
     if (c.apiVersion !== undefined || c.upstreamApiVersion !== undefined || c.forkCapabilities !== undefined) {
-      this.backendCaps = backendCapabilitiesOf(c);
+      const cached = backendCapabilitiesOf(c);
+      // A cache is only a wire-shape hint. Fork capabilities are what a backend
+      // advertised to an earlier process, not evidence of the one at this URL
+      // now; a fresh heartbeat or legacy probe must enable them again.
+      this.backendCaps = { ...cached, forkCapabilities: new Set(), capabilitiesAdvertised: false };
       this.backendApiVersion = this.backendCaps.upstreamApiVersion;
     }
     if (this.deps.config.full) this.catchUpBodies(c.bodies);

@@ -5123,6 +5123,8 @@ test('cached backend capabilities choose a wire shape but do not issue Bot autho
   });
   sync.start();
   try {
+    assert.equal(sync.botWorkersAvailable(), false, 'cached fork capabilities do not make workers available');
+    assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'the cache keeps only the upstream wire shape');
     await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
     assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), false);
     finishHeartbeat(currentBackendHeartbeat());
@@ -5131,6 +5133,42 @@ test('cached backend capabilities choose a wire shape but do not issue Bot autho
     assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), true);
   } finally {
     await sync.stop();
+  }
+});
+
+test('cached fork capabilities stay disabled when the heartbeat fails or upstream answers at the same URL', async () => {
+  for (const mode of ['failure', 'upstream'] as const) {
+    const dir = tmpDir('tb-caps-cache-');
+    const cachePath = path.join(dir, 'sync-sent.json');
+    fs.writeFileSync(cachePath, JSON.stringify({
+      v: 1,
+      url: 'https://x.convex.cloud',
+      runnerId: 'r1',
+      apiVersion: 140,
+      upstreamApiVersion: BACKEND_API_VERSION,
+      forkCapabilities: [...FORK_CAPABILITIES],
+      at: Date.parse('2026-10-26T12:00:00.000Z'),
+      threads: {},
+      heads: {},
+    }));
+    const { sync, calls } = setup({
+      answer: fn => {
+        if (fn === 'sync:heartbeat') return mode === 'failure' ? Promise.reject(new Error('offline')) : { apiVersion: 140 };
+        if (fn === 'botWorkspaceMoves:pending') throw new Error('missing function');
+        return null;
+      },
+      extra: { cachePath },
+    });
+    sync.start();
+    try {
+      await tick();
+      assert.equal(sync.botWorkersAvailable(), false, mode);
+      assert.equal(sync.status().backend?.forkCapabilities?.length, 0, mode);
+      await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
+      assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), false, mode);
+    } finally {
+      await sync.stop();
+    }
   }
 });
 

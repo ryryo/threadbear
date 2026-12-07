@@ -74,7 +74,9 @@ export function legacyUpstreamFloor(version: number): number {
   if (version <= 134) return 123;
   if (version <= 137) return 126;
   if (version <= 139) return 128;
-  if (version === LEGACY_API_VERSION) return UPSTREAM_API_VERSION;
+  // The historic pair is fixed: a scalar 140 minted before the capability
+  // contract meant upstream 129. Future upstream releases must not inherit it.
+  if (version === LEGACY_API_VERSION) return 129;
   return version;
 }
 
