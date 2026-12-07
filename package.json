@@ -13,6 +13,7 @@
     "i18n:generate": "node scripts/i18n-extract-rust.ts",
     "i18n:check": "node scripts/i18n-check.ts && node scripts/i18n-check-web-android.ts",
     "i18n:untranslated": "node scripts/i18n-untranslated.ts",
+    "pane:build": "vite build --config web/vite.pane.config.ts",
     "web:typecheck": "tsc --noEmit -p web",
     "web:test": "node scripts/i18n-check-web-android.ts && node --test web/src/*.test.ts",
     "web:deploy": "static-hosting deploy --dist web/dist --build-command 'npm run web:build'",

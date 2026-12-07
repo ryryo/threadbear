@@ -159,7 +159,7 @@ export const poolsPart = {
 
   // Start in the named, folder or default pool. An advertised model limits
   // the pick to its logins, with other pools considered for an implicit pick.
-  pickForNew(this: Runner, p: { poolId?: string; cwd: string; model?: string; modelFallback?: boolean; provider?: Provider; onlyProvider?: Provider }): { poolId?: string; accountId: string; useDefaultModel?: true } | undefined {
+  pickForNew(this: Runner, p: { poolId?: string; cwd: string; model?: string; modelFallback?: boolean; provider?: Provider; onlyProvider?: Provider; probed?: ReadonlySet<string> }): { poolId?: string; accountId: string; useDefaultModel?: true } | undefined {
     const accounts = this.usableAccounts().filter((a) => !p.onlyProvider || a.provider === p.onlyProvider);
     const pools = this.pools().filter((x) => poolAccounts(x, accounts).length);
     const named = p.poolId !== undefined;
@@ -182,7 +182,11 @@ export const poolsPart = {
       // An unresolved ACP login can still publish the requested picker
       // id, even if another login already lists it as a resolved alias.
       if (!matches.some((a) => pickerModelRow(a, model))) {
-        const cold = members.filter((a) => a.models === undefined && a.provider !== 'claude' && a.provider !== 'codex');
+        // After createAfterModelProbe has tried an ACP login and its list
+        // still failed to load, only block a model no usable login offers.
+        const hasUsableMatch = matches.some((a) => !a.signedOut && !a.planEnded);
+        const cold = members.filter((a) => a.models === undefined && a.provider !== 'claude' && a.provider !== 'codex'
+          && !(p.probed?.has(a.id) && hasUsableMatch));
         if (cold.length) throw new ModelListsPending(cold);
       }
       const pooled = matches.filter((a) => pooledIds.has(a.id));
@@ -354,6 +358,18 @@ export const poolsPart = {
     this.markDirty(st);
     const pool = this.poolById(rec.poolId);
     if (!pool) {
+      // Pinned, it stays, but its login is still out for everything else
+      // that picks one (pools, small jobs, lab reviews), unless the turn's
+      // own model is what ran out. Before, only a pool thread marked it: a
+      // Grok review thread (pinned) found grok-main out of its balance (a
+      // 402 while its reading showed room) and the next review went to it
+      // again, all afternoon (4 Dec 2026).
+      const model = rec.model ?? st.rt.sessionModel ?? own?.defaultModel;
+      const now = this.clock.now();
+      if (own && !(model && loginOk(own) && exhaustedModelWindow(own, model, now))) {
+        this.markRanDry(own, limitMessage);
+        this.armRoomTimer();
+      }
       if (this.bucket(rec) !== 'inbox' || rec.queue.length || rec.carryOnAtReset === false) return;
       this.waitForOwnLogin(st, 'hit its usage limit.', limitMessage);
       return;
@@ -435,8 +451,13 @@ export const poolsPart = {
     // Still dry from an earlier turn: its block (which this turn's reading
     // may show as the account's own) isn't a new reading of its room.
     const stillDry = prev > now && this.dryRoom.has(account.id);
-    // Never shorten an existing longer block (e.g. a weekly limit already in effect).
-    this.ranDry.set(account.id, shortLimit ? Math.max(prev, until) : until);
+    // Never shorten an existing longer block (e.g. a weekly limit already in
+    // effect), nor the end the store already has for it (the reset a
+    // rejection named, hours off): waits would end early, and a reading
+    // while it's dry would write the shorter end over it (Runner.onOutput).
+    const stored = this.usage?.blockedUntil?.(account.id);
+    const mine = shortLimit ? Math.max(prev, until) : until;
+    this.ranDry.set(account.id, stored !== undefined && stored > mine ? stored : mine);
     this.readBack.delete(account.id);
     // The room it read as when it ran dry, so only a reading with more than
     // that counts as back (recordReading): a provider can refuse (a 402)
@@ -450,7 +471,11 @@ export const poolsPart = {
       if (account.email) this.dryEmail?.set(account.id, account.email.toLowerCase());
       else this.dryEmail?.delete(account.id);
     }
-    if (account.usage?.blocked) return;
+    // The reading may already say so, with when it ends: that end stands. A
+    // block with none (a rejection that named no reset) gets this one, or
+    // nothing would end it on a login no recheck reads (Claude).
+    const hasEnd = this.usage?.blockedUntil?.(account.id) !== undefined || (account.usage?.windows ?? []).some((w) => w.remainingPercent < 1 && w.resetsAt && Date.parse(w.resetsAt) > now);
+    if (account.usage?.blocked && hasEnd) return;
     try {
       // Only write a 0% five-hour window when we have its real future reset
       // time; a synthetic 0% window without resetsAt never expires in
@@ -514,8 +539,8 @@ export const poolsPart = {
 
   // A pinned thread at its limit waits for its own login: until the window
   // at its limit resets plus a minute, or UNKNOWN_WAIT_MS when no reading
-  // says when. Not marked ran-dry: a pinned thread's limit is its own
-  // business, and the pool code goes by the login's reading.
+  // says when. The login was marked ran-dry before this (onUsageLimit), as
+  // a pool thread's is: a reading can show room a refusal says isn't there.
   waitForOwnLogin(this: Runner, st: ThreadState, why: string, limitMessage = ''): void {
     const { rec } = st;
     const now = this.clock.now();

@@ -167,9 +167,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   output is in setup's terminal. Deleting
   `~/Library/Caches/Threadbear/rust` takes that Rust off again.
 - **The GPUI app's web runtime:** The Mac app is built with Chromium, from
-  CEF's pinned minimal archive. Setup or an app update fetches the archive
-  from Spotify's CEF builds (about 135 MB), checks its pinned hashes, and
-  keeps one copy per CEF version in
+  CEF's pinned minimal archive (build 158.0.6, about 141 MB, checked against
+  the size and hashes pinned in `desktop/core/src/web_runtime.rs` before
+  anything is unpacked). Setup or an app update fetches the archive from
+  Spotify's CEF builds and keeps one copy per CEF version in
   `~/Library/Caches/Threadbear/web-runtime-archive/`. The signed app includes
   the framework and its helper apps in `Contents/Frameworks` so Chromium's
   macOS subprocess sandbox can run. The app never loads the old download
@@ -586,7 +587,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   (`claude-<n>`: the token file only you can read, a `.claude.json` that is
   its own with this login's profile, links to its own `~/.claude`'s
   `CLAUDE.md`, `settings.json` and `skills`, and a `threadbear-shared.json`
-  marker). It sends again when a token here is made or renewed (looked at
+  marker), and notes when the newest share it took was sent in
+  `accounts/.shared-newest.json`, so an older one turning up late is
+  refused. It sends again when a token here is made or renewed (looked at
   on every login change and every 10 minutes), and adds those emails to
   that runner's shared-logins list in your backend. Your main Mac keeps the
   switches in `login-share.json` in its data folder: which runners, when it
@@ -928,7 +931,10 @@ output cannot renew image work. Rejected oversized output imports no images.
   `mailWatch.command`, which prints your new emails. If you also set
   `mailWatch.watchCommand`, it keeps that command running while the watcher
   is on (stopping it when you pause, starting it again if it ends) and looks
-  each time it prints a line. The runner holds no mail
+  each time it prints a line. If you set `mailWatch.markCommand`, it runs that
+  command after each batch (and for dropped CI/build emails) with a JSON list
+  of outcomes on stdin, so your script can stamp status labels back in your
+  mailbox. The runner holds no mail
   login and reads no mailbox itself. Automated CI/build run notifications
   (GitHub Actions and GitLab pipelines) are dropped before sorting; each other
   new email's sender, subject and first 1,500 characters go to the model, with
@@ -937,7 +943,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   wake a thread, pass an email to an open thread's agent (after a second,
   stronger model call agrees, at most three a day per thread), add an email
   to a thread's next turn, start a thread (to act on an email, or the
-  twice-daily list) and keeps `runner/mail-watch.json` in the data folder
+  twice-daily list unless `mailWatch.digestAt` is `[]`) and keeps `runner/mail-watch.json` in the data folder
   (the ids it has seen, the list's emails and the day's counts). A thread an
   email woke or was passed to is held to Auto, with sending tools asking you,
   until you next write in it (guide, "What an agent may do after an email").
@@ -1321,7 +1327,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 | threadbear.mikecann.app | Mike (the What's new page) | Only in a fork, while one of Mike's releases is waiting: at each release check (every 6 hours) the runner reads `/changelog.json` (about 20 KB, 15-second timeout, nothing sent with it), and the GPUI app then downloads the pictures of the cards its Updates panel shows (at most 4 MB each, public addresses only), once each while it runs. Nothing from it is run or merged. |
 | GitHub | Mike's repo | Release tags fetched every 6 hours (15 minutes after a failed look); the fork at setup; from `tb land`, through your `gh`, a marked workflow's recent runs on main; after a thread pushes, runs `gh workflow run` or `gh run rerun`, or passes `waitForRuns` to `end_turn`, through your `gh`, the workflow runs it set off while any are queued or running (`runner/src/ci-runs.ts`); when you open a PR link or view Highlights' Pull requests in the desktop app, through your `gh`, that PR, its diff, its checks, its repo's merge settings, and the status/state of PRs a thread links to; every minute while any PR's auto-fix wand is on (`runner/src/pr-watch.ts`, state in `pr-watch.json`, optional rules in `~/.threadbear/pr-auto-fix.md`), a GraphQL look at watched PRs; a check-up comment on Mike's check-ups Discussion, through your `gh`, only after you say Send on its card (`runner/src/checkup.ts`); and only when you press its button, a merge, close, reopen, review or the comment you typed (`runner/src/github-pr.ts`). A runner that publishes releases (`releases.publish`) also pushes a settled main and each release tag to your origin, reads that commit's Actions runs from api.github.com (no token), and starts each new release's Mac build through your `gh` (`runner/src/upstream.ts`) |
 | index.crates.io | crates.io (Rust's package registry) | With the daily CEF check above, the installed Mac runner reads `/3/c/cef`, the list of published releases of cef-rs (CEF's Rust bindings), so the warning can say whether a newer CEF can be moved to yet. It sends nothing else and keeps only the newest version in `<home>/runner/web-runtime-check.json`. |
-| cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. The Mac GPUI app build downloads the pinned archive (about 135 MB) when it is absent from the build cache. Unbundled developer builds can also download it on request. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |
+| cef-builds.spotifycdn.com | Spotify (CEF's official builds) | The installed Mac runner, only while a web runtime is installed, reads `/index.json` once a day, a minute after starting if due, to warn when this release's CEF pin is over 14 days behind stable (or checks fail for 3 days). Dev runners/tests do not poll; `THREADBEAR_CLI_UPDATES=off` disables it too. It sends no user content and stores the check in `<home>/runner/web-runtime-check.json`. The Mac GPUI app build downloads the pinned archive (about 141 MB) when it is absent from the build cache. Unbundled developer builds can also download it on request. Chromium itself then goes online only for the pages the GPUI app's web panels show; its own background requests are off (`--disable-background-networking`), and an agent's html and diagrams reach nothing (`desktop/web/src/mac/sealed.rs`). |
 | downloads.claude.ai, registry.npmjs.org, github.com/openai/codex | Anthropic, npm, OpenAI | CLI version checks and installs (Codex's archives come from its GitHub releases, checked against pins in the runner first); `npm ci` |
 | Anthropic, OpenAI | yours | Your threads, through the official CLIs on your own logins, and small jobs' text (titles, summaries, the librarian and fuzzy Wake when…) on whichever pool and provider order you pick in Settings > Models (Claude first, then Codex by default, using isolated `codex exec` with tools disabled). An approval card in a thread on Auto, with the thread's first and latest messages, goes to Opus through the same CLI so it can decide in your place. With Settings > Notifications > Quiet inbox (`"quietInbox": true`, off by default) on, when one of your own threads finishes with nothing for you, your last message to it and the agent's reply go to Opus (or Codex when the pool's Claude logins are out of room) through the same CLI to guess whether you needed to see it (not for a thread in a private folder). Unless you turn off Settings > Code review (`"labReview": false`), a thread's code change, with your message and the agent's reply, goes to your other provider's CLI as a review thread, as if you'd started one (or a fresh session of the same provider, with no other login). After a turn fails because the API couldn't be reached, the runner itself opens (and straight away closes) a connection to that provider's API on port 443 (api.anthropic.com, chatgpt.com, api2.cursor.sh or opencode.ai): 5 seconds after, then twice as long each time up to once a minute, for at most six hours, until one opens and the thread carries on. Nothing is sent over it; through a proxy (`HTTPS_PROXY`), the proxy is asked to connect to that host (`runner/src/net-probe.ts`). |
 | OpenCode's Zen (opencode.ai), models.dev, and whichever providers you've logged it into | theirs | With a thread on OpenCode: that thread's prompts and tool output, through the official CLI, and small jobs' text when a pool with OpenCode logins is picked for them in Settings (according to your provider order, or when earlier providers in the pool are out of room). Separately, when an `opencode-go` key is present in `auth.json` (or `OPENCODE_GO_API_KEY` is set), every 10 minutes and soon after each OpenCode turn the runner calls `GET https://opencode.ai/inference/go/v1/usage` with that key to read the Go plan's 5-hour, weekly and monthly usage percentages and reset times (`runner/src/adapters/acp/opencode-usage.ts`). Nothing else is sent, and without a key nothing is requested. |
@@ -1468,16 +1474,16 @@ The publishing runner also keeps `<home>/release-builds-requested.json`, the las
 release tags and whether their Mac builds are pending or requested on GitHub's `main`. A failed dispatch
 retries at the next hourly release check. This file contains tag names only.
 
-**Agent plugins** (`agentPlugins` experiment, off by default; `runner/src/agent-plugins.ts`).
-When switched on, Threadbear stores your added local plugin folders and trust
+**Agent plugins** (`runner/src/agent-plugins.ts`).
+Threadbear stores your added local plugin folders and trust
 digests in `<home>/agent-plugins.json`, keeps per-plugin writable `PLUGIN_DATA`
 folders under `<home>/agent-plugins-data/<id>/`, and records the exact skill
 symlinks it creates in `<home>/agent-plugins-links.json`. Enabled plugins link
 their `skills/<name>` folders into existing `~/.claude/skills`, `~/.codex/skills`
 and `~/.config/opencode/skills` folders (never overwriting user-owned skills)
-and pass trusted `mcp.json` servers into new threads. Turning the experiment
-off removes every Threadbear-managed skill symlink and stops injecting plugin
-MCP servers.
+and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
+removing it removes its Threadbear-managed skill symlinks and stops injecting
+its MCP servers.
 
 Managed Codex downloads use approved SHA-256 pins in the runner release for the
 OpenAI GitHub npm archives. They are hashed before extraction, without npm lifecycle

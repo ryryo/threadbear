@@ -278,7 +278,7 @@ pub(crate) struct SettingsWindow {
     resolve_error: Option<String>,
     /// Pools, as edited (`settings_window/pools.rs`).
     pools: pools::PoolsDraft,
-    /// Agent Plugins (experimental, `settings_window/plugins.rs`).
+    /// Agent Plugins (`settings_window/plugins.rs`).
     plugins: plugins::PluginsDraft,
     /// Phone & browser's list and pairing (`settings_window/devices.rs`).
     devices: devices::DevicesDraft,
@@ -587,17 +587,6 @@ impl SettingsWindow {
         this
     }
 
-    fn visible_tabs(&self, cx: &App) -> Vec<Tab> {
-        let plugins_on = self
-            .app
-            .upgrade()
-            .is_some_and(|a| a.read(cx).agent_plugins_enabled());
-        Tab::ALL
-            .into_iter()
-            .filter(|t| *t != Tab::Plugins || plugins_on)
-            .collect()
-    }
-
     pub(crate) fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let was_searching = !self.search_query(cx).is_empty();
         if self.tab == tab && !was_searching {
@@ -625,7 +614,7 @@ impl SettingsWindow {
 
     /// The section above or below the one showing, stopping at the ends.
     fn step_section(&mut self, step: i32, window: &mut Window, cx: &mut Context<Self>) {
-        let tabs = self.visible_tabs(cx);
+        let tabs = Tab::ALL.to_vec();
         let at = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as i32 + step;
         if let Some(tab) = usize::try_from(at).ok().and_then(|i| tabs.get(i)) {
             self.show(*tab, window, cx);
@@ -881,7 +870,7 @@ impl SettingsWindow {
             });
 
         let mut nav_items: Vec<AnyElement> = Vec::new();
-        for tab in self.visible_tabs(cx) {
+        for tab in Tab::ALL {
             if tab.divider_before() {
                 nav_items.push(
                     div()
@@ -1046,6 +1035,7 @@ impl SettingsWindow {
         vec![
             self.appearance_section(None, cx),
             self.panels_section(None, cx),
+            self.message_box_section(None, cx),
         ]
     }
 
@@ -1836,6 +1826,42 @@ impl SettingsWindow {
                 row(tr!("Move panels by their background"), drag, cx),
                 row(tr!("Open pull requests in the pane"), prs, cx),
             ],
+            cx,
+        )
+    }
+
+    fn message_box_section(
+        &mut self,
+        crumb: Option<SearchCrumb>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on = self
+            .app
+            .upgrade()
+            .is_none_or(|a| a.read(cx).settings.shows_send_later_arrow());
+        let switch = self.switch(
+            "settings-send-later-arrow",
+            on,
+            "Show the arrow beside Send that offers to send the message later",
+            cx,
+            |this, on, cx| {
+                this.app
+                    .update(cx, |app, cx| {
+                        app.settings.saved.send_later_arrow = Some(on);
+                        app.save_settings_soon(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                cx.refresh_windows();
+            },
+        );
+        section_in(
+            "settings-message-box",
+            "Message box",
+            "The arrow beside Send offers to send the message tonight, tomorrow morning or when your tokens reset. With it hidden, right-click Send for the same menu.",
+            "change it for you.",
+            crumb,
+            vec![row("Show the Send later arrow", switch, cx)],
             cx,
         )
     }
@@ -3003,16 +3029,7 @@ impl Render for SettingsWindow {
                 )
                 .child(crate::tips::window_presses());
         }
-        let active_tab = if self.tab == Tab::Plugins
-            && !self
-                .app
-                .upgrade()
-                .is_some_and(|a| a.read(cx).agent_plugins_enabled())
-        {
-            Tab::General
-        } else {
-            self.tab
-        };
+        let active_tab = self.tab;
         let mut sections = if searching {
             self.render_search(&query, settings.as_ref(), window, cx)
         } else {
@@ -3219,6 +3236,31 @@ pub(crate) fn scroll_to(scroll: &ScrollHandle, bounds: Bounds<Pixels>) -> bool {
         y
     };
     scroll.set_offset(point(offset.x, y));
+    true
+}
+
+/// [`scroll_to`] across: a sideways scroll moved so `bounds` is in sight.
+/// False when it already is.
+#[cfg(feature = "automation")]
+pub(crate) fn scroll_to_x(scroll: &ScrollHandle, bounds: Bounds<Pixels>) -> bool {
+    let (pane, offset, most) = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+    let margin = gpui_kit::px(12.);
+    let x = if bounds.right() > pane.right() {
+        offset.x - (bounds.right() - pane.right()) - margin
+    } else if bounds.left() < pane.left() {
+        offset.x + (pane.left() - bounds.left()) + margin
+    } else {
+        return false;
+    };
+    let lowest = gpui_kit::px(0.) - most.x;
+    let x = if x < lowest {
+        lowest
+    } else if x > gpui_kit::px(0.) {
+        gpui_kit::px(0.)
+    } else {
+        x
+    };
+    scroll.set_offset(point(x, offset.y));
     true
 }
 

@@ -41,6 +41,7 @@ fn tally(findings: &[ReviewFinding]) -> Option<String> {
         ("fixed", "fixed"),
         ("disputed", "disputed"),
         ("left", "left for you"),
+        ("parked", "set aside"),
     ]
     .iter()
     .map(|(key, word)| (count(key), word))

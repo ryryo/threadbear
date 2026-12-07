@@ -787,7 +787,8 @@ export type TurnErrorKind = 'usageLimit' | 'contextWindow' | 'auth' | 'network';
 // an id that stays the same across rounds; outcome is the reviewed
 // agent's answer (end_turn's findings), absent until it gives one.
 export type ReviewSeverity = 'high' | 'medium' | 'low';
-export type ReviewOutcome = 'fixed' | 'disputed' | 'left';
+// parked: true, but already there before the change, so not fixed here.
+export type ReviewOutcome = 'fixed' | 'disputed' | 'left' | 'parked';
 // by: which of a panel found it (its reviewer line), on a round several
 // reviewed.
 export type ReviewFinding = { id: number; round: number; severity: ReviewSeverity; claim: string; where?: string; case?: string; outcome?: ReviewOutcome; note?: string; by?: string };
@@ -849,7 +850,9 @@ export type ReviewUserMark = { n: number; kind: ReviewUserMarkKind; optionId: st
 // audio/aac, audio/wav) or page (text/html) the window plays or shows in
 // place of image, which is then its still (a sound's waveform).
 // marks: the agent's marks on it.
-export type ReviewShot = { title?: string; image: ImageRef; media?: ImageRef; marks?: AgentMark[] };
+// note: what the agent says about this one shot, markdown, where the option's
+// note is about the option. Shown under the shot.
+export type ReviewShot = { title?: string; note?: string; image: ImageRef; media?: ImageRef; marks?: AgentMark[] };
 
 export type DesignReview = {
   id: string;

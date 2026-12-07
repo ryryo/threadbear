@@ -1100,6 +1100,10 @@ export class ThreadRouter implements ThreadControl {
     return this.runner.unreadMessage(threadId);
   }
 
+  threadMessages(threadId: string): ReturnType<Runner['threadMessages']> {
+    return this.runner.threadMessages(threadId);
+  }
+
   cardReopened(threadId: string): boolean {
     return this.runner.cardReopened(threadId);
   }
@@ -1185,7 +1189,9 @@ export class ThreadRouter implements ThreadControl {
 
   async send(threadId: string, text: string, images: Parameters<Runner['send']>[2] = [], opts: Parameters<Runner['send']>[3] = {}): Promise<{ turnId: string }> {
     const e = await this.authorizeSend(threadId, text, images, opts.agentSignal);
-    return e ? e.call('threads.send', { threadId, text, images, ...(opts.answers ? { answers: opts.answers } : {}), ...(opts.ceiling ? { ceiling: opts.ceiling } : {}), ...(opts.notOwner ? { notOwner: true } : {}), ...(opts.outside ? { outside: opts.outside } : {}), ...(opts.sender ? { sender: opts.sender } : {}) }) : this.runner.send(threadId, text, images, this.actor ? { ...opts, botSource: { kind: 'thread', threadId: this.actor } } : opts);
+    // The runner's own note (tb red-watch) stays one on a draining runner.
+    const own = opts.origin === 'runner' ? { origin: 'runner', ...(opts.wakeReason ? { wakeReason: opts.wakeReason } : {}) } : {};
+    return e ? e.call('threads.send', { threadId, text, images, ...own, ...(opts.answers ? { answers: opts.answers } : {}), ...(opts.ceiling ? { ceiling: opts.ceiling } : {}), ...(opts.notOwner ? { notOwner: true } : {}), ...(opts.outside ? { outside: opts.outside } : {}), ...(opts.sender ? { sender: opts.sender } : {}) }) : this.runner.send(threadId, text, images, this.actor ? { ...opts, botSource: { kind: 'thread', threadId: this.actor } } : opts);
   }
 
   async authorizeBotSend(threadId: string, text: string, signal?: AbortSignal): Promise<void> {

@@ -243,8 +243,8 @@ pub struct Threadbear {
     /// and without bringing the window in front (app_update.rs).
     pub(crate) pending_restore: Option<String>,
     /// A `threadbear://` link's thread waiting for the lists it could be in,
-    /// and since when (deep_links.rs).
-    pub(crate) waiting_link: Option<(threadbear_core::thread_link::ThreadLink, std::time::Instant)>,
+    /// and since when (deep_links.rs), with where the window was then.
+    pub(crate) waiting_link: Option<(threadbear_core::thread_link::ThreadLink, std::time::Instant, Option<crate::shell::NavPlace>)>,
     /// What the Dock badge says now (notify.rs), so it's only set when that changes.
     pub(crate) dock_badge: Option<String>,
     /// The sub-agent whose transcript is in the main panel, by its thread and
@@ -1135,6 +1135,7 @@ impl Threadbear {
                     self.load_recipes(cx);
                     self.load_memory_vault(cx);
                     self.load_setup_devices(cx);
+                    self.on_usage_connected(cx);
                     self.side.update(cx, |side, cx| side.connected(cx));
                     for pane in self.pane.iter().chain(self.thread_panels.panes()) {
                         pane.update(cx, |p, cx| p.load(cx));
@@ -1228,6 +1229,14 @@ impl Threadbear {
                         crate::thread::summary_arrived(&t.id, cx);
                         let before = self.threads.insert(t.id.clone(), Arc::new(t.clone()));
                         self.note_group_thread_update(&t, cx);
+                        // A link to it that came first (`wait_for_link`).
+                        if self
+                            .waiting_link
+                            .as_ref()
+                            .is_some_and(|(link, _, _)| link.id == t.id)
+                        {
+                            self.try_waiting_link(cx);
+                        }
                         self.note_failed_account(before.as_deref(), &t);
                         self.note_failed_move(before.as_deref(), &t, cx);
                         self.thread_changed_outside(before.as_deref(), &t, cx);
@@ -1382,6 +1391,8 @@ impl Threadbear {
                     // An open review window hears its review change whichever
                     // thread is open here (review_window.rs).
                     crate::review_window::receive_event(&params, cx);
+                    // And its tab beside its thread (review_window/pane.rs).
+                    crate::review_window::review_pane_event(&params, cx);
                     // Each pane takes its own thread's events only: the open
                     // ones, and those kept loaded, which stay subscribed.
                     let id = params["threadId"].as_str().unwrap_or("");
@@ -1661,15 +1672,6 @@ impl Threadbear {
 
     pub(crate) fn settings_unsupported(&self) -> bool {
         self.runner_settings_state.unsupported()
-    }
-
-    pub(crate) fn agent_plugins_enabled(&self) -> bool {
-        self.runner_settings().is_some_and(|raw| {
-            threadbear_core::runner_settings::RunnerSettings::decode(raw)
-                .experiments
-                .iter()
-                .any(|e| e.id == "agentPlugins" && e.on)
-        })
     }
 
     /// The runner's settings (`settings.get`), for the pages that show some
@@ -2739,6 +2741,8 @@ impl Threadbear {
         dump["prPanels"] = self.pr_panels_dump(cx);
         // File and folder panels open in the dock (files.rs, folders.rs).
         dump["filePanels"] = self.file_panels_dump(cx);
+        // The open thread's review beside it (review_window/pane.rs).
+        dump["reviewPane"] = self.review_pane_dump(cx);
         // The # thread picker over the box, while it's open (thread_palette.rs).
         dump["threadPicker"] = self
             .composer(cx)
@@ -2883,11 +2887,6 @@ impl Threadbear {
             if let Some(answers) = composer.answer_chip_lines(cx) {
                 out["answers"] = json!(answers);
             }
-            // Options ticked on a review in the thread (review_window/inline.rs).
-            let review_picks = composer.inline_pick_lines(cx);
-            if !review_picks.is_empty() {
-                out["reviewPicks"] = json!(review_picks);
-            }
             // Changed drafts going with the message (composer_drafts.rs).
             let drafts = composer.draft_chip_lines(cx);
             if !drafts.is_empty() {
@@ -2896,6 +2895,15 @@ impl Threadbear {
             // The Storybook story going with it (story_chip.rs).
             if let Some(story) = composer.story_chip(cx) {
                 out["story"] = json!(story.name);
+            }
+            // The review beside the thread: its ticks, and which option's on
+            // show (review_window/pane.rs).
+            let (picks, at) = composer.review_pane_lines(cx);
+            if !picks.is_empty() {
+                out["reviewPicks"] = json!(picks);
+            }
+            if let Some(at) = at {
+                out["reviewAt"] = json!(at);
             }
         }
         out
@@ -3172,10 +3180,12 @@ impl Render for Threadbear {
         if std::mem::take(&mut self.menus_stale) {
             self.sync_menus(cx);
         }
-        // The thread's rows are drawn inside this update, where they can't
-        // ask whether reviews are drawn in the thread (review_window/inline.rs).
-        let inline_reviews = self.experiment_on(crate::review_window::INLINE_REVIEWS);
-        crate::review_window::set_inline_reviews_on(inline_reviews, cx);
+        // Whether a review opens beside its thread (review_window/pane.rs):
+        // said here, as the message box can't ask the app mid-draw.
+        crate::review_window::set_review_pane_on(
+            self.experiment_on(crate::review_window::REVIEW_PANE),
+            cx,
+        );
         let open_menu = self.render_open_menu();
         #[cfg(feature = "frame-stats")]
         let open_menu = open_menu

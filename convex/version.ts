@@ -574,19 +574,29 @@
 //    is open, so new rows show up without a Refresh.
 // 126: phone:createTask adds a task or question to a project from the website
 //    or the phone.
+// 127: sync:saveSchedule takes `mustExist` (updates refuse to resurrect a
+//    deleted schedule) and preserves run state unless timing changed;
+//    sync:scheduleRan takes `expectAt` so a paused one-off still records
+//    `finishedAt`; moves:move looks up an unlisted move by id (and owner).
+// 128: sync:threadsOf, messageHeads, sharedThreads and prune take an optional
+//    `cursor` and go a page at a time (`{ page, cursor, done }`; prune
+//    `{ removed, cursor, done }`), as a runner key's whole lists can be more
+//    than one call may read (Daybreak 230); without it, the old answers,
+//    bounded for a runner key. A runner key's project tasks are capped in rows
+//    and bytes, a task past them answered `full` by putProjectTasks (231).
 // Note: Pocket and Quick Ask were removed without bumping API_VERSION;
 // `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
 // legacy stubs for older mobile clients.
-// 127: phone:registerDevice accepts an optional locale for push notifications.
-// 128: native Bot schedule targets and compare-and-save for owned Bot schedules.
-// 129: owner-readable Bot workspace projection and commands.
-// 130: Bot workspace ownership, destination Project preview, staged Thread
+// 129: phone:registerDevice accepts an optional locale for push notifications.
+// 130: native Bot schedule targets and compare-and-save for owned Bot schedules.
+// 131: owner-readable Bot workspace projection and commands.
+// 132: Bot workspace ownership, destination Project preview, staged Thread
 //    and schedule claim, and scoped worker grants.
-// 131: durable scoped note erasure in the mirror and retention of receipt provenance.
-// 132: retired Bot workspace sources must acknowledge local copies of note erasures.
-// 133: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
-// 134: page-comment display ranges in messages and desktop relay sends.
-// 135: elapsed Bot schedules and capability checks for their saves and claims.
-// 136: Bot conversation links and read-only Bot schedules for paired devices.
-// 137: paired Web can start an empty Bot conversation on its owning Runner.
-export const API_VERSION = 137;
+// 133: durable scoped note erasure in the mirror and retention of receipt provenance.
+// 134: retired Bot workspace sources must acknowledge local copies of note erasures.
+// 135: registered paired draft stores acknowledge deletion before a Bot note erasure finishes.
+// 136: page-comment display ranges in messages and desktop relay sends.
+// 137: elapsed Bot schedules and capability checks for their saves and claims.
+// 138: Bot conversation links and read-only Bot schedules for paired devices.
+// 139: paired Web can start an empty Bot conversation on its owning Runner.
+export const API_VERSION = 139;

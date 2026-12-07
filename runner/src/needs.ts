@@ -440,6 +440,7 @@ const HEADING = /^\s*(#{1,6}\s+)?(?:(\*\*)\s*)?What I need from you\s*:?\s*(\*\*
 // Without a heading, a closing "Nothing needed from you right now" says it.
 const NOTHING_LINE = /(?:^\**\s*|[.!]\s+(?:\*+\s*)?|\band\s+(?:\*+\s*)?)nothing (?:else )?(?:is )?needed from you\b/i;
 const ITEM = /^(\s*)(\d{1,2}[.)]|[-*•])\s+([\s\S]*)/;
+const EMPTY_ITEM = /^(\s*)(\d{1,2}[.)]|[-*•])\s*$/;
 const headingOf = (line: string) => noBreakInRest(HEADING.exec(line), 4);
 const itemOf = (line: string) => noBreakInRest(ITEM.exec(line), 3);
 function noBreakInRest(m: RegExpExecArray | null, rest: number): RegExpExecArray | null {
@@ -477,14 +478,32 @@ export function needsFromText(text: string): Needs | undefined {
   // item. A deeper item, or one of the other kind ("Pick one:" then its
   // choices), belongs to the ask above it.
   let top: { indent: number; numbered: boolean } | undefined;
+  const kinds: { indent: number; numbered: boolean }[] = [];
+  // The kind of the first item with words so far. An item of no words or
+  // only marks ("- ", "1. ** **") doesn't set it, as its next lines may give
+  // it words or none: an empty bullet before a numbered list merged its asks
+  // into one, and a marks-only item worded on the next line let its own
+  // nested bullets set it (cross-lab review, 4 Dec).
+  const topNow = () => {
+    if (!top) {
+      const i = items.findIndex((x) => askFrom(x).action);
+      if (i >= 0) top = kinds[i];
+    }
+    return top;
+  };
   for (const line of body) {
     if (/^\s*```/.test(line)) inFence = !inFence;
-    const m = inFence ? null : itemOf(line);
+    // A bare "1." or "-" is an item still to be worded.
+    const m = inFence ? null : (itemOf(line) ?? EMPTY_ITEM.exec(line));
     if (m) {
       const kind = { indent: m[1].length, numbered: /\d/.test(m[2]) };
-      top ??= kind;
-      if (items.length && (kind.indent > top.indent || kind.numbered !== top.numbered)) items[items.length - 1] += ` ${m[3]}`;
-      else items.push(m[3]);
+      const words = m[3] ?? '';
+      const t = topNow();
+      if (items.length && t && (kind.indent > t.indent || kind.numbered !== t.numbered)) items[items.length - 1] += ` ${words}`;
+      else {
+        items.push(words);
+        kinds.push(kind);
+      }
       inItem = true;
     } else if (!line.trim()) {
       // A blank line ends an item's continuation, not the list: items are
@@ -493,7 +512,8 @@ export function needsFromText(text: string): Needs | undefined {
     } else if (inItem || inFence || (items.length && /^\s{2,}\S/.test(line))) {
       items[items.length - 1] += ` ${line.trim()}`;
       inItem = true;
-    } else if (!items.length) {
+    } else if (!items.some((i) => askFrom(i).action)) {
+      // No ask in the list yet (only marks): still the section's words.
       prose.push(line.trim());
     } else {
       // Prose after the list (what the agent will do meanwhile) isn't an ask.
@@ -501,14 +521,18 @@ export function needsFromText(text: string): Needs | undefined {
     }
   }
   const para = prose.join(' ').trim();
-  if (!items.length) {
-    if (!para || NOTHING.test(para)) return { needs: 'nothing' };
-    return { needs: 'you', asks: [askFrom(para)] };
+  // Nor is one whose words are only marks ("1. ** **"): it drew an empty
+  // card (needs-property.test.ts, 4 Dec).
+  const said = items.filter((i) => askFrom(i).action);
+  if (!said.length) {
+    const ask = askFrom(para);
+    if (!ask.action || NOTHING.test(para)) return { needs: 'nothing' };
+    return { needs: 'you', asks: [ask] };
   }
   // "Nothing right now. Worth doing next:" then a list: follow-ups, not asks.
-  if (NOTHING.test(para)) return done(items.map(nextFrom));
-  if (items.length === 1 && NOTHING.test(items[0])) return { needs: 'nothing' };
-  return { needs: 'you', asks: items.slice(0, MAX_ASKS).map(askFrom) };
+  if (NOTHING.test(para)) return done(said.map(nextFrom));
+  if (said.length === 1 && NOTHING.test(said[0])) return { needs: 'nothing' };
+  return { needs: 'you', asks: said.slice(0, MAX_ASKS).map(askFrom) };
 }
 
 // Mike's instructions ask for any follow-up after "Nothing needed from you
@@ -725,6 +749,71 @@ export function hasDeadEnd(asks: Ask[]): boolean {
 }
 export function deadEndNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, DEAD_END_NUDGE);
+}
+
+// Work that another open thread owns, finished here and left in the inbox
+// anyway. On 3 and 4 Dec 2026 Mike opened such threads four times to say
+// "another thread is on this, archive it": an Omi sweep that had sent its
+// bugs and cost numbers to the thread doing that work (20fcb4ca) and then
+// asked him that thread's question itself (b54f1d46), and a Sentry thread
+// still asking him what to do about runner freezes after the thread he had
+// pointed at it (asking "is this related?") fixed them (456da79f). So
+// end_turn asks once a turn, naming the threads by id only: their titles
+// and cards are other agents' words (read_thread has its own checks).
+export const HANDOFF_NUDGE = 'Not ended: this turn you passed work to another thread that is still open';
+export function handoffNudge(ids: string[]): string {
+  return `${HANDOFF_NUDGE} (${ids.map((id) => `thread:${id}`).join(', ')}). If that thread owns what's left, put anything still for the user (a question, a follow-up, a number they wanted) in a send_message to it, so they deal with it where the work is, and end with needs "nothing" and archive: true. If something on this card is this thread's own, call end_turn again as you were: this note comes once a turn.`;
+}
+export function handoffNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, HANDOFF_NUDGE);
+}
+export const SETTLED_ELSEWHERE_NUDGE = 'Not ended: the user pointed you this turn at another thread that is still waiting on them';
+export function settledElsewhereNudge(ids: string[]): string {
+  return `${SETTLED_ELSEWHERE_NUDGE} (${ids.map((id) => `thread:${id}`).join(', ')}). If your work here answers or settles what it asks, tell it so with send_message (what settled it, and that it can archive itself), so the user doesn't have to. If not, call end_turn again as you were: this note comes once a turn.`;
+}
+export function settledElsewhereNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, SETTLED_ELSEWHERE_NUDGE);
+}
+// The other end of those: a thread told by another this turn that its work
+// is done or handled there, still ending as a Done card in Mike's inbox. The
+// Sentry thread 456da79f, told by a3c171b9 that 8336117de fixed its runner
+// freezes (5 Dec 2026), had only archive's "when the user asked" to go on.
+// Asked once a turn, only in a turn another thread's message was in (not a
+// report from one it started: Runner.threadMessages).
+export const SETTLED_HERE_NUDGE = 'Not ended: another thread messaged you this turn';
+export function settledHereNudge(ids: string[]): string {
+  return `${SETTLED_HERE_NUDGE} (${ids.map((id) => `thread:${id}`).join(', ')}). If it says the work here is done or handled there, and nothing on your card is still for the user, end with needs "nothing" and archive: true, so they needn't archive it. If not, call end_turn again as you were: this note comes once a turn.`;
+}
+export function settledHereNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, SETTLED_HERE_NUDGE);
+}
+// And never over a reply to the user's own message they haven't read.
+export const KEEPS_ANSWER = "Not ended: archiving now would hide your earlier reply to the user, which they haven't read yet. Leave archive out, so it stays where they'll see it.";
+// Threads Mike linked (thread:<id>) in his messages this turn: whole ids
+// only, as a short one may be anyone's.
+const THREAD_LINK = /\(thread:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/gi;
+export function threadsMikeLinked(events: PersistedEvent[]): string[] {
+  const out = new Set<string>();
+  for (const e of events) {
+    if (e.type !== 'user.message' || (e.origin && e.origin !== 'phone') || sentByAgent(e.text)) continue;
+    for (const m of e.text.matchAll(THREAD_LINK)) out.add(m[1].toLowerCase());
+  }
+  return [...out];
+}
+
+// A one-off schedule_message to a new thread from a thread whose own work it
+// checks on. 20fcb4ca, moving Earshot onto Modal, booked "24h Modal spend &
+// Earshot batching latency check" as a new thread (3 Dec 2026); it ran the
+// next morning as a thread of its own in Mike's inbox while 20fcb4ca was
+// still on the same costs, and he had to say so and archive it (1de0b9db).
+// Asked once a turn, as a reminder for Mike or another project's job is
+// rightly a thread of its own.
+export const SCHEDULE_HERE_NUDGE = "Not scheduled: a one-off run in a new thread lands in the user's inbox as a thread of its own.";
+export function scheduleHereNudge(): string {
+  return `${SCHEDULE_HERE_NUDGE} If it checks on this thread's own work (how a change held up, a cost or a number after a day), schedule it here instead: leave out new_thread and its folder and thread settings, so it runs where the work and its context are (this thread hibernates while idle and wakes for it). If it's separate from this thread's work (a reminder for the user, a job for another project), call schedule_message again as it was: this note comes once a turn.`;
+}
+export function scheduleHereNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, SCHEDULE_HERE_NUDGE);
 }
 
 // An answer that hands a step back to the agent. By its label, as the wording
@@ -1095,7 +1184,7 @@ const ONE_REPLY_REPLY =
   'A work report is a few bullets of what changed and the result, each linked to where it can be checked: [tests pass](work:npm test) quotes a few words of a step in your working (the command you ran or its description) and opens it there, lit up; [its own thread](thread:<its id from list_threads>) opens another thread; web pages and files link as usual. ' +
   'An explanation, a draft or an answer to their question is prose, at the length it needs. ' +
   'When they\'re deciding about several things (PRs, commits, findings), give each a few words on what it is, as they\'d see it, and how serious: never bare numbers or ids. A security question first says who could do what. ' +
-  'When you\'re asking something, include the full draft to approve (text to send elsewhere goes in a ```slack, ```email or ```draft block, shown line for line with a Copy button) or the options to choose from in the reply. The question itself, and what each answer would do, are in the card under the reply, so don\'t repeat them. ' +
+  'When you\'re asking something, include the full draft to approve or the options to choose from in the reply. The question itself, and what each answer would do, are in the card under the reply, so don\'t repeat them. ' +
   'Never write a "What I need from you" section, a "Nothing needed from you" line or a list of follow-ups in the reply: asks and next are those. ';
 
 // Only what the fields' own descriptions don't say (threadbear-mcp.ts):

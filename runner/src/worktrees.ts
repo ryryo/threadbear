@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 // The checks a teardown runs on (worktreeFolderNow) read through patch
 // trust's own node:fs, which a patch can't change (trusted-fs.ts).
-import tfs from './trusted-fs.ts';
+import tfs, { digestOf } from './trusted-fs.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { realPath } from './platform.ts';
@@ -23,6 +23,8 @@ import { untrustedGit, verifyGitObjects } from './safe-git.ts';
 import { isHeldUnvouched, recordLandedMain } from './main-vouch.ts';
 import { createWeaveLogBuffer, type MergeDriverOption, stripWeaveLog, type WeaveLogBuffer, weaveMergeArgs } from './weave-merge.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
+import { fingerprintFromFiles, folderEntries } from './patch-repos.ts';
+import { EXPOSURE_SLACK_MS, exposure } from './patch-exposure.ts';
 import { LAND_TIMES_FILE, isCarried, joinQueue, leaveQueue, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 
 // What a thread's record keeps about its worktree.
@@ -175,7 +177,9 @@ export function sameSubfolder(cwd: string, from: string, to: string): string {
 // --------------------------------------------------------------- making
 
 // `patchFile`: the worktree's own copy of the patch that asked for it.
-export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; patchFile: string } | { ok: false; reason: string };
+// `asGit`: when its `.threadbear` was seen as git checked it out, and what
+// it held then (asGitFrom).
+export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; patchFile: string; asGit?: AsGit; asGitDirs?: { dir: string; asGit?: AsGit }[] } | { ok: false; reason: string };
 
 // Makes the thread's worktree from main in the main checkout. A leftover
 // branch of the thread's name is a reason, never overwritten.
@@ -195,7 +199,21 @@ export type MadeWorktree = { ok: true; worktree: WorktreeRecord; cwd: string; pa
 export type MakeWorktreeOptions = { cwd: string; threadId: string; patch: WorktreePatch; inUse?: (dir: string) => boolean };
 export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   // One at a time, so two new threads never take the same spare or slot.
-  const made = making.then(() => makeWorktreeNow(opts));
+  const made = making.then(async (): Promise<MadeWorktree> => {
+    const m = await makeWorktreeNow(opts);
+    if (!m.ok) return m;
+    const primary = path.dirname(path.dirname(m.patchFile));
+    const dirs = await worktreePatchDirs(m.worktree.path, m.cwd, primary, m.worktree.base);
+    const asGitDirs: { dir: string; asGit?: AsGit }[] = [];
+    let primaryAsGit: AsGit | undefined;
+    for (const dir of dirs) {
+      await gitWritesPastSlack(dir);
+      const checked = await asGitFrom(m.worktree.path, dir, m.worktree.base);
+      asGitDirs.push({ dir, ...(checked ? { asGit: checked } : {}) });
+      if (path.resolve(dir) === path.resolve(primary)) primaryAsGit = checked;
+    }
+    return { ...m, ...(primaryAsGit ? { asGit: primaryAsGit } : {}), ...(asGitDirs.length ? { asGitDirs } : {}) };
+  });
   making = made.then(
     () => undefined,
     () => undefined,
@@ -203,7 +221,273 @@ export function makeWorktree(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   return made;
 }
 
+// Every `.threadbear` folder in the new worktree (both tracked in `base` —
+// including nested ones like `app/.threadbear` — and any on disk along the
+// thread's folder chain from `cwd` to `where`), so Worktrees F1 gates all of
+// them, not just the folder that supplied the worktree patch.
+async function worktreePatchDirs(where: string, cwd: string, primary: string, base: string): Promise<string[]> {
+  const root = path.resolve(where);
+  const realRoot = realpath(root);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (dir: string) => {
+    const abs = path.resolve(dir);
+    const rel = path.relative(root, abs);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
+    // Never follow a symlinked parent directory out of the new worktree
+    // (otherwise `gateFresh` could place a hold on another checkout's folder).
+    const real = realpath(abs);
+    const realRel = path.relative(realRoot, real);
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return;
+    if (seen.has(abs)) return;
+    seen.add(abs);
+    out.push(abs);
+  };
+  add(primary);
+  // Every `.threadbear` folder anywhere in `base`'s git tree.
+  const ls = await untrustedGit(where, ['ls-tree', '-r', '-d', '--name-only', '-z', base]);
+  if (ls.ok) {
+    for (const rel of ls.stdout.split('\0')) {
+      if (!rel) continue;
+      if (rel === '.threadbear' || rel.endsWith('/.threadbear')) add(path.join(root, ...rel.split('/')));
+    }
+  }
+  // Any `.threadbear` on disk along the thread's ancestor chain inside `where`.
+  let d = path.resolve(cwd);
+  for (;;) {
+    const candidate = path.join(d, '.threadbear');
+    if (lexists(candidate)) add(candidate);
+    if (d === root) break;
+    const up = path.dirname(d);
+    if (up === d || path.relative(root, up).startsWith('..')) break;
+    d = up;
+  }
+  return out;
+}
+
 let making: Promise<void> = Promise.resolve();
+
+// What git just wrote in a worktree's patch folder (a new slot's checkout,
+// or a spare's reset to a main whose patch folder has changed) falls after
+// the moment asGitFrom takes, as that's dated EXPOSURE_SLACK_MS back. With
+// another thread's window open around those writes, they held the folder at
+// once, and the thread it was made for started without its setup
+// (THREADBEAR-3P). So then the look waits until they're older than that.
+// With no window that could cover them nothing waits: those writes hold
+// nothing anyway. A window first opening in the slack after them still
+// covers them (patch-exposure.ts, covers), and holds the folder, as before.
+async function gitWritesPastSlack(folder: string): Promise<void> {
+  let newest = -Infinity;
+  let oldest = Infinity;
+  try {
+    // Not a folder of its own (a link): asGitFrom turns it down anyway.
+    if (!fs.lstatSync(folder).isDirectory()) return;
+    const recent = Date.now() - EXPOSURE_SLACK_MS;
+    for (const { st } of folderEntries(realpath(folder)).entries) {
+      if (st.ctimeMs <= recent) continue;
+      newest = Math.max(newest, st.ctimeMs);
+      oldest = Math.min(oldest, st.ctimeMs);
+    }
+  } catch {
+    return;
+  }
+  if (newest === -Infinity || !exposure().since(oldest)) return;
+  // Until the wall clock is past them by the slack (a timer can fire a few
+  // ms early), but never longer than the slack by the monotonic clock: a
+  // ctime in the future, or the wall clock stepped back mid-wait (NTP, a VM
+  // resuming), mustn't hold every worktree being made (`making`). A look
+  // then dated before git's writes holds the folder, as it would have before.
+  const until = Math.ceil(newest) + EXPOSURE_SLACK_MS + 1;
+  const stop = performance.now() + EXPOSURE_SLACK_MS + 50;
+  while (Date.now() < until && performance.now() < stop) {
+    const ms = Math.max(1, Math.min(until - Date.now(), stop - performance.now()));
+    await new Promise((r) => setTimeout(r, ms));
+  }
+}
+
+// The moment from which `folder`, a worktree's `.threadbear` that git just
+// checked out, holds exactly what `commit` has there: the same files, each
+// with the bytes of its blob, and nothing else (no link, no submodule, no
+// file the commit hasn't). The commit and every tree down to those blobs are
+// read here and hashed against their ids, as a thread below Full access can
+// write the object store, and git doesn't check what it reads there
+// (safe-git.ts verifiedGitBlob does the same). The moment is taken before
+// the look, less EXPOSURE_SLACK_MS for a disk that keeps ctimes coarsely, so
+// anything written there since has a later ctime (patch-trust.ts madeFresh).
+// With it, what the folder held then (folderScan). Undefined when it isn't
+// so, or git can't say.
+export type AsGit = { at: number; fp: string };
+const AS_GIT_MAX_FILES = 2000;
+const AS_GIT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const AS_GIT_MAX_BYTES = 32 * 1024 * 1024;
+// Resolves per-path CRLF eligibility from Git's own attributes (`text`, `eol`)
+// plus `core.autocrlf` / `core.eol`, so `text eol=crlf` passes even when
+// `core.autocrlf=false` and `eol=lf` / `-text` reject CRLF even when true.
+async function crlfAllowedFor(where: string, gitRelPrefix: string, files: string[]): Promise<Set<string>> {
+  const allowed = new Set<string>();
+  if (!files.length) return allowed;
+  const [crlfRes, eolRes] = await Promise.all([
+    untrustedGit(where, ['config', '--type=bool', 'core.autocrlf']),
+    untrustedGit(where, ['config', 'core.eol']),
+  ]);
+  const autocrlf = crlfRes.ok && crlfRes.stdout.trim() === 'true';
+  const coreEolCrlf = eolRes.ok && eolRes.stdout.trim().toLowerCase() === 'crlf';
+  const attrs = new Map<string, { text?: string; eol?: string }>();
+  const relPaths = files.map((f) => `${gitRelPrefix}/${f}`);
+  // Pass paths over stdin (-z --stdin) so a .threadbear tree with up to
+  // AS_GIT_MAX_FILES deep paths never hits OS ARG_MAX / E2BIG (#20).
+  const attrRes = await untrustedGit(where, ['check-attr', '--stdin', '-z', 'text', 'eol'], { input: `${relPaths.join('\0')}\0` });
+  if (attrRes.ok) {
+    const tokens = attrRes.stdout.split('\0');
+    for (let i = 0; i + 2 < tokens.length; i += 3) {
+      const p = tokens[i]!;
+      const attr = tokens[i + 1]!;
+      const val = tokens[i + 2]!;
+      let entry = attrs.get(p);
+      if (!entry) {
+        entry = {};
+        attrs.set(p, entry);
+      }
+      if (attr === 'text') entry.text = val;
+      else if (attr === 'eol') entry.eol = val;
+    }
+  }
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]!;
+    const a = attrs.get(relPaths[i]!);
+    if (a?.text === 'unset') continue; // -text / binary
+    if (a?.eol === 'lf') continue; // explicit LF
+    if (a?.eol === 'crlf') {
+      allowed.add(f);
+      continue;
+    }
+    if (autocrlf || (coreEolCrlf && (a?.text === 'set' || a?.text === 'auto'))) allowed.add(f);
+  }
+  return allowed;
+}
+
+function matchesGitBlob(data: Buffer, id: string, allowCrlf: boolean): boolean {
+  const algo = id.length === 40 ? 'sha1' : 'sha256';
+  if (digestOf(algo, `blob ${data.length}\0`, data) === id) return true;
+  if (!allowCrlf || !data.includes(0x0d) || data.includes(0x00)) return false;
+  const text = data.toString('binary');
+  // Git converts every LF in an LF blob to CRLF on checkout; reject mixed
+  // LF/CRLF files that Git would never produce (#18).
+  if (/(^|[^\r])\n/.test(text)) return false;
+  const lf = Buffer.from(text.replace(/\r\n/g, '\n'), 'binary');
+  return digestOf(algo, `blob ${lf.length}\0`, lf) === id;
+}
+
+export async function asGitFrom(where: string, folder: string, commit: string): Promise<AsGit | undefined> {
+  const rel = path.relative(where, folder);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
+  const parts = rel.split(path.sep);
+  if (parts.some((p) => !p || p === '.' || p === '..')) return undefined;
+  const at = Date.now() - EXPOSURE_SLACK_MS;
+  try {
+    if (!fs.lstatSync(folder).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const want = await verifiedFiles(where, commit, parts);
+  if (!want) return undefined;
+  const have: string[] = [];
+  const dirs = new Set<string>();
+  const walk = (dir: string, relDir: string): boolean => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const r = relDir ? `${relDir}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        if (dirs.size >= AS_GIT_MAX_FILES) return false;
+        dirs.add(r);
+        if (!walk(path.join(dir, e.name), r)) return false;
+      } else if (e.isFile() && have.length < AS_GIT_MAX_FILES) {
+        have.push(r);
+      } else return false;
+    }
+    return true;
+  };
+  let fp: string;
+  try {
+    if (!walk(folder, '') || have.length !== want.size || have.some((f) => !want.has(f))) return undefined;
+    const crlfAllowed = await crlfAllowedFor(where, parts.join('/'), have);
+    let total = 0;
+    const fileShas = new Map<string, string>();
+    for (const f of have) {
+      // Opened without following a link, and only so much read: a big file
+      // there isn't worth holding the worktree queue for.
+      const fd = fs.openSync(path.join(folder, ...f.split('/')), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      let data: Buffer;
+      try {
+        const st = fs.fstatSync(fd);
+        total += st.size;
+        if (!st.isFile() || st.size > AS_GIT_MAX_FILE_BYTES || total > AS_GIT_MAX_BYTES) return undefined;
+        data = fs.readFileSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const id = want.get(f)!;
+      if (!matchesGitBlob(data, id, crlfAllowed.has(f))) return undefined;
+      fileShas.set(f, digestOf('sha256', data));
+    }
+    // Computed directly from the exact verified buffers above (no second read),
+    // so `fp` can never diverge from the bytes verified against git.
+    fp = fingerprintFromFiles(fileShas, dirs);
+  } catch {
+    return undefined;
+  }
+  return { at, fp };
+}
+
+// The blob ids of the regular files under `parts` in `commit`, by their
+// path from there, each object on the way hashed against its id. Undefined
+// for anything else in there (a link, a submodule) or an object that isn't
+// what its id says.
+async function verifiedFiles(where: string, commit: string, parts: string[]): Promise<Map<string, string> | undefined> {
+  const read = async (type: 'commit' | 'tree', oid: string): Promise<Buffer | undefined> => {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) return undefined;
+    const r = await untrustedGit(where, ['cat-file', type, oid], { bytes: true });
+    if (!r.ok || !r.bytes) return undefined;
+    return digestOf(oid.length === 40 ? 'sha1' : 'sha256', `${type} ${r.bytes.length}\0`, r.bytes) === oid ? r.bytes : undefined;
+  };
+  const entries = (tree: Buffer, idLen: number): { mode: string; name: string; id: string }[] | undefined => {
+    const out = [];
+    let at = 0;
+    while (at < tree.length) {
+      const space = tree.indexOf(32, at), nul = tree.indexOf(0, space + 1), end = nul + 1 + idLen;
+      if (space < at || nul < space || end > tree.length) return undefined;
+      out.push({ mode: tree.subarray(at, space).toString('ascii'), name: tree.subarray(space + 1, nul).toString('utf8'), id: tree.subarray(nul + 1, end).toString('hex') });
+      at = end;
+    }
+    return out;
+  };
+  const top = await read('commit', commit);
+  const treeId = top && /^tree ([0-9a-f]+)\n/.exec(top.toString('utf8'))?.[1];
+  if (!treeId) return undefined;
+  const idLen = commit.length / 2;
+  let tree = await read('tree', treeId);
+  for (const part of parts) {
+    const found = tree && entries(tree, idLen)?.find((e) => e.name === part);
+    if (!found || found.mode !== '40000') return undefined;
+    tree = await read('tree', found.id);
+  }
+  const files = new Map<string, string>();
+  const collect = async (t: Buffer | undefined, prefix: string): Promise<boolean> => {
+    const list = t && entries(t, idLen);
+    if (!list) return false;
+    for (const e of list) {
+      const p = prefix ? `${prefix}/${e.name}` : e.name;
+      if (!e.name || e.name === '.' || e.name === '..' || e.name.includes('/')) return false;
+      if (e.mode === '40000') {
+        if (!(await collect(await read('tree', e.id), p))) return false;
+      } else if (e.mode === '100644' || e.mode === '100755') {
+        if (files.size >= AS_GIT_MAX_FILES) return false;
+        files.set(p, e.id);
+      } else return false;
+    }
+    return true;
+  };
+  return (await collect(tree, '')) ? files : undefined;
+}
 
 async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree> {
   const top = await gitOut(opts.patch.folder, ['rev-parse', '--show-toplevel']);

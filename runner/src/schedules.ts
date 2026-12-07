@@ -89,7 +89,7 @@ export type ScheduleBackend = {
   supportsBotTargets?: boolean;
   supportsBotIntervals?: boolean;
   subscribe(onRows: (rows: StoredSchedule[]) => void, onError: (e: Error) => void): () => void;
-  save(s: StoredSchedule, expectedAuthority?: string, expectedUpdatedAt?: string): Promise<void>;
+  save(s: StoredSchedule, expectedAuthority?: string, opts?: { mustExist?: boolean; rearm?: boolean; expectedUpdatedAt?: string }): Promise<void>;
   remove(scheduleId: string, expectedAuthority?: string, expectedUpdatedAt?: string): Promise<void>;
   // This runner's schedules.json, moved up once. `held`: ones a runner key
   // couldn't bring up (convex/sync.ts adoptSchedules), when nothing moved.
@@ -106,6 +106,7 @@ export type ScheduleBackend = {
     nextRunAt?: string;
     finishedAt?: string;
     request?: string;
+    expectAt?: string;
   }): Promise<void>;
   requestRun(scheduleId: string, at: string, authority: string, by: PermissionMode): Promise<boolean>;
   runners(): Promise<BackendRunner[]>;
@@ -119,7 +120,7 @@ type UnrecordedRun = RanParams & { since: number; slot?: string };
 // What only this process keeps about one: how often it's been tried, whether
 // that's been warned of, and whether the backend has said yes (it's
 // forgotten once a row shows it, as a yes can come with the row edited).
-type HeldRun = UnrecordedRun & { tries?: number; warned?: boolean; acked?: boolean };
+type HeldRun = UnrecordedRun & { tries?: number; warned?: boolean; acked?: boolean; retriedFor?: string };
 type Hold = { kind: 'due' | 'request'; expect: string; lost: boolean; timer?: TimerHandle };
 // convex/sync.ts claimSchedule's claim lasts 2 minutes; renewed well inside it.
 const CLAIM_RENEW_MS = 45_000;
@@ -254,6 +255,10 @@ export class Scheduler {
   private log: Logger;
   private zone: () => string;
   private items = new Map<string, ScheduleRecord>();
+  // Lazily built index of schedules by threadId / createdBy, cleared on any
+  // items mutation so summary()/recheckWaitStates() don't scan every schedule
+  // for each of thousands of threads.
+  private byThread?: Map<string, ScheduleRecord[]>;
   // Checks under way in this process, with where they run (localChecks).
   private runningChecks = new Map<string, { command: string; cwd: string }>();
   // Thread folders snapshotted on stop(), so localChecks() keeps guarding
@@ -755,8 +760,8 @@ export class Scheduler {
     await this.deleteRecord(rec).catch(async () => {
       const left: ScheduleRecord = { ...(this.items.get(rec.id) ?? rec), paused: true };
       this.plan(left);
-      this.items.set(left.id, left);
-      await this.put(left).catch(() => undefined);
+      this.setItem(left.id, left);
+      await this.put(left, undefined, { mustExist: true }).catch(() => undefined);
     });
   }
 
@@ -793,7 +798,7 @@ export class Scheduler {
         delete s.runnerId;
         delete s.runRequestedAt;
       }
-      this.items.set(s.id, s);
+      this.setItem(s.id, s);
       // The backend's copy from last time: one missing from its first
       // snapshot now was deleted while this runner was away.
       if (copy && this.syncOn) this.shown.add(s.id);
@@ -804,7 +809,7 @@ export class Scheduler {
       let gone = false;
       for (const s of [...this.items.values()]) {
         if (s.threadId !== n.params.threadId || !this.mine(s)) continue;
-        this.items.delete(s.id);
+        this.deleteItem(s.id);
         this.dropKept(s.id);
         gone = true;
         if (this.mode === 'backend') void this.backend?.remove(s.id).catch((e) => this.log.warn('could not delete a schedule from the backend', { scheduleId: s.id, error: String(e) }));
@@ -960,7 +965,7 @@ export class Scheduler {
   private onRows(rows: StoredSchedule[]): void {
     if (this.stopped) return;
     const before = new Map(this.items);
-    this.items.clear();
+    this.clearItems();
     for (const r of rows) {
       const { whenText: _w, ...rec } = r;
       // Another schedule under the same id (gone and made again, or moved
@@ -968,7 +973,7 @@ export class Scheduler {
       // one's to send (stillClaimed).
       const was = before.get(rec.id);
       if (was && (was.createdAt !== rec.createdAt || was.runnerId !== rec.runnerId)) this.dropKept(rec.id);
-      this.items.set(rec.id, rec);
+      this.setItem(rec.id, rec);
       if (!this.names.has(rec.runnerId)) this.namesDue = true;
     }
     // Deleted elsewhere (the phone, the website, another Mac): its
@@ -1074,16 +1079,16 @@ export class Scheduler {
 
   // Writes a made or changed schedule: to the backend, which answers once
   // it has it, or straight into the file.
-  private async put(rec: ScheduleRecord, expectedAuthority?: string, expectedUpdatedAt?: string): Promise<void> {
+  private async put(rec: ScheduleRecord, expectedAuthority?: string, opts?: { mustExist?: boolean; rearm?: boolean; expectedUpdatedAt?: string }): Promise<void> {
     if (this.mode === 'backend') {
       const b = this.mustHaveBackend();
       try {
-        await b.save(this.stored({ ...rec, runnerId: rec.runnerId ?? this.self.id }), expectedAuthority, expectedUpdatedAt);
+        await b.save(this.stored({ ...rec, runnerId: rec.runnerId ?? this.self.id }), expectedAuthority, opts);
       } catch (e) {
         throw new RpcError(ErrorCode.other, `Couldn't save the schedule to the backend: ${(e as Error).message ?? e}`);
       }
     }
-    this.items.set(rec.id, rec);
+    this.setItem(rec.id, rec);
     this.changed();
   }
 
@@ -1121,17 +1126,50 @@ export class Scheduler {
     return this.listRecords(threadId).map((s) => this.view(s));
   }
 
+  private setItem(id: string, rec: ScheduleRecord): void {
+    this.items.set(id, rec);
+    this.byThread = undefined;
+  }
+
+  private deleteItem(id: string): void {
+    if (this.items.delete(id)) this.byThread = undefined;
+  }
+
+  private clearItems(): void {
+    this.items.clear();
+    this.byThread = undefined;
+  }
+
+  private threadIndex(): Map<string, ScheduleRecord[]> {
+    if (this.byThread) return this.byThread;
+    const index = new Map<string, ScheduleRecord[]>();
+    const add = (tid: string, rec: ScheduleRecord) => {
+      let bucket = index.get(tid);
+      if (!bucket) {
+        bucket = [];
+        index.set(tid, bucket);
+      }
+      bucket.push(rec);
+    };
+    for (const s of this.items.values()) {
+      if (s.threadId) add(s.threadId, s);
+      if (s.createdBy && s.createdBy !== s.threadId) add(s.createdBy, s);
+    }
+    this.byThread = index;
+    return index;
+  }
+
   private listRecords(threadId?: string): ScheduleRecord[] {
     const rank = (s: ScheduleRecord): number => (s.nextRunAt && !s.paused ? 0 : s.finishedAt ? 2 : 1);
-    return [...this.items.values()]
-      .filter((s) => !threadId || s.threadId === threadId || s.createdBy === threadId)
-      .sort((a, b) => {
-        const r = rank(a) - rank(b);
-        if (r) return r;
-        if (a.nextRunAt && b.nextRunAt && !a.paused && !b.paused) return a.nextRunAt.localeCompare(b.nextRunAt);
-        if (a.finishedAt && b.finishedAt) return b.finishedAt.localeCompare(a.finishedAt);
-        return b.createdAt.localeCompare(a.createdAt);
-      });
+    const matches = threadId ? (this.threadIndex().get(threadId)?.slice() ?? []) : [...this.items.values()];
+    if (matches.length <= 1) return matches;
+    return matches.sort((a, b) => {
+      const r = rank(a) - rank(b);
+      if (r) return r;
+      if (a.nextRunAt && b.nextRunAt && !a.paused && !b.paused) return a.nextRunAt.localeCompare(b.nextRunAt);
+      if (a.finishedAt && b.finishedAt) return b.finishedAt.localeCompare(a.finishedAt);
+      return b.createdAt.localeCompare(a.createdAt);
+    });
   }
 
   botScheduleList(): Schedule[] {
@@ -1329,7 +1367,7 @@ export class Scheduler {
         // maker was lowered while that save was out.
         if (away) this.notBefore(live, this.clock.now() + ACTIVATE_GRACE_MS);
         // Not resumed there: it doesn't stay paused for nobody to find.
-        await this.put(live).catch(async (e: unknown) => {
+        await this.put(live, undefined, { mustExist: true }).catch(async (e: unknown) => {
           await this.revoke(live);
           throw e;
         });
@@ -1514,7 +1552,11 @@ export class Scheduler {
     // between goes by the lower.
     if (ceiling !== undefined && raises(this.ceilingOf(rec), ceiling)) this.setCeiling(rec, ceiling);
     if (p.botTiming !== undefined) this.botSchedules?.protect(true);
-    await this.put(rec, p.expectedAuthority, p.botEdit?.expectedUpdatedAt);
+    await this.put(rec, p.expectedAuthority, {
+      mustExist: true,
+      ...(p.at !== undefined || p.cron !== undefined ? { rearm: true } : {}),
+      ...(p.botEdit?.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: p.botEdit.expectedUpdatedAt } : {}),
+    });
     if (rec.botTarget && rec.paused && !was?.paused) this.dropQueued(rec);
     if (ceiling !== undefined && ceiling !== this.ceilingOf(rec)) this.setCeiling(rec, ceiling);
     this.tick();
@@ -1542,7 +1584,7 @@ export class Scheduler {
         throw new RpcError(ErrorCode.other, `Couldn't delete the schedule from the backend: ${(e as Error).message ?? e}`);
       }
     }
-    this.items.delete(rec.id);
+    this.deleteItem(rec.id);
     this.dropKept(rec.id);
     this.dropCeiling(rec.id);
     this.dropAuthors(rec.id);
@@ -1650,6 +1692,7 @@ export class Scheduler {
       expectUpdatedAt: rec.updatedAt,
       ...(rec.nextRunAt ? { nextRunAt: rec.nextRunAt } : {}),
       ...(rec.finishedAt ? { finishedAt: rec.finishedAt } : {}),
+      ...(rec.finishedAt && rec.at ? { expectAt: rec.at } : {}),
       ...(request ? { request } : {}),
       since: this.clock.now(),
       ...(slot ? { slot } : {}),
@@ -1673,7 +1716,7 @@ export class Scheduler {
       if (this.recording.has(key)) return;
       this.recording.add(key);
       try {
-        const { since: _s, slot: _sl, tries: _t, warned: _w, acked: _a, ...p } = run;
+        const { since: _s, slot: _sl, tries: _t, warned: _w, acked: _a, retriedFor: _rf, ...p } = run;
         await backend.ran(p);
         // A yes for what was sent: if an edit came in meanwhile and the run
         // took its updatedAt (overlayUnrecorded), it's told again with that.
@@ -1711,12 +1754,18 @@ export class Scheduler {
       }
       const recorded = sameRun(rec.lastRun, run.lastRun);
       const stale = run.slot !== undefined && rec.nextRunAt === run.slot && !rec.paused;
-      if ((recorded || run.acked) && !stale) {
+      // If we already retried this recorded run against the row's current
+      // `updatedAt` and the backend kept `nextRunAt` on `run.slot`, the backend
+      // deliberately preserved a same-time rearm: forget the superseded run so
+      // the replacement can fire instead of spinning forever.
+      const superseded = recorded && Boolean(run.acked) && run.retriedFor === rec.updatedAt;
+      if (((recorded || run.acked) && !stale) || superseded) {
         this.forgetRun(key);
         continue;
       }
       if (stale && rec.updatedAt !== run.expectUpdatedAt) {
         run.expectUpdatedAt = rec.updatedAt;
+        run.retriedFor = rec.updatedAt;
         run.acked = false;
         this.saveRun(run);
       } else if (stale && run.acked) run.acked = false;
@@ -1955,7 +2004,7 @@ export class Scheduler {
         if (this.dispatching.has(rec.id) || this.sending.has(rec.id)) continue;
         if (rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
           await backend.remove(rec.id).catch(() => {});
-          this.items.delete(rec.id);
+          this.deleteItem(rec.id);
           this.dropKept(rec.id);
           continue;
         }
@@ -2553,7 +2602,7 @@ export class Scheduler {
     let gone = false;
     for (const rec of this.items.values()) {
       if (rec.finishedAt && now - Date.parse(rec.finishedAt) > KEEP_FINISHED_MS) {
-        this.items.delete(rec.id);
+        this.deleteItem(rec.id);
         this.dropKept(rec.id);
         this.dropCeiling(rec.id);
         this.dropAuthors(rec.id);

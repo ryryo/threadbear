@@ -103,6 +103,9 @@ impl SettingsWindow {
         if rules::matches_section(SettingsSection::Panels, query, &[]) {
             titles.push(SettingsSection::Panels.title().to_owned());
         }
+        if rules::matches_section(SettingsSection::MessageBox, query, &[]) {
+            titles.push(SettingsSection::MessageBox.title().to_owned());
+        }
         if rules::matches_section(SettingsSection::Notifications, query, &[]) {
             titles.push(SettingsSection::Notifications.title().to_owned());
         }
@@ -138,7 +141,7 @@ impl SettingsWindow {
         if self.pools_matches(query, cx) {
             titles.push(SettingsSection::Pools.title().to_owned());
         }
-        if self.plugins_matches(query, cx) {
+        if self.plugins_matches(query) {
             titles.push(SettingsSection::Plugins.title().to_owned());
         }
         if self.runners_matches(query, cx) {
@@ -250,6 +253,9 @@ impl SettingsWindow {
         if rules::matches_section(SettingsSection::Panels, query, &[]) {
             out.push(self.panels_section(Some(self.crumb(Tab::Appearance, cx)), cx));
         }
+        if rules::matches_section(SettingsSection::MessageBox, query, &[]) {
+            out.push(self.message_box_section(Some(self.crumb(Tab::Appearance, cx)), cx));
+        }
         if rules::matches_section(SettingsSection::Notifications, query, &[]) {
             out.push(self.notifications_section(Some(self.crumb(Tab::Notifications, cx)), cx));
         }
@@ -309,7 +315,7 @@ impl SettingsWindow {
             let sections = self.render_pools(window, cx);
             out.push(self.search_tab_group(Tab::Pools, sections, cx));
         }
-        if self.plugins_matches(query, cx) {
+        if self.plugins_matches(query) {
             let sections = self.render_plugins(window, cx);
             out.push(self.search_tab_group(Tab::Plugins, sections, cx));
         }
@@ -411,14 +417,7 @@ impl SettingsWindow {
         rules::matches_section(SettingsSection::Pools, query, &extra)
     }
 
-    fn plugins_matches(&self, query: &str, cx: &App) -> bool {
-        let plugins_on = self
-            .app
-            .upgrade()
-            .is_some_and(|a| a.read(cx).agent_plugins_enabled());
-        if !plugins_on {
-            return false;
-        }
+    fn plugins_matches(&self, query: &str) -> bool {
         let extra: Vec<&str> = self
             .plugins
             .snapshot

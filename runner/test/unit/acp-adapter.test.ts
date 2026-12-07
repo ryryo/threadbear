@@ -51,7 +51,7 @@ afterEach(async () => {
   for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, string>; opts?: Partial<StartSessionOptions>; timings?: Partial<AcpTimings>; toolsFor?: (threadId: string) => ToolDefinition[]; mcpServers?: () => Record<string, { command: string; args: string[] }>; shellPidAlive?: (pid: number) => boolean; probeSubagents?: (ids: string[]) => OpencodeSubagentProbe; backgroundShellPollMs?: number; turnStallMs?: { localTool?: number; idle?: number }; deny?: boolean; answer?: (r: ToolApprovalRequest) => ToolApprovalAnswer | Promise<ToolApprovalAnswer>; question?: (r: QuestionRequest) => QuestionAnswer | Promise<QuestionAnswer>; onOutput?: (output: AdapterOutput) => void } = {}) {
+function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, string>; opts?: Partial<StartSessionOptions>; timings?: Partial<AcpTimings>; toolsFor?: (threadId: string) => ToolDefinition[]; mcpServers?: () => Record<string, { command: string; args: string[] }>; shellPidAlive?: (pid: number) => boolean; probeSubagents?: (ids: string[]) => OpencodeSubagentProbe; backgroundShellPollMs?: number; turnStallMs?: { localTool?: number; idle?: number }; processStartedSince?: (pid: number, since: number) => Promise<boolean | undefined>; deny?: boolean; answer?: (r: ToolApprovalRequest) => ToolApprovalAnswer | Promise<ToolApprovalAnswer>; question?: (r: QuestionRequest) => QuestionAnswer | Promise<QuestionAnswer>; onOutput?: (output: AdapterOutput) => void } = {}) {
   const root = tmp();
   made.push(root);
   const cwd = path.join(root, 'work');
@@ -97,6 +97,8 @@ function rig(o: { mode?: PermissionMode; agent?: AcpAgent; env?: Record<string, 
     ...(o.probeSubagents ? { probeSubagents: o.probeSubagents } : {}),
     ...(o.backgroundShellPollMs !== undefined ? { backgroundShellPollMs: o.backgroundShellPollMs } : {}),
     ...(o.turnStallMs ? { turnStallMs: o.turnStallMs } : {}),
+    // A shell's command counts as running unless a test says otherwise.
+    processStartedSince: o.processStartedSince ?? (async () => true),
   });
   const start = (): AcpSession => {
     const s = adapter.start(
@@ -284,6 +286,20 @@ test("an agent's own \"always\" is never picked: Always allow stays Threadbear's
   assert.ok(r.outputs.some((o) => o.kind === 'allowRules' && o.rules.includes(EDIT_RULE)));
   await turn(r, s, `write ${path.join(r.cwd, 'b.txt')} hi`, 'turn-2');
   assert.equal(r.cards.length, 1, 'the second edit needed no card');
+});
+
+// Daybreak 232 (5 Dec 2026): a rule saved before doesn't answer in Plan
+// first, and none is saved there.
+test('Plan first: a saved edit rule asks, with no Always allow, and none is kept', async () => {
+  const r = rig({ mode: 'plan', opts: { allowRules: [EDIT_RULE] }, answer: () => ({ decision: 'allowAlways' }) });
+  const s = r.start();
+  await turn(r, s, `write ${path.join(r.cwd, 'a.txt')} hi`);
+  assert.equal(r.cards.length, 1, 'it asked');
+  assert.equal(r.cards[0].canAlwaysAllow, false);
+  assert.ok(!r.outputs.some((o) => o.kind === 'allowRules'), 'no rule kept');
+  await s.setPermissionMode('ask');
+  await turn(r, s, `write ${path.join(r.cwd, 'b.txt')} hi`, 'turn-2');
+  assert.equal(r.cards.length, 1, 'in Ask the rule answers again');
 });
 
 test('no plain allow on offer: it is cancelled, never allowed', async () => {
@@ -2520,6 +2536,48 @@ test('OpenCode: models probe per-model thought_level options and turns apply and
 });
 
 
+test("model back to Default with no account default: the agent's first model, never an empty model", async () => {
+  const r = rig({ mode: 'full', opts: { model: 'fake/two' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  const sets = () => r.log().flatMap((l) => (typeof l.set === 'object' && l.set !== null && 'model' in l.set ? [l.set] : []));
+  assert.deepEqual(sets(), [{ model: 'fake/two' }]);
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  assert.deepEqual(sets().at(-1), { model: 'fake/one' });
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.deepEqual(notes, []);
+});
+
+test('model back to Default on a resumed session whose default is unknown: nothing empty is sent, and the note names the model', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_RESUME_MODEL: 'fake/two' }, opts: { resume: true, sessionId: 'ses-old', model: 'fake/two' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  const asked = r.log().flatMap((l) => (l.asked ? [l.asked] : []));
+  assert.deepEqual(asked, [{ model: 'fake/two' }], 'only the thread\'s own model was asked for, never an empty one');
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /fake\/two/);
+  assert.doesNotMatch(notes[0], /^ /);
+});
+
+test('model back to Default on a session resumed with no model: what it came back on is not taken as the default', async () => {
+  const r = rig({ mode: 'full', env: { FAKE_ACP_RESUME_MODEL: 'fake/two' }, opts: { resume: true, sessionId: 'ses-old' } });
+  const s = r.start();
+  await turn(r, s, 'hello');
+  await s.setModel('fake/one');
+  await turn(r, s, 'hello');
+  await s.setModel(undefined);
+  await turn(r, s, 'hello');
+  const sets = r.log().flatMap((l) => (typeof l.set === 'object' && l.set !== null && 'model' in l.set ? [l.set] : []));
+  assert.deepEqual(sets, [{ model: 'fake/one' }]);
+  const notes = r.outputs.flatMap((o) => (o.kind === 'event' && o.event.type === 'system.note' ? [o.event.text] : []));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /fake\/one/);
+});
+
 test('card reviewer inputs: Antigravity shell and MCP cards pass full context and stay reviewable; opaque ACP edits and commands set noReview', async () => {
   const r = agy({ deny: true });
   const s = r.start();
@@ -2670,6 +2728,19 @@ test('Antigravity: Stop during an unanswered quota failure exits without a usage
   t.mock.timers.tick(ANTIGRAVITY_QUOTA_GRACE_MS);
   await exit;
   assert.equal(r.exitError(), undefined);
+});
+
+// Cursor, 3 Dec: its API went overnight and the thread just stopped. A turn
+// whose agent couldn't reach its API at all ends errorKind network, so the
+// runner waits and carries on (onNetworkLost); a plain error still doesn't.
+test('a turn the agent failed because its API could not be reached ends errorKind network', async () => {
+  const r = rig();
+  const s = r.start();
+  await turn(r, s, 'netdrop');
+  const result = results(r.outputs)[0];
+  assert.equal(result?.outcome, 'failed');
+  assert.match(result?.error ?? '', /ENOTFOUND/);
+  assert.equal(result?.errorKind, 'network');
 });
 
 test('Antigravity: a specific prompt error takes precedence over a quota-looking tool result', { timeout: 5000 }, async () => {
@@ -3381,6 +3452,12 @@ test("Auto mode: explicit canonical read/search outside cwd goes to the card rev
   const c5 = fakeRequest(r, s, { toolCallId: 's5', kind: 'search', rawInput: { dir: siblingDir, pattern: '**/*.{rs,toml}' } });
   await until(() => c5.length === 1);
   assert.equal(r.cards.at(-1)!.noReview, undefined, 'canonical outside dir with benign extension brace glob is reviewable');
+  // A grep pattern escaping a regex character (Gemini Neon's fork watch, 4 Dec 2026).
+  if (process.platform !== 'win32') {
+    const c6 = fakeRequest(r, s, { toolCallId: 's6', kind: 'search', name: 'grep', rawInput: { pattern: '\\.observe\\(', path: siblingDir } });
+    await until(() => c6.length === 1);
+    assert.equal(r.cards.at(-1)!.noReview, undefined, 'an escaped grep pattern is reviewable');
+  }
 
   // 4. Every non-canonical, escaping, aliased, non-existent, or non-read/search case MUST stay noReview: true.
   const mustSkip: { label: string; call: Record<string, unknown> }[] = [
@@ -3415,6 +3492,10 @@ test("Auto mode: explicit canonical read/search outside cwd goes to the card rev
     { label: 'nested brace glob', call: { toolCallId: 'b29', kind: 'search', rawInput: { path: siblingDir, pattern: '*.{rs,{ts,js}}' } } },
     { label: 'bracket dot traversal [.][.]/secret/*', call: { toolCallId: 'b30', kind: 'search', rawInput: { path: siblingDir, pattern: '[.][.]/secret/*' } } },
     { label: 'working_directory outside symlink with traversing pattern', call: { toolCallId: 'b31', kind: 'search', rawInput: { working_directory: symDirOutside, pattern: '../secret/*' } } },
+    { label: 'escaped absolute glob', call: { toolCallId: 'b33', kind: 'search', rawInput: { path: siblingDir, pattern: '\\/etc/*' } } },
+    { label: 'escaped tilde glob', call: { toolCallId: 'b34', kind: 'search', rawInput: { path: siblingDir, pattern: '\\~/*' } } },
+    // Off Windows a backslash escapes; on Windows it's a separator, and `\\.` a folder named `.`.
+    ...(process.platform === 'win32' ? [] : [{ label: 'escaped dotdot glob', call: { toolCallId: 'b35', kind: 'search', rawInput: { path: siblingDir, pattern: 'x/\\.\\./\\.\\./.ssh/*' } } }]),
     { label: 'working_directory outside symlink with unknown extra arg', call: { toolCallId: 'b32', kind: 'search', rawInput: { working_directory: symDirOutside, extraFlag: true } } },
   ];
   for (const { label, call } of mustSkip) {
@@ -4019,6 +4100,127 @@ test('ACP stall watchdog: does NOT fire during long shell/execute commands, even
 
   t.mock.timers.tick(ACP_TURN_SILENCE_MS * 4);
   assert.equal(r.exitError(), null);
+});
+
+// Thread 06566c70 (4 Dec 2026): OpenCode's reply to an auto-allowed shell's
+// permission hit ACPServerUnavailableError; the shell stayed "running" with no
+// process for 26 hours and the open shell kept the watchdog paused.
+test('ACP stall watchdog: a silent shell with no command running fails at ACP_TURN_SILENCE_MS', { timeout: 5000 }, async (t) => {
+  const looks: { pid: number; since: number }[] = [];
+  const r = rig({ mode: 'full', processStartedSince: async (pid, since) => (looks.push({ pid, since }), false) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const before = Date.now();
+  const shell = { toolCallId: 'call_shell_wedged', name: 'shell', title: 'shell', kind: 'execute', status: 'pending', rawInput: { command: 'browserbear eval 1449 x' } };
+  frame(s, shell);
+  assert.deepEqual(fakeRequest(r, s, shell), [{ outcome: { outcome: 'selected', optionId: 'once' } }]);
+  frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'call_shell_wedged', status: 'in_progress' });
+
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS - 1);
+  assert.equal(r.exitError(), null);
+  assert.equal(looks.length, 0, 'no process look before the silence ceiling');
+  t.mock.timers.tick(1);
+  await r.exited();
+  assert.equal(looks.length, 1);
+  assert.ok(looks[0]!.pid > 0);
+  assert.ok(looks[0]!.since >= before - 30_000 && looks[0]!.since <= Date.now() - 30_000, 'looks for processes since the shell opened, with slack for a late frame');
+  assert.match(r.exitError()?.message ?? '', /OpenCode stopped responding while running shell \(20 minutes with no update and no command running\)/);
+  const closed = events(r.outputs, 'tool.result').find((e: { itemId: string }) => e.itemId === 'call_shell_wedged') as { ok: boolean; text: string } | undefined;
+  assert.ok(closed, 'the dangling shell row is closed');
+  assert.equal(closed.ok, false);
+  assert.equal(closed.text, 'Timed out');
+});
+
+test('ACP stall watchdog: a silent shell still running a command waits, looks again, and fails once nothing runs', { timeout: 5000 }, async (t) => {
+  const answers: (boolean | undefined)[] = [true, undefined, false];
+  let looks = 0;
+  const r = rig({ mode: 'full', processStartedSince: async () => answers[looks++] });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  frame(s, { toolCallId: 'sh-long', name: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 3600' } });
+  frame(s, { toolCallId: 'read-side', name: 'read', kind: 'read', status: 'in_progress', rawInput: { path: '/tmp/a' } });
+
+  // A command running, then a look that can't tell: both wait another window.
+  for (const n of [1, 2]) {
+    t.mock.timers.tick(ACP_TURN_SILENCE_MS);
+    assert.equal(looks, n);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(r.exitError(), null, `look ${n} keeps waiting`);
+  }
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS - 1);
+  assert.equal(looks, 2);
+  t.mock.timers.tick(1);
+  await r.exited();
+  assert.equal(looks, 3);
+  assert.match(r.exitError()?.message ?? '', /stopped responding while running bash \(20 minutes with no update and no command running\)/);
+});
+
+test('ACP stall watchdog: the look starts from when the shell opened, even if a fetch beside it held the watchdog', { timeout: 5000 }, async (t) => {
+  const looks: number[] = [];
+  const r = rig({ mode: 'full', processStartedSince: async (_pid, since) => (looks.push(since), true) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = Date.now();
+  frame(s, { toolCallId: 'sh-1', name: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 2700' } });
+  frame(s, { toolCallId: 'web-1', name: 'webfetch', kind: 'fetch', status: 'in_progress', rawInput: { url: 'https://example.com' } });
+  // Real time passes while the fetch is open (the session's clock is the real
+  // Date.now; only setTimeout is mocked).
+  for (const end = Date.now() + 40; Date.now() < end;) { /* wait */ }
+  frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'web-1', status: 'completed' });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS);
+  assert.equal(looks.length, 1);
+  assert.ok(looks[0]! <= opened - 30_000 + 20, `looked from ${looks[0]! - opened} ms after the shell opened`);
+});
+
+test('ACP stall watchdog: call_mcp_tool with kind execute is not taken for a shell', { timeout: 5000 }, async (t) => {
+  let looks = 0;
+  const r = rig({ mode: 'full', processStartedSince: async () => (looks++, false) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  frame(s, { toolCallId: 'mcp-1', name: 'call_mcp_tool', title: 'call_mcp_tool', kind: 'execute', status: 'in_progress', rawInput: { server: 'x', tool: 'y' } });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS * 3);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(looks, 0);
+  assert.equal(r.exitError(), null);
+});
+
+test('ACP stall watchdog: an unnamed execute tool is not taken for a shell, whatever its title becomes', { timeout: 5000 }, async (t) => {
+  let looks = 0;
+  const r = rig({ mode: 'full', processStartedSince: async () => (looks++, false) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  frame(s, { toolCallId: 'x-1', title: 'call_mcp_tool', kind: 'execute', status: 'in_progress', rawInput: {} });
+  frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'x-1', title: 'shell', status: 'in_progress' });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS * 3);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(looks, 0);
+  assert.equal(r.exitError(), null);
+});
+
+test('ACP stall watchdog: output from the shell during the look keeps the turn going', { timeout: 5000 }, async (t) => {
+  const pending: ((v: boolean) => void)[] = [];
+  const r = rig({ mode: 'full', processStartedSince: () => new Promise<boolean>((res) => pending.push(res)) });
+  const s = r.start();
+  await startHangingTurn(r, s);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  frame(s, { toolCallId: 'sh-1', name: 'bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'make' } });
+  t.mock.timers.tick(ACP_TURN_SILENCE_MS);
+  assert.equal(pending.length, 1, 'the silence ceiling looks at what the agent runs');
+  frame(s, { sessionUpdate: 'tool_call_update', toolCallId: 'sh-1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'building' } }] });
+  pending[0]!(false);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(r.exitError(), null, 'a stale look must not stop a shell that has spoken since');
 });
 
 test('ACP stall watchdog: does NOT fire while waiting on user approval or user question, then arms once answered', { timeout: 5000 }, async (t) => {
