@@ -209,13 +209,13 @@ const ARTIFACT_DATA_API_VERSION = 123;
 // sync:artifactDataWatch: an open Data view follows its page's rows.
 const ARTIFACT_WATCH_API_VERSION = 125;
 
-export const BOT_SCHEDULE_API_VERSION = 128;
-export const BOT_WORKSPACE_API_VERSION = 129;
-const BOT_CONVERSATION_START_API_VERSION = 137;
-export const BOT_WORKER_API_VERSION = 130;
-export const BOT_NOTE_ERASURE_API_VERSION = 131;
-const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 132;
-const BOT_DRAFT_ERASURE_API_VERSION = 133;
+export const BOT_SCHEDULE_API_VERSION = 130;
+export const BOT_WORKSPACE_API_VERSION = 131;
+const BOT_CONVERSATION_START_API_VERSION = 139;
+export const BOT_WORKER_API_VERSION = 132;
+export const BOT_NOTE_ERASURE_API_VERSION = 133;
+const BOT_RETIRED_NOTE_ERASURE_API_VERSION = 134;
+const BOT_DRAFT_ERASURE_API_VERSION = 135;
 export const INDEX_POOL_API_VERSION = 101;
 export const COORDINATORS_API_VERSION = 102;
 export const NEXT_PICK_API_VERSION = 103;
@@ -3156,7 +3156,7 @@ export class ConvexSync {
       watch: (onMoves, onError) => subscriber.subscribe('moves:moves', { key, runnerId: this.runnerId }, (value) => onMoves(Array.isArray(value) ? (value as MoveRow[]) : []), onError),
       call: (fn, args) => this.post(fn === 'moveChunks' ? 'query' : 'mutation', `moves:${fn}`, { key, ...args }),
       move:
-        (this.backendApiVersion ?? 0) >= MOVE_LOOKUP_API_VERSION
+        backendHasUpstreamApi(this.backendApiVersion ?? 0, MOVE_LOOKUP_API_VERSION)
           ? (moveId, threadId) => this.post('query', 'moves:move', { key, moveId, threadId }) as Promise<{ move: MoveRow | null; owner?: string }>
           : undefined,
       upload: (url, bytes) => this.upload(url, bytes, 'application/octet-stream'),
@@ -4073,7 +4073,7 @@ export class ConvexSync {
   // way after all when a backend turns down `cursor` (the first flush can go
   // before the heartbeat says which backend it is, Gemini's review).
   private pagesFirst(): boolean {
-    return this.backendApiVersion === undefined || this.backendApiVersion >= LIST_PAGES_API_VERSION;
+    return this.backendApiVersion === undefined || backendHasUpstreamApi(this.backendApiVersion, LIST_PAGES_API_VERSION);
   }
 
   private async paged(kind: 'query' | 'mutation', fn: string, args: Record<string, unknown>, cursor: string | null): Promise<unknown> {
@@ -5892,7 +5892,7 @@ export class ConvexSync {
         await call('mutation', 'sync:scheduleRan', {
           holder,
           ...rest,
-          ...(expectAt !== undefined && (this.backendApiVersion ?? 0) >= SCHEDULE_SAFE_SAVE_API_VERSION ? { expectAt } : {}),
+          ...(expectAt !== undefined && backendHasUpstreamApi(this.backendApiVersion ?? 0, SCHEDULE_SAFE_SAVE_API_VERSION) ? { expectAt } : {}),
         });
       },
       requestRun: async (scheduleId, at, authority, by) => {

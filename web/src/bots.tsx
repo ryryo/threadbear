@@ -533,10 +533,10 @@ function ManagedNoteSweep({ token }: { token: string }) {
 
 export default function BotsPage({ token }: { token: string }) {
   const me = useLiveQuery(api.phone.me, { token });
-  const capable = hasForkApi(me?.apiVersion ?? 0, 129);
-  const checkErasure = hasForkApi(me?.apiVersion ?? 0, 131);
-  const registerDrafts = hasForkApi(me?.apiVersion ?? 0, 133);
-  const activityAvailable = hasForkApi(me?.apiVersion ?? 0, 136);
+  const capable = hasForkApi(me?.apiVersion ?? 0, 131);
+  const checkErasure = hasForkApi(me?.apiVersion ?? 0, 133);
+  const registerDrafts = hasForkApi(me?.apiVersion ?? 0, 135);
+  const activityAvailable = hasForkApi(me?.apiVersion ?? 0, 138);
   const workspaces = useLiveQuery(api.phone.botWorkspaces, capable ? { token } : 'skip');
   return <main className="bot-device-page">
     <header className="bot-device-header">

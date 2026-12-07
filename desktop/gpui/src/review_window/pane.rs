@@ -1121,7 +1121,7 @@ impl Threadbear {
         let Some(pane) = panel_thread(panel).and_then(|thread| open_for(thread, cx)) else {
             return;
         };
-        self.dock_thread_tab(panel, None, cx);
+        self.open_home_tab(panel, cx);
         // Worked out here and handed over, where the dock's view would ask
         // its content: that reads this app, which is in the middle of this
         // update.
@@ -1169,6 +1169,7 @@ impl Threadbear {
                     .collect()
             })
             .unwrap_or_default();
+        let hiding_panels = std::mem::take(&mut self.thread_panels.hiding_panels);
         for (thread, pane) in gone {
             let widened = pane.update(cx, |p, _| {
                 p.rest();
@@ -1177,7 +1178,7 @@ impl Threadbear {
             if let Some(widened) = widened {
                 self.dock.update(cx, |m, cx| m.restore_width(&widened, cx));
             }
-            if self.selected.as_deref() == Some(thread.as_str()) {
+            if !hiding_panels && self.selected.as_deref() == Some(thread.as_str()) {
                 panes(cx).open.remove(&thread);
                 if let Some(composer) = self.composers.get(&thread) {
                     composer.update(cx, |_, cx| cx.notify());

@@ -8,11 +8,13 @@
 // (desktop/gpui/src/review_window/html_canvas.rs), with the same bridge:
 //   Host -> Pane: window.__tbCanvas.sync(payload)
 //   Pane -> Host: { type: 'ready' }, { type: 'at', option, shot, time? }
+import { msg } from 'gt-react';
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { markStrokes, part, pathData, seedOf, type AgentMark, type DesignReview, type ReviewOption, type ReviewShot } from './review-model';
+import { m as message } from './i18n/messages.ts';
 import './review-pane.css';
 
 type HostPicture = { src: string; url: string; width?: number; height?: number; cardUrl?: string };
@@ -228,7 +230,7 @@ function Shot(props: {
           />
         ) : null}
         {isVideo && mediaUrl && !started ? (
-          <button className="rp-play" onClick={start} aria-label={`Play ${label}`} title="Play (Space)">
+          <button className="rp-play" onClick={start} aria-label={message(msg('Play {label}'), { label })} title={message(msg('Play (Space)'))}>
             <PlayIcon />
           </button>
         ) : null}
@@ -258,7 +260,7 @@ function Shot(props: {
               }}
             />
             <div className="rp-sound-bar">
-              <button className="rp-sound-play" onClick={toggle} aria-label={sound.playing ? `Pause ${label}` : `Play ${label}`} title={sound.playing ? 'Pause (Space)' : 'Play (Space)'}>
+              <button className="rp-sound-play" onClick={toggle} aria-label={sound.playing ? message(msg('Pause {label}'), { label }) : message(msg('Play {label}'), { label })} title={sound.playing ? message(msg('Pause (Space)')) : message(msg('Play (Space)'))}>
                 {sound.playing ? <PauseIcon /> : <PlayIcon />}
               </button>
               <div

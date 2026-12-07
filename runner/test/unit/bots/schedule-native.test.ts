@@ -307,8 +307,8 @@ test('the backend projection keeps elapsed timing only when it supports the full
   const row = await scheduler.create({ text: 'Review the draft', botTiming: { kind: 'every', everySeconds: 60 },
     botTarget: { kind: 'newConversation', botId: chief.id } });
   const stored = { ...row, runnerId: 'runner' };
-  assert.throws(() => toOwnedScheduleDoc(stored, 131), /cannot store elapsed/);
-  assert.deepEqual(toOwnedScheduleDoc(stored, 132).botTiming, row.botTiming);
+  assert.throws(() => toOwnedScheduleDoc(stored, 134), /cannot store elapsed/);
+  assert.deepEqual(toOwnedScheduleDoc(stored, 135).botTiming, row.botTiming);
 });
 
 test('refusing to protect the data leaves elapsed reservations unsaved', async () => {

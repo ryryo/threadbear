@@ -1,13 +1,14 @@
 import Foundation
 
-public let botWorkspaceAPIVersion = 129
-public let botNoteErasureAPIVersion = 131
-public let botDraftErasureAPIVersion = 133
+public let botWorkspaceAPIVersion = 131
+public let botNoteErasureAPIVersion = 133
+public let botDraftErasureAPIVersion = 135
 
-/// Backend versions 124 through 134 are this fork's pre-renumbering range:
-/// each fork feature there is the same one three numbers later now.
+/// Backend versions 124 through 137 are this fork's pre-renumbering ranges:
+/// first-generation 124-126 read five numbers earlier than now; overlapping
+/// and second-generation 127-137 conservatively read two earlier.
 public func backendHasForkApi(_ version: Int, _ api: Int) -> Bool {
-    version >= api || ((124...134).contains(version) && version + 3 >= api)
+    version >= api || ((124...126).contains(version) && version + 5 >= api) || ((127...137).contains(version) && version + 2 >= api)
 }
 
 public struct PhoneBotNoteTarget: Sendable, Hashable, Decodable {

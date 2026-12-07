@@ -244,7 +244,11 @@ pub struct Threadbear {
     pub(crate) pending_restore: Option<String>,
     /// A `threadbear://` link's thread waiting for the lists it could be in,
     /// and since when (deep_links.rs), with where the window was then.
-    pub(crate) waiting_link: Option<(threadbear_core::thread_link::ThreadLink, std::time::Instant, Option<crate::shell::NavPlace>)>,
+    pub(crate) waiting_link: Option<(
+        threadbear_core::thread_link::ThreadLink,
+        std::time::Instant,
+        Option<crate::shell::NavPlace>,
+    )>,
     /// What the Dock badge says now (notify.rs), so it's only set when that changes.
     pub(crate) dock_badge: Option<String>,
     /// The sub-agent whose transcript is in the main panel, by its thread and

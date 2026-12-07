@@ -38,6 +38,8 @@ pub(crate) struct ThreadPanels {
     page_places: HashMap<MainContext, Place>,
     /// Distinguishes closing the last tab from walking away with panels hidden.
     home_was_open: bool,
+    /// Hide Panels is taking the home tabs away: a review in one rests rather than closing.
+    pub(crate) hiding_panels: bool,
     /// PR panel views, by panel id, let go when the panel closes (pr_view.rs).
     pub(crate) pr_views: HashMap<String, Entity<crate::pr_view::PrPanelView>>,
     /// File panel views, by panel id, let go when the panel closes (files.rs).
@@ -57,7 +59,10 @@ enum PaneOwner {
 }
 
 fn home_local(panel: &str) -> bool {
-    panel != HOME_PANE_SLOT && (Threadbear::is_pane_section(panel) || thread_preview(panel))
+    panel != HOME_PANE_SLOT
+        && (Threadbear::is_pane_section(panel)
+            || thread_preview(panel)
+            || crate::review_window::review_panel_thread(panel).is_some())
 }
 
 pub(crate) fn thread_preview(panel: &str) -> bool {
@@ -807,8 +812,11 @@ impl Threadbear {
         let place = self.current_place(cx);
         let mut layout = self.dock.read(cx).layout().clone();
         start_showing_home(&mut layout);
-        self.restore_home_tabs(&mut layout, &place, cx);
+        let reviews = self.restore_home_tabs(&mut layout, &place, cx);
         self.dock.update(cx, |m, cx| m.set_layout(layout, cx));
+        for panel in reviews {
+            self.reopen_review_panel(&panel, cx);
+        }
     }
 
     fn restore_home_tabs(
@@ -816,10 +824,21 @@ impl Threadbear {
         layout: &mut DockLayout,
         place: &Place,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Vec<String> {
         apply_home_tabs(layout, &place.home_tabs(), |id| {
             id == HIGHLIGHTS || self.panel_available(id, cx)
         });
+        let reviews: Vec<String> = layout
+            .group(HOME_PANE)
+            .map(|group| {
+                group
+                    .panels
+                    .iter()
+                    .filter(|panel| crate::review_window::review_panel_thread(panel).is_some())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         if let (Some(group), Some(thread)) = (layout.group(HOME_PANE), self.pane_thread()) {
             self.side.update(cx, |side, cx| {
                 for open in place.previews() {
@@ -830,6 +849,7 @@ impl Threadbear {
                 }
             });
         }
+        reviews
     }
 
     /// A context switch changes only the home group's contents. Its split
@@ -858,6 +878,7 @@ impl Threadbear {
             }
             layout.select(MAIN);
         }
+        let mut restored_reviews = Vec::new();
         if owner_changed {
             let place = self.current_place(cx);
             self.bots.highlights_requested = place
@@ -872,11 +893,14 @@ impl Threadbear {
                     without_previews.close(panel);
                 }
                 self.prune_preview_panels(&without_previews, cx);
-                self.restore_home_tabs(&mut layout, &place, cx);
+                restored_reviews = self.restore_home_tabs(&mut layout, &place, cx);
             }
         }
         if &layout != self.dock.read(cx).layout() {
             self.dock.update(cx, |m, cx| m.display_context(layout, cx));
+        }
+        for panel in restored_reviews {
+            self.reopen_review_panel(&panel, cx);
         }
     }
 

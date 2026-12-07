@@ -407,7 +407,7 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
 
 | Path | Who | Scope |
 |---|---|---|
-| `phone:actOnBotWorkspace`, `conversation.start` (API 137) | Paired owner token | The workspace ID, owning Runner and epoch must match. The Runner must advertise support and the Bot must be visible in that workspace. |
+| `phone:actOnBotWorkspace`, `conversation.start` (API 139) | Paired owner token | The workspace ID, owning Runner and epoch must match. The Runner must advertise support and the Bot must be visible in that workspace. |
 | `sync:finishCommand` and `phone:command` | Owning Runner and paired owner, respectively | The owning primary creates an empty conversation with the Bot's settings via the same path as the Mac. Retries with the same operation ID reuse it. The receipt opens only that Bot's published Thread while the Bot remains visible. |
 
 The start action takes just the Bot ID inside the existing workspace envelope

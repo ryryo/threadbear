@@ -3347,7 +3347,9 @@ export const saveSchedule = mutation({
     // (Schedules A/B). Timing fields (`nextRunAt`, `finishedAt`) only come
     // from the save when the timing itself changed (or an explicit `rearm`),
     // and a finished one-off stays finished on pause/resume unless rearmed.
-    const timingChanged = rearm === true || schedule.at !== row.at || schedule.cron !== row.cron || schedule.timezone !== row.timezone || schedule.paused !== row.paused;
+    const botTimingChanged = (schedule.botTiming === undefined) !== (row.botTiming === undefined) ||
+      schedule.botTiming?.everySeconds !== row.botTiming?.everySeconds || schedule.botTiming?.firstRunAt !== row.botTiming?.firstRunAt;
+    const timingChanged = rearm === true || botTimingChanged || schedule.at !== row.at || schedule.cron !== row.cron || schedule.timezone !== row.timezone || schedule.paused !== row.paused;
     const merged: typeof schedule = { ...schedule, runs: row.runs };
     if (row.lastRun !== undefined) merged.lastRun = row.lastRun;
     else delete merged.lastRun;

@@ -884,7 +884,8 @@ impl Threadbear {
             .filter(|p| {
                 Self::is_pane_section(p)
                     || crate::pinned_panels::pinned(p).is_some()
-                    || (crate::thread_panels::thread_preview(p)
+                    || ((crate::thread_panels::thread_preview(p)
+                        || crate::review_window::review_panel_thread(p).is_some())
                         && self
                             .dock
                             .read(cx)
@@ -1053,6 +1054,7 @@ impl Threadbear {
                 })
                 .cloned()
                 .collect();
+            self.thread_panels.hiding_panels = true;
             self.thread_panels.hide_home_tabs(&mut layout);
             for panel in &open {
                 layout.close(panel);
@@ -1072,9 +1074,11 @@ impl Threadbear {
     fn layout_for_save(layout: &DockLayout) -> DockLayout {
         let mut saved = layout.clone();
         if let Some(mut group) = showing_home_group(layout) {
-            group
-                .panels
-                .retain(|p| !Self::is_pane_section(p) && !crate::thread_panels::thread_preview(p));
+            group.panels.retain(|p| {
+                !Self::is_pane_section(p)
+                    && !crate::thread_panels::thread_preview(p)
+                    && crate::review_window::review_panel_thread(p).is_none()
+            });
             if !group.panels.iter().any(|p| p == HOME_PANE_SLOT) {
                 group.panels.insert(0, HOME_PANE_SLOT.into());
             }

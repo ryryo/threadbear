@@ -1459,6 +1459,50 @@ test('saveSchedule preserves run state on non-timing edits and keeps finished on
   assert.equal(rearmedRow.text, 'Again');
 });
 
+test('saveSchedule treats an elapsed Bot interval as its timing', async () => {
+  const s = await setup();
+  const first = '2026-12-08T09:00:00.000Z';
+  const second = '2026-12-08T09:05:00.000Z';
+  const third = '2026-12-08T09:11:00.000Z';
+  const botTarget = { kind: 'newConversation', botId: 'bot-1' };
+  const base = sched(UUID(98), MINI, {
+    botTarget,
+    botTiming: { kind: 'every', everySeconds: 300, firstRunAt: first },
+    botCeiling: 'full',
+    nextRunAt: first,
+  });
+  await call(s.ctx, sync.saveSchedule, { key: MINI_KEY, schedule: base, intervalGuard: 1 });
+  await call(s.ctx, sync.scheduleRan, {
+    key: MINI_KEY, scheduleId: UUID(98), holder: `${MINI}:1`,
+    lastRun: { at: first, outcome: 'sent' }, sent: true, expectUpdatedAt: 'u', nextRunAt: second,
+  });
+
+  // A rename from a lagging editor still cannot roll the next run back.
+  await call(s.ctx, sync.saveSchedule, {
+    key: OWNER,
+    schedule: { ...base, title: 'Renamed', updatedAt: 'u2' },
+    expectedUpdatedAt: 'u', mustExist: true, intervalGuard: 1,
+  });
+  const row = () => s.rows('schedules').find((r) => r.id === UUID(98))!;
+  assert.equal(row().nextRunAt, second);
+
+  // A changed interval is timing too: its newly planned first run replaces
+  // the old slot rather than being overwritten by the pre-edit nextRunAt.
+  await call(s.ctx, sync.saveSchedule, {
+    key: OWNER,
+    schedule: {
+      ...base,
+      title: 'Renamed',
+      botTiming: { kind: 'every', everySeconds: 660, firstRunAt: third },
+      nextRunAt: third,
+      updatedAt: 'u3',
+    },
+    expectedUpdatedAt: 'u2', mustExist: true, intervalGuard: 1,
+  });
+  assert.equal(row().nextRunAt, third);
+  assert.equal(row().botTiming?.everySeconds, 660);
+});
+
 test('scheduleRan finishes a one-off paused mid-run unless its at changed (Schedules B)', async () => {
   const s = await setup();
   const slot1 = '2026-11-18T09:00:00.000Z';

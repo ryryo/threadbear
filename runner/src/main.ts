@@ -499,7 +499,6 @@ async function main(): Promise<void> {
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
   });
   agentPlugins.syncSkills();
-  let lastPluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
   const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string }): Record<string, RunnerMcpServer> => {
     if (opts?.threadId && privateAgent(opts.threadId)) return {};
     const out: Record<string, RunnerMcpServer> = {};

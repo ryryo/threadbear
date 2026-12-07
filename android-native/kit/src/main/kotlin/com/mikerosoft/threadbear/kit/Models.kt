@@ -570,7 +570,7 @@ data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersi
 
 /** What the app relies on from the backend (BackendCompatibility). */
 object BackendApi {
-    const val NOTIFICATION_LOCALE = 127
+    const val NOTIFICATION_LOCALE = 129
     const val MESSAGE_PAGES = 2
     const val ASKS = 14
     const val SECRETS = 35
@@ -623,8 +623,9 @@ object BackendApi {
     /** From 118 cross-device user preferences sync through Convex (`phone:userPrefs`, `phone:setUserPrefs`). */
     const val USER_PREFS = 118
 
-    /** Backend versions 124-134 are this fork's pre-renumbering range: each fork feature there is the same one three numbers later now. */
-    fun hasForkApi(version: Int, api: Int) = version >= api || (version in 124..134 && version + 3 >= api)
+    /** Backend versions 124-137 are this fork's pre-renumbering ranges; overlapping versions use the lower reading. */
+    fun hasForkApi(version: Int, api: Int) =
+        version >= api || (version in 124..126 && version + 5 >= api) || (version in 127..137 && version + 2 >= api)
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */

@@ -5196,7 +5196,7 @@ test('Bot erasure cannot be acknowledged by an older backend or an unrecognized 
 });
 
 test('successful heartbeats retry the saved note erasure queue only on compatible backends', async () => {
-  for (const [apiVersion, expected] of [[123, 0], [127, 0], [128, 2], [134, 2], [BOT_NOTE_ERASURE_API_VERSION, 2]] as const) {
+  for (const [apiVersion, expected] of [[123, 0], [127, 0], [128, 0], [134, 2], [BOT_NOTE_ERASURE_API_VERSION, 2]] as const) {
     let runs = 0;
     const { h, sync } = setup({ answer: method => method === 'sync:heartbeat' ? { apiVersion } : null,
       extra: { resumeBotNoteErasures: async () => { runs++; } } });
@@ -5213,13 +5213,13 @@ test('successful heartbeats retry the saved note erasure queue only on compatibl
 });
 
 test('pre-renumbering fork backend versions keep only their fork capabilities', () => {
-  assert.equal(backendHasForkApi(124, 127), true);
-  assert.equal(backendHasForkApi(124, 128), false);
-  assert.equal(backendHasForkApi(128, 131), true);
-  assert.equal(backendHasForkApi(133, 137), false);
-  assert.equal(backendHasForkApi(134, 137), true);
-  assert.equal(backendHasForkApi(135, 137), false);
-  assert.equal(backendHasForkApi(137, 137), true);
+  assert.equal(backendHasForkApi(124, 129), true);
+  assert.equal(backendHasForkApi(124, 130), false);
+  assert.equal(backendHasForkApi(125, 130), true);
+  assert.equal(backendHasForkApi(128, 131), false);
+  assert.equal(backendHasForkApi(131, 133), true);
+  assert.equal(backendHasForkApi(135, 139), false);
+  assert.equal(backendHasForkApi(137, 139), true);
 
   for (const version of [124, 126, 134]) {
     assert.equal(backendHasUpstreamApi(version, 124), false, `legacy fork API ${version} predates upstream 124`);
@@ -5229,6 +5229,9 @@ test('pre-renumbering fork backend versions keep only their fork capabilities', 
   assert.equal(backendHasUpstreamApi(123, 124), false);
   assert.equal(backendHasUpstreamApi(135, 126), true);
   assert.equal(backendHasUpstreamApi(137, 126), true);
+  assert.equal(backendHasUpstreamApi(137, 127), false);
+  assert.equal(backendHasUpstreamApi(137, 128), false);
+  assert.equal(backendHasUpstreamApi(139, 128), true);
 });
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {
