@@ -262,6 +262,13 @@ all meet. So:
   waiting for a backend upgrade, while a future numeric-only upstream 140
   fails the probe and gets none.
 
+  A runner may keep an earlier advertisement in its sync cache as a wire-shape
+  hint, including the exact upstream version. The cache is not deployment
+  evidence for fork capabilities: after a restart those capabilities stay
+  disabled until a heartbeat in the current process confirms the explicit
+  contract or the legacy probe proves a recent numeric-only fork again. This
+  also covers replacing the backend with pure upstream at the same URL.
+
   The probe does not prove or create workspace authority. Every later
   projection, move, worker, device command and erasure still passes the
   backend's owner-runner, workspace and epoch checks. While the probe is
