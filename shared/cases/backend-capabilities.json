@@ -1,5 +1,5 @@
 {
-  "about": "Backend API advertisement compatibility. input is a heartbeat or phone:me answer. upstreamApiVersion is the effective exact or conservative upstream version; forkCapabilities is what may be enabled without separate positive fork evidence; legacyForkFloor is only the minimum modern capability count if a client separately proves a recent numeric-only fork backend. The generation list records why a scalar is ambiguous. Platforms: runner, web, ios, android.",
+  "about": "Backend API advertisement compatibility. input is a heartbeat or phone:me answer. upstreamApiVersion is the effective exact or conservative upstream version; forkCapabilities is what may be enabled without separate positive fork evidence; legacyForkFloor is the unconditional minimum modern capability count; positive evidence of a later endpoint can narrow the overlapping generations and raise the conservative count used for forkCapabilities. The generation list records why a scalar is ambiguous. Platforms: runner, web, ios, android.",
   "platforms": [
     "runner",
     "web",
@@ -259,6 +259,51 @@
           "phone.registerDevice.locale",
           "bot.scheduleTargets",
           "bot.workspaceProjection"
+        ],
+        "legacyForkFloor": 2
+      }
+    },
+    {
+      "name": "numeric-only 130 with a successful workspace probe",
+      "input": {
+        "apiVersion": 130
+      },
+      "proof": {
+        "botWorkspaceAvailable": true
+      },
+      "generations": [
+        "positively identified fork backend; workspace proof rules out generations before capability 3"
+      ],
+      "expect": {
+        "upstreamApiVersion": 123,
+        "forkCapabilities": [
+          "phone.registerDevice.locale",
+          "bot.scheduleTargets",
+          "bot.workspaceProjection",
+          "bot.workspaceOwnership"
+        ],
+        "legacyForkFloor": 1
+      }
+    },
+    {
+      "name": "numeric-only 131 with a successful runner move probe",
+      "input": {
+        "apiVersion": 131
+      },
+      "proof": {
+        "botWorkspaceMovePending": true
+      },
+      "generations": [
+        "positively identified fork backend; ownership proof rules out generations before capability 4"
+      ],
+      "expect": {
+        "upstreamApiVersion": 123,
+        "forkCapabilities": [
+          "phone.registerDevice.locale",
+          "bot.scheduleTargets",
+          "bot.workspaceProjection",
+          "bot.workspaceOwnership",
+          "bot.noteErasure"
         ],
         "legacyForkFloor": 2
       }

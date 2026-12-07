@@ -11,6 +11,7 @@ export {
   backendHasForkCapability,
   backendHasUpstreamApi,
   legacyForkFloor,
+  legacyForkFloorWithEvidence,
   legacyUpstreamFloor,
   type BackendAdvertisement,
   type BackendCapabilities,

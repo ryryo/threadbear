@@ -94,6 +94,32 @@ export function legacyForkFloor(version: number): number {
   return 0;
 }
 
+const FORK_GENERATIONS = [
+  { start: 124, end: 134 },
+  { start: 127, end: 137 },
+  { start: 129, end: 139 },
+  { start: 130, end: 140 },
+] as const;
+
+/** Numeric fork capability counts still possible at a scalar. */
+function legacyForkCounts(version: number): number[] {
+  return FORK_GENERATIONS.filter(({ start, end }) => version >= start && version <= end).map(({ start }) => version - start + 1);
+}
+
+/**
+ * The minimum capability count after positive evidence of a capability at
+ * `evidenceCount` (1-based in FORK_CAPABILITIES order). Besides proving that
+ * this is a fork, a higher endpoint rules out overlapping generations whose
+ * numeric release stopped before it. For example scalar 131 is normally only
+ * floor 2, but a generation with capability 4 is either G1's 8 or G2's 5, so
+ * capabilities 1-5 are then conservative.
+ */
+export function legacyForkFloorWithEvidence(version: number, evidenceCount = 0): number {
+  const possible = legacyForkCounts(version).filter((count) => count >= evidenceCount);
+  if (!possible.length) return legacyForkFloor(version);
+  return Math.min(...possible);
+}
+
 export function backendCapabilitiesOf(
   raw: BackendAdvertisement | undefined,
   opts: { legacyForkProven?: boolean; provenCapabilities?: readonly ForkCapability[] } = {},
@@ -101,7 +127,8 @@ export function backendCapabilitiesOf(
   const legacyApiVersion = numberField(raw?.apiVersion) ?? 0;
   const explicitUpstream = numberField(raw?.upstreamApiVersion);
   const explicitCapabilities = Array.isArray(raw?.forkCapabilities) ? new Set(raw.forkCapabilities.filter((x): x is ForkCapability => typeof x === 'string' && (FORK_CAPABILITIES as readonly string[]).includes(x))) : undefined;
-  const floor = legacyForkFloor(legacyApiVersion);
+  const evidenceCount = Math.max(0, ...(opts.provenCapabilities ?? []).map((capability) => FORK_CAPABILITIES.indexOf(capability) + 1));
+  const floor = legacyForkFloorWithEvidence(legacyApiVersion, evidenceCount);
   const legacy = new Set<ForkCapability>(opts.legacyForkProven ? FORK_CAPABILITIES.slice(0, floor) : []);
   // A read-only endpoint that answered normally is direct evidence of its own
   // capability, independently of the numeric floor. It never widens authority:

@@ -249,10 +249,14 @@ all meet. So:
   failure, network failure, timeout or malformed answer proves nothing. The
   runner makes this probe after a numeric-only heartbeat in the supported
   124-140 range. When it succeeds, the conservative numeric floor applies and
-  `bot.workspaceOwnership` is directly proven. A scalar 140 fork therefore
-  recovers all eleven current capabilities without waiting for a backend
-  upgrade, while a future numeric-only upstream 140 fails the probe and gets
-  none.
+  `bot.workspaceOwnership` is directly proven. Evidence of a later endpoint
+  also narrows which overlapping generations are possible: capability 4 did
+  not exist in a generation whose numeric release stopped before it, so scalar
+  131 has a floor of 5 after this runner probe rather than the unconditional
+  floor of 2. The phone/Web projection probe likewise proves capability 3. A
+  scalar 140 fork therefore recovers all eleven current capabilities without
+  waiting for a backend upgrade, while a future numeric-only upstream 140
+  fails the probe and gets none.
 
   The probe does not prove or create workspace authority. Every later
   projection, move, worker, device command and erasure still passes the

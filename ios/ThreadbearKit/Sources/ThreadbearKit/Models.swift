@@ -1043,12 +1043,14 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
     /// normal answer from the authenticated fork-only workspace probe. The
     /// probe also proves `bot.workspaceProjection` itself, even when the
     /// numeric floor is lower. Failures prove nothing and pass false here.
-    public func resolvedForkCapabilities(botWorkspaceProven: Bool = false) -> Set<String> {
+    public func resolvedForkCapabilities(botWorkspaceProven: Bool = false, provenCapabilities extra: [String] = []) -> Set<String> {
         if let advertised = forkCapabilities { return Set(advertised.filter(BackendCompatibility.forkCapabilities.contains)) }
-        guard botWorkspaceProven else { return [] }
+        let direct = (botWorkspaceProven ? [ForkBackendCapability.botWorkspaceProjection] : []) + extra
+        guard !direct.isEmpty else { return [] }
         let scalar = apiVersion ?? 0
-        var resolved = Set(BackendCompatibility.forkCapabilities.prefix(BackendCompatibility.legacyForkFloor(scalar)))
-        resolved.insert(ForkBackendCapability.botWorkspaceProjection)
+        let evidence = direct.compactMap { BackendCompatibility.forkCapabilities.firstIndex(of: $0) }.map { $0 + 1 }.max() ?? 0
+        var resolved = Set(BackendCompatibility.forkCapabilities.prefix(BackendCompatibility.legacyForkFloorWithEvidence(scalar, evidenceCount: evidence)))
+        resolved.formUnion(direct.filter(BackendCompatibility.forkCapabilities.contains))
         return resolved
     }
 }
@@ -1224,6 +1226,20 @@ public enum BackendCompatibility {
         case ...140: return version - 129
         default: return 0
         }
+    }
+
+    private static func legacyForkCounts(_ version: Int) -> [Int] {
+        [(124, 134), (127, 137), (129, 139), (130, 140)].compactMap { start, end in
+            version >= start && version <= end ? version - start + 1 : nil
+        }
+    }
+
+    /// The minimum capability count after positive evidence of the 1-based
+    /// capability at evidenceCount: a higher endpoint rules out overlapping
+    /// numeric generations that stopped before it.
+    public static func legacyForkFloorWithEvidence(_ version: Int, evidenceCount: Int) -> Int {
+        let possible = legacyForkCounts(version).filter { $0 >= evidenceCount }
+        return possible.min() ?? legacyForkFloor(version)
     }
 
     /// `version` is the effective upstream version (PhoneIdentity.effectiveUpstreamApiVersion).

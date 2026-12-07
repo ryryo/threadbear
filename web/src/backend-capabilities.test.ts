@@ -9,7 +9,7 @@ import { backendCapabilitiesOf, legacyForkFloor, type BackendAdvertisement } fro
 type Case = {
   name: string;
   input: BackendAdvertisement;
-  proof?: { botWorkspaceAvailable?: boolean };
+  proof?: { botWorkspaceAvailable?: boolean; botWorkspaceMovePending?: boolean };
   expect: { upstreamApiVersion: number; forkCapabilities: string[]; legacyForkFloor: number };
 };
 
@@ -17,8 +17,11 @@ const file = JSON.parse(readFileSync(new URL('../../shared/cases/backend-capabil
 
 test('backend capability cases match the shared matrix', () => {
   for (const c of file.cases) {
-    const workspaceProven = c.proof?.botWorkspaceAvailable === true;
-    const got = backendCapabilitiesOf(c.input, { legacyForkProven: workspaceProven, provenCapabilities: workspaceProven ? ['bot.workspaceProjection'] : [] });
+    const provenCapabilities = [
+      ...(c.proof?.botWorkspaceAvailable === true ? ['bot.workspaceProjection' as const] : []),
+      ...(c.proof?.botWorkspaceMovePending === true ? ['bot.workspaceOwnership' as const] : []),
+    ];
+    const got = backendCapabilitiesOf(c.input, { legacyForkProven: provenCapabilities.length > 0, provenCapabilities });
     assert.equal(got.upstreamApiVersion, c.expect.upstreamApiVersion, `${c.name}: upstream`);
     assert.deepEqual([...got.forkCapabilities].sort(), [...c.expect.forkCapabilities].sort(), `${c.name}: capabilities`);
     assert.equal(legacyForkFloor(typeof c.input.apiVersion === 'number' ? c.input.apiVersion : 0), c.expect.legacyForkFloor, `${c.name}: legacy fork floor`);

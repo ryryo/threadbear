@@ -28,8 +28,11 @@ class BackendCapabilitiesTest {
             )
             assertEquals(expect.num("upstreamApiVersion")!!.wholeCount()!!, identity.effectiveUpstreamApiVersion, "$name: upstream")
             val wanted = expect.arr("forkCapabilities")!!.map { (it as kotlinx.serialization.json.JsonPrimitive).content }.sorted()
-            val proven = c.obj("proof")?.bool("botWorkspaceAvailable") == true
-            val resolved = identity.resolvedForkCapabilities(botWorkspaceProven = proven)
+            val proof = c.obj("proof")
+            val resolved = identity.resolvedForkCapabilities(
+                botWorkspaceProven = proof?.bool("botWorkspaceAvailable") == true,
+                provenCapabilities = if (proof?.bool("botWorkspaceMovePending") == true) listOf("bot.workspaceOwnership") else emptyList(),
+            )
             val known = BackendApi.FORK_CAPABILITIES.filter { it in resolved }.sorted()
             assertEquals(wanted, known, "$name: capabilities")
             assertFalse(identity.hasForkCapability("bot.futureThing"), "$name: unknown capability")

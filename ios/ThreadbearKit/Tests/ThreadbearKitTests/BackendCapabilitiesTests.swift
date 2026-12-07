@@ -12,7 +12,7 @@ import Testing
                 var upstreamApiVersion: Int?
                 var forkCapabilities: [String]?
             }
-            struct Proof: Decodable { var botWorkspaceAvailable: Bool? }
+            struct Proof: Decodable { var botWorkspaceAvailable: Bool?; var botWorkspaceMovePending: Bool? }
             struct Expect: Decodable {
                 var upstreamApiVersion: Int
                 var forkCapabilities: [String]
@@ -40,7 +40,8 @@ import Testing
             let identity = PhoneIdentity(name: "phone", expiresAt: nil, apiVersion: c.input.apiVersion,
                                          upstreamApiVersion: c.input.upstreamApiVersion,
                                          forkCapabilities: c.input.forkCapabilities)
-            let resolved = identity.resolvedForkCapabilities(botWorkspaceProven: c.proof?.botWorkspaceAvailable == true)
+            let resolved = identity.resolvedForkCapabilities(botWorkspaceProven: c.proof?.botWorkspaceAvailable == true,
+                                                             provenCapabilities: c.proof?.botWorkspaceMovePending == true ? [ForkBackendCapability.botWorkspaceOwnership] : [])
             #expect(identity.effectiveUpstreamApiVersion == c.expect.upstreamApiVersion, "\(c.name): upstream")
             let known = BackendCompatibility.forkCapabilities.filter { resolved.contains($0) }.sorted()
             #expect(known == c.expect.forkCapabilities.sorted(), "\(c.name): capabilities")

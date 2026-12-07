@@ -562,13 +562,15 @@ data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersi
 
     fun hasForkCapability(capability: String) = capability in BackendApi.FORK_CAPABILITIES && forkCapabilities?.contains(capability) == true
 
-    /** Exact advertised capabilities, or conservative legacy ones after the authenticated workspace probe succeeds. */
-    fun resolvedForkCapabilities(botWorkspaceProven: Boolean = false): List<String> {
+    /** Exact advertised capabilities, or conservative legacy ones after authenticated read-only probes succeed. */
+    fun resolvedForkCapabilities(botWorkspaceProven: Boolean = false, provenCapabilities: List<String> = emptyList()): List<String> {
         forkCapabilities?.let { advertised -> return BackendApi.FORK_CAPABILITIES.filter { it in advertised } }
-        if (!botWorkspaceProven) return emptyList()
-        val floor = BackendApi.legacyForkFloor(apiVersion ?: 0)
+        val direct = (if (botWorkspaceProven) listOf("bot.workspaceProjection") else emptyList()) + provenCapabilities
+        if (direct.isEmpty()) return emptyList()
+        val evidence = direct.mapNotNull { BackendApi.FORK_CAPABILITIES.indexOf(it).takeIf { i -> i >= 0 } }.maxOfOrNull { it + 1 } ?: 0
+        val floor = BackendApi.legacyForkFloorWithEvidence(apiVersion ?: 0, evidence)
         val proven = BackendApi.FORK_CAPABILITIES.take(floor).toMutableSet()
-        proven += "bot.workspaceProjection"
+        proven += direct.filter { it in BackendApi.FORK_CAPABILITIES }
         return BackendApi.FORK_CAPABILITIES.filter { it in proven }
     }
 
@@ -676,6 +678,14 @@ object BackendApi {
         version <= 140 -> version - 129
         else -> 0
     }
+
+    private fun legacyForkCounts(version: Int): List<Int> = listOf(124 to 134, 127 to 137, 129 to 139, 130 to 140)
+        .filter { (start, end) -> version in start..end }
+        .map { (start, _) -> version - start + 1 }
+
+    /** The minimum capability count after positive evidence of the 1-based capability at evidenceCount. */
+    fun legacyForkFloorWithEvidence(version: Int, evidenceCount: Int): Int =
+        legacyForkCounts(version).filter { it >= evidenceCount }.minOrNull() ?: legacyForkFloor(version)
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */
