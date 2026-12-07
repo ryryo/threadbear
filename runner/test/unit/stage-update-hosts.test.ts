@@ -451,7 +451,7 @@ echo fixture > "$bundle/Contents/Resources/threadbear-web-runtime"
   });
   assert.equal(r.status, 0, `${r.error ?? ''}
 ${r.stdout}${r.stderr}`.trim());
-  const signed = spawnSync('codesign', ['--verify', '--deep', '--strict', bundle], { encoding: 'utf8' });
+  const signed = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { encoding: 'utf8' });
   assert.equal(signed.status, 0, `${signed.error ?? ''}\n${signed.stdout}${signed.stderr}`.trim());
   assert.equal(fs.readFileSync(calls, 'utf8').trim(), `--put-web-runtime-in|${bundle}|${archive}|1`);
   assert.ok(fs.existsSync(path.join(bundle, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework')));
