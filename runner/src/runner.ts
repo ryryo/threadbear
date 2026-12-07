@@ -992,6 +992,12 @@ const ACCOUNT_RESCAN_MS = 10_000;
 const CODEX_MODEL_FIRST_RECHECK_MS = 10_000;
 const CODEX_MODEL_REFRESH_MS = 5 * 60_000;
 const GEMINI_MODEL_RETRY_MS = 60_000;
+// OpenCode and Devin model probes spawn their CLI. A failure, an empty answer
+// (neither CLI legitimately offers no models) or an incomplete effort pass is
+// retried after a minute, then with backoff so a persistently broken CLI is not
+// restarted every ten-second account scan.
+const ACP_MODEL_FIRST_RETRY_MS = 60_000;
+const ACP_MODEL_RETRY_MAX_MS = 15 * 60_000;
 // accounts.updated: the first change goes out at once, then at most one
 // this often, always ending on the latest list.
 const ACCOUNTS_THROTTLE_MS = 5_000;
@@ -1143,6 +1149,7 @@ export class Runner {
   private modelProbeShrinkages = new Map<string, number>();
   private modelProbeHomes = new Map<string, string>();
   private modelProbeFailures = new Map<string, number>();
+  private modelProbeRetryAt = new Map<string, number>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
   liveTimer?: TimerHandle;
@@ -1438,6 +1445,22 @@ export class Runner {
     return `${account.id}\0${account.configDir}`;
   }
 
+  private retriesModelProbe(account: Account): boolean {
+    return account.provider === 'opencode' || account.provider === 'devin';
+  }
+
+  private noteModelProbeRetry(account: Account): void {
+    const count = (this.modelProbeFailures.get(account.id) ?? 0) + 1;
+    this.modelProbeFailures.set(account.id, count);
+    const delay = Math.min(ACP_MODEL_RETRY_MAX_MS, ACP_MODEL_FIRST_RETRY_MS * 2 ** (count - 1));
+    this.modelProbeRetryAt.set(account.id, this.clock.now() + delay);
+  }
+
+  private clearModelProbeRetry(account: Account): void {
+    this.modelProbeFailures.delete(account.id);
+    this.modelProbeRetryAt.delete(account.id);
+  }
+
   private probeModel(account: Account): Promise<void> {
     const key = this.modelProbeKey(account);
     const pending = this.modelProbes.get(key);
@@ -1446,7 +1469,7 @@ export class Runner {
     const adapter = this.adapters[account.provider];
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
-    if (account.provider === 'codex' && !this.modelProbeHomes.has(account.id)) this.modelProbeHomes.set(account.id, account.configDir);
+    if (!this.modelProbeHomes.has(account.id)) this.modelProbeHomes.set(account.id, account.configDir);
 
     const probe = Promise.resolve().then(async () => {
       if (this.stopping) {
@@ -1455,6 +1478,7 @@ export class Runner {
       }
       const abort = new AbortController();
       let timer: TimerHandle | undefined;
+      let retry = false;
       try {
         const deadline = new Promise<never>((_, reject) => {
           timer = this.clock.setTimeout(() => {
@@ -1464,9 +1488,11 @@ export class Runner {
           }, adapter.modelListTimeoutMs ?? MODEL_LIST_TIMEOUT_MS);
         });
         const list = await Promise.race([models(account, abort.signal), deadline]);
-        this.modelProbeFailures.delete(account.id);
         const current = this.accounts.get(account.id);
         if (current?.configDir === account.configDir) {
+          const empty = this.retriesModelProbe(account) && list.length === 0;
+          const incompleteEfforts = this.retriesModelProbe(account) && list.effortComplete === false;
+          retry = empty || incompleteEfforts;
           const short = account.provider === 'codex' && strictlyShrinks(current.models, list);
           const shrinkages = short ? (this.modelProbeShrinkages.get(account.id) ?? 0) + 1 : 0;
           if (short) this.modelProbeShrinkages.set(account.id, shrinkages);
@@ -1474,23 +1500,20 @@ export class Runner {
           // A shorter answer can be Codex's bundled fallback while its online
           // catalog is briefly unreadable. Believe it only when it repeats;
           // a mixed or fuller answer is never a fallback of that kind.
-          if (!short || shrinkages >= 2) this.learnAccount(account.id, { models: list });
+          // OpenCode and Devin do not answer an empty catalog when signed in:
+          // keep the list unknown rather than treating a startup artifact as fact.
+          if (!empty && (!short || shrinkages >= 2)) this.learnAccount(account.id, { models: incompleteEfforts ? [...list] : list });
+          if (empty) this.log.warn('the model list was empty; will retry', { accountId: account.id });
+          if (incompleteEfforts) this.log.warn('the model effort probe was incomplete; will retry', { accountId: account.id });
         }
       } catch (e) {
-        // A temporary read failure isn't a permanent fact about the login:
-        // the next account rescan or login recheck may try it once more.
-        // After that it stays probed, so a CLI that keeps failing can't start
-        // a full Devin probe on every ten-second account rescan; an explicit
-        // model-named create can still ask again.
-        if (account.provider === 'devin') {
-          const count = (this.modelProbeFailures.get(account.id) ?? 0) + 1;
-          this.modelProbeFailures.set(account.id, count);
-          if (count === 1) this.probed.delete(account.id);
-        }
+        retry = this.retriesModelProbe(account);
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
       } finally {
         timer?.cancel();
         if (this.accounts.get(account.id)?.configDir === account.configDir) {
+          if (retry) this.noteModelProbeRetry(account);
+          else this.clearModelProbeRetry(account);
           if (account.provider === 'codex') this.modelProbeAttempts.set(account.id, (this.modelProbeAttempts.get(account.id) ?? 0) + 1);
           if (account.provider === 'codex' || account.provider === 'antigravity') this.modelProbeCompletedAt.set(account.id, this.clock.now());
         }
@@ -1689,7 +1712,6 @@ export class Runner {
       this.renewTokens(listed);
       let forgot = false;
       for (const a of list) {
-        if (a.provider !== 'codex') continue;
         const home = this.modelProbeHomes.get(a.id);
         if (home !== undefined && home !== a.configDir) {
           this.probed.delete(a.id);
@@ -1697,6 +1719,7 @@ export class Runner {
           this.modelProbeCompletedAt.delete(a.id);
           this.modelProbeShrinkages.delete(a.id);
           this.modelProbeFailures.delete(a.id);
+          this.modelProbeRetryAt.delete(a.id);
           forgot = this.accounts.forget?.(a.id) === true || forgot;
         }
         this.modelProbeHomes.set(a.id, a.configDir);
@@ -1710,6 +1733,10 @@ export class Runner {
       list
         .filter((a) => {
           if (!this.probed.has(a.id) || this.modelProbes.has(this.modelProbeKey(a))) return false;
+          if (a.provider === 'opencode' || a.provider === 'devin') {
+            const retryAt = this.modelProbeRetryAt.get(a.id);
+            return retryAt !== undefined && now >= retryAt;
+          }
           const at = this.modelProbeCompletedAt.get(a.id);
           if (at === undefined) return false;
           if (a.provider === 'antigravity') return !a.models?.length && now - at >= GEMINI_MODEL_RETRY_MS;

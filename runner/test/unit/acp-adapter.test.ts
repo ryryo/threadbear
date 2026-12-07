@@ -573,26 +573,30 @@ test('Devin accepts a correct probe answer that legitimately omits thought_level
   assert.equal(r.log().filter((entry) => entry.set && (entry.set as { model?: string }).model === 'gpt-5-4-none').length, 1);
 });
 
-test('Devin does not cache a partially probed model list when the agent exits', async () => {
-  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_EXIT_ON_MODEL: 'swe-2-high' } });
-  await assert.rejects(() => r.adapter.models(r.account), /exited/);
-});
+for (const [name, env] of [
+  ['the agent exits', { FAKE_ACP_EXIT_ON_MODEL: 'swe-2-high' }],
+  ['a probe is refused', { FAKE_ACP_REFUSE_MODEL: 'swe-2-high' }],
+  ['a probe answers as another model', { FAKE_ACP_DEVIN_MODEL_STUCK: '1' }],
+] as const) {
+  test(`Devin keeps its model catalog without effort metadata when ${name}`, async () => {
+    const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', ...env } });
+    const models = await r.adapter.models(r.account);
+    assert.deepEqual([...models], [
+      { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' },
+      { id: 'swe-2-high', model: 'swe-2-high', title: 'SWE-2' },
+      { id: 'gpt-5-4-none', model: 'gpt-5-4-none', title: 'GPT-5.4' },
+    ]);
+    assert.equal(models.effortComplete, false);
+  });
+}
 
-test('Devin does not cache a partially probed model list after a probe error', async () => {
-  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_REFUSE_MODEL: 'swe-2-high' } });
-  await assert.rejects(() => r.adapter.models(r.account), /model refused/);
-});
-
-test('Devin does not cache a model probe answered as another model', async () => {
-  const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_DEVIN_EFFORTS: '1', FAKE_ACP_DEVIN_MODEL: 'swe-2-1-medium', FAKE_ACP_DEVIN_MODEL_STUCK: '1' } });
-  await assert.rejects(() => r.adapter.models(r.account), /swe-2-high/);
-});
-
-test('Devin model probes get a longer outer deadline than other ACP agents', () => {
+test('Devin and OpenCode model probes get a longer outer deadline than other ACP agents', () => {
   const devin = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin' } }).adapter as unknown as { modelListTimeoutMs?: number };
   const opencode = rig().adapter as unknown as { modelListTimeoutMs?: number };
+  const grok = rig({ agent: ACP_AGENTS.grok, env: { FAKE_ACP_NAME: 'Grok' } }).adapter as unknown as { modelListTimeoutMs?: number };
   assert.equal(devin.modelListTimeoutMs, 65_000);
-  assert.equal(opencode.modelListTimeoutMs, undefined);
+  assert.equal(opencode.modelListTimeoutMs, 65_000);
+  assert.equal(grok.modelListTimeoutMs, undefined);
 });
 
 test('Devin keeps a Full access coordinator in Ask mode', async () => {

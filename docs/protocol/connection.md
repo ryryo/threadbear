@@ -509,16 +509,21 @@ still `-32602`.)
   ids and aliases, and Codex can try `gpt-` ids, unless another provider
   already advertises the id. A new thread with no exact picker id and an
   unresolved ACP login in scope waits for the login's model probe (up to
-  25 seconds per login; Devin, whose per-model effort probe covers its full
-  catalog, up to 65 seconds). If the needed lists are still unavailable when
-  the probes finish, it returns `-32020` without making a thread.
+  25 seconds per login; OpenCode and Devin, whose cold start or per-model
+  effort probe can cover a full catalog, up to 65 seconds). If the needed
+  lists are still unavailable when the probes finish, it returns `-32020`
+  without making a thread.
 - A model the chosen account doesn't support is replaced by the provider's
   default, with a `system.note` ("sonnet isn't a Codex model, so this
   thread uses GPT-6.1-Sol").
 - An effort the model doesn't list in `effortLevels` (when known) is dropped
   with a note; when other models on the same account list `effortLevels`, a
-  model that omits them takes no effort level. `ultra` on a provider with
-  `effort: "claude"` is always dropped.
+  model that omits them takes no effort level. When a per-model effort probe
+  cannot finish, the runner publishes the model ids without effort metadata
+  rather than claiming partial knowledge, and retries the probe; then no model
+  on the account lists `effortLevels`, so effort support is unknown rather
+  than disproved. `ultra` on a provider with `effort: "claude"` is always
+  dropped.
 - An ACP agent's model counts only if that account's `models` lists it. A
   new thread checks the model lists before inferring a provider from the id
   (see Pools, "New threads"). Cursor has no

@@ -29,7 +29,7 @@ import { fileContext, truncateResultText, type NormalizerContext } from '../cont
 import { formContent, formQuestions, type FormSchema } from '../elicitation.ts';
 import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionTool, threadbearToolName } from '../../coordinator-policy.ts';
 import type { Reachable } from '../../net-probe.ts';
-import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
+import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, ModelList, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
 import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
 import { antigravityMcpSchemaDir, type AcpAgent } from './agents.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
@@ -341,6 +341,7 @@ export class AcpAdapter implements AgentAdapter {
     this.provider = deps.agent.provider;
     this.modelsDeadlineMs = MODELS_DEADLINE_MS;
     if (this.provider === 'devin') this.modelsDeadlineMs = DEVIN_MODELS_DEADLINE_MS;
+    if (this.provider === 'opencode') this.modelsDeadlineMs = OPENCODE_MODELS_DEADLINE_MS;
     if (this.provider === 'antigravity') this.modelsDeadlineMs = DEFAULT_ACP_TIMINGS.sessionMs;
     if (this.modelsDeadlineMs !== MODELS_DEADLINE_MS) this.modelListTimeoutMs = this.modelsDeadlineMs + CLOSE_SESSION_MS;
     this.wakesAfterTasks = deps.agent.wakesAfterTasks === true;
@@ -387,7 +388,8 @@ export class AcpAdapter implements AgentAdapter {
   // folder of temp means it's in nobody's way, and it's closed where the
   // agent can. For an agent that only reports thought_level for the active
   // model (OpenCode 2 and Devin), switches through each model to read its effortLevels.
-  async models(account: Account, signal?: AbortSignal): Promise<ModelChoice[]> {
+  async models(account: Account, signal?: AbortSignal): Promise<ModelList> {
+    const started = Date.now();
     return this.shortLived(
       account,
       `models:${account.id}`,
@@ -401,25 +403,52 @@ export class AcpAdapter implements AgentAdapter {
         if (!hasThought && !this.deps.agent.probesModelEfforts) return choices;
         const active = typeof modelOpt.currentValue === 'string' ? modelOpt.currentValue : undefined;
         const probed = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
+        const unconfirmed = new Set(choices.map((c) => c.id));
         const note = (id: string, opts: ConfigOption[] | null | undefined) => {
+          unconfirmed.delete(id);
           const tl = thoughtLevelInfo(opts);
           if (tl?.levels.length) probed.set(id, { levels: tl.levels, ...(tl.defaultEffort ? { defaultEffort: tl.defaultEffort } : {}) });
         };
         if (active) note(active, r.configOptions);
+        let incomplete = false;
         for (const c of choices) {
           if (c.id === active) continue;
+          // The outer deadline kills the process whether the catalog is ready
+          // or not. Leave enough room for the last per-model request to answer
+          // inside it, so a slow effort pass degrades to unknown effort rather
+          // than losing the model ids.
+          if (Date.now() + MODEL_PROBE_MS + MODEL_PROBE_RESERVE_MS >= started + this.modelsDeadlineMs) {
+            incomplete = true;
+            break;
+          }
           try {
             const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, MODEL_PROBE_MS);
             const answered = next?.configOptions?.find((o) => o.category === 'model')?.currentValue;
-            if (this.provider === 'devin' && answered !== c.id) throw new Error(`Devin's model probe for ${c.id} answered as ${typeof answered === 'string' ? answered : 'no model'}.`);
+            if (this.provider === 'devin' && answered !== c.id) {
+              // Once Devin answers as another model, later effort answers can't
+              // be attributed safely either. The catalog is still good; the
+              // effort pass is not.
+              incomplete = true;
+              break;
+            }
             note(c.id, next?.configOptions);
           } catch (e) {
-            // Devin's list is per-model: one failed, timed-out or mismatched
-            // probe makes the whole list incomplete. Other agents keep the
-            // probing fallback from before Devin used it.
-            if (this.provider === 'devin') throw e;
+            incomplete = true;
             if (e instanceof AcpExitedError || (e instanceof AcpRpcError && e.code === -32601)) break;
+            // A refusal or timeout is only this model's effort: keep going while
+            // the session is alive and there is time. The row is left unconfirmed.
           }
+        }
+        if (incomplete || unconfirmed.size) {
+          // effortLevels is a positive claim, and a mixed list makes an
+          // unprobed row look like a model that takes no effort. Until every
+          // row has answered, return the usable catalog with no effort claims.
+          return Object.assign(choices.map((c) => {
+            const copy = { ...c };
+            delete copy.effortLevels;
+            delete copy.defaultEffort;
+            return copy;
+          }), { effortComplete: false as const });
         }
         if (!probed.size) return choices;
         return choices.map((c) => {
@@ -564,10 +593,16 @@ const USAGE_PROMPT_MS = 30_000;
 const LIMITS_DEADLINE_MS = 50_000;
 // A short-lived models() read (OpenCode 2 probes ~100 models in ~400 ms).
 const MODELS_DEADLINE_MS = 20_000;
-// Devin 3000.16.11 probes its 121 models one at a time in about 27 s. Its
-// read gets a minute. Gemini uses the longer session startup budget.
+// Devin 3000.16.11 probes its 121 models one at a time in about 27 s, and
+// 3000.16.16's 151 models take most of a minute. OpenCode's probe itself is
+// fast, but a cold start has passed the ordinary 20 s read. Both get a minute;
+// Gemini uses the longer session startup budget.
 const DEVIN_MODELS_DEADLINE_MS = 60_000;
+const OPENCODE_MODELS_DEADLINE_MS = 60_000;
 const MODEL_PROBE_MS = 5_000;
+// Spare against the short-lived process's outer kill before another probe is
+// started; the close itself has the runner's separate five-second allowance.
+const MODEL_PROBE_RESERVE_MS = 250;
 // A short-lived session's session/close: it's closed anyway after.
 const CLOSE_SESSION_MS = 5_000;
 // More than any answer is: what a runaway one adds past it is dropped.

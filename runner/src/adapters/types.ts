@@ -385,14 +385,21 @@ export type UseResetResult = { outcome: UseResetOutcome; limits?: Extract<Adapte
 
 export const MODEL_LIST_TIMEOUT_MS = 25_000;
 
+// A model list inside the runner. It is still a plain array on the wire;
+// effortComplete is only an in-memory note from the adapter. false means the
+// model ids were read but a per-model effort pass was not finished, so the
+// list deliberately carries no partial effort claims.
+export type ModelList = ModelChoice[] & { effortComplete?: boolean };
+
 export interface AgentAdapter {
   readonly provider: Provider;
   start(opts: StartSessionOptions, sink: SessionSink): AgentSession;
   // What the account's CLI offers as models, without starting a turn.
   // Optional: a provider without a picker leaves it out. An adapter whose
-  // read legitimately takes longer than MODEL_LIST_TIMEOUT_MS (Devin's
-  // per-model effort probe) says so with modelListTimeoutMs.
-  models?(account: Account, signal?: AbortSignal): Promise<ModelChoice[]>;
+  // read legitimately takes longer than MODEL_LIST_TIMEOUT_MS (a cold
+  // OpenCode start or Devin's per-model effort probe) says so with
+  // modelListTimeoutMs.
+  models?(account: Account, signal?: AbortSignal): Promise<ModelList>;
   readonly modelListTimeoutMs?: number;
   // Codex: spends one of the login's usage-limit resets (Mike's click on
   // the limit box, never by itself) and reads its limits after.

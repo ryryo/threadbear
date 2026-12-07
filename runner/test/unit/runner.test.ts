@@ -1128,13 +1128,106 @@ test('model probes run independently, release a hung login at the deadline, and 
   assert.deepEqual(h.runner.hello().accounts.find((a) => a.id === 'claude-main')?.models, [opus]);
 });
 
-test('a failed Devin model probe gets one automatic retry when accounts are rescanned', async () => {
+for (const provider of ['opencode', 'devin'] as const) {
+  test(`a failed ${provider} model probe retries with backoff and stops after success`, async () => {
+    const adapter = new FakeAdapter(provider);
+    const row = { id: `${provider}-model`, model: `${provider}-model`, title: 'Found later' };
+    let calls = 0;
+    adapter.models = async () => {
+      calls++;
+      if (calls < 3) throw new Error('temporary probe failure');
+      return [row];
+    };
+    const h = makeHarness(undefined, {}, {
+      adapters: { [provider]: adapter },
+      accounts: new FakeAccounts([{ id: `${provider}-main`, provider, title: provider, configDir: `/tmp/${provider}` }]),
+    });
+    await h.runner.probeModels();
+    assert.equal(calls, 1);
+    assert.equal(h.runner.hello().accounts[0]?.models, undefined);
+
+    h.clock.advance(59_999);
+    await tick(6);
+    assert.equal(calls, 1, 'a failure is not retried on every ten-second rescan');
+    h.clock.advance(1);
+    await tick(8);
+    assert.equal(calls, 2, 'the first retry runs a minute after the failure');
+
+    h.clock.advance(119_999);
+    await tick(6);
+    assert.equal(calls, 2, 'the second wait backs off');
+    h.clock.advance(1);
+    await tick(8);
+    assert.equal(calls, 3, 'the second retry runs two minutes later');
+    assert.deepEqual(h.runner.hello().accounts[0]?.models, [row]);
+
+    h.clock.advance(15 * 60_000);
+    await tick(8);
+    assert.equal(calls, 3, 'a complete non-empty list stops the retries');
+  });
+
+  test(`an empty ${provider} model list stays unknown and is retried`, async () => {
+    const adapter = new FakeAdapter(provider);
+    const row = { id: `${provider}-model`, model: `${provider}-model`, title: 'Found later' };
+    let calls = 0;
+    adapter.models = async () => {
+      calls++;
+      return calls === 1 ? [] : [row];
+    };
+    const h = makeHarness(undefined, {}, {
+      adapters: { [provider]: adapter },
+      accounts: new FakeAccounts([{ id: `${provider}-main`, provider, title: provider, configDir: `/tmp/${provider}` }]),
+    });
+    await h.runner.probeModels();
+    assert.equal(calls, 1);
+    assert.equal(h.runner.hello().accounts[0]?.models, undefined, 'an empty answer is not treated as authoritative for these CLIs');
+
+    h.clock.advance(60_000);
+    await tick(8);
+    assert.equal(calls, 2);
+    assert.deepEqual(h.runner.hello().accounts[0]?.models, [row]);
+  });
+}
+
+for (const provider of ['opencode', 'devin'] as const) {
+  test(`a configDir change forgets a pending ${provider} model retry`, async () => {
+    const adapter = new FakeAdapter(provider);
+    let calls = 0;
+    adapter.models = async () => {
+      calls++;
+      throw new Error('temporary probe failure');
+    };
+    const accounts = new FakeAccounts([{ id: `${provider}-main`, provider, title: provider, configDir: '/tmp/old' }]);
+    const h = makeHarness(undefined, {}, {
+      adapters: { [provider]: adapter },
+      accounts,
+    });
+    await h.runner.probeModels();
+    assert.equal(calls, 1);
+
+    h.clock.advance(30_000);
+    accounts.base = [{ id: `${provider}-main`, provider, title: provider, configDir: '/tmp/new' }];
+    h.runner.rescanAccounts();
+    await tick(6);
+    assert.equal(calls, 2, 'the new config home is probed at once');
+
+    h.clock.advance(30_000);
+    await tick(6);
+    assert.equal(calls, 2, 'the old home’s retry does not run against the new one');
+    h.clock.advance(30_000);
+    await tick(6);
+    assert.equal(calls, 3, 'the new home retries on its own schedule');
+  });
+}
+
+test('an incomplete Devin effort probe keeps the model ids and is retried', async () => {
   const devin = new FakeAdapter('devin');
+  const row = { id: 'swe-2-1-medium', model: 'swe-2-1-medium', title: 'SWE-2.1' };
   let calls = 0;
   devin.models = async () => {
     calls++;
-    if (calls < 3) throw new Error('temporary probe failure');
-    return [{ id: 'opus', model: 'claude-opus-4-6', title: 'Opus' }];
+    if (calls === 1) return Object.assign([row], { effortComplete: false });
+    return [{ ...row, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' }];
   };
   const h = makeHarness(undefined, {}, {
     adapters: { devin },
@@ -1142,16 +1235,38 @@ test('a failed Devin model probe gets one automatic retry when accounts are resc
   });
   await h.runner.probeModels();
   assert.equal(calls, 1);
-  assert.equal(h.runner.hello().accounts[0]?.models, undefined);
+  assert.deepEqual(h.runner.hello().accounts[0]?.models, [row], 'the catalog is usable while effort is unknown');
+
+  h.clock.advance(60_000);
+  await tick(8);
+  assert.equal(calls, 2);
+  assert.deepEqual(h.runner.hello().accounts[0]?.models, [{ ...row, effortLevels: ['low', 'medium', 'high'], defaultEffort: 'medium' }]);
+  h.clock.advance(15 * 60_000);
+  await tick(8);
+  assert.equal(calls, 2, 'a completed effort probe stops the retries');
+});
+
+test('concurrent ACP model probes share the in-flight read', async () => {
+  const opencode = new FakeAdapter('opencode');
+  const row = { id: 'gpt-open', model: 'gpt-open', title: 'GPT in OpenCode' };
+  const late = Promise.withResolvers<ModelChoice[]>();
+  let calls = 0;
+  opencode.models = async () => {
+    calls++;
+    return late.promise;
+  };
+  const h = makeHarness(undefined, {}, {
+    adapters: { opencode },
+    accounts: new FakeAccounts([{ id: 'opencode-main', provider: 'opencode', title: 'OpenCode', configDir: '/tmp/open' }]),
+  });
+  const first = h.runner.probeModels();
+  const second = h.runner.probeModels();
   h.runner.rescanAccounts();
   await tick(6);
-  assert.equal(calls, 2, 'the first failure is retried once');
-  h.runner.rescanAccounts();
-  await tick(6);
-  assert.equal(calls, 2, 'a second failure does not keep reprobing every rescan');
-  await h.runner.probeModels();
-  assert.equal(calls, 3, 'an explicit probe can still ask again');
-  assert.deepEqual(h.runner.hello().accounts[0]?.models, [{ id: 'opus', model: 'claude-opus-4-6', title: 'Opus' }]);
+  assert.equal(calls, 1);
+  late.resolve([row]);
+  await Promise.all([first, second]);
+  assert.equal(calls, 1);
 });
 
 test('a model probe uses the adapter’s own longer deadline when it has one', async () => {
