@@ -1423,6 +1423,14 @@ test('Antigravity: an initialize slower than an ordinary request can still start
   assert.equal(r.log().filter((entry) => 'prompt' in entry).length, 1);
 });
 
+test('Antigravity: the model list allows a slow initialize without sending a prompt', async () => {
+  const r = agy({ mode: 'full', env: { FAKE_ACP_SLOW_INITIALIZE: '400' }, timings: { requestMs: 200 } });
+  const models = await r.adapter.models(r.account);
+  assert.ok(models.some((model) => model.id === 'gemini-4-neon'));
+  assert.equal(r.adapter.modelListTimeoutMs, 95_000);
+  assert.ok(!r.log().some((entry) => 'prompt' in entry));
+});
+
 test('Antigravity: a session runs from a folder of its own, with the thread\'s as an extra one, so its skills folder never lands in the repo', async () => {
   const r = agy({ mode: 'full' });
   const s = r.start();

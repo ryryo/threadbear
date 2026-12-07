@@ -319,12 +319,16 @@ export class AcpAdapter implements AgentAdapter {
   // Gemini): limit-recheck.ts reads it this often, and soon after its turns.
   readonly limitsPollMs?: number;
   readonly modelListTimeoutMs?: number;
+  private readonly modelsDeadlineMs: number;
   private deps: AcpAdapterDeps;
 
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
     this.provider = deps.agent.provider;
-    if (this.provider === 'devin') this.modelListTimeoutMs = DEVIN_MODEL_LIST_TIMEOUT_MS;
+    this.modelsDeadlineMs = MODELS_DEADLINE_MS;
+    if (this.provider === 'devin') this.modelsDeadlineMs = DEVIN_MODELS_DEADLINE_MS;
+    if (this.provider === 'antigravity') this.modelsDeadlineMs = DEFAULT_ACP_TIMINGS.sessionMs;
+    if (this.modelsDeadlineMs !== MODELS_DEADLINE_MS) this.modelListTimeoutMs = this.modelsDeadlineMs + CLOSE_SESSION_MS;
     this.wakesAfterTasks = deps.agent.wakesAfterTasks === true;
     if (this.wakesAfterTasks) {
       this.wakeGraceMs = ACP_WAKE_GRACE_MS;
@@ -409,7 +413,12 @@ export class AcpAdapter implements AgentAdapter {
           return e ? { ...c, effortLevels: e.levels, ...(e.defaultEffort ? { defaultEffort: e.defaultEffort } : {}) } : c;
         });
       },
-      { deadlineMs: this.provider === 'devin' ? DEVIN_MODELS_DEADLINE_MS : MODELS_DEADLINE_MS, signal },
+      {
+        deadlineMs: this.modelsDeadlineMs,
+        // A cold Antigravity start can exceed the normal initialize timeout.
+        initializeTimeoutMs: this.provider === 'antigravity' ? this.modelsDeadlineMs : undefined,
+        signal,
+      },
     );
   }
 
@@ -479,7 +488,7 @@ export class AcpAdapter implements AgentAdapter {
     account: Account,
     label: string,
     job: (p: AcpProcess, session: SessionResult | undefined, commands: (ms: number) => Promise<string[]>) => Promise<T>,
-    o: { session?: boolean; noTools?: boolean; deadlineMs?: number; signal?: AbortSignal } = {},
+    o: { session?: boolean; noTools?: boolean; deadlineMs?: number; initializeTimeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<T> {
     o.signal?.throwIfAborted();
     const { deps } = this;
@@ -515,7 +524,7 @@ export class AcpAdapter implements AgentAdapter {
     const onAbort = () => p.kill();
     o.signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      init = await p.start();
+      init = await p.start(o.initializeTimeoutMs);
       if (!deps.agent.identifies(init)) throw new Error(`The program found for ${providerName(this.provider)} isn't it.`);
       if (o.session !== false) r = await p.request<SessionResult>('session/new', { cwd, mcpServers: [] });
       return await job(p, r, commands);
@@ -542,10 +551,8 @@ const LIMITS_DEADLINE_MS = 50_000;
 // A short-lived models() read (OpenCode 2 probes ~100 models in ~400 ms).
 const MODELS_DEADLINE_MS = 20_000;
 // Devin 3000.16.11 probes its 121 models one at a time in about 27 s. Its
-// inner read gets a minute, with the runner's outer guard just past it;
-// other ACP agents keep the 20/25 s limits above.
+// read gets a minute. Gemini uses the longer session startup budget.
 const DEVIN_MODELS_DEADLINE_MS = 60_000;
-const DEVIN_MODEL_LIST_TIMEOUT_MS = 65_000;
 const MODEL_PROBE_MS = 5_000;
 // A short-lived session's session/close: it's closed anyway after.
 const CLOSE_SESSION_MS = 5_000;

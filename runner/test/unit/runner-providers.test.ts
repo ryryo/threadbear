@@ -612,6 +612,32 @@ test('a failed codex model read is retried on the same cadence, not every sweep'
   assert.deepEqual(reads, ['codex-main', 'codex-main', 'codex-main']);
 });
 
+test('a missing Gemini list is retried after a minute, then published', async () => {
+  const gemini = new FakeAdapter('antigravity');
+  const h = codexHarness({}, { adapters: { antigravity: gemini } }, []);
+  const neon = { id: 'gemini-4-neon', model: 'gemini-4-neon', title: 'Gemini 4 Neon' };
+  let reads = 0;
+  gemini.models = async () => {
+    reads++;
+    if (reads === 1) throw new Error('Gemini did not answer');
+    return [neon];
+  };
+  h.fake.base = [{ id: 'antigravity-main', provider: 'antigravity', configDir: '/tmp/gemini', title: 'Gemini' }];
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.equal(reads, 1);
+  h.clock.advance(50 * SEC);
+  await tick();
+  assert.equal(reads, 1);
+  h.clock.advance(10 * SEC);
+  await tick();
+  assert.equal(reads, 2);
+  assert.deepEqual(h.runner.hello().accounts.find((a) => a.id === 'antigravity-main')?.models, [neon]);
+  h.clock.advance(5 * 60 * SEC);
+  await tick();
+  assert.equal(reads, 2);
+});
+
 test('a one-off short codex model list does not hide models it already had', async () => {
   const h = codexHarness({}, {}, [...withCodex()].filter((a) => a.provider === 'claude'));
   const sol = { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', title: 'GPT-6.2-Sol' };

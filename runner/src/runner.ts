@@ -970,6 +970,7 @@ const ACCOUNT_RESCAN_MS = 10_000;
 // later, then on the cache's five-minute cadence while the runner stays up.
 const CODEX_MODEL_FIRST_RECHECK_MS = 10_000;
 const CODEX_MODEL_REFRESH_MS = 5 * 60_000;
+const GEMINI_MODEL_RETRY_MS = 60_000;
 // accounts.updated: the first change goes out at once, then at most one
 // this often, always ending on the latest list.
 const ACCOUNTS_THROTTLE_MS = 5_000;
@@ -1464,9 +1465,9 @@ export class Runner {
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
       } finally {
         timer?.cancel();
-        if (account.provider === 'codex' && this.accounts.get(account.id)?.configDir === account.configDir) {
-          this.modelProbeAttempts.set(account.id, (this.modelProbeAttempts.get(account.id) ?? 0) + 1);
-          this.modelProbeCompletedAt.set(account.id, this.clock.now());
+        if (this.accounts.get(account.id)?.configDir === account.configDir) {
+          if (account.provider === 'codex') this.modelProbeAttempts.set(account.id, (this.modelProbeAttempts.get(account.id) ?? 0) + 1);
+          if (account.provider === 'codex' || account.provider === 'antigravity') this.modelProbeCompletedAt.set(account.id, this.clock.now());
         }
         this.modelProbes.delete(key);
       }
@@ -1683,10 +1684,12 @@ export class Runner {
     const due = new Set(
       list
         .filter((a) => {
-          if (a.provider !== 'codex' || !this.probed.has(a.id) || this.modelProbes.has(this.modelProbeKey(a))) return false;
-          const attempts = this.modelProbeAttempts.get(a.id) ?? 0;
+          if (!this.probed.has(a.id) || this.modelProbes.has(this.modelProbeKey(a))) return false;
           const at = this.modelProbeCompletedAt.get(a.id);
-          if (!attempts || at === undefined) return false;
+          if (at === undefined) return false;
+          if (a.provider === 'antigravity') return !a.models?.length && now - at >= GEMINI_MODEL_RETRY_MS;
+          if (a.provider !== 'codex') return false;
+          const attempts = this.modelProbeAttempts.get(a.id) ?? 0;
           return now - at >= (attempts === 1 ? CODEX_MODEL_FIRST_RECHECK_MS : CODEX_MODEL_REFRESH_MS);
         })
         .map((a) => a.id),
