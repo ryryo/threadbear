@@ -415,7 +415,7 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !over_row && event.touch_phase == TouchPhase::Started {
+        if !target.over_row && event.touch_phase == TouchPhase::Started {
             let at = threadbear_dock::Point::new(
                 f64::from(f32::from(event.position.x)),
                 f64::from(f32::from(event.position.y)),

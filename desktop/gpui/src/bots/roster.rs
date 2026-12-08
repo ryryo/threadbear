@@ -1,7 +1,6 @@
 use super::*;
 use crate::sidebar::{MenuAction, MenuRow};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::Selectable as _;
 
 #[derive(Default)]
 pub(super) struct RosterOperations {

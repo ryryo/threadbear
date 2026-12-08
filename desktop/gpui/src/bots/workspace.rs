@@ -1,5 +1,4 @@
 use super::*;
-use gpui_kit::component::Selectable as _;
 
 impl Threadbear {
     pub(crate) fn compact_bot_conversation(&self, id: &str) -> bool {
