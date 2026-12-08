@@ -160,3 +160,29 @@ export const backendCapabilitiesFor = (backend: BackendCapabilities | BackendAdv
 
 export const backendHasUpstreamApi = (backend: BackendCapabilities | BackendAdvertisement | number, api: number) => backendCapabilitiesFor(backend).upstreamApiVersion >= api;
 export const backendHasForkCapability = (backend: BackendCapabilities | BackendAdvertisement | number, capability: ForkCapability) => backendCapabilitiesFor(backend).forkCapabilities.has(capability);
+
+export type BackendVersionStatus = {
+  apiVersion: number;
+  expected: number;
+  upstreamApiVersion?: unknown;
+  expectedUpstream?: unknown;
+  forkCapabilities?: unknown;
+};
+
+// One compatibility judgement for runner status and the canary. New runners
+// report the exact upstream version and additive capabilities; a runner from
+// before those fields still gets the old legacy-scalar comparison.
+export function backendStatusReport(backend: BackendVersionStatus): { ok: boolean; line: string } {
+  const upstreamApiVersion = numberField(backend.upstreamApiVersion);
+  const expectedUpstream = numberField(backend.expectedUpstream);
+  const capabilities = Array.isArray(backend.forkCapabilities) ? backend.forkCapabilities.filter((x): x is string => typeof x === 'string') : undefined;
+  if (upstreamApiVersion !== undefined && expectedUpstream !== undefined && capabilities) {
+    const missing = FORK_CAPABILITIES.filter((capability) => !capabilities.includes(capability));
+    const version = `the backend is on upstream API ${upstreamApiVersion}, this runner expects ${expectedUpstream}`;
+    if (upstreamApiVersion >= expectedUpstream && !missing.length) return { ok: true, line: `${version} and has every fork capability` };
+    const absent = missing.length ? `, but it is missing fork capabilities: ${missing.join(', ')}` : '';
+    return { ok: false, line: `${version}${absent}` };
+  }
+  const line = `the backend is on API ${backend.apiVersion}, this runner expects ${backend.expected}`;
+  return { ok: backend.apiVersion >= backend.expected, line };
+}

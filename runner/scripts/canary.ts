@@ -27,6 +27,7 @@ import { loadConfig, readToken, runnerUrl } from '../src/config.ts';
 import { makePng } from '../test/helpers/png.ts';
 import { forTerminal } from '../src/terminal-text.ts';
 import { untrustedGitRunSync } from '../src/safe-git.ts';
+import { backendStatusReport } from '../src/backend-api.ts';
 
 type Ev = { seq: number; type: string; text?: string; outcome?: string; asks?: { action: string; options?: string[]; optionNotes?: string[] }[] };
 type Runner = { id: string; name: string; online: boolean };
@@ -70,9 +71,12 @@ const cfg = loadConfig(process.env, { readOnly: true });
 const client = await connectPatiently();
 try {
   await client.call('hello', { client: 'tb-canary', version: '1' });
-  const status = (await read('runner.status', {})) as { sync?: { backend?: { apiVersion: number; expected: number } }; behindRunners?: { name: string; problem: string }[] };
+  const status = (await read('runner.status', {})) as { sync?: { backend?: { apiVersion: number; expected: number; upstreamApiVersion?: unknown; expectedUpstream?: unknown; forkCapabilities?: unknown } }; behindRunners?: { name: string; problem: string }[] };
   const backend = status.sync?.backend;
-  if (backend) say(backend.apiVersion >= backend.expected, `the backend is on API ${backend.apiVersion}, this runner expects ${backend.expected}`);
+  if (backend) {
+    const report = backendStatusReport(backend);
+    say(report.ok, report.line);
+  }
   else say(false, "this runner hasn't heard the backend's version (is the Convex mirror on?)");
   // A machine that can't follow GitHub's main (follow-origin.ts): what sat
   // unnoticed on bruce and the Pixel for days before this canary found it.

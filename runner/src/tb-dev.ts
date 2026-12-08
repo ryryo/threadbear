@@ -18,6 +18,7 @@ import type { RestartResult, RunnerStatus } from './restart.ts';
 import type { UpstreamStatus } from './upstream.ts';
 import { forTerminal } from './terminal-text.ts';
 import { localOnly } from './convex-admin.ts';
+import { backendStatusReport } from './backend-api.ts';
 import type { ProfileLine, ProfileResult } from './self-profile.ts';
 import { buildCheckup, checkupOff, postDraft, saveDraft, skipped } from './checkup.ts';
 
@@ -540,7 +541,8 @@ function formatSync(y: NonNullable<RunnerStatus['sync']>, now: number): string {
   const last = y.lastSyncAt ? `, last write ${duration(now - Date.parse(y.lastSyncAt))} ago` : ', nothing written yet';
   const pending = y.pending ? `, ${plural(y.pending, 'change', 'changes')} waiting` : '';
   if (y.state === 'error') return `Convex mirror: failing${where}: ${y.lastError ?? 'unknown error'}${y.retryAt ? `, retrying in ${duration(Math.max(0, Date.parse(y.retryAt) - now))}` : ''}${pending}`;
-  const behind = y.backend && y.backend.apiVersion < y.backend.expected ? `; its backend is older than this runner (API ${y.backend.apiVersion}, wants ${y.backend.expected}): deploy it with runner/scripts/deploy-backend.mjs` : '';
+  const backendReport = y.backend ? backendStatusReport(y.backend) : undefined;
+  const behind = backendReport && !backendReport.ok ? `; ${backendReport.line}: deploy it with runner/scripts/deploy-backend.mjs` : '';
   const held = y.schedulesHeld ? `; ${y.schedulesHeld} schedule${y.schedulesHeld === 1 ? '' : 's'} too big (or taken) for this runner's key, so its schedules stay in schedules.json on this Mac (tb logs says which)` : '';
   const rotating = y.ownerKeyRotating ? '; RUNNER_KEY_NEXT is still set, so two main keys work: finish with tb runner rotate-owner --finish' : '';
   // A self-hosted backend can't send phone notifications (docs/self-hosting.md).

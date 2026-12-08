@@ -2019,7 +2019,8 @@ export class ConvexSync {
   // later numeric-only heartbeats from the same scalar. It is still not
   // positive evidence across a different scalar or a fresh process.
   private legacyForkProofFor?: number;
-  private legacyForkScalar?: number;
+  private legacyProbeContinuity?: string;
+  private legacyProbeEpoch = 0;
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -2451,7 +2452,7 @@ export class ConvexSync {
   }
 
   private backendKey(caps: BackendCapabilities): string {
-    return `${caps.legacyApiVersion}:${caps.upstreamApiVersion}:${[...caps.forkCapabilities].sort().join('|')}`;
+    return `${caps.capabilitiesAdvertised ? 'advertised' : 'inferred'}:${caps.legacyApiVersion}:${caps.upstreamApiVersion}:${[...caps.forkCapabilities].sort().join('|')}`;
   }
 
   // Backends from before version.ts answer the heartbeat with null: version 0.
@@ -2463,13 +2464,21 @@ export class ConvexSync {
     // Positive evidence belongs to one continuing numeric-only deployment
     // story: an exact capability advertisement, or even a different scalar,
     // means the deployment may have changed and the probe must answer again.
-    if (numeric.capabilitiesAdvertised || (this.legacyForkScalar !== undefined && this.legacyForkScalar !== numeric.legacyApiVersion)) this.legacyForkProofFor = undefined;
-    this.legacyForkScalar = numeric.capabilitiesAdvertised ? undefined : numeric.legacyApiVersion;
+    const continuity = numeric.capabilitiesAdvertised ? 'advertised' : `numeric:${numeric.legacyApiVersion}`;
+    if (this.legacyProbeContinuity !== undefined && this.legacyProbeContinuity !== continuity) {
+      this.legacyProbeEpoch++;
+      this.legacyForkProofFor = undefined;
+      this.noteLegacyProbeChange();
+    }
+    this.legacyProbeContinuity = continuity;
     const alreadyProven = !numeric.capabilitiesAdvertised && this.legacyForkProofFor === numeric.legacyApiVersion;
     const heard = alreadyProven
       ? backendCapabilitiesOf(raw, { legacyForkProven: true, provenCapabilities: [ForkCapability.botWorkspaceOwnership] })
       : numeric;
-    this.probeLegacyBackend(raw, numeric);
+    this.legacyProbeWanted = !numeric.capabilitiesAdvertised && legacyForkFloor(numeric.legacyApiVersion) !== 0
+      ? { raw, heard: numeric, epoch: this.legacyProbeEpoch }
+      : undefined;
+    this.probeLegacyBackend();
     this.acceptBackend(heard, (r as { firstSeen?: unknown } | null)?.firstSeen === true);
   }
 
@@ -2479,6 +2488,61 @@ export class ConvexSync {
   // proves the endpoint exists. A missing function, auth failure, network
   // failure or malformed answer proves nothing.
   private legacyBackendProbe?: Promise<void>;
+  private legacyProbeWanted?: { raw: { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown }; heard: BackendCapabilities; epoch: number };
+  // Scheduler attaches are serialized here: Scheduler.attach itself drops a
+  // repeat while one is moving, so a repeat behind a legacy probe must wait
+  // for the first rather than being lost.
+  private legacyProbeNotices = new Set<() => void>();
+
+  private noteLegacyProbeChange(): void {
+    for (const notice of [...this.legacyProbeNotices]) notice();
+  }
+
+  // Waits only for proof that still matters. An exact advertisement or a
+  // numeric-only scalar that needs no probe can supersede a probe whose reply
+  // never comes back; a newer scalar waits behind the old network call and
+  // then for its own proof.
+  private async waitForLegacyProbe(): Promise<void> {
+    while (this.legacyProbeWanted && this.legacyBackendProbe) {
+      const probe = this.legacyBackendProbe;
+      let notice!: () => void;
+      const noticed = new Promise<void>((resolve) => {
+        notice = () => { this.legacyProbeNotices.delete(notice); resolve(); };
+        this.legacyProbeNotices.add(notice);
+      });
+      await Promise.race([probe, noticed]);
+      this.legacyProbeNotices.delete(notice);
+    }
+  }
+
+  private scheduleAttachQueue: Promise<void> = Promise.resolve();
+  private scheduleAttachQueued = false;
+  private scheduleAttachRunning = false;
+  private scheduleAttachAgain = false;
+
+  private attachSchedules(): void {
+    if (this.scheduleAttachQueued) {
+      if (this.scheduleAttachRunning) this.scheduleAttachAgain = true;
+      return;
+    }
+    this.scheduleAttachQueued = true;
+    this.scheduleAttachQueue = this.scheduleAttachQueue.then(async () => {
+      try {
+        do {
+          this.scheduleAttachAgain = false;
+          await this.waitForLegacyProbe();
+          this.scheduleAttachRunning = true;
+          try {
+            if ((this.backendApiVersion ?? 0) >= SCHEDULES_API_VERSION && this.running) await this.deps.schedules?.attach(this.scheduleBackend());
+          } finally {
+            this.scheduleAttachRunning = false;
+          }
+        } while (this.scheduleAttachAgain);
+      } finally {
+        this.scheduleAttachQueued = false;
+      }
+    }).catch(() => this.deps.log.debug('could not attach schedules'));
+  }
 
   private pageCommentKey(m: MessageDoc): string {
     return `${m.threadId}:${m.seq}`;
@@ -2520,16 +2584,19 @@ export class ConvexSync {
     if (kept.length && this.running) this.scheduleFlush();
   }
 
-  private probeLegacyBackend(raw: { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown }, heard: BackendCapabilities): void {
-    if (!this.running || this.legacyBackendProbe || heard.capabilitiesAdvertised || this.legacyForkProofFor === heard.legacyApiVersion || legacyForkFloor(heard.legacyApiVersion) === 0) return;
+  private probeLegacyBackend(): void {
+    const wanted = this.legacyProbeWanted;
+    if (!wanted || !this.running || this.legacyBackendProbe || this.legacyForkProofFor === wanted.heard.legacyApiVersion) return;
+    const { raw, heard, epoch } = wanted;
     const key = this.backendKey(heard);
-    this.legacyBackendProbe = this.post('query', 'botWorkspaceMoves:pending', { ...this.workerProcess() })
+    let probe!: Promise<void>;
+    probe = this.post('query', 'botWorkspaceMoves:pending', { ...this.workerProcess() })
       .then((answer) => {
         if (answer !== null && (typeof answer !== 'object' || Array.isArray(answer))) {
-          this.releaseHeldPageComments();
+          if (epoch === this.legacyProbeEpoch) this.releaseHeldPageComments();
           return;
         }
-        if (!this.running || this.backendKey(this.backendCaps) !== key) return;
+        if (!this.running || epoch !== this.legacyProbeEpoch || this.backendKey(this.backendCaps) !== key) return;
         this.legacyForkProofFor = heard.legacyApiVersion;
         this.acceptBackend(backendCapabilitiesOf(raw, {
           legacyForkProven: true,
@@ -2542,8 +2609,17 @@ export class ConvexSync {
         this.publishBotWorkerResults();
         this.advertiseBotWorker();
       })
-      .catch(() => { this.releaseHeldPageComments(); })
-      .finally(() => { this.legacyBackendProbe = undefined; });
+      .catch(() => {
+        if (epoch === this.legacyProbeEpoch) this.releaseHeldPageComments();
+      })
+      .finally(() => {
+        if (this.legacyBackendProbe === probe) this.legacyBackendProbe = undefined;
+        // A scalar or advertisement changed while this probe was away: prove
+        // that newer answer once now, rather than waiting for another heartbeat.
+        if (this.legacyProbeWanted && this.legacyProbeWanted.epoch !== epoch) this.probeLegacyBackend();
+        this.noteLegacyProbeChange();
+      });
+    this.legacyBackendProbe = probe;
   }
 
   private acceptBackend(heard: BackendCapabilities, firstSeen: boolean): void {
@@ -2565,7 +2641,7 @@ export class ConvexSync {
       this.deps.log.warn('the convex backend is older than this runner', { backend: heard.legacyApiVersion, upstream: v, expected: BACKEND_API_VERSION, missingCapabilities: missing, url: this.deps.config.url });
     }
     if (!hadWorkspace && backendHasForkCapability(heard, ForkCapability.botWorkspaceProjection) && this.running) {
-      for (const t of this.deps.runner.list(ALL)) if (!t.archivedAt) this.mark(t);
+      for (const t of this.deps.runner.list(ALL)) if (!t.archivedAt || t.botLink) this.mark(t, true);
       this.scheduleFlush();
     }
     if (!hadPageComments && backendHasForkCapability(heard, ForkCapability.pageComments)) {
@@ -4223,7 +4299,12 @@ export class ConvexSync {
     // while real edits to any field the cached schema held still write.
     if (row.archivedAt && parsed?.kind === 'archived') {
       const oldShape = this.threadSchemas.get(parsed.sid);
-      if (oldShape && digest(stableStringify(projectByShape(row, oldShape))) === parsed.hash) {
+      // A public Bot link cached before this backend proved the projection is
+      // real new content, not just a schema widening: the old shape match must
+      // not hide it. Ordinary archived rows still skip the rewrite.
+      const hidesBotLink = Boolean(row.botLink && backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceProjection) &&
+        typeof oldShape === 'object' && !Array.isArray(oldShape) && !(oldShape as Record<string, unknown>).botLink);
+      if (oldShape && !hidesBotLink && digest(stableStringify(projectByShape(row, oldShape))) === parsed.hash) {
         this.dirty.delete(t.id);
         this.held.delete(t.id);
         return;
@@ -4619,11 +4700,12 @@ export class ConvexSync {
       this.mark(this.getThread(threadId), true);
       const doc = this.dirty.get(threadId);
       if (!doc) return;
-      row = forBackend(doc, this.backendCaps, this.deps.clock.now());
+      const capsAtSend = this.backendCaps;
+      row = forBackend(doc, capsAtSend, this.deps.clock.now());
       // As a flush's batch is: a change while it's on its way is weighed
       // against this row, not the one before, or one back to that (a share
       // stopped again at once) was dropped as nothing new.
-      this.writing.set(threadId, { digest: rowDigest(row, this.backendCaps).entry, by: me });
+      this.writing.set(threadId, { digest: rowDigest(row, capsAtSend).entry, by: me });
       this.linkOnItsWay(row);
       const left = this.noteSkipped('sync:upsertThreads', await this.post('mutation', 'sync:upsertThreads', { key: this.deps.key, threads: [row] }));
       // Left out (over what a runner key may write, its id's rows still
@@ -4636,7 +4718,7 @@ export class ConvexSync {
         this.noteSent();
         return;
       }
-      this.recordSent(row, this.backendCaps);
+      this.recordSent(row, capsAtSend);
       if (this.dirty.get(threadId) === doc) this.dirty.delete(threadId);
       this.written++;
       if (this.historiesDue) this.scheduleFlush();
@@ -4952,10 +5034,11 @@ export class ConvexSync {
         // Not a thread that moved away since the flush began, as an earlier
         // batch was going up: its row is the other runner's now, and the
         // owner key's write would take it back (Codex's review, 19 Nov).
-        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, this.backendCaps, this.deps.clock.now()));
+        const capsAtSend = this.backendCaps;
+        const batch = docs.slice(i, i + SYNC_BATCH).filter((d) => !this.deps.movedAway?.(d.threadId)).map((d) => forBackend(d, capsAtSend, this.deps.clock.now()));
         if (!batch.length) continue;
         for (const d of batch) {
-          this.writing.set(d.threadId, { digest: rowDigest(d, this.backendCaps).entry, by: me });
+          this.writing.set(d.threadId, { digest: rowDigest(d, capsAtSend).entry, by: me });
           this.linkOnItsWay(d);
         }
         unsure = batch.map((d) => d.threadId);
@@ -4965,7 +5048,7 @@ export class ConvexSync {
         // across starts), so its next change, or the next start, tries it again.
         for (const d of batch) {
           this.doneWriting(d.threadId, me);
-          if (!left.has(d.threadId)) this.recordSent(d, this.backendCaps);
+          if (!left.has(d.threadId)) this.recordSent(d, capsAtSend);
           else {
             this.sent.delete(d.threadId);
             this.lastWrite.delete(d.threadId);
@@ -5834,7 +5917,7 @@ export class ConvexSync {
         }
         this.publishBotWorkerResults();
         this.advertiseBotWorker();
-        if ((this.backendApiVersion ?? 0) >= SCHEDULES_API_VERSION && this.running) void this.deps.schedules?.attach(this.scheduleBackend());
+        this.attachSchedules();
         if ((this.backendApiVersion ?? 0) >= SHARED_POOLS_API_VERSION && this.running) this.deps.pools?.attach(this.poolBackend());
         if ((this.backendApiVersion ?? 0) >= MEMORY_API_VERSION && this.running) this.deps.memory?.attach(this.memoryBackend());
         if ((this.backendApiVersion ?? 0) >= SHARED_USAGE_API_VERSION && this.running) this.followSharedUsage();
@@ -6758,10 +6841,20 @@ export class ConvexSync {
     this.writeBotWorkspaceOrdered().catch(() => this.deps.log.debug('could not mirror Bot workspace'));
   }
 
+  // True only when the backend positively could never have carried the Bot
+  // workspace mirror: an exact capability advertisement without it, or a
+  // scalar from before the mirror's fork generations. A future numeric-only
+  // scalar remains ambiguous rather than being treated as safe.
+  private botWorkspaceProjectionImpossible(): boolean {
+    if (this.backendCaps.capabilitiesAdvertised) return !this.backendCaps.forkCapabilities.has(ForkCapability.botWorkspaceProjection);
+    return this.backendCaps.legacyApiVersion > 0 && this.backendCaps.legacyApiVersion < 124;
+  }
+
   async withdrawBotProfile(botId: string): Promise<() => void> {
-    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection) && this.legacyBackendProbe) await this.legacyBackendProbe;
+    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) await this.waitForLegacyProbe();
     if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) {
       if (!this.backendHeard) throw new Error('The Runner must confirm the sync service before making this Bot private.');
+      if (this.botWorkspaceProjectionImpossible()) return () => {};
       throw new Error('The sync service cannot confirm the public Bot workspace mirror, so the Bot was not made private. Update the backend and try again.');
     }
     this.botProfilesWithdrawing.set(botId, (this.botProfilesWithdrawing.get(botId) ?? 0) + 1);

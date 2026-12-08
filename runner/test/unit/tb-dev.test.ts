@@ -789,6 +789,15 @@ test('formatStatus: the line for the runner following main', () => {
   assert.ok(!formatStatus(base, [], now).includes('Following main'), 'an older runner says nothing');
 });
 
+test('tb status reports upstream and fork capability gaps from the shared backend judgement', () => {
+  const now = Date.parse('2026-10-26T12:00:00.000Z');
+  const backend = { apiVersion: 140, expected: 140, upstreamApiVersion: 128, expectedUpstream: 129, forkCapabilities: ['bot.scheduleTargets'], capabilitiesAdvertised: true };
+  const text = formatStatus({ version: '1', pid: 1, startedAt: '2026-10-26T11:00:00.000Z', home: '/h', logFile: '/h/l', liveClis: 0, running: [], sync: { state: 'ok', url: 'https://x.convex.cloud', name: 'laptop', backend } } as never, [], now);
+  assert.match(text, /upstream API 128, this runner expects 129/);
+  assert.match(text, /missing fork capabilities: phone\.registerDevice\.locale/);
+  assert.match(text, /deploy it with runner\/scripts\/deploy-backend\.mjs/);
+});
+
 test('tb status says when the main key is still being rotated', () => {
   const now = Date.parse('2026-10-26T12:00:00.000Z');
   const text = formatStatus({ version: '1', pid: 1, startedAt: '2026-10-26T11:00:00.000Z', home: '/h', logFile: '/h/l', liveClis: 0, running: [], sync: { state: 'ok', url: 'https://x.convex.cloud', name: 'laptop', ownerKeyRotating: true } } as never, [], now);

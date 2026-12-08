@@ -8,6 +8,7 @@ export {
   CURRENT_BACKEND_CAPABILITIES,
   backendCapabilitiesFor,
   backendCapabilitiesOf,
+  backendStatusReport,
   backendHasForkCapability,
   backendHasUpstreamApi,
   legacyForkFloor,
@@ -15,4 +16,5 @@ export {
   legacyUpstreamFloor,
   type BackendAdvertisement,
   type BackendCapabilities,
+  type BackendVersionStatus,
 } from './backend-capabilities.ts';

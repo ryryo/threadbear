@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { backendCapabilitiesOf, FORK_CAPABILITIES, legacyForkFloor, type BackendAdvertisement } from '../../src/backend-api.ts';
+import { backendCapabilitiesOf, backendStatusReport, FORK_CAPABILITIES, legacyForkFloor, type BackendAdvertisement } from '../../src/backend-api.ts';
 
 type Case = {
   name: string;
@@ -37,4 +37,16 @@ test('positive fork evidence uses only the supported 124-140 numeric floor', () 
     const got = backendCapabilitiesOf({ apiVersion: version }, { legacyForkProven: true });
     assert.deepEqual([...got.forkCapabilities], [...FORK_CAPABILITIES.slice(0, count)], `API ${version}`);
   }
+});
+
+test('backend status reports exact upstream and fork capability gaps, with legacy fallback', () => {
+  const missing = backendStatusReport({ apiVersion: 140, expected: 140, upstreamApiVersion: 128, expectedUpstream: 129, forkCapabilities: FORK_CAPABILITIES.slice(1) });
+  assert.equal(missing.ok, false);
+  assert.match(missing.line, /upstream API 128/);
+  assert.match(missing.line, /expects 129/);
+  assert.match(missing.line, new RegExp(FORK_CAPABILITIES[0]));
+  assert.equal(backendStatusReport({ apiVersion: 140, expected: 140, upstreamApiVersion: 129, expectedUpstream: 129, forkCapabilities: [...FORK_CAPABILITIES] }).ok, true);
+  const legacy = backendStatusReport({ apiVersion: 139, expected: 140 });
+  assert.equal(legacy.ok, false);
+  assert.equal(legacy.line, 'the backend is on API 139, this runner expects 140');
 });

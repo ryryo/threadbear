@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, FakeAdapter, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
-import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
+import { ConvexSync, forBackend, APPROVAL_REASON_API_VERSION, RELAY_CARDS_API_VERSION, ASKED_API_VERSION, LINKS_API_VERSION, PROJECTS_DIFF_API_VERSION, STARS_API_VERSION, NETWORK_WAIT_API_VERSION, OPTION_NOTES_API_VERSION, NEXT_PICK_API_VERSION, MOBILE_PICKER_API_VERSION, BACKEND_API_VERSION, MAC_RUNNER_STATS_API_VERSION, TURNS_API_VERSION, ICONS_API_VERSION, RUNNER_ICON_API_VERSION, SCHEDULES_API_VERSION, SHARE_API_VERSION, WOKE_API_VERSION, STARTED_BY_API_VERSION, SECTIONS_API_VERSION, MODELS_API_VERSION, REPLY_IMAGES_API_VERSION, REPLY_IMAGES_LOOKBACK_MS, REPLY_IMAGES_SCANS_PER_FLUSH, toAccountDoc, PRESENCE_MS, SYNC_COALESCE_MS, HEARTBEAT_MS, SHARED_USAGE_POLL_MS, SYNC_BATCH, ensureRunnerId, toThreadDoc, threadSchemaFor, convexPoster, convexUploader, pictureName, type ThreadDoc } from '../../src/sync.ts';
 import type { ModelChoice, Project, ThreadSummary } from '../../src/protocol.ts';
 import { phoneCommands } from '../../src/handover.ts';
 import { Scheduler, type ScheduleBackend } from '../../src/schedules.ts';
@@ -5437,6 +5437,238 @@ test('a numeric-only 140 backend is proven by the runner read-only move probe', 
   }
 });
 
+
+test('an archived public Bot row written before legacy proof is sent again with its link', async () => {
+  let finishProbe!: (value: unknown) => void;
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  let writes = 0;
+  let releaseWrite!: () => void;
+  const firstWrite = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  const { h, sync, calls, docs } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+      if (fn === 'botWorkspaceMoves:pending') return probe;
+      if (fn === 'sync:upsertThreads' && writes++ === 0) return firstWrite;
+      return null;
+    },
+  });
+  const linked = h.runner.create({ text: 'linked', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const plain = h.runner.create({ text: 'plain', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
+  const link = { botId: 'editor', conversationId: 'own-chat' };
+  (h.runner as never as { threads: Map<string, { rec: ThreadSummary }> }).threads.get(linked.id)!.rec.botLink = link;
+  h.runner.update({ threadId: linked.id, archived: true });
+  h.runner.update({ threadId: plain.id, archived: true });
+  sync.start();
+  try {
+    await tick();
+    const writing = sync.flushNow();
+    await tick();
+    finishProbe(null);
+    await tick();
+    releaseWrite();
+    await writing;
+    const sent = (sync as never as { sent: Map<string, string> }).sent.get(linked.id)!;
+    assert.equal(sent.split(':')[1], threadSchemaFor(backendCapabilitiesOf({ apiVersion: 140 }), true).sid, 'the in-flight write is remembered in the shape it was sent');
+    await sync.flushNow();
+    const rows = docs().filter((row) => row.threadId === linked.id);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]!.botLink, undefined, 'the pre-proof write could not carry the additive link');
+    assert.deepEqual(rows[1]!.botLink, link, 'proof sends the public archived link again');
+    assert.equal(docs().filter((row) => row.threadId === plain.id).length, 1, 'ordinary archived rows are not rewritten');
+    assert.equal(calls.filter((call) => call.fn === 'sync:upsertThreads').length >= 2, true);
+  } finally {
+    finishProbe(null);
+    releaseWrite();
+    await sync.stop();
+  }
+});
+
+test('schedule attachment waits for numeric-only legacy proof, success or failure', async () => {
+  for (const outcome of ['success', 'failure'] as const) {
+    let finishProbe!: (value: unknown) => void;
+    let failProbe!: (error: Error) => void;
+    const probe = new Promise((resolve, reject) => { finishProbe = resolve; failProbe = reject; });
+    const attached: ScheduleBackend[] = [];
+    const { sync, calls } = setup({
+      answer: fn => {
+        if (fn === 'sync:heartbeat') return { apiVersion: 140 };
+        if (fn === 'botWorkspaceMoves:pending') return probe;
+        return null;
+      },
+      schedules: { attach: backend => { attached.push(backend); }, inBackend: () => false },
+    });
+    sync.start();
+    try {
+      await tick();
+      assert.equal(attached.length, 0, `${outcome}: no adoption while the probe is unanswered`);
+      if (outcome === 'success') finishProbe(null);
+      else failProbe(new Error('missing function'));
+      await tick();
+      assert.equal(attached.length, 1, `${outcome}: the settled probe lets the normal API threshold attach`);
+      if (outcome === 'success') {
+        const row = { id: 's1', runnerId: 'r1', title: 'Bot', text: 'go', whenText: 'every minute', createdAt: 'c', updatedAt: 'u', runs: 0, botTiming: { kind: 'every', everySeconds: 60, firstRunAt: '2026-11-30T00:00:00.000Z' } } as never;
+        await attached[0]!.adopt([row]);
+        const adopt = calls.find(call => call.fn === 'sync:adoptSchedules');
+        assert.equal((adopt?.args.schedules as { botTiming?: unknown }[] | undefined)?.[0]?.botTiming !== undefined, true, 'the adoption sees the proven Bot interval capability');
+      }
+    } finally {
+      finishProbe(null);
+      await sync.stop();
+    }
+  }
+});
+
+test('an exact advertisement releases a schedule attach waiting on a stale legacy probe', async () => {
+  let heartbeat: Record<string, unknown> = { apiVersion: 140 };
+  let finishProbe!: (value: unknown) => void;
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  const attached: ScheduleBackend[] = [];
+  const { h, sync } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkspaceMoves:pending') return probe;
+      return null;
+    },
+    schedules: { attach: backend => { attached.push(backend); }, inBackend: () => false },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(attached.length, 0);
+    heartbeat = currentBackendHeartbeat();
+    h.clock.advance(HEARTBEAT_MS);
+    await tick(5);
+    assert.equal(attached.length, 1, 'the exact answer supersedes the numeric-only probe rather than waiting for its reply');
+  } finally {
+    finishProbe(null);
+    await sync.stop();
+  }
+});
+
+test('a legacy-proof schedule attach waits behind one already moving', async () => {
+  let heartbeat: Record<string, unknown> = currentBackendHeartbeat();
+  let finishProbe!: (value: unknown) => void;
+  const probe = new Promise((resolve) => { finishProbe = resolve; });
+  const finishes: (() => void)[] = [];
+  let moving = false;
+  let starts = 0;
+  const { h, sync } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkspaceMoves:pending') return probe;
+      return null;
+    },
+    schedules: {
+      attach: () => {
+        if (moving) return;
+        moving = true;
+        starts++;
+        return new Promise<void>((resolve) => finishes.push(() => { moving = false; resolve(); }));
+      },
+      inBackend: () => false,
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(starts, 1);
+    heartbeat = { apiVersion: 140 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    finishProbe(null);
+    await tick();
+    assert.equal(starts, 1, 'the proof-triggered repeat is queued rather than dropped behind the moving attach');
+    finishes.shift()?.();
+    await tick(5);
+    assert.equal(starts, 2);
+  } finally {
+    for (const finish of finishes.splice(0)) finish();
+    finishProbe(null);
+    await sync.stop();
+  }
+});
+
+test('a scalar change replaces an in-flight legacy probe and keeps page comments waiting', async () => {
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const refs = [{ block: [0, text.length] as [number, number], title: [16, 17] as [number, number], url: [18, 38] as [number, number], target: [39, 45] as [number, number], comment: [46, 53] as [number, number] }];
+  const row = toMessageDoc('t', { type: 'user.message', seq: 4, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: refs } as never)!;
+  let heartbeat: Record<string, unknown> = { apiVersion: 138 };
+  const probes: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
+  const { h, sync, calls } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkspaceMoves:pending') return new Promise((resolve, reject) => probes.push({ resolve, reject }));
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(probes.length, 1);
+    await (sync as never as { appendMessages(m: MessageDoc[]): Promise<void> }).appendMessages([row]);
+    assert.equal(messagesSent(calls).length, 0);
+    heartbeat = { apiVersion: 139 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.equal(probes.length, 1, 'the scalar change waits for the old probe rather than overlapping it');
+    probes[0]!.resolve(null);
+    await tick(5);
+    assert.equal(probes.length, 2, 'the newer scalar is proved as soon as the old probe settles');
+    assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'stale proof is not applied to the newer scalar');
+    assert.equal(messagesSent(calls).length, 0, 'stale success does not release the held row');
+    heartbeat = { apiVersion: 140 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    probes[1]!.reject(new Error('missing function'));
+    await tick(5);
+    assert.equal(probes.length, 3);
+    assert.equal(messagesSent(calls).length, 0, 'stale failure does not release the newer generation\'s held row');
+    probes[2]!.resolve(null);
+    await tick(5);
+    assert.equal(sync.status().backend?.forkCapabilities?.length, FORK_CAPABILITIES.length);
+    await sync.flushNow();
+    assert.deepEqual(messagesSent(calls).at(-1)?.pageComments, refs);
+  } finally {
+    for (const probe of probes.splice(0)) probe.resolve(null);
+    await sync.stop();
+  }
+});
+
+test('numeric-only proof stays stale across exact advertisements and back', async () => {
+  let heartbeat: Record<string, unknown> = { apiVersion: 140 };
+  const probes: ((value: unknown) => void)[] = [];
+  const { h, sync } = setup({
+    answer: fn => {
+      if (fn === 'sync:heartbeat') return heartbeat;
+      if (fn === 'botWorkspaceMoves:pending') return new Promise((resolve) => probes.push(resolve));
+      return null;
+    },
+  });
+  sync.start();
+  try {
+    await tick();
+    assert.equal(probes.length, 1);
+    heartbeat = { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.equal(sync.status().backend?.forkCapabilities?.length, 0);
+    heartbeat = { apiVersion: 140 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.equal(probes.length, 1, 'the old probe still occupies the runner');
+    probes.shift()?.(null);
+    await tick(5);
+    assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'proof from before the exact advertisement is not restored');
+    assert.equal(probes.length, 1, 'the returning numeric scalar starts its own proof');
+    probes.shift()?.(null);
+    await tick(5);
+    assert.equal(sync.status().backend?.forkCapabilities?.length, FORK_CAPABILITIES.length);
+  } finally {
+    for (const finish of probes.splice(0)) finish(null);
+    await sync.stop();
+  }
+});
+
 test('an exact advertisement or a different scalar makes the runner probe again', async () => {
   let heartbeat: Record<string, unknown> = { apiVersion: 140 };
   let probes = 0;
@@ -5558,6 +5790,41 @@ test('making a Bot private on numeric-only 140 waits for proof and then withdraw
   } finally {
     finishProbe(null);
     await sync.stop();
+  }
+});
+
+
+test('making a Bot private is a no-op only when the mirror provably never existed', async () => {
+  for (const heartbeat of [
+    { apiVersion: 120 },
+    { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] },
+  ]) {
+    const { sync, calls } = setup({
+      answer: fn => fn === 'sync:heartbeat' ? heartbeat : null,
+      extra: { botWorkspace: () => ({ workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1, profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }], notes: [], tasks: [], requests: [], groups: [] }) },
+    });
+    sync.start();
+    try {
+      await tick();
+      const resume = await sync.withdrawBotProfile('editor');
+      assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false, JSON.stringify(heartbeat));
+      resume();
+      await tick();
+      assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false, 'the no-op withdrawal does not publish a mirror later');
+    } finally {
+      await sync.stop();
+    }
+  }
+  const future = setup({
+    answer: fn => fn === 'sync:heartbeat' ? { apiVersion: 141 } : null,
+    extra: { botWorkspace: () => ({ workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1, profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }], notes: [], tasks: [], requests: [], groups: [] }) },
+  });
+  future.sync.start();
+  try {
+    await tick();
+    await assert.rejects(future.sync.withdrawBotProfile('editor'), /cannot confirm the public Bot workspace mirror/);
+  } finally {
+    await future.sync.stop();
   }
 });
 
