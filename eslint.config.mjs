@@ -52,6 +52,10 @@ export default [
       "runner/box/spike/**",
       // Byte-for-byte DS-Bot reference copies. Lint the executable ports in runner/.
       "third_party/dsbot/baseline/**",
+      // Gone since 2 Dec 2026, but a checkout that once built them keeps an
+      // ignored app/.build or dock/.build that lint would otherwise read.
+      "app/**",
+      "dock/**",
     ],
     untyped: ["runner/scripts/**"],
     notReact: ["runner/**", "relay/**", "features/**"],

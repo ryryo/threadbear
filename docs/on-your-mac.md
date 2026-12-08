@@ -166,7 +166,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   output is in setup's terminal. Deleting
   `~/Library/Caches/Threadbear/rust` takes that Rust off again.
 - **The GPUI app's web runtime:** The Mac app is built with Chromium, from
-  CEF's pinned minimal archive (build 158.0.6, about 141 MB, checked against
+  CEF's pinned minimal archive (build 158.0.7, about 141 MB, checked against
   the size and hashes pinned in `desktop/core/src/web_runtime.rs` before
   anything is unpacked). Setup or an app update fetches the archive from
   Spotify's CEF builds and keeps one copy per CEF version in

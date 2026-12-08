@@ -299,11 +299,13 @@ fun NewThreadScreen(close: () -> Unit) {
             onPickModel = { row, column, pickedProvider ->
                 val next = pickerContext.draftForPickingModel(draftSettings, row, column, pickedProvider)
                 applySettings(next)
+                val poolId = if (column == com.mikerosoft.threadbear.kit.ModelPicker.UNPOOLED_COLUMN) null else column
                 model.rememberNewThreadPicker(
-                    poolId = if (column == com.mikerosoft.threadbear.kit.ModelPicker.UNPOOLED_COLUMN) null else column,
+                    poolId = poolId,
                     provider = pickedProvider,
                     modelId = row.id,
                     effort = next.effort,
+                    folderKept = poolId?.let { pickerContext.pool(it)?.folderKept } == true,
                 )
             },
             onPickEffort = { level ->
@@ -314,6 +316,7 @@ fun NewThreadScreen(close: () -> Unit) {
                     provider = pickerContext.provider,
                     modelId = null,
                     effort = level,
+                    folderKept = pickerContext.pool?.folderKept == true,
                 )
             },
             onPickLogin = { pickedAccountId, column ->
@@ -325,6 +328,7 @@ fun NewThreadScreen(close: () -> Unit) {
                         provider = next.provider,
                         modelId = null,
                         effort = null,
+                        folderKept = pickerContext.pool(column)?.folderKept == true,
                     )
                 }
             },

@@ -157,7 +157,14 @@ async function sendViaRelay(ctx: ActionCtx, alert: AlertFor, targets: Target[]):
         break;
       }
     }
-    if (!valid) return { sent, failed: failed + targets.length - i, broken: broken + targets.length - i, failure: r.reason ?? 'Invalid relay response' };
+    if (!valid) {
+      failed++;
+      broken++;
+      const why = r.reason ?? 'Invalid relay response';
+      console.warn(`[relay] ${why} for …${t.apnsToken.slice(-6)}`);
+      failure ??= why;
+      continue;
+    }
     if (r.ok) sent++;
     else {
       failed++;
@@ -165,7 +172,7 @@ async function sendViaRelay(ctx: ActionCtx, alert: AlertFor, targets: Target[]):
       // relay's own HTTP status and error.
       const said = failureText(typeof r.status === 'number' ? r.status : status, r.reason ?? r.error);
       console.warn(`[relay] ${said} for …${t.apnsToken.slice(-6)}`);
-      if (r.gone) await ctx.runMutation(internal.devices.drop, { apnsToken: t.apnsToken });
+      if (r.gone && r.status !== 0) await ctx.runMutation(internal.devices.drop, { apnsToken: t.apnsToken });
       else {
         broken++;
         failure ??= said;
@@ -591,7 +598,11 @@ export const clear = internalAction({
         }, fetch, Math.max(1, Math.min(5000, until - Date.now())));
         // A relay from before /clear: nothing to do, and no use trying the rest.
         if (res?.status === 404) return { sent, failed };
-        if (!res.valid) return { sent, failed: failed + relayed.length - i };
+        if (!res.valid) {
+          failed++;
+          console.warn(`[relay] clear ${res.body.reason ?? 'Invalid relay response'} for …${t.apnsToken.slice(-6)}`);
+          continue;
+        }
         const r = res.body;
         if (r.ok) sent++;
         else {
@@ -599,7 +610,7 @@ export const clear = internalAction({
           console.warn(`[relay] clear ${failureText(typeof r.status === 'number' ? r.status : (res?.status ?? 0), r.reason)} for …${t.apnsToken.slice(-6)}`);
           // A phone the relay says is gone goes, as after a send: each clear
           // to it uses up the relay's bad-token allowance (Daybreak 169).
-          if (r.gone) await ctx.runMutation(internal.devices.drop, { apnsToken: t.apnsToken });
+          if (r.gone && r.status !== 0) await ctx.runMutation(internal.devices.drop, { apnsToken: t.apnsToken });
         }
       }
     }
