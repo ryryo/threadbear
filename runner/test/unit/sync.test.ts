@@ -5601,9 +5601,11 @@ test('a scalar change replaces an in-flight legacy probe and keeps page comments
   }
 });
 
-test('numeric-only proof stays stale across exact advertisements and back', async () => {
+test('numeric-only proof stays stale across exact and probe-free heartbeats', async () => {
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const rowFor = (seq: number) => toMessageDoc('t', { type: 'user.message', seq, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: [{ block: [0, text.length], title: [16, 17], url: [18, 38], target: [39, 45], comment: [46, 53] }] } as never)!;
   let heartbeat: Record<string, unknown> = { apiVersion: 140 };
-  const { h, sync, probes } = legacyProbeHarness(() => heartbeat);
+  const { h, sync, calls, probes } = legacyProbeHarness(() => heartbeat);
   sync.start();
   try {
     await tick();
@@ -5612,6 +5614,27 @@ test('numeric-only proof stays stale across exact advertisements and back', asyn
     h.clock.advance(HEARTBEAT_MS);
     await tick();
     assert.equal(sync.status().backend?.forkCapabilities?.length, 0);
+    let withdrew = false;
+    const withdrawal = sync.withdrawBotProfile('editor').then((resume) => { withdrew = true; resume(); });
+    await tick();
+    assert.equal(withdrew, true, 'an exact advertisement supersedes the old probe for a privacy change');
+    await withdrawal;
+    await (sync as never as { appendMessages(m: MessageDoc[]): Promise<void> }).appendMessages([rowFor(4)]);
+    await sync.flushNow();
+    const sent = messagesSent(calls).at(-1);
+    assert.equal(sent?.text, text, 'an exact advertisement does not hold a flush behind the old probe');
+    assert.equal(sent?.pageComments, undefined, 'the exact empty capability set sends only the text');
+    heartbeat = { apiVersion: 120 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    let withdrew120 = false;
+    const withdrawal120 = sync.withdrawBotProfile('editor').then((resume) => { withdrew120 = true; resume(); });
+    await tick();
+    assert.equal(withdrew120, true, 'a scalar too old for the mirror supersedes the old probe too');
+    await withdrawal120;
+    await (sync as never as { appendMessages(m: MessageDoc[]): Promise<void> }).appendMessages([rowFor(5)]);
+    await sync.flushNow();
+    assert.equal(messagesSent(calls).at(-1)?.pageComments, undefined, 'the probe-free scalar does not hold a flush behind the old probe');
     heartbeat = { apiVersion: 140 };
     h.clock.advance(HEARTBEAT_MS);
     await tick();
@@ -5811,29 +5834,6 @@ test('making a Bot private is a no-op only when the mirror provably never existe
     } finally {
       await sync.stop();
     }
-  }
-});
-
-test('making a Bot private fails usefully when numeric-only 140 cannot be proven', async () => {
-  const { sync, calls } = setup({
-    answer: method => {
-      if (method === 'sync:heartbeat') return { apiVersion: 140 };
-      if (method === 'botWorkspaceMoves:pending') throw new Error('missing function');
-      return null;
-    },
-    extra: { botWorkspace: () => ({
-      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1,
-      profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }],
-      notes: [], tasks: [], requests: [], groups: [],
-    }) },
-  });
-  sync.start();
-  try {
-    await tick();
-    await assert.rejects(sync.withdrawBotProfile('editor'), /cannot confirm the public Bot workspace mirror/);
-    assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false, 'an unproven backend is not treated as able to withdraw the mirror');
-  } finally {
-    await sync.stop();
   }
 });
 

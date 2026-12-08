@@ -2502,12 +2502,16 @@ export class ConvexSync {
     resolve();
   }
 
+  private legacyProbeOutstanding(): boolean {
+    return this.legacyProbeWanted !== undefined && this.legacyBackendProbe !== undefined;
+  }
+
   // Waits only for proof that still matters. An exact advertisement or a
   // numeric-only scalar that needs no probe can supersede a probe whose reply
   // never comes back; a newer scalar waits behind the old network call and
   // then for its own proof.
   private async waitForLegacyProbe(): Promise<void> {
-    while (this.legacyProbeWanted && this.legacyBackendProbe) {
+    while (this.legacyProbeOutstanding()) {
       await Promise.race([this.legacyBackendProbe, this.legacyProbeNotice]);
     }
   }
@@ -5519,7 +5523,7 @@ export class ConvexSync {
     const v = this.backendApiVersion;
     let messages = v !== undefined && v < 2 ? all.filter((m) => m.role !== 'tool') : all;
     if (!backendHasForkCapability(this.backendCaps, ForkCapability.pageComments)) {
-      const uncertain = !this.backendHeard || this.legacyBackendProbe !== undefined;
+      const uncertain = !this.backendHeard || this.legacyProbeOutstanding();
       if (uncertain) {
         const held = new Map<string, MessageDoc>();
         for (const m of messages) if (m.pageComments?.length) held.set(`${m.threadId}:${m.seq}`, m);
