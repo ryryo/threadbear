@@ -5438,19 +5438,28 @@ test('a numeric-only 140 backend is proven by the runner read-only move probe', 
 });
 
 
+function legacyProbeHarness(
+  heartbeat: () => Record<string, unknown>,
+  opts: Parameters<typeof setup>[0] = {},
+) {
+  const probes: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
+  const harness = setup({
+    ...opts,
+    answer: (fn, args) => {
+      if (fn === 'sync:heartbeat') return heartbeat();
+      if (fn === 'botWorkspaceMoves:pending') return new Promise((resolve, reject) => probes.push({ resolve, reject }));
+      return opts.answer?.(fn, args) ?? null;
+    },
+  });
+  return { ...harness, probes };
+}
+
 test('an archived public Bot row written before legacy proof is sent again with its link', async () => {
-  let finishProbe!: (value: unknown) => void;
-  const probe = new Promise((resolve) => { finishProbe = resolve; });
   let writes = 0;
   let releaseWrite!: () => void;
   const firstWrite = new Promise<void>((resolve) => { releaseWrite = resolve; });
-  const { h, sync, calls, docs } = setup({
-    answer: fn => {
-      if (fn === 'sync:heartbeat') return { apiVersion: 140 };
-      if (fn === 'botWorkspaceMoves:pending') return probe;
-      if (fn === 'sync:upsertThreads' && writes++ === 0) return firstWrite;
-      return null;
-    },
+  const { h, sync, calls, docs, probes } = legacyProbeHarness(() => ({ apiVersion: 140 }), {
+    answer: fn => fn === 'sync:upsertThreads' && writes++ === 0 ? firstWrite : null,
   });
   const linked = h.runner.create({ text: 'linked', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
   const plain = h.runner.create({ text: 'plain', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
@@ -5463,7 +5472,7 @@ test('an archived public Bot row written before legacy proof is sent again with 
     await tick();
     const writing = sync.flushNow();
     await tick();
-    finishProbe(null);
+    probes[0]!.resolve(null);
     await tick();
     releaseWrite();
     await writing;
@@ -5477,7 +5486,7 @@ test('an archived public Bot row written before legacy proof is sent again with 
     assert.equal(docs().filter((row) => row.threadId === plain.id).length, 1, 'ordinary archived rows are not rewritten');
     assert.equal(calls.filter((call) => call.fn === 'sync:upsertThreads').length >= 2, true);
   } finally {
-    finishProbe(null);
+    probes[0]?.resolve(null);
     releaseWrite();
     await sync.stop();
   }
@@ -5485,24 +5494,16 @@ test('an archived public Bot row written before legacy proof is sent again with 
 
 test('schedule attachment waits for numeric-only legacy proof, success or failure', async () => {
   for (const outcome of ['success', 'failure'] as const) {
-    let finishProbe!: (value: unknown) => void;
-    let failProbe!: (error: Error) => void;
-    const probe = new Promise((resolve, reject) => { finishProbe = resolve; failProbe = reject; });
     const attached: ScheduleBackend[] = [];
-    const { sync, calls } = setup({
-      answer: fn => {
-        if (fn === 'sync:heartbeat') return { apiVersion: 140 };
-        if (fn === 'botWorkspaceMoves:pending') return probe;
-        return null;
-      },
+    const { sync, calls, probes } = legacyProbeHarness(() => ({ apiVersion: 140 }), {
       schedules: { attach: backend => { attached.push(backend); }, inBackend: () => false },
     });
     sync.start();
     try {
       await tick();
       assert.equal(attached.length, 0, `${outcome}: no adoption while the probe is unanswered`);
-      if (outcome === 'success') finishProbe(null);
-      else failProbe(new Error('missing function'));
+      if (outcome === 'success') probes[0]!.resolve(null);
+      else probes[0]!.reject(new Error('missing function'));
       await tick();
       assert.equal(attached.length, 1, `${outcome}: the settled probe lets the normal API threshold attach`);
       if (outcome === 'success') {
@@ -5512,52 +5513,18 @@ test('schedule attachment waits for numeric-only legacy proof, success or failur
         assert.equal((adopt?.args.schedules as { botTiming?: unknown }[] | undefined)?.[0]?.botTiming !== undefined, true, 'the adoption sees the proven Bot interval capability');
       }
     } finally {
-      finishProbe(null);
+      probes[0]?.resolve(null);
       await sync.stop();
     }
   }
 });
 
-test('an exact advertisement releases a schedule attach waiting on a stale legacy probe', async () => {
-  let heartbeat: Record<string, unknown> = { apiVersion: 140 };
-  let finishProbe!: (value: unknown) => void;
-  const probe = new Promise((resolve) => { finishProbe = resolve; });
-  const attached: ScheduleBackend[] = [];
-  const { h, sync } = setup({
-    answer: fn => {
-      if (fn === 'sync:heartbeat') return heartbeat;
-      if (fn === 'botWorkspaceMoves:pending') return probe;
-      return null;
-    },
-    schedules: { attach: backend => { attached.push(backend); }, inBackend: () => false },
-  });
-  sync.start();
-  try {
-    await tick();
-    assert.equal(attached.length, 0);
-    heartbeat = currentBackendHeartbeat();
-    h.clock.advance(HEARTBEAT_MS);
-    await tick(5);
-    assert.equal(attached.length, 1, 'the exact answer supersedes the numeric-only probe rather than waiting for its reply');
-  } finally {
-    finishProbe(null);
-    await sync.stop();
-  }
-});
-
 test('a legacy-proof schedule attach waits behind one already moving', async () => {
   let heartbeat: Record<string, unknown> = currentBackendHeartbeat();
-  let finishProbe!: (value: unknown) => void;
-  const probe = new Promise((resolve) => { finishProbe = resolve; });
   const finishes: (() => void)[] = [];
   let moving = false;
   let starts = 0;
-  const { h, sync } = setup({
-    answer: fn => {
-      if (fn === 'sync:heartbeat') return heartbeat;
-      if (fn === 'botWorkspaceMoves:pending') return probe;
-      return null;
-    },
+  const { h, sync, probes } = legacyProbeHarness(() => heartbeat, {
     schedules: {
       attach: () => {
         if (moving) return;
@@ -5575,7 +5542,7 @@ test('a legacy-proof schedule attach waits behind one already moving', async () 
     heartbeat = { apiVersion: 140 };
     h.clock.advance(HEARTBEAT_MS);
     await tick();
-    finishProbe(null);
+    probes[0]!.resolve(null);
     await tick();
     assert.equal(starts, 1, 'the proof-triggered repeat is queued rather than dropped behind the moving attach');
     finishes.shift()?.();
@@ -5583,7 +5550,7 @@ test('a legacy-proof schedule attach waits behind one already moving', async () 
     assert.equal(starts, 2);
   } finally {
     for (const finish of finishes.splice(0)) finish();
-    finishProbe(null);
+    probes[0]?.resolve(null);
     await sync.stop();
   }
 });
@@ -5593,13 +5560,9 @@ test('a scalar change replaces an in-flight legacy probe and keeps page comments
   const refs = [{ block: [0, text.length] as [number, number], title: [16, 17] as [number, number], url: [18, 38] as [number, number], target: [39, 45] as [number, number], comment: [46, 53] as [number, number] }];
   const row = toMessageDoc('t', { type: 'user.message', seq: 4, ts: '2026-11-13T02:00:00.000Z', threadId: 't', text, images: [], pageComments: refs } as never)!;
   let heartbeat: Record<string, unknown> = { apiVersion: 138 };
-  const probes: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
-  const { h, sync, calls } = setup({
-    answer: fn => {
-      if (fn === 'sync:heartbeat') return heartbeat;
-      if (fn === 'botWorkspaceMoves:pending') return new Promise((resolve, reject) => probes.push({ resolve, reject }));
-      return null;
-    },
+  const attached: ScheduleBackend[] = [];
+  const { h, sync, calls, probes } = legacyProbeHarness(() => heartbeat, {
+    schedules: { attach: backend => { attached.push(backend); }, inBackend: () => false },
   });
   sync.start();
   try {
@@ -5614,6 +5577,7 @@ test('a scalar change replaces an in-flight legacy probe and keeps page comments
     probes[0]!.resolve(null);
     await tick(5);
     assert.equal(probes.length, 2, 'the newer scalar is proved as soon as the old probe settles');
+    assert.equal(attached.length, 0, 'schedule adoption follows the replacement probe, not the stale one');
     assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'stale proof is not applied to the newer scalar');
     assert.equal(messagesSent(calls).length, 0, 'stale success does not release the held row');
     heartbeat = { apiVersion: 140 };
@@ -5622,10 +5586,13 @@ test('a scalar change replaces an in-flight legacy probe and keeps page comments
     probes[1]!.reject(new Error('missing function'));
     await tick(5);
     assert.equal(probes.length, 3);
+    assert.equal(attached.length, 0, 'a stale failure does not let schedule adoption run early');
     assert.equal(messagesSent(calls).length, 0, 'stale failure does not release the newer generation\'s held row');
     probes[2]!.resolve(null);
     await tick(5);
     assert.equal(sync.status().backend?.forkCapabilities?.length, FORK_CAPABILITIES.length);
+    await tick(5);
+    assert.equal(attached.length, 1, 'schedule adoption runs once the newest proof settles');
     await sync.flushNow();
     assert.deepEqual(messagesSent(calls).at(-1)?.pageComments, refs);
   } finally {
@@ -5636,14 +5603,7 @@ test('a scalar change replaces an in-flight legacy probe and keeps page comments
 
 test('numeric-only proof stays stale across exact advertisements and back', async () => {
   let heartbeat: Record<string, unknown> = { apiVersion: 140 };
-  const probes: ((value: unknown) => void)[] = [];
-  const { h, sync } = setup({
-    answer: fn => {
-      if (fn === 'sync:heartbeat') return heartbeat;
-      if (fn === 'botWorkspaceMoves:pending') return new Promise((resolve) => probes.push(resolve));
-      return null;
-    },
-  });
+  const { h, sync, probes } = legacyProbeHarness(() => heartbeat);
   sync.start();
   try {
     await tick();
@@ -5656,15 +5616,24 @@ test('numeric-only proof stays stale across exact advertisements and back', asyn
     h.clock.advance(HEARTBEAT_MS);
     await tick();
     assert.equal(probes.length, 1, 'the old probe still occupies the runner');
-    probes.shift()?.(null);
+    probes.shift()?.resolve(null);
     await tick(5);
     assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'proof from before the exact advertisement is not restored');
     assert.equal(probes.length, 1, 'the returning numeric scalar starts its own proof');
-    probes.shift()?.(null);
+    const replacement = probes.shift();
+    heartbeat = { apiVersion: 140, upstreamApiVersion: 128 };
+    h.clock.advance(HEARTBEAT_MS);
+    await tick();
+    assert.equal(probes.length, 0, 'a partial upstream advertisement does not overlap probes');
+    replacement?.resolve(null);
+    await tick(5);
+    assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'proof keyed to the earlier upstream answer is stale');
+    assert.equal(probes.length, 1, 'the newer partial advertisement is proved in turn');
+    probes.shift()?.resolve(null);
     await tick(5);
     assert.equal(sync.status().backend?.forkCapabilities?.length, FORK_CAPABILITIES.length);
   } finally {
-    for (const finish of probes.splice(0)) finish(null);
+    for (const probe of probes.splice(0)) probe.resolve(null);
     await sync.stop();
   }
 });
@@ -5793,19 +5762,47 @@ test('making a Bot private on numeric-only 140 waits for proof and then withdraw
   }
 });
 
+test('making a Bot private fails usefully when numeric-only 140 cannot be proven', async () => {
+  const { sync, calls } = setup({
+    answer: method => {
+      if (method === 'sync:heartbeat') return { apiVersion: 140 };
+      if (method === 'botWorkspaceMoves:pending') throw new Error('missing function');
+      return null;
+    },
+    extra: { botWorkspace: () => ({
+      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1,
+      profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }],
+      notes: [], tasks: [], requests: [], groups: [],
+    }) },
+  });
+  sync.start();
+  try {
+    await tick();
+    await assert.rejects(sync.withdrawBotProfile('editor'), /cannot confirm the public Bot workspace mirror/);
+    assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false, 'an unproven backend is not treated as able to withdraw the mirror');
+  } finally {
+    await sync.stop();
+  }
+});
 
 test('making a Bot private is a no-op only when the mirror provably never existed', async () => {
-  for (const heartbeat of [
-    { apiVersion: 120 },
-    { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] },
-  ]) {
+  const workspace = () => ({ workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1, profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }], notes: [], tasks: [], requests: [], groups: [] });
+  for (const [heartbeat, impossible] of [
+    [{ apiVersion: 120 }, true],
+    [{ apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] }, true],
+    [{ apiVersion: 141 }, false],
+  ] as const) {
     const { sync, calls } = setup({
       answer: fn => fn === 'sync:heartbeat' ? heartbeat : null,
-      extra: { botWorkspace: () => ({ workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1, profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }], notes: [], tasks: [], requests: [], groups: [] }) },
+      extra: { botWorkspace: () => workspace() },
     });
     sync.start();
     try {
       await tick();
+      if (!impossible) {
+        await assert.rejects(sync.withdrawBotProfile('editor'), /cannot confirm the public Bot workspace mirror/);
+        continue;
+      }
       const resume = await sync.withdrawBotProfile('editor');
       assert.equal(calls.some(call => call.fn === 'sync:setBotWorkspace'), false, JSON.stringify(heartbeat));
       resume();
@@ -5814,17 +5811,6 @@ test('making a Bot private is a no-op only when the mirror provably never existe
     } finally {
       await sync.stop();
     }
-  }
-  const future = setup({
-    answer: fn => fn === 'sync:heartbeat' ? { apiVersion: 141 } : null,
-    extra: { botWorkspace: () => ({ workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 1, profiles: [{ id: 'editor', name: 'Editor', role: '', instructions: '', revision: 1 }], notes: [], tasks: [], requests: [], groups: [] }) },
-  });
-  future.sync.start();
-  try {
-    await tick();
-    await assert.rejects(future.sync.withdrawBotProfile('editor'), /cannot confirm the public Bot workspace mirror/);
-  } finally {
-    await future.sync.stop();
   }
 });
 

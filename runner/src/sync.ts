@@ -2462,9 +2462,10 @@ export class ConvexSync {
     const raw = (r ?? {}) as { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown };
     const numeric = backendCapabilitiesOf(raw);
     // Positive evidence belongs to one continuing numeric-only deployment
-    // story: an exact capability advertisement, or even a different scalar,
-    // means the deployment may have changed and the probe must answer again.
-    const continuity = numeric.capabilitiesAdvertised ? 'advertised' : `numeric:${numeric.legacyApiVersion}`;
+    // story: an exact capability advertisement, or a different numeric key
+    // (a scalar or partial upstream advertisement), means the deployment may
+    // have changed and the probe must answer again.
+    const continuity = numeric.capabilitiesAdvertised ? 'advertised' : this.backendKey(numeric);
     if (this.legacyProbeContinuity !== undefined && this.legacyProbeContinuity !== continuity) {
       this.legacyProbeEpoch++;
       this.legacyForkProofFor = undefined;
@@ -2492,10 +2493,13 @@ export class ConvexSync {
   // Scheduler attaches are serialized here: Scheduler.attach itself drops a
   // repeat while one is moving, so a repeat behind a legacy probe must wait
   // for the first rather than being lost.
-  private legacyProbeNotices = new Set<() => void>();
+  private legacyProbeNoticeResolve!: () => void;
+  private legacyProbeNotice: Promise<void> = new Promise((resolve) => { this.legacyProbeNoticeResolve = resolve; });
 
   private noteLegacyProbeChange(): void {
-    for (const notice of [...this.legacyProbeNotices]) notice();
+    const resolve = this.legacyProbeNoticeResolve;
+    this.legacyProbeNotice = new Promise((next) => { this.legacyProbeNoticeResolve = next; });
+    resolve();
   }
 
   // Waits only for proof that still matters. An exact advertisement or a
@@ -2504,14 +2508,7 @@ export class ConvexSync {
   // then for its own proof.
   private async waitForLegacyProbe(): Promise<void> {
     while (this.legacyProbeWanted && this.legacyBackendProbe) {
-      const probe = this.legacyBackendProbe;
-      let notice!: () => void;
-      const noticed = new Promise<void>((resolve) => {
-        notice = () => { this.legacyProbeNotices.delete(notice); resolve(); };
-        this.legacyProbeNotices.add(notice);
-      });
-      await Promise.race([probe, noticed]);
-      this.legacyProbeNotices.delete(notice);
+      await Promise.race([this.legacyBackendProbe, this.legacyProbeNotice]);
     }
   }
 
