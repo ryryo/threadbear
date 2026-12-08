@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::{input::InputEvent, Selectable as _};
+use gpui_kit::component::input::InputEvent;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
