@@ -2024,6 +2024,7 @@ export class ConvexSync {
   private legacyForkProofFor?: number;
   private legacyProbeContinuity?: string;
   private legacyProbeEpoch = 0;
+  private folderKeptRefusedEpoch?: number;
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -5870,6 +5871,14 @@ export class ConvexSync {
           },
         }
       : {};
+    // Some old numeric-only forks used 130 for a different upstream API.
+    // Try only this optional field on those ambiguous versions and remember
+    // a concrete validator refusal for the same backend generation.
+    const folderKeptEpoch = this.legacyProbeEpoch;
+    const tryFolderKept = this.backendHeard && !this.backendCaps.upstreamAdvertised
+      && !this.backendCaps.capabilitiesAdvertised && this.backendCaps.legacyApiVersion >= POOL_FOLDER_KEPT_API_VERSION
+      && (this.backendApiVersion ?? 0) < POOL_FOLDER_KEPT_API_VERSION && this.folderKeptRefusedEpoch !== folderKeptEpoch;
+    const includeFolderKept = tryFolderKept || (this.backendApiVersion ?? 0) >= POOL_FOLDER_KEPT_API_VERSION;
     const runner = {
       runnerId: this.runnerId,
       name: this.name,
@@ -5885,7 +5894,7 @@ export class ConvexSync {
               title,
               accountIds,
               ...((this.backendApiVersion ?? 0) >= POOL_BACKUPS_API_VERSION && backup ? { backup } : {}),
-              ...((this.backendApiVersion ?? 0) >= POOL_FOLDER_KEPT_API_VERSION && folders?.length ? { folderKept: true } : {}),
+              ...(includeFolderKept && folders?.length ? { folderKept: true } : {}),
             })),
           }
         : {}),
@@ -5941,6 +5950,16 @@ export class ConvexSync {
       (e) => {
         // A box's key turned down: superseded, said once already (boxSuperseded).
         if (this.superseded) return;
+        if (tryFolderKept && runner.usagePools?.some((pool) => pool.folderKept)
+          && /\bArgumentValidationError\b[\s\S]*\bextra field\s+[`'"]?folderKept\b/i.test(String(e))
+          && this.running && seq >= this.heartbeatAnsweredSeq && folderKeptEpoch === this.legacyProbeEpoch) {
+          if (this.folderKeptRefusedEpoch !== folderKeptEpoch) {
+            this.folderKeptRefusedEpoch = folderKeptEpoch;
+            this.heartbeatTimer?.cancel();
+            this.heartbeat();
+          }
+          return;
+        }
         // A key that isn't this runner's (runner.json's sync.runnerId isn't
         // the one `tb runner add` made it for) fails every heartbeat: said
         // once, loudly, as nothing else here would show it.

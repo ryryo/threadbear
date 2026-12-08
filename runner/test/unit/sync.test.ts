@@ -5083,6 +5083,38 @@ test('heartbeats mirror effective pools only after the backend can take them', a
   }
 });
 
+for (const [name, rejection, retryWithoutField] of [
+  ['a folderKept validator refusal falls back immediately', 'ArgumentValidationError: Object contains extra field `folderKept` that is not in the validator.', true],
+  ['a network failure does not disable folderKept', 'offline', false],
+] as const) {
+  test(name, async () => {
+    const { h, sync, calls } = setup({
+      answer: (fn, args) => {
+        if (fn !== 'sync:heartbeat') return null;
+        const runner = args.runner as { usagePools?: { folderKept?: boolean }[] };
+        if (runner.usagePools?.[0]?.folderKept) throw new Error(rejection);
+        return { apiVersion: 130 };
+      },
+    });
+    h.cfg.pools = [{ id: 'folder', title: 'Folder', accountIds: ['claude-3'], folders: ['~/dev/folder'] }];
+    const marks = () => calls.filter((c) => c.fn === 'sync:heartbeat')
+      .map((c) => (c.args.runner as { usagePools?: { folderKept?: boolean }[] }).usagePools?.[0]?.folderKept);
+    sync.start();
+    try {
+      await tick();
+      assert.deepEqual(marks(), [undefined]);
+      await h.clock.advance(HEARTBEAT_MS);
+      await tick();
+      assert.deepEqual(marks(), retryWithoutField ? [undefined, true, undefined] : [undefined, true]);
+      await h.clock.advance(HEARTBEAT_MS);
+      await tick();
+      assert.deepEqual(marks(), retryWithoutField ? [undefined, true, undefined, undefined] : [undefined, true, true]);
+    } finally {
+      await sync.stop();
+    }
+  });
+}
+
 test('the compatible owner mirror carries public Bot links and removes them for older backends and Private Bots', () => {
   const { h } = setup();
   const ordinary = h.runner.create({ text: 'Ordinary thread', cwd: h.cfg.defaults.cwd, accountId: 'claude-3' }).thread;
