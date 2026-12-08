@@ -81,7 +81,7 @@ test('a limited Runner gets only the one bound Bot grant and can report the one 
   assert.deepEqual(await f.issue(), queued);
   assert.equal(await outcome(f.issue('owner', { ceiling: 'full' })), 'conflict');
   assert.deepEqual(f.rows('commands').map(row => [row.runnerId, row.kind, row.args]), [
-    ['worker', 'botWorker', { workspaceId, requestId, from: 'mac' }],
+    ['worker', 'botWorker', { workspaceId, requestId }],
   ]);
   assert.equal(await outcome(f.take('other')), 'forbidden');
   assert.equal(await outcome(f.read('worker')), 'forbidden');

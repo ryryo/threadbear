@@ -113,7 +113,7 @@ export const issue = mutation({
       q => q.eq('workspaceId', grant.workspaceId).eq('state', 'queued').gt('expiresAt', Date.now())).take(4);
     if (active.length + waiting.length >= 4) throw new ConvexError({ kind: 'tooMany', message: 'The Bot workspace has reached its worker limit.' });
     const commandId = await queued(ctx, {
-      runnerId: grant.targetRunnerId, kind: 'botWorker', args: { workspaceId: grant.workspaceId, requestId: grant.requestId, from: 'mac' }, createdAt: Date.now(),
+      runnerId: grant.targetRunnerId, kind: 'botWorker', args: { workspaceId: grant.workspaceId, requestId: grant.requestId }, createdAt: Date.now(),
     });
     await ctx.db.insert('botWorkerJobs', {
       ...grant, ownerRunnerId: runnerId, fingerprint, commandId, state: 'queued',

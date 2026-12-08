@@ -1752,10 +1752,13 @@ test("Daybreak 242: a phone's command from before issuerTokenId fails closed; th
   const runners = (await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, threadId: 'B', kind: 'send', args: { text: 'from the main Mac' } })) as string;
   // A box's save, as boxes.ts queues it: the backend's own.
   const save = await s.ctx.db.insert('commands', { runnerId: MINI, threadId: 'B', kind: 'save', args: {}, state: 'pending', createdAt: Date.now() });
-  assert.deepEqual((await listed(s)).sort(), [runners, save].sort());
+  // A Bot worker already waiting when issuerTokenId arrived: only the
+  // runner-authenticated grant issuer can make this kind, so it stays trusted.
+  const worker = await s.ctx.db.insert('commands', { runnerId: MINI, kind: 'botWorker', args: { workspaceId: 'workspace', requestId: 'request' }, state: 'pending', createdAt: Date.now() });
+  assert.deepEqual((await listed(s)).sort(), [runners, save, worker].sort());
   for (const id of Object.values(q.ids)) assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id, videos: true }), false);
   assertDropped(s, q, SENDER_UNKNOWN_NOTE);
-  for (const id of [runners, save]) assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id }), true);
+  for (const id of [runners, save, worker]) assert.equal(await call(s.ctx, sync.takeCommand, { key: MINI_KEY, commandId: id }), true);
 });
 
 test('Daybreak 242: a token whose row is gone, or an id that names no token, is no sender', async () => {
