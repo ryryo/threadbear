@@ -791,9 +791,9 @@ test('formatStatus: the line for the runner following main', () => {
 
 test('tb status reports upstream and fork capability gaps from the shared backend judgement', () => {
   const now = Date.parse('2026-10-26T12:00:00.000Z');
-  const backend = { apiVersion: 140, expected: 140, upstreamApiVersion: 128, expectedUpstream: 130, forkCapabilities: ['bot.scheduleTargets'], capabilitiesAdvertised: true };
+  const backend = { apiVersion: 140, expected: 140, upstreamApiVersion: 128, expectedUpstream: 129, forkCapabilities: ['bot.scheduleTargets'], capabilitiesAdvertised: true };
   const text = formatStatus({ version: '1', pid: 1, startedAt: '2026-10-26T11:00:00.000Z', home: '/h', logFile: '/h/l', liveClis: 0, running: [], sync: { state: 'ok', url: 'https://x.convex.cloud', name: 'laptop', backend } } as never, [], now);
-  assert.match(text, /upstream API 128, this runner expects 130/);
+  assert.match(text, /upstream API 128, this runner expects 129/);
   assert.match(text, /missing fork capabilities: phone\.registerDevice\.locale/);
   assert.match(text, /deploy it with runner\/scripts\/deploy-backend\.mjs/);
 });
