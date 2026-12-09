@@ -961,11 +961,24 @@ impl Threadbear {
                 self.tasks
                     .selected
                     .insert(project_id.to_owned(), id.clone());
-                self.tasks.active_drawer = Some((project_id.to_owned(), id));
+                self.tasks.active_drawer = Some((project_id.to_owned(), id.clone()));
+                let owner = self.pane_owner(&self.current_main_context());
+                self.thread_panels
+                    .task_details
+                    .insert(owner, (project_id.to_owned(), id));
                 self.open_home_tab(crate::shell::TASK_DETAIL, cx);
             }
             None => {
                 self.tasks.selected.remove(project_id);
+                let owner = self.pane_owner(&self.current_main_context());
+                if self
+                    .thread_panels
+                    .task_details
+                    .get(&owner)
+                    .is_some_and(|(p, _)| p == project_id)
+                {
+                    self.thread_panels.task_details.remove(&owner);
+                }
                 if self
                     .tasks
                     .active_drawer

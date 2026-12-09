@@ -91,6 +91,16 @@ Feature: A project's own tasks and open questions
     When I open the project "Threadbear"
     And I open the task drawer for "Relay keys"
     Then the selected task in Tasks is "Relay keys"
+    When I choose "Hide Panels" from the menu bar
+    And I choose "Show Panels" from the menu bar
+    Then the selected task in Tasks is "Relay keys"
+    And the dock has the "task" panel
+    When I open the thread "Rename the Settings tabs"
+    And I choose "Hide Panels" from the menu bar
+    And I choose "Show Panels" from the menu bar
+    And I open the project "Threadbear"
+    Then the selected task in Tasks is "Relay keys"
+    And the dock has the "task" panel
     When I add the subtask "Rotate backup key" in the task drawer
     Then the project's Tasks say 6 open
     When I press the control "Close task details (Esc)"

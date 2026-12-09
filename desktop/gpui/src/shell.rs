@@ -1123,8 +1123,22 @@ impl Threadbear {
         self.remember_home_tabs(&layout, cx);
         self.prune_preview_panels(&layout, cx);
         self.review_panels_layout_changed(&layout, cx);
-        if self.tasks.active_drawer.is_some() && !layout.contains(TASK_DETAIL) {
+        let task_detail_hidden =
+            self.hidden_home || self.hidden_panes.iter().any(|p| p == TASK_DETAIL);
+        if self.tasks.active_drawer.is_some()
+            && !layout.contains(TASK_DETAIL)
+            && !task_detail_hidden
+        {
             if let Some((pid, _)) = self.tasks.active_drawer.take() {
+                let owner = self.pane_owner(&self.current_main_context());
+                if self
+                    .thread_panels
+                    .task_details
+                    .get(&owner)
+                    .is_some_and(|(p, _)| p == &pid)
+                {
+                    self.thread_panels.task_details.remove(&owner);
+                }
                 self.tasks.selected.remove(&pid);
             }
         }

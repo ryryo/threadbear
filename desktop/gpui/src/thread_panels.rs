@@ -49,14 +49,15 @@ pub(crate) struct ThreadPanels {
     pub(crate) file_views: HashMap<String, Entity<crate::files::FilePanelView>>,
     /// Folder panel views, by panel id, let go when the panel closes (folders.rs).
     pub(crate) folder_views: HashMap<String, Entity<crate::folders::FolderPanelView>>,
+    pub(crate) task_details: HashMap<PaneOwner, (String, String)>,
     /// What the main panel showed when last looked at.
     pub(crate) context: Option<MainContext>,
     /// Pinned list and picture panels' views, by panel id (pinned_panels.rs).
     pub(crate) pinned: HashMap<String, Entity<crate::pinned_panels::PinnedPanelView>>,
 }
 
-#[derive(PartialEq, Eq)]
-enum PaneOwner {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum PaneOwner {
     Thread(String),
     Page(MainContext),
 }
@@ -772,7 +773,7 @@ impl Threadbear {
         });
     }
 
-    fn pane_owner(&self, context: &MainContext) -> PaneOwner {
+    pub(crate) fn pane_owner(&self, context: &MainContext) -> PaneOwner {
         if let Some(project) = &context.project {
             if let Some(coordinator) = self.coordinator_for_project(project) {
                 return PaneOwner::Thread(coordinator.thread_id.clone());
@@ -938,6 +939,21 @@ impl Threadbear {
         self.remember_home_tabs(&layout, cx);
         self.thread_panels.context = Some(now);
         let owner_changed = self.thread_panels.owner.as_ref() != Some(&owner);
+        let detail_independent = layout.contains(TASK_DETAIL)
+            && showing_home_group(&layout)
+                .is_none_or(|group| !group.panels.iter().any(|panel| panel == TASK_DETAIL));
+        if owner_changed && !detail_independent {
+            if let (Some(previous), Some(active)) = (
+                self.thread_panels.owner.clone(),
+                self.tasks.active_drawer.clone(),
+            ) {
+                self.thread_panels
+                    .task_details
+                    .entry(previous)
+                    .or_insert(active);
+            }
+            self.tasks.active_drawer = self.thread_panels.task_details.get(&owner).cloned();
+        }
         self.thread_panels.owner = Some(owner);
         if let Some(main) = layout.group_containing(MAIN) {
             for panel in self
@@ -1169,6 +1185,9 @@ mod home_tests {
             },
             |_| true,
         );
+        assert!(!layout.contains(TASK_DETAIL));
+
+        apply_home_tabs(&mut layout, &with_task, |panel| panel != TASK_DETAIL);
         assert!(!layout.contains(TASK_DETAIL));
 
         apply_home_tabs(&mut layout, &with_task, |_| true);
