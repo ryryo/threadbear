@@ -893,8 +893,8 @@ impl Threadbear {
     }
 
     /// The pane sections open in the dock, in layout order (`openPanes`),
-    /// along with pinned panels and per-thread PR/file/folder panels that sit
-    /// among them.
+    /// along with pinned panels and the per-thread task, PR, file, folder and
+    /// review panels that sit among them.
     pub(crate) fn open_panes(&self, cx: &App) -> Vec<String> {
         self.dock
             .read(cx)
@@ -905,6 +905,7 @@ impl Threadbear {
                 Self::is_pane_section(p)
                     || crate::pinned_panels::pinned(p).is_some()
                     || ((crate::thread_panels::thread_preview(p)
+                        || p == TASK_DETAIL
                         || crate::review_window::review_panel_thread(p).is_some())
                         && self
                             .dock

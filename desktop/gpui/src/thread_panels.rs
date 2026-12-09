@@ -12,7 +12,9 @@
 //   they've been dragged out of its group.
 use crate::app::Threadbear;
 use crate::pane_store::{HomeTabs, Place};
-use crate::shell::{SidebarMode, HIGHLIGHTS, HOME_PANE, HOME_PANE_SLOT, MAIN, THREADS};
+use crate::shell::{
+    SidebarMode, HIGHLIGHTS, HOME_PANE, HOME_PANE_SLOT, MAIN, TASK_DETAIL, THREADS,
+};
 use crate::style::{self, px};
 use crate::thread::ThreadPane;
 use gpui_kit::component::{h_flex, v_flex};
@@ -63,6 +65,7 @@ fn home_local(panel: &str) -> bool {
     panel != HOME_PANE_SLOT
         && (Threadbear::is_pane_section(panel)
             || thread_preview(panel)
+            || panel == TASK_DETAIL
             || crate::review_window::review_panel_thread(panel).is_some())
 }
 
@@ -1068,7 +1071,7 @@ pub(crate) fn automation(
 mod home_tests {
     use super::{apply_home_tabs, forget_place_panel, home_tabs, start_showing_home, ThreadPanels};
     use crate::pane_store::{HomeTabs, Place};
-    use crate::shell::{BROWSER, FILES, HIGHLIGHTS, HOME_PANE, TERMINAL};
+    use crate::shell::{BROWSER, FILES, HIGHLIGHTS, HOME_PANE, TASK_DETAIL, TERMINAL};
     use threadbear_dock::{DockDrop, DockEdge};
 
     #[test]
@@ -1148,6 +1151,33 @@ mod home_tests {
         let closed = layout.clone();
         apply_home_tabs(&mut layout, &missing, |_| true);
         assert_eq!(layout, closed);
+    }
+
+    #[test]
+    fn the_task_detail_is_a_home_tab() {
+        let mut layout = crate::shell::default_layout();
+        layout.add(TASK_DETAIL, DockDrop::tab(HOME_PANE));
+        let with_task = home_tabs(&layout).unwrap();
+        assert!(with_task.panels.iter().any(|p| p == TASK_DETAIL));
+
+        apply_home_tabs(
+            &mut layout,
+            &HomeTabs {
+                panels: vec![HIGHLIGHTS.into()],
+                selected: HIGHLIGHTS.into(),
+                ..Default::default()
+            },
+            |_| true,
+        );
+        assert!(!layout.contains(TASK_DETAIL));
+
+        apply_home_tabs(&mut layout, &with_task, |_| true);
+        assert!(layout
+            .group(HOME_PANE)
+            .unwrap()
+            .panels
+            .iter()
+            .any(|p| p == TASK_DETAIL));
     }
 
     #[test]
