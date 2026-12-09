@@ -74,14 +74,14 @@ export type BrowserDownloadSaveResult =
   | { status: 'saved'; artifact: BrowserDownloadArtifact }
   | { status: 'not_executed'; reason: string };
 
-export type BrowserDownloadArtifactFacts = {
+type BrowserDownloadArtifactFacts = {
   id: string;
   mediaType: BrowserDownloadMediaType;
   bytes: number;
   name: string;
 };
 
-export class BrowserDownloadArtifact {
+class BrowserDownloadArtifact {
   readonly id: string;
   readonly threadId: string;
   readonly mediaType: BrowserDownloadMediaType;

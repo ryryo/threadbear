@@ -44,11 +44,11 @@ import type { ThreadStore } from './store.ts';
 /** The existing Browser result's base64 string cap. */
 export const MAX_BROWSER_IMAGE_BASE64 = 2 * 1024 * 1024;
 /** Decoded bytes allowed into the conversation's media root. */
-export const MAX_BROWSER_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_BROWSER_IMAGE_BYTES = 2 * 1024 * 1024;
 /** The full-page capture's largest edge. */
 export const MAX_BROWSER_IMAGE_EDGE = 16_384;
 /** The full-page capture's largest pixel area. */
-export const MAX_BROWSER_IMAGE_PIXELS = 32 * 1024 * 1024;
+const MAX_BROWSER_IMAGE_PIXELS = 32 * 1024 * 1024;
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PNG_IEND = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
@@ -56,7 +56,7 @@ const SAFE_THREAD = /^[A-Za-z0-9_-]{1,128}$/;
 const SAFE_REQUEST = /^[A-Za-z0-9_-]{1,128}$/;
 const SAFE_TAB = /^tab-[a-f0-9]+-[0-9]+$/;
 
-export type BrowserImageMime = 'image/png' | 'image/jpeg';
+type BrowserImageMime = 'image/png' | 'image/jpeg';
 
 /** The exact `image` object from an authenticated `capture`/`capture_full_page`. */
 export type BrowserCapturedImage = {
@@ -104,7 +104,7 @@ export type BrowserImageSaveResult =
  * a tool or another client cannot expose a filesystem path. The parent uses
  * `runnerImageRef()` only inside the Runner.
  */
-export class BrowserImageArtifact {
+class BrowserImageArtifact {
   readonly id: string;
   readonly threadId: string;
   readonly mediaType: BrowserImageMime;
@@ -354,7 +354,7 @@ function cleanupCreated(
 
 const ARTIFACT_ID = /^browser-([0-9a-f]{10})$/;
 
-export type BrowserImageArtifactFacts = {
+type BrowserImageArtifactFacts = {
   id: string;
   mediaType: BrowserImageMime;
   width: number;

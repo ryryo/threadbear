@@ -81,7 +81,7 @@ type GroupLease = PendingFolder & {
   desktop: GroupPanelConnection; ports: GroupPanelPorts;
 };
 type FolderPurpose = 'work' | 'private';
-export type ProfileFolderRequest = ProfileMemoryRequest & { requestId: string; purpose: FolderPurpose };
+type ProfileFolderRequest = ProfileMemoryRequest & { requestId: string; purpose: FolderPurpose };
 export type ProfileFolderConnection = { owner: symbol; request: (prompt: ProfileFolderRequest) => void };
 type MemoryOwner = { id: string; name: string; group?: true };
 export type ConversationMemoryConnection = { owner: symbol; closed: (notice: { id: string }) => void };
@@ -137,7 +137,7 @@ const createDraft = z.strictObject({
   name: z.string().trim().min(1).max(40), model: z.string().max(256).optional(), effort: z.enum(EFFORT_LEVELS).nullable().optional(),
   brief: z.string().max(30_000).optional(), kickoffLanguage: z.enum(['en', 'ja']).optional(),
 });
-export type CreateBotDraft = z.infer<typeof createDraft>;
+type CreateBotDraft = z.infer<typeof createDraft>;
 type CreateBotResult = { botId: string; conversationId: string; threadId: string };
 export type ProfileCreationNotice = { id: string; operationId?: string; result?: CreateBotResult };
 export class ProfileCreationUnconfirmed extends Error {}

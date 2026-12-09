@@ -9,7 +9,7 @@ export const chiefGrantsAction = z.discriminatedUnion('action', [
 type Action = z.infer<typeof chiefGrantsAction>;
 type NamedBot = { id: string; name: string };
 type NamedGroup = { id: string; title: string };
-export type ChiefGrantsSnapshot = {
+type ChiefGrantsSnapshot = {
   team: Pick<Team, 'id' | 'title' | 'revision' | 'memberIds' | 'chiefIds' | 'grantByChief'>;
   chiefId: string;
   chiefName: string;

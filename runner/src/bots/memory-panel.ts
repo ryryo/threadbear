@@ -23,7 +23,7 @@ type SummaryAuthority = {
   membershipGeneration?: number;
   keeperIdentity: string;
 };
-export type MemorySummaryVisibility = {
+type MemorySummaryVisibility = {
   boundary: string;
   sources: readonly string[];
   allowsText: (text: string) => boolean;

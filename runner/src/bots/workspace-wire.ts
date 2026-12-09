@@ -9,7 +9,7 @@ import { verifyTargetProjects, workspaceProjectChoice, type WorkspaceProjectChoi
 import { adoptWorkspaceThread, packWorkspaceThread, placeWorkspaceThread, workspaceThreadFiles, workspaceThreadPacks } from './workspace-threads.ts';
 import { workspaceScheduleRevisions, type BotWorkspaceTransfer, type WorkspaceMoveProof, type WorkspaceScheduleRevision } from './workspace-transfer.ts';
 
-export const BOT_WORKSPACE_PART_BYTES = 192 * 1024;
+const BOT_WORKSPACE_PART_BYTES = 192 * 1024;
 const moveId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 export const workspaceMoveInput = z.object({
   moveId, runnerId: z.string().min(1).max(128), projects: workspaceProjectChoice,

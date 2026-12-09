@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-export type DownloadCounts = {
+type DownloadCounts = {
   attachment: number;
   redirect: number;
   target: number;
@@ -25,7 +25,7 @@ export type DownloadCounts = {
   noLength: number;
 };
 
-export type AuthCounts = {
+type AuthCounts = {
   challenges: number;
   accepted: number;
   rejected: number;

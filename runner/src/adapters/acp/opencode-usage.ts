@@ -25,7 +25,7 @@ type Limits = Extract<AdapterOutput, { kind: 'limits' }>;
 
 export const OPENCODE_GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
 // The read's own limit; the whole read stays inside limit-recheck's.
-export const OPENCODE_REQUEST_MS = 10_000;
+const OPENCODE_REQUEST_MS = 10_000;
 
 // The login's key: OpenCode's own auth.json first, then the environment. A
 // file that isn't there, can't be read or doesn't parse is simply no file key.

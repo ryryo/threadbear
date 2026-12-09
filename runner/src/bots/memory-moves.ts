@@ -11,7 +11,7 @@ import type { BotWorkspaceIdentity } from './repository.ts';
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const ref = z.strictObject({ kind: z.enum(['bot', 'team', 'group']), id: z.uuid() });
 const target = z.strictObject({ file: z.string().min(1).max(128), entryId: z.string().min(1).max(128), fingerprint: hash });
-export const memoryMoveInput = z.strictObject({
+const memoryMoveInput = z.strictObject({
   operationId: z.uuid(), from: ref, to: ref,
   sourceRevision: z.union([z.uuid(), z.literal('empty')]),
   destinationRevision: z.union([z.uuid(), z.literal('empty')]),

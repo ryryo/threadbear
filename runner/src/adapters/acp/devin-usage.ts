@@ -27,7 +27,7 @@ type Limits = Extract<AdapterOutput, { kind: 'limits' }>;
 export const DEVIN_API_SERVER = 'https://server.codeium.com';
 export const DEVIN_USAGE_PATH = '/exa.seat_management_pb.SeatManagementService/GetUserStatus';
 // The read's own limit; the whole read stays inside limit-recheck's.
-export const DEVIN_REQUEST_MS = 10_000;
+const DEVIN_REQUEST_MS = 10_000;
 
 // One `key = "value"` line of the flat credentials.toml. This is not a TOML
 // reader: it covers the strings Devin writes (single or double quoted,

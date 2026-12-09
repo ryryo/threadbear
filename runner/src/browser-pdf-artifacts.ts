@@ -57,7 +57,7 @@ export type BrowserPdfSaveResult =
   | { status: 'incomplete'; reason: string };
 
 /** Opaque public artifact; its file ref is private and non-enumerable. */
-export class BrowserPdfArtifact {
+class BrowserPdfArtifact {
   readonly id: string;
   readonly threadId: string;
   readonly mediaType = 'application/pdf' as const;
@@ -274,7 +274,7 @@ function cleanupCreated(
 
 const ARTIFACT_ID = /^browser-pdf-([0-9a-f]{10})$/;
 
-export type BrowserPdfArtifactFacts = {
+type BrowserPdfArtifactFacts = {
   id: string;
   mediaType: 'application/pdf';
   bytes: number;

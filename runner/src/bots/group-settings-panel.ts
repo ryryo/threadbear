@@ -24,14 +24,14 @@ export const groupPanelDestination = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('memory') }),
 ]);
 type Navigation = z.infer<typeof groupPanelDestination> | { action: 'archived' };
-export type GroupPanelNavigation = Navigation & { id: string; groupId: string };
+type GroupPanelNavigation = Navigation & { id: string; groupId: string };
 export type GroupPanelFolderRequest = { id: string; groupId: string; requestId: string; purpose: 'work' };
 export type GroupPanelConnection = {
   owner: symbol;
   folder: (request: GroupPanelFolderRequest) => void;
   navigate: (request: GroupPanelNavigation) => void;
 };
-export type GroupDetails = {
+type GroupDetails = {
   todos: { id: string; text: string; done: boolean }[];
   activity: { memberId: string; state: 'waiting' | 'speaking' | 'done' | 'failed' | 'stopped' }[];
   tasks: { id: string; title: string; status: string }[];

@@ -19,7 +19,7 @@ import { chiefCreationOrigin, usesExtendedProfileFields, type ChiefCreationOrigi
 type Template = NonNullable<TeamGrant['createBot']>['templates'][number];
 
 export type ChiefCreationAdmission = Omit<ChiefCreationOrigin, 'turnId' | 'inputSeq'> & { repo: BotRepository };
-export const chiefBotInput = z.strictObject({ teamRevision: z.int().positive(), template: z.string().min(1),
+const chiefBotInput = z.strictObject({ teamRevision: z.int().positive(), template: z.string().min(1),
   name: z.string().trim().min(1), operationId: z.uuid().toLowerCase() });
 export const chiefGroupInput = z.strictObject({ teamRevision: z.int().positive(), title: z.string().trim().min(1).max(120),
   memberBotIds: z.array(z.uuid()).min(2).max(12), operationId: z.uuid().toLowerCase() });

@@ -9,7 +9,7 @@ import type { KeptResult } from './handoff-result.ts';
 import { TEXT_KEPT } from './ported/result-text.js';
 import { ROOT_CHILDREN, parentScope, type RequestNode } from './request-graph.ts';
 
-export type RequestResult = { turnId: string; result: KeptResult; replyId: string; failed?: boolean };
+type RequestResult = { turnId: string; result: KeptResult; replyId: string; failed?: boolean };
 export type AbandonedRequest = {
   status: 'abandoned';
   notice: 'pending' | 'received' | 'suppressed';
