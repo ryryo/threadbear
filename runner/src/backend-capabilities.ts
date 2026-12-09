@@ -116,7 +116,7 @@ function legacyForkCounts(version: number): number[] {
  * floor 2, but a generation with capability 4 is either G1's 8 or G2's 5, so
  * capabilities 1-5 are then conservative.
  */
-export function legacyForkFloorWithEvidence(version: number, evidenceCount = 0): number {
+function legacyForkFloorWithEvidence(version: number, evidenceCount = 0): number {
   const possible = legacyForkCounts(version).filter((count) => count >= evidenceCount);
   if (!possible.length) return legacyForkFloor(version);
   return Math.min(...possible);

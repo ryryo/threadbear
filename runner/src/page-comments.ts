@@ -1,7 +1,5 @@
 // Display ranges into the already-authorized message. The payload has no
 // independent strings or file paths to publish or to resolve on this runner.
-export const PAGE_COMMENTS_API = 136;
-
 export type PageCommentRef = {
   block: [number, number];
   title: [number, number];

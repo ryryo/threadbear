@@ -160,7 +160,7 @@ const legacyCounts = (r: ThreadRow) => legacyUrgency(r) === 0 || r.needsYou || l
 // work can be new without asking the owner for an answer. The canonical
 // states are used when the runner sends them; the legacy fields make the same
 // distinction for an older runner or an optimistic row.
-export function botActionNeeded(r: ThreadRow): boolean {
+function botActionNeeded(r: ThreadRow): boolean {
   const state = waitStateOf(r);
   if (state !== undefined) {
     if (state === 'card' || state === 'review') return true;

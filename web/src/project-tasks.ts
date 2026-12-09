@@ -127,7 +127,7 @@ export function withTicks(tasks: ProjectTask[], ticks: ReadonlyMap<string, Tick>
 // there until a project has tasks. Ambiguous pre-renumbering fork versions
 // are older for these upstream calls here (backend-api.ts).
 export const CREATE_TASK_API = 126;
-export const PROJECT_TASKS_API = 124;
+const PROJECT_TASKS_API = 124;
 export const canReadTasks = (backend: BackendAdvertisement | BackendCapabilities | number | undefined) => backend !== undefined && backendHasUpstreamApi(backendCapabilitiesFor(backend), PROJECT_TASKS_API);
 export const canAddTasks = (backend: BackendAdvertisement | BackendCapabilities | number | undefined) => backend !== undefined && backendHasUpstreamApi(backendCapabilitiesFor(backend), CREATE_TASK_API);
 
