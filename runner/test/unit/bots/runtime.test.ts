@@ -424,4 +424,3 @@ test('a malformed bots-transfer.json fails closed for Bots without blocking star
   reopened.stopRequests();
   reopened.stopReviews();
 });
-
