@@ -89,6 +89,22 @@ test('type-only imports, default imports and imports with no extension or a .js 
   assert.deepEqual(keys(found.unused), ['web/src/types.ts:Dead', 'web/src/view.tsx:extra']);
 });
 
+test('TypeScript declarations count as users but their own exports are not checked', () => {
+  const found = scan({
+    'runner/src/types.ts': 'export interface Shared {}\nexport interface Unused {}\n',
+    'runner/src/plain.d.ts': "import type { Shared } from './types.ts';\nexport type Plain = Shared;\n",
+    'runner/src/module.d.mts': "import type { ModuleShape } from './module.mts';\nexport type ESM = ModuleShape;\n",
+    'runner/src/common.d.cts': "import type { CommonShape } from './common.cts';\nexport type CJS = CommonShape;\n",
+    'runner/src/module.mts': 'export interface ModuleShape {}\nexport const unusedModule = 1;\n',
+    'runner/src/common.cts': 'export interface CommonShape {}\nexport const unusedCommon = 1;\n',
+  });
+  assert.deepEqual(keys(found.unused), [
+    'runner/src/common.cts:unusedCommon',
+    'runner/src/module.mts:unusedModule',
+    'runner/src/types.ts:Unused',
+  ]);
+});
+
 test('import() and typeof import() of a plain string use the whole file, in code, types and JSDoc', () => {
   const found = scan({
     'runner/src/lazy.ts': 'export const a = 1;\nexport const b = 2;\n',

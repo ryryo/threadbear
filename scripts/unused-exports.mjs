@@ -89,7 +89,7 @@ const CONVEX_BUILDER = /^(query|mutation|action|httpAction)$|(Query|Mutation|Act
 const CONVEX_DEFAULTS = /^(schema|http|crons|convex\.config|auth\.config)\.[cm]?[jt]s$/;
 const TOOL_DEFAULTS = /\.config\.[cm]?[jt]s$|^cucumber\.[cm]?js$/;
 
-const isChecked = (file) => CHECKED.some((dir) => file.startsWith(dir)) && MODULE.test(file) && !file.endsWith('.d.ts');
+const isChecked = (file) => CHECKED.some((dir) => file.startsWith(dir)) && MODULE.test(file) && !/\.d\.[cm]?ts$/.test(file);
 const isConvexFile = (file) => /(^|\/)convex\//.test(file);
 
 /** oxc-parser is one of runner/'s packages, not the root's. */
