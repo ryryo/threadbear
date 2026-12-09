@@ -49,6 +49,7 @@ pub(crate) struct ThreadPanels {
     pub(crate) file_views: HashMap<String, Entity<crate::files::FilePanelView>>,
     /// Folder panel views, by panel id, let go when the panel closes (folders.rs).
     pub(crate) folder_views: HashMap<String, Entity<crate::folders::FolderPanelView>>,
+    /// The project task open in `TASK_DETAIL` for each home owner.
     pub(crate) task_details: HashMap<PaneOwner, (String, String)>,
     /// What the main panel showed when last looked at.
     pub(crate) context: Option<MainContext>,
@@ -778,7 +779,13 @@ impl Threadbear {
             if let Some(coordinator) = self.coordinator_for_project(project) {
                 return PaneOwner::Thread(coordinator.thread_id.clone());
             }
-        } else if context.page.is_none() {
+            return PaneOwner::Page(MainContext {
+                thread: None,
+                project: Some(project.clone()),
+                page: None,
+            });
+        }
+        if context.page.is_none() {
             if let Some(thread) = &context.thread {
                 return PaneOwner::Thread(thread.clone());
             }
