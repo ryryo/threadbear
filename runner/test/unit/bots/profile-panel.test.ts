@@ -492,10 +492,9 @@ test('the Chief settings lease reads and saves only the selected Chief, and clos
 });
 
 test('schedule and task panels localize real host errors only in Japanese', async t => {
-  const port = new URL('../../../src/bots/profile-panel/', import.meta.url);
   const upstream = await import(new URL('../../../../third_party/dsbot/baseline/ds-bot/src/client/i18n.js', import.meta.url).href);
-  const { scheduleHostText } = await import(new URL('schedule-port/conversation-schedules.mjs', port).href);
-  const { taskErrorText } = await import(new URL('task-conversation.browser.mjs', port).href);
+  const { scheduleHostText } = await import(new URL('../../../src/bots/profile-panel/schedule-port/conversation-schedules.mjs', import.meta.url).href);
+  const { taskErrorText } = await import(new URL('../../../src/bots/profile-panel/task-conversation.browser.mjs', import.meta.url).href);
   let language = 'ja';
   t.after(upstream.installLocale({
     getLocale: () => ({ active: language }),

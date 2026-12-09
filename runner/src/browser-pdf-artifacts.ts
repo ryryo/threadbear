@@ -30,7 +30,7 @@ import { extForMediaType, saveBase64ImageNoReplace } from './media.ts';
 import type { ImageRef } from './protocol.ts';
 import type { ThreadStore } from './store.ts';
 
-export { MAX_BROWSER_PDF_BASE64, MAX_BROWSER_PDF_BYTES, MAX_BROWSER_PDF_PAGES };
+export { MAX_BROWSER_PDF_BYTES };
 export type { BrowserCapturedPdf };
 
 const SAFE_THREAD = /^[A-Za-z0-9_-]{1,128}$/;

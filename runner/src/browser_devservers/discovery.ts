@@ -29,8 +29,6 @@ import {
   type WorktreeIdentity,
 } from './types.ts';
 
-export type { DevServerDiscoveryBuild, DevServerRecord } from './types.ts';
-
 const OWNER_KINDS: ReadonlySet<string> = new Set(['agent', 'terminal', 'pty']);
 const HOST_KINDS: ReadonlySet<string> = new Set(['local', 'remote']);
 const PROTOCOLS: ReadonlySet<string> = new Set(['http', 'https']);
