@@ -9,7 +9,7 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const pad = number => String(number).padStart(2, '0');
 
 // Convert the form into the Runner's timing input.
-export function runnerTiming(when, now = Date.now()) {
+function runnerTiming(when, now = Date.now()) {
   switch (when?.kind) {
     case 'at': {
       const at = new Date(String(when.at ?? ''));

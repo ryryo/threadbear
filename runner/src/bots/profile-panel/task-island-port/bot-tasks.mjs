@@ -9,12 +9,11 @@ import { MarkdownText } from './markdown.mjs'
 import { colorOf, inkText, Elapsed, sendsOnEnter, isImeComposing, relativeShort, useTaskStrings, defaultT, useMarkdownLabels } from './task-primitives.mjs'
 import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.mjs'
 import { useMorph } from './motion.mjs'
-export { TASKS_CSS } from './task-styles.mjs'
 export { TaskIslandLocale } from './task-primitives.mjs'
 
-export const ACTIVE_TASK_STATUSES = new Set(['reserved', 'queued', 'running', 'waiting_work', 'waiting_approval'])
+const ACTIVE_TASK_STATUSES = new Set(['reserved', 'queued', 'running', 'waiting_work', 'waiting_approval'])
 
-export const isActiveTask = task => task !== undefined && task !== null && ACTIVE_TASK_STATUSES.has(task.status)
+const isActiveTask = task => task !== undefined && task !== null && ACTIVE_TASK_STATUSES.has(task.status)
 
 const taskSort = (a, b) => {
   const aRank = a.status === 'waiting_approval' ? 0 : isActiveTask(a) ? 1 : 2
@@ -26,7 +25,7 @@ const taskSort = (a, b) => {
 // Background tasks scoped to one conversation:
 // - Bot DM: `bot.tasks` without a `roomId`
 // - Group chat: all members' tasks whose `roomId === room.id`
-export function tasksForChat({ bot, room, roster }) {
+function tasksForChat({ bot, room, roster }) {
   if (room !== undefined) {
     const out = []
     for (const memberId of room.members ?? []) {
@@ -47,24 +46,11 @@ export function tasksForChat({ bot, room, roster }) {
   return []
 }
 
-// Sidebar counts for a Bot DM or a Group chat.
-export function taskCountsOf({ bot, room, roster }) {
-  const list = tasksForChat({ bot, room, roster })
-  let active = 0
-  let waitingApproval = 0
-  for (const task of list) {
-    if (!isActiveTask(task)) continue
-    active += 1
-    if (task.status === 'waiting_approval') waitingApproval += 1
-  }
-  return { active, waitingApproval, total: list.length }
-}
-
 // Builds the Focus Deck items for one conversation:
 // pending approvals first (each linked to its task if any), followed by active tasks
 // not already represented by an approval, and finally recent settled tasks when the user
 // explicitly focuses one.
-export function taskDeckItems({ bot, room, roster, approvals = [], focusTaskId = null, t = defaultT }) {
+function taskDeckItems({ bot, room, roster, approvals = [], focusTaskId = null, t = defaultT }) {
   const tasks = tasksForChat({ bot, room, roster })
   const taskById = new Map(tasks.map(item => [item.id, item]))
   const items = []
@@ -103,7 +89,7 @@ export function taskDeckItems({ bot, room, roster, approvals = [], focusTaskId =
   return items
 }
 
-export function taskStatusLabel(status, t = defaultT) {
+function taskStatusLabel(status, t = defaultT) {
   switch (status) {
     case 'reserved': return t('Starting')
     case 'queued': return t('Queued')
@@ -118,7 +104,7 @@ export function taskStatusLabel(status, t = defaultT) {
   }
 }
 
-export function taskOriginLabel(origin, t = defaultT) {
+function taskOriginLabel(origin, t = defaultT) {
   switch (origin) {
     case 'fg-handoff': return t('Moved from chat')
     case 'bot-handoff': return t('Teammate request')
@@ -211,7 +197,7 @@ export function TaskIslandPod({ bot, room, roster, tasks = tasksForChat({ bot, r
 
 // Expanded Dynamic Island panel (shares GoalIsland's glass surface, body,
 // segmented indicator, and footer grammar). Switches cards with Left/Right (←/→).
-export function TaskIslandPanel(props) {
+function TaskIslandPanel(props) {
   // Foreground switches must not carry drafts or pending actions to the next chat.
   const { targetId, room, bot } = props
   return h(TaskDeck, { ...props, key: JSON.stringify([targetId, room?.id, room?.sessionId, bot?.id, bot?.sessionId]) })

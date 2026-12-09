@@ -5,7 +5,7 @@ import { useMemoryCount } from './memory-count.mjs';
 import { AvatarHeader } from './avatar-editor.mjs';
 import { ModelMenu } from '../../../../third_party/dsbot/baseline/ds-bot/src/client/model-menu.js';
 
-export function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, onSave, onDone }) {
+function InlineText({ label, value, placeholder, required = false, maxLength, multiline = false, className, autoFocus = false, onSave, onDone }) {
   const [draft, setDraft] = useState(null)
   const reverting = useRef(false)
   const editVersion = useRef(0)

@@ -19,14 +19,14 @@ const SEEDS = Object.freeze({
   updateGroup: () => ({ groupIds: [] }),
 });
 
-export const clone = value =>
+const clone = value =>
   value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 
 export function grantFor(team, chiefId) {
   return clone(team.grantByChief?.[chiefId] ?? {});
 }
 
-export function canEnableOperation(grant, operation) {
+function canEnableOperation(grant, operation) {
   if (operation === 'createBot') {
     return Array.isArray(grant?.createBot?.templates) && grant.createBot.templates.length > 0;
   }
@@ -48,7 +48,7 @@ export function withOperation(grant, operation, on) {
   return pruneTemplateReferences(next);
 }
 
-export function setGrantOperation(grant, operation, value) {
+function setGrantOperation(grant, operation, value) {
   const next = clone(grant) ?? {};
   if (value === undefined) delete next[operation];
   else next[operation] = clone(value);
@@ -83,7 +83,7 @@ export function removeTemplate(grant, templateId) {
   return pruneTemplateReferences(next);
 }
 
-export function pruneTemplateReferences(grant) {
+function pruneTemplateReferences(grant) {
   const next = clone(grant) ?? {};
   if (!next.createGroup?.sameRequestTemplateIds) return next;
   const templateIds = new Set((next.createBot?.templates ?? []).map(template => template.id));

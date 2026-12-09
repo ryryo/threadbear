@@ -5,15 +5,14 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react'
 
-export const effectsTier = () => {
+const effectsTier = () => {
   const tier = typeof document === 'undefined' ? undefined : (document.body?.dataset?.btEffects || document.documentElement?.dataset?.btEffects)
   return tier === 'reduced' || tier === 'off' ? tier : 'full'
 }
-export const reducedMotion = () => effectsTier() === 'off' || (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
-export const reducedEffects = () => effectsTier() !== 'full' || (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
+const reducedEffects = () => effectsTier() !== 'full' || (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true)
 // A damped spring (mass 1) sampled into a CSS linear() easing, for WAAPI glides
 // and CSS transitions alike.
-export function springEasing(stiffness, damping) {
+function springEasing(stiffness, damping) {
   const w0 = Math.sqrt(stiffness)
   const zeta = damping / (2 * w0)
   const at = (t) => {

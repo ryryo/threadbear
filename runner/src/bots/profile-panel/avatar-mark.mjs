@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { fnv1a, lookOf, shapeId, shapeOf, MASK_ID, nextMarkSerial, characterMarkup } from './characters.mjs'
 import { reducedEffects, reducedMotion } from './motion.mjs'
 
-export { colorOf, lookOf } from './characters.mjs'
+export { lookOf } from './characters.mjs'
 
 // -------------------------------------------------------------------------
 // Bot mark: the Bot's character (or its uploaded photo), looked up by lookOf.
@@ -12,10 +12,6 @@ export { colorOf, lookOf } from './characters.mjs'
 // motion. Uploaded images only bob or hop, since they have no parts to move. `waiting`:
 // no turn runs, but work it handed on has not come back yet.
 const STATES = ['idle', 'thinking', 'searching', 'working', 'sending', 'orbit', 'waiting', 'alert', 'done']
-export const botState = (running, activity, alert) => (running ? (STATES.includes(activity) && activity !== 'waiting' ? activity : 'working')
-  : alert ? 'alert' : activity === 'waiting' ? 'waiting' : 'idle')
-export const toolState = name => (/^(message_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? 'sending'
-  : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? 'searching' : 'working')
 
 // Eyes follow the pointer on large marks.
 function useGaze(ref, enabled) {

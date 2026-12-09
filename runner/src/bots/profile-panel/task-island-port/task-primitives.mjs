@@ -64,7 +64,7 @@ export function relativeShort(ms, { t, dateLocale }) {
 }
 
 // A running clock: "8s", "1m 8s", "1h 2m 8s", in every language.
-export function elapsedLabel(ms) {
+function elapsedLabel(ms) {
   const total = Math.max(0, Math.floor(ms / 1000))
   const hours = Math.floor(total / 3600)
   return `${hours > 0 ? `${hours}h ` : ''}${total >= 60 ? `${Math.floor(total / 60) % 60}m ` : ''}${total % 60}s`
@@ -82,30 +82,29 @@ export const INKS = {
 }
 // Gradient colors paint a character from its top left to its bottom right; their ink
 // above is the text color. Aurora is the first star mascot's gradient.
-export const GRADIENTS = { aurora: [[0, '#A4FFB0'], [0.42, '#00F0E4'], [1, '#2E9EF7']] }
-export const ACCENT_INKS = ['deepseek', 'charcoal', 'graphite', 'rose', 'sky', 'tangerine', 'cobalt']
+const GRADIENTS = { aurora: [[0, '#A4FFB0'], [0.42, '#00F0E4'], [1, '#2E9EF7']] }
 // Renamed ink ids still found in saved Bots and Bot-to-Bot replies (LEGACY: old id → new id).
 const LEGACY_INKS = { kimi: 'charcoal', zai: 'graphite', minimax: 'rose', stepfun: 'sky', mimo: 'tangerine', qwen: 'cobalt' }
-export const isHex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)
+const isHex = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)
 const inkName = color => (INKS[color] ? color : INKS[LEGACY_INKS[color]] ? LEGACY_INKS[color] : 'gray')
-export const inkFill = color => (isHex(color) ? color : `var(--bt-ink-${inkName(color)})`)
+const inkFill = color => (isHex(color) ? color : `var(--bt-ink-${inkName(color)})`)
 // Text in a Bot's color; pure black reads as a heading, so it falls back to gray.
 export const inkText = color => (color === 'black' ? 'var(--bt-ink-gray)' : inkFill(color))
 
 // Character colors in picker order. Black, the gradients, and the dull gray and brown
 // are never defaults; the user must pick them.
-export const CHARACTER_COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray', 'aurora']
-export const DEFAULT_COLORS = CHARACTER_COLORS.filter(color => !['black', 'gray', 'brown'].includes(color) && !GRADIENTS[color])
-export const isColor = color => isHex(color) || Object.hasOwn(INKS, color)
+const CHARACTER_COLORS = ['black', 'brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray', 'aurora']
+const DEFAULT_COLORS = CHARACTER_COLORS.filter(color => !['black', 'gray', 'brown'].includes(color) && !GRADIENTS[color])
+const isColor = color => isHex(color) || Object.hasOwn(INKS, color)
 
 // The default look comes from the Bot id (FNV-1a, then mulberry32 for the
 // color and murmur3's fmix32 for the shape), so it is the same on every device.
-export function fnv1a(text) {
+function fnv1a(text) {
   let value = 2166136261
   for (let index = 0; index < text.length; index += 1) value = Math.imul(value ^ text.charCodeAt(index), 16777619)
   return value >>> 0
 }
-export function defaultColor(id) {
+function defaultColor(id) {
   const t = (fnv1a(id) + 1831565813) | 0
   let n = Math.imul(t ^ (t >>> 15), 1 | t)
   n = (n + Math.imul(n ^ (n >>> 7), 61 | n)) ^ n

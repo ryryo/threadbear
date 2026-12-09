@@ -7,7 +7,6 @@ import { BotAvatar, BotMark, RoomAvatar } from '../../../../../third_party/dsbot
 import { Segmented } from '../../../../../third_party/dsbot/baseline/ds-bot/src/client/motion.js';
 import { JA } from '../../../../../third_party/dsbot/baseline/ds-bot/src/client/locales/ja.js';
 import { Card, Row } from '../profile-cards.mjs';
-export { GROUP_SETTINGS_CSS } from './styles.mjs';
 
 const extraJa = {
   'This Runner requires a group admin.': 'この Runner ではグループに管理者が必要です。',

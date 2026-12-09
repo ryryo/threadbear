@@ -2,7 +2,6 @@
 // ds-bot/src/client/schedules.js. Copyright 2026 Fei2411 and the DS Bot
 // contributors. Apache-2.0; see third_party/dsbot/LICENSE and NOTICE.
 import { sameScheduleTarget } from './runner-adapter.mjs';
-export { SCHEDULE_CSS } from './styles.mjs';
 
 const POLL_MS = 30_000;
 const KINDS = [['at', 'Once'], ['daily', 'Every day'], ['weekly', 'Every week'], ['every', 'Repeat']];

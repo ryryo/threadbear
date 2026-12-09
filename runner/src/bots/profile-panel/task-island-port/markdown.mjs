@@ -28,7 +28,7 @@ function fallbackCopy(text) {
 
 // writeClipboard in the plugin is DSH's (navigator.clipboard with an execCommand
 // fallback off-HTTPS); the window keeps the same contract.
-export const writeClipboard = text => (globalThis.navigator?.clipboard === undefined
+const writeClipboard = text => (globalThis.navigator?.clipboard === undefined
   ? Promise.resolve(fallbackCopy(text))
   : navigator.clipboard.writeText(text).then(() => true, () => fallbackCopy(text)))
 
