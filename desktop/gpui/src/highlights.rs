@@ -387,6 +387,12 @@ pub(crate) enum MenuAction {
         path: String,
         selecting: Option<String>,
     },
+    /// A file panel's path bar folder, from its "…" menu.
+    FileCrumb {
+        panel: String,
+        path: String,
+        selecting: Option<String>,
+    },
     // A Scheduled row's (`scheduleRow`).
     EditSchedule {
         id: String,
@@ -469,7 +475,7 @@ pub(crate) struct SidePane {
     /// list's columns: set from `widths` as each section draws.
     pub(crate) width: f32,
     /// How wide each section was last drawn: two side by side differ.
-    widths: HashMap<String, f32>,
+    pub(crate) widths: HashMap<String, f32>,
     /// What each section drew last, for the dump (`panels.drawn`).
     pub(crate) drawn: HashMap<String, String>,
     /// Words selected in a thread, explained (explain_pane.rs).
@@ -1285,6 +1291,16 @@ impl SidePane {
                 path,
                 selecting,
             } => self.run_folder_crumb_action(&key, path, selecting, thread, cx),
+            MenuAction::FileCrumb {
+                panel,
+                path,
+                selecting,
+            } => self.pick_crumb(
+                &crate::folders::CrumbPick::File { panel },
+                path,
+                selecting,
+                cx,
+            ),
             // A row of Threads it started: the thread, in the main panel or a
             // panel of its own (thread_panels.rs).
             MenuAction::OpenThread { id } => {
@@ -1353,6 +1369,10 @@ impl SidePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Any menu opened by hand owns the press that opened it: without this,
+        // a right-click bubbles on to the dock panel's own `.context_menu`
+        // (Hide Title, Open in New Window, Close), stacking two menus.
+        cx.stop_propagation();
         let entity = cx.entity().downgrade();
         let has_submenu = items.iter().any(|item| !item.children.is_empty());
         if crate::popup_host::supported() && !has_submenu {

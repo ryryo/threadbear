@@ -20,7 +20,7 @@ import { ForeignPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
-import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
+import { fetchPr, fetchPrFiles, forgetStates, listRepoPrs, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 import type { ConversationMemoryConnection, ProfileCreationNotice, ProfileFolderConnection, ProfileMemoryRequest } from './bots/profile-panel.ts';
 import type { GroupPanelConnection } from './bots/group-settings-panel.ts';
 import { attestDesktop } from './browser-desktop-peer.ts';
@@ -1577,6 +1577,12 @@ export class RpcServer {
       case 'github.prStatus': {
         if (!Array.isArray(p.urls) || p.urls.some((u) => typeof u !== 'string')) throw bad('urls must be an array of strings');
         return ghCall(async () => ({ prs: await prStatus(p.urls as string[]) }));
+      }
+      case 'github.repoPrs': {
+        if (!Array.isArray(p.folders) || p.folders.some((f) => typeof f !== 'string')) throw bad('folders must be an array of strings');
+        const state = p.state === 'all' ? 'all' : 'open';
+        const force = p.force === true;
+        return ghCall(() => listRepoPrs(p.folders as string[], { state, force }));
       }
       // A PR's auto-fix wand (runner/pr-watch.ts).
       case 'prWatch.set': {

@@ -1779,7 +1779,7 @@ impl ThreadPane {
         };
         let open_tip = if review.is_pending() {
             threadbear_core::trf!(
-                "Open the {plural} side by side to pick and reply",
+                "Open the {plural} beside the thread to pick and reply",
                 plural = plural
             )
         } else {
@@ -1899,6 +1899,7 @@ impl ThreadPane {
                         ("review-lead", ix),
                         &note,
                         label,
+                        threadbear_core::open_policy::Origin::ThisMac,
                         &self.summary.cwd,
                         cx,
                     ))

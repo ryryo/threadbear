@@ -82,27 +82,31 @@ function startRunner(entry: string, home: string, extra: Record<string, string> 
   return { proc, out: () => out, listening, exited };
 }
 
-async function connectOnce(home: string, port: number, client: string) {
+async function connect(home: string, port: number, client = 'test') {
   const token = fs.readFileSync(path.join(home, 'secrets', 'runner-token'), 'utf8').trim();
   // The runner under test runs at background priority with the rest of the
   // check, and can take longer than the usual 5 s to prove itself.
-  const c = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { authTimeoutMs: PATIENCE_MS });
-  const notices: string[] = [];
-  c.onNotification((m, p) => m === 'runner.notice' && notices.push(p.message));
-  const hello = await c.call('hello', { client, version: '1' });
-  await new Promise((r) => setTimeout(r, 50));
-  return { c, hello, notices };
-}
-
-async function connect(home: string, port: number, client = 'test') {
-  const until = Date.now() + PATIENCE_MS;
+  // Under heavy load the runner's peer-process lookup can time out and close
+  // with 4503 ("try again"); retry just as tb-connect.ts does.
+  const end = Date.now() + 2 * PATIENCE_MS;
   for (;;) {
+    let c: RunnerClient | undefined;
     try {
-      return await connectOnce(home, port, client);
-    } catch (error) {
-      // A busy machine can time out identifying the socket's process. The
-      // desktop retries that specific refusal without changing credentials.
-      if (!(error instanceof Error) || !error.message.includes('connection closed (4503)') || Date.now() >= until) throw error;
+      c = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { authTimeoutMs: PATIENCE_MS });
+      const notices: string[] = [];
+      c.onNotification((m, p) => m === 'runner.notice' && notices.push(p.message));
+      const hello = await c.call('hello', { client, version: '1' });
+      await new Promise((r) => setTimeout(r, 50));
+      return { c, hello, notices };
+    } catch (e) {
+      let code = c?.closeInfo?.code;
+      if (code === undefined && c && e instanceof Error && /^connection not open \(state [23]\)/.test(e.message)) {
+        const closed = await Promise.race([c.waitClosed(), new Promise<undefined>((r) => setTimeout(() => r(undefined), 500))]);
+        code = closed?.code;
+      }
+      c?.close();
+      const is4503 = code === 4503 || (e instanceof Error && /\b4503\b/.test(e.message));
+      if (Date.now() >= end || !is4503) throw e;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }

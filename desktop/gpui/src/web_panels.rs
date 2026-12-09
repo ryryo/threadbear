@@ -437,9 +437,7 @@ pub(crate) fn init(cx: &mut App) {
     // the runtime changes.
     // ⌘C and the like while a page has the keyboard are the page's.
     cx.intercept_keystrokes(|event, window, cx| {
-        // Native focus can change before a frame rebuilds GPUI's key tree.
-        crate::review_window::guard_page_shortcut(&event.keystroke, window, cx);
-        if edit_key(&event.keystroke, window.window_handle(), cx)
+        if edit_key(&event.keystroke, cx)
             || browser_navigation_key(&event.keystroke, window, cx)
         {
             cx.stop_propagation();
@@ -556,7 +554,7 @@ fn browser_navigation_key(keystroke: &Keystroke, window: &mut Window, cx: &mut A
 /// view. GPUI's view sees key equivalents before the page does (it answers
 /// performKeyEquivalent for the whole window), so without this they'd go to
 /// whatever GPUI has focused, the composer say. True when the page took it.
-fn edit_key(keystroke: &Keystroke, handle: AnyWindowHandle, cx: &App) -> bool {
+fn edit_key(keystroke: &Keystroke, cx: &App) -> bool {
     let m = &keystroke.modifiers;
     if !m.platform || m.control || m.alt || m.function {
         return false;
@@ -570,11 +568,9 @@ fn edit_key(keystroke: &Keystroke, handle: AnyWindowHandle, cx: &App) -> bool {
         ("z", true) => "redo",
         _ => return false,
     };
-    if let Some(handled) = crate::review_window::edit_page_command(handle, command, cx) {
-        if handled {
-            record_edit(command);
-        }
-        return handled;
+    if crate::review_window::edit_page_command(command, cx) {
+        record_edit(command);
+        return true;
     }
     let Some(panels) = panels(cx) else {
         return false;
@@ -658,32 +654,6 @@ pub(crate) fn sweeper(menu_at: Option<Point<Pixels>>, popover: bool) -> AnyEleme
                         )
                     } == threadbear_web::KeyboardHolder::Page
                 {
-                    keyboard_to_app(window);
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_0()
-    .into_any_element()
-}
-
-/// The comparison window has no panel pool, but needs the same native
-/// keyboard sweep and capture-phase click reclaim as the main window.
-pub(crate) fn keyboard_guard() -> AnyElement {
-    canvas(
-        |_, window, _| {
-            // SAFETY: this open window's view is borrowed on the main thread.
-            let holder = unsafe {
-                threadbear_web::keyboard_holder(native_view(window).unwrap_or(std::ptr::null_mut()))
-            };
-            if reclaim_keyboard(holder) {
-                keyboard_to_app(window);
-            }
-        },
-        |_, _, window, _| {
-            window.on_mouse_event(|_: &MouseDownEvent, phase, window, _| {
-                if phase.capture() {
                     keyboard_to_app(window);
                 }
             });
