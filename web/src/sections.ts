@@ -186,11 +186,6 @@ function botRestSection(r: ThreadRow, now: number, wakes: Map<string, number>): 
   return legacySection(r, now, wakes);
 }
 
-// Missing or malformed metadata keeps an ordinary thread in its usual section.
-export function isCoordinator(r: ThreadRow): boolean {
-  return typeof r.coordinatorProjectId === 'string' && r.coordinatorProjectId.trim().length > 0;
-}
-
 // ------------------------------------------------------------ headings
 
 // The sub line of a hibernating row that waits for more than a time:

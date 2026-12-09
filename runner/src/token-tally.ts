@@ -607,7 +607,7 @@ export class UsageReceipts {
   private open(create: boolean): DatabaseSync | undefined {
     if (this.db) return this.db;
     if (!create && !fs.existsSync(this.file())) return undefined;
-    const db = new DatabaseSync(this.file());
+    const db = openSqlite(this.file());
     try {
       db.exec('PRAGMA busy_timeout = 5000');
       db.exec('CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, account_id TEXT NOT NULL, at INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL)');

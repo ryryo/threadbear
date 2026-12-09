@@ -574,7 +574,7 @@ test('a refused greeting keeps one input across a restart and only retries after
   const base = ACCOUNTS.find(account => account.id === request.modelBinding.accountId)!;
   const accounts = new FakeAccounts([ACCOUNTS[0], base]);
   let confirmed = false;
-  const signIn = { noteRefused: () => {}, noteWorked: () => {}, onChange: () => () => {},
+  const signIn = { noteRefused: () => false, noteWorked: () => {}, onChange: () => () => {},
     confirmedAfter: (account: typeof base) => account.id === base.id && confirmed };
   const h = makeHarness(tmpDir(), {}, { botContext: () => '', accounts, signIn });
   const root = join(h.home, 'bots');
