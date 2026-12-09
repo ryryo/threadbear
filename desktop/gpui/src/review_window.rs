@@ -33,7 +33,7 @@ mod pane;
 pub(crate) use pane::{
     edit_page_command, is_open as review_pane_is_open, is_pending as review_pane_is_pending,
     panel_thread as review_panel_thread, receive_event as review_pane_event,
-    sweep as sweep_review_panes, ReviewPane,
+    sweep as sweep_review_panes,
 };
 
 // ---------------------------------------------------------------- shared drafts and pending list
