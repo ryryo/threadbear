@@ -37,7 +37,7 @@ export const ForkCapability = {
 // the features they already know during a rolling upgrade. This is not the
 // upstream API version and must never be incremented again.
 export const LEGACY_API_VERSION = 140;
-export const UPSTREAM_API_VERSION = 130;
+export const UPSTREAM_API_VERSION = 133;
 
 export type BackendAdvertisement = {
   apiVersion?: unknown;
