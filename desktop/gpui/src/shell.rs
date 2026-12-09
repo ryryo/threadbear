@@ -1122,10 +1122,7 @@ impl Threadbear {
         self.remember_home_tabs(&layout, cx);
         self.prune_preview_panels(&layout, cx);
         self.review_panels_layout_changed(&layout, cx);
-        if !self.thread_panels.switching_context
-            && self.tasks.active_drawer.is_some()
-            && !layout.contains(TASK_DETAIL)
-        {
+        if self.tasks.active_drawer.is_some() && !layout.contains(TASK_DETAIL) {
             if let Some((pid, _)) = self.tasks.active_drawer.take() {
                 self.tasks.selected.remove(&pid);
             }

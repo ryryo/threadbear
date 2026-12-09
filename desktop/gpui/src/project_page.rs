@@ -5,11 +5,11 @@
 // state and notes with Edit, in a box with Save and Cancel. Archive, parts,
 // merge and delete are in the bar's ... menu.
 use crate::app::Threadbear;
-use crate::icons;
 use crate::projects::{project_icon, ProjectAction, ProjectSubView};
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::spinner::Spinner;
 use crate::style::{self, px};
+use crate::{icons, now_ms};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, StyledExt as _};
 use gpui_kit::prelude::*;

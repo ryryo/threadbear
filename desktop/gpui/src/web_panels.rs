@@ -437,9 +437,7 @@ pub(crate) fn init(cx: &mut App) {
     // the runtime changes.
     // ⌘C and the like while a page has the keyboard are the page's.
     cx.intercept_keystrokes(|event, window, cx| {
-        if edit_key(&event.keystroke, cx)
-            || browser_navigation_key(&event.keystroke, window, cx)
-        {
+        if edit_key(&event.keystroke, cx) || browser_navigation_key(&event.keystroke, window, cx) {
             cx.stop_propagation();
         }
     })

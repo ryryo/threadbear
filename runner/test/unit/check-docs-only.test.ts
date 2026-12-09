@@ -44,6 +44,7 @@ function checkout() {
   put('runner/node_modules/.keep', '');
   put('runner/test/helpers/clean-env.ts', '');
   put('runner/test/unit/ok.test.ts', testFile('ok'));
+  put('runner/test/deploy/run.sh', '');
   for (const name of ['agents-md', 'experiment-docs', 'forking-doc', 'parity', 'machine-docs', 'protocol-split', 'runner-access']) {
     put(`runner/test/unit/${name}.test.ts`, testFile(name));
   }
@@ -69,6 +70,7 @@ function checkout() {
   put('scripts/build-bot-create-panel.mjs', '');
   put('scripts/i18n-check.ts', '');
   put('scripts/i18n.test.ts', "import { test } from 'node:test';\ntest('ok', () => {});\n");
+  put('scripts/unused-exports.mjs', '');
   put('desktop/.keep', '');
   put('ios/ThreadbearKit/.keep', '');
   put('bin/swift', '#!/bin/bash\n', 0o755);

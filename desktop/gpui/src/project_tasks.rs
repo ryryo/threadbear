@@ -962,7 +962,7 @@ impl Threadbear {
                     .selected
                     .insert(project_id.to_owned(), id.clone());
                 self.tasks.active_drawer = Some((project_id.to_owned(), id));
-                self.dock_thread_tab(crate::shell::TASK_DETAIL, None, cx);
+                self.open_home_tab(crate::shell::TASK_DETAIL, cx);
             }
             None => {
                 self.tasks.selected.remove(project_id);

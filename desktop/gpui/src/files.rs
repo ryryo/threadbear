@@ -3312,17 +3312,12 @@ impl Threadbear {
 
     /// One file or folder panel's tab becomes another's, in the same place
     /// and still following its thread. The old one's state goes when the
-    /// dock no longer has it (`thread_tabs_layout_changed`).
+    /// dock no longer has it (`prune_preview_panels`).
     fn swap_preview_panel(&mut self, old_panel: &str, new_panel: &str, cx: &mut Context<Self>) {
-        if let Some(home) = self.thread_panels.thread_tabs.remove(old_panel) {
-            self.thread_panels
-                .thread_tabs
-                .insert(new_panel.to_owned(), home);
-        }
         self.dock
             .update(cx, |m, cx| m.rename(old_panel, new_panel, cx));
         let layout = self.dock.read(cx).layout().clone();
-        self.save_thread_pane_store(&layout, cx);
+        self.remember_home_tabs(&layout, cx);
         cx.notify();
     }
 
