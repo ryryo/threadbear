@@ -817,6 +817,8 @@ Team. The Runner binds the selection to the current panel and both memory
 revisions, then publishes the destination before removing the source. A moved
 note retains its ID and history in both scopes.
 
+### Managed note backups
+
 On an owning Runner with a compatible supervisor,
 `bots.status` advertises `managedMemoryRestore`. The owner can list the
 Runner’s staged backup IDs and saved times with `bots.memory.backups`.
