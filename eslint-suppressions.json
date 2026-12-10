@@ -1,9 +1,4 @@
 {
-  "convex/botWorkspaceMoves.ts": {
-    "mikecann-lint/no-filter-after-take": {
-      "count": 1
-    }
-  },
   "convex/boxMachine.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
@@ -103,7 +98,7 @@
       "count": 4
     },
     "mikecann-lint/no-filter-after-take": {
-      "count": 4
+      "count": 1
     }
   },
   "convex/projectHeads.ts": {
@@ -180,7 +175,7 @@
   },
   "convex/sync.ts": {
     "@convex-dev/explicit-table-ids": {
-      "count": 109
+      "count": 108
     },
     "@convex-dev/no-collect-in-query": {
       "count": 15
@@ -375,7 +370,7 @@
   },
   "runner/test/helpers/convex-memory.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 26
+      "count": 25
     }
   },
   "runner/test/helpers/fake-acp-agent.mjs": {

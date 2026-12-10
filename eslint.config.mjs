@@ -79,11 +79,10 @@ export default [
     // projects.state is free text a project's threads write about where it
     // stands; threadIndex.status and threadIndex.waitState mirror what the
     // runner reports for a thread (its own lifecycle, in runner/), so another
-    // Mac can sort it the same way. botWorkerJobs.state mirrors the job
-    // lifecycle a Bot's worker runner drives (convex/botWorkerGrants.ts).
+    // Mac can sort it the same way.
     files: ["convex/**"],
     rules: {
-      "mikecann-lint/status-on-state-machine": ["error", { ignore: ["projects.state", "threadIndex.status", "threadIndex.waitState", "botWorkerJobs.state"] }],
+      "mikecann-lint/status-on-state-machine": ["error", { ignore: ["projects.state", "threadIndex.status", "threadIndex.waitState"] }],
     },
   },
   {
