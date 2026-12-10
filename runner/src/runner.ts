@@ -91,7 +91,7 @@ import { decidingWindows, MIN_ROOM_PERCENT, pickAccount as pickByRoom, type Usag
 import { FUNDED_DETAIL } from './adapters/acp/grok-billing.ts';
 import { outOfUsage } from './adapters/acp/connection.ts';
 import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from './config.ts';
-import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts } from './pools.ts';
+import { UNKNOWN_WAIT_MS, limitWhy, loginOk, nextLogin, pickInPool, poolAccounts } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
 import { isDirectory } from './fsutil.ts';
@@ -1575,8 +1575,10 @@ export class Runner {
         retry = this.retriesModelProbe(account);
         this.log.warn('could not read the model list', { accountId: account.id, error: String(e) });
         // Tried again later, not left unknown for good.
-        this.probed.delete(account.id);
-        this.probeRetryAt.set(account.id, this.clock.now() + MODEL_LIST_RETRY_MS);
+        if (!retry && account.provider !== 'codex' && account.provider !== 'antigravity') {
+          this.probed.delete(account.id);
+          this.probeRetryAt.set(account.id, this.clock.now() + MODEL_LIST_RETRY_MS);
+        }
       } finally {
         timer?.cancel();
         if (this.accounts.get(account.id)?.configDir === account.configDir) {

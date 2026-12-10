@@ -1245,7 +1245,7 @@ async function main(): Promise<void> {
     const n = await boxProcs.stopOthers();
     if (n) log.info("box: stopped the box's other processes for its save", { killed: n });
   };
-  const saveBox = async (threadId: string) => {
+  const saveBox = async (threadId: string): Promise<{ bytes: number; leftOut?: string[] }> => {
     if (!box || !boxPost || !saveHold || threadId !== box.secrets.threadId) throw new Error("That isn't this box's thread.");
     // A degraded box saves nothing: what it has may be all there is of the work.
     if (box.broken) throw new Error(`This box can't save its thread: ${box.broken}`);
@@ -1381,7 +1381,7 @@ async function main(): Promise<void> {
   const requireMirrorThread = (id: string) => {
     if (privateBotThread(id)) throw new RpcError(ErrorCode.threadNotFound, `Thread not found: ${id}`);
   };
-  const sync = new ConvexSync({
+  const sync: ConvexSync = new ConvexSync({
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
     use: new ConvexUseTally({ home: cfg.home }),
     key: syncKey,

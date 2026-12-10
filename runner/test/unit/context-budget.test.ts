@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildThreadbearTools, guidePath, serverInstructions, type ThreadControl } from '../../src/threadbear-mcp.ts';
+import { buildThreadbearTools, guidePath, serverInstructions, type AppRestartControl, type ProjectControl, type ScheduleControl, type ThreadControl } from '../../src/threadbear-mcp.ts';
 import { z } from 'zod';
 import { NAMESPACE_DESCRIPTION, toolGuidance, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { worktreeInstructions } from '../../src/worktrees.ts';
@@ -41,7 +41,7 @@ function stub<T extends object>(): T {
   return new Proxy({}, { get: () => () => undefined }) as T;
 }
 function tools(provider: 'claude' | 'codex', oneReply: boolean): ToolDefinition[] {
-  return buildThreadbearTools(stub<ThreadControl>(), SELF, () => 0, stub(), stub(), stub(), {
+  return buildThreadbearTools(stub<ThreadControl>(), SELF, () => 0, stub<ScheduleControl>(), stub<ProjectControl>(), stub<AppRestartControl>(), {
     provider,
     oneReply: () => oneReply,
     bulletReplies: () => true,

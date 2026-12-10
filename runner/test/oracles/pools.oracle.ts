@@ -11,7 +11,7 @@
  * nextLogin(pool, accounts, { accountId, provider }, now, dryUntil)
  * // → same-provider main → same-provider backup → other-provider main → other-provider backup → roomWait
  * blockedUntil(account, now, 'Quota resets in UTC. Your limit will reset in 2 hours!')
- * // → max future exhausted main-window reset, else now + 2h (order-independent over usage.windows)
+ * // → max future exhausted main-window (5-hour, daily or weekly) reset, else now + 2h (order-independent over usage.windows)
  * backAt(blockedAccount, now, dryUntil)
  * // → never undefined and never < dryUntil when dryUntil > now and not signedOut/planEnded
  * toShared(fromShared(shared, accounts, runnerId), shared, accounts, runnerId)
@@ -47,7 +47,8 @@
  *    and `roomWait` fallback.
  * 2. For every account, clock `now`, optional `dryUntil`, and error message,
  *    `blockedUntil` and `backAt` are invariant to `usage.windows` order;
- *    `blockedUntil` uses the maximum future reset of exhausted main windows;
+ *    `blockedUntil` uses the maximum future reset of exhausted main (5-hour,
+ *    daily or weekly) windows;
  *    `backAt` on a blocked active account with `dryUntil > now` never returns
  *    `undefined` or `< dryUntil`; and `parseResetIn` accepts trailing `!` and
  *    non-duration `, ...` clauses and skips earlier non-duration `resets in`
@@ -104,7 +105,7 @@ import {
 } from '../../src/pools.ts';
 
 // Independent contract constants (never imported at runtime from production).
-const MODEL_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity'];
+const MODEL_PROVIDERS = ['claude', 'codex', 'cursor', 'opencode', 'grok', 'antigravity', 'devin'] as const satisfies readonly Provider[];
 const MODEL_PROVIDER_NAMES: Record<Provider, string> = {
   claude: 'Claude',
   codex: 'Codex',
@@ -112,8 +113,9 @@ const MODEL_PROVIDER_NAMES: Record<Provider, string> = {
   opencode: 'OpenCode',
   grok: 'Grok',
   antigravity: 'Gemini',
+  devin: 'Devin',
 };
-const MODEL_ACP_ACCOUNT_IDS: readonly string[] = ['cursor-main', 'opencode-main', 'grok-main', 'antigravity-main'];
+const MODEL_ACP_ACCOUNT_IDS: readonly string[] = ['devin-main', 'opencode-main', 'cursor-main', 'grok-main', 'antigravity-main'];
 const MODEL_MIN_ROOM_PERCENT = 1;
 const MODEL_UNKNOWN_WAIT_MS = 30 * 60_000;
 const MODEL_WAIT_SLACK_MS = 60_000;
@@ -137,7 +139,7 @@ function modelIsBackup(pool: Pool, account: Account): boolean {
 }
 
 function modelMainWindows(a: Account): UsageWindow[] {
-  return (a.usage?.windows ?? []).filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
+  return (a.usage?.windows ?? []).filter((w) => w.kind === 'five_hour' || w.kind === 'daily' || w.kind === 'weekly');
 }
 
 function modelAccountRoom(a: Account): number | undefined {
@@ -582,7 +584,7 @@ oracleProperty({
   law: {
     statement:
       'For every pool and eligibility state, pickInPool and nextLogin never pick an excluded, signed-out, plan-ended, blocked, or sub-1%-room login; pickInPool respects main-before-backup, healthy current stickiness, soonest future weekly reset, highest room, prefer, and unknown-room fallback; and nextLogin picks same-provider main, same-provider backup, other-provider main in pool order, other-provider backup in pool order, else roomWait.',
-    authority: `runner/src/pools.ts, runner/test/unit/pools.test.ts, and ${AUTHORITY}`,
+    authority: `runner/src/pools.ts, runner/test/unit/pools.test.ts, docs/guide.md "Usage", and ${AUTHORITY}`,
     limits:
       'Does not prescribe healthy backup current stickiness when a same-provider main login is also eligible, nor roomWait behavior when the departing login still has a stale loginOk reading.',
   },
@@ -1310,8 +1312,8 @@ oracleProperty({
   owns: ['src/pools.ts#blockedUntil', 'src/pools.ts#backAt', 'src/pools.ts#parseResetIn'],
   law: {
     statement:
-      'For every account, clock now, optional dryUntil, and message: blockedUntil and backAt are invariant to usage.windows order; blockedUntil uses max future exhausted main-window reset, else now + parseResetIn(message), else tightest main-window future reset, else now + 30m; backAt on a blocked active account with dryUntil > now never returns undefined or < dryUntil; and parseResetIn handles trailing punctuation/clauses and skips earlier non-duration resets-in clauses while clamping positive durations to [1m, 7d].',
-    authority: `runner/src/pools.ts, runner/test/unit/pools.test.ts, and ${AUTHORITY}`,
+      'For every account, clock now, optional dryUntil, and message: blockedUntil and backAt are invariant to usage.windows order; blockedUntil uses max future exhausted main-window (5-hour, daily or weekly) reset, else now + parseResetIn(message), else tightest main-window future reset, else now + 30m; backAt on a blocked active account with dryUntil > now never returns undefined or < dryUntil; and parseResetIn handles trailing punctuation/clauses and skips earlier non-duration resets-in clauses while clamping positive durations to [1m, 7d].',
+    authority: `runner/src/pools.ts, runner/test/unit/pools.test.ts, docs/guide.md "Usage", and ${AUTHORITY}`,
     limits: 'Does not cover locale-dependent prose formatting in limitWhy or roomWord.',
   },
   histories: {

@@ -455,7 +455,10 @@ export async function threadOfSocket(sock: PeerSocket, deps: PeerDeps): Promise<
     pids = holders.filter((p) => p !== process.pid);
     // Only the runner itself: its own connection, the owner's.
     if (pids.length === 0) return deps.includeOwnerPids ? { kind: 'owner', pids: [process.pid] } : OWNER_PEER;
-    if (!(windows && !deps.lsof)) table = await deadline((deps.table ?? (platform === 'linux' ? () => procTable(deps.procRoot) : psTable))(), ms);
+    if (!(windows && !deps.lsof)) {
+      const readTable: () => Promise<ProcRow[]> = deps.table ?? (platform === 'linux' ? () => procTable(deps.procRoot) : psTable);
+      table = await deadline(readTable(), ms);
+    }
     // One that isn't in the process table has gone, or the table missed
     // it: either way its parents can't be walked.
     const live = new Set(table.map((r) => r.pid));
@@ -778,7 +781,8 @@ export async function ownThreadMarks(deps: { env?: NodeJS.ProcessEnv; platform?:
   const envOf = deps.envOf ?? realEnvsOf(platform, undefined, LOOKUP_MS);
   if (!envOf) return { keys, ids, jobs };
   try {
-    const table = await deadline((deps.table ?? (platform === 'linux' ? () => procTable() : platform === 'win32' ? async () => parseProcesses(await win32Helper().ask('processes')) : psTable))(), LOOKUP_MS);
+    const readTable: () => Promise<ProcRow[]> = deps.table ?? (platform === 'linux' ? () => procTable() : platform === 'win32' ? async () => parseProcesses(await win32Helper().ask('processes')) : psTable);
+    const table = await deadline(readTable(), LOOKUP_MS);
     const pids = lookedAtLoosely(deps.self ?? process.pid, table);
     const envs = await deadline(envOf(pids), LOOKUP_MS);
     for (const text of envs.values()) add(text);

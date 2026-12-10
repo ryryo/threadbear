@@ -5053,7 +5053,6 @@ mod tests {
         assert_eq!(row.part, None);
     }
 
-
     fn row_with_stats(account: Account, stats: Option<&Stats>, now: i64) -> LoginRow {
         let accounts = [account];
         cards(&[], &accounts, stats, true, now, &zone())
