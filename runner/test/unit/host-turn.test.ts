@@ -150,7 +150,7 @@ test('waiting for the check lock says why once without printing every failed loc
 test('a broken lock path still reports its error rather than looking like a busy host', { skip }, async (t) => {
   const h = host(t);
   fs.symlinkSync(path.join(h.base, 'missing', 'lock'), path.join(h.base, 'lock'));
-  const run = h.turn('first', 'now', 'broken');
+  const run = h.turn('first', 'now', 'broken', { ...process.env, LC_ALL: 'C' });
   const code = await run.done;
   assert.notEqual(code, 0);
   assert.notEqual(code, 75);
