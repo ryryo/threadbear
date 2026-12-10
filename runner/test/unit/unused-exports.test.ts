@@ -185,6 +185,18 @@ test('a test that loads a file by a path it works out still counts: import(path.
   ]);
 });
 
+
+test('pinned vendored ports keep their users counted but their own export surface is not reported', () => {
+  const found = scan({
+    'runner/src/bots/ported/memory-entries.js': "export const DEAD = 1;\nexport const usedElsewhere = 2;\nimport { coreHelper } from '../core.ts';\nconsole.log(coreHelper);\n",
+    'runner/src/bots/profile-panel/characters.mjs': 'export const ALSO_DEAD = 1;\n',
+    'runner/src/bots/core.ts': 'export const coreHelper = 1;\n',
+    'runner/src/bots/user.ts': "import { usedElsewhere } from './ported/memory-entries.js';\nconsole.log(usedElsewhere);\n",
+  });
+  assert.deepEqual(keys(found.unused), []);
+  assert.deepEqual(keys(found.testOnly), []);
+});
+
 test('an export only test files import is reported apart, not as unused', () => {
   const found = scan({
     'runner/src/a.ts': 'export function inner() {}\nexport function both() {}\nexport function dead() {}\ninner();\n',

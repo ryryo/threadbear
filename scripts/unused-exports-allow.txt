@@ -431,7 +431,6 @@ runner/src/protocol.ts:Envelope
 runner/src/protocol.ts:HookTell
 runner/src/protocol.ts:HookTrigger
 runner/src/protocol.ts:LooseEndKind
-runner/src/protocol.ts:PERMISSION_MODES
 runner/src/protocol.ts:PERSISTED_TYPES
 runner/src/protocol.ts:PanelKind
 runner/src/protocol.ts:PatchSource
@@ -613,7 +612,6 @@ runner/src/sync.ts:MESSAGE_BATCH
 runner/src/sync.ts:MOVES_API_VERSION
 runner/src/sync.ts:MOVE_LOOKUP_API_VERSION
 runner/src/sync.ts:MessageButton
-runner/src/sync.ts:PHONE_VIDEOS_API_VERSION
 runner/src/sync.ts:POOL_BACKUPS_API_VERSION
 runner/src/sync.ts:POOL_PINS_API_VERSION
 runner/src/sync.ts:PROJECT_TASKS_API_VERSION
@@ -785,58 +783,3 @@ web/src/turns.ts:WokeTask
 web/src/turns.ts:group
 web/src/turns.ts:isReviewMessage
 web/src/turns.ts:replyIndexes
-
-# DS-Bot source fidelity and build-time imports in this fork.
-runner/src/bots/ported/memory-entries.js:DENIED  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:GONE  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:INDEX  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:REVIEW_MEMORY_MAX  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:ROUTED  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:WINDOW_SHARE  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:fitWindow  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:promptEntry  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:reviewEntries  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-entries.js:topicAbout  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-pending.js:PENDING_FILE  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-pending.js:relativePath  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-search.js:entryWords  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/memory-search.js:pickRecalled  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/mentions.js:ALL_WORDS  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/mentions.js:USER_NAMES  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/mentions.js:referenceSpans  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/ported/mentions.js:speakerOf  # byte-identical upstream DS-Bot port pinned by ported-memory.test.ts manifest mode A
-runner/src/bots/profile-panel/avatar-editor.mjs:CharacterGrid  # CharacterGrid export surface pinned byte-for-byte by ported-memory.test.ts
-runner/src/bots/profile-panel/avatar-library.mjs:importPhotos  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/avatar-library.mjs:loadLibrary  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:DEFAULT_COLORS  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:DEFAULT_MASK  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:DEFAULT_SHAPES  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:FALLBACK_SHAPE  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:MAIN_LOOK  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:colorOf  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:defaultColor  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:defaultShape  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:isColor  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:maskCache  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/characters.mjs:maskOf  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/create-agent-routes.mjs:badgeOf  # imported through the esbuild baseline-client alias in scripts/bot-browser-adapter.mjs
-runner/src/bots/profile-panel/create-agent-routes.mjs:logoOf  # imported through the esbuild baseline-client alias in scripts/bot-browser-adapter.mjs
-runner/src/bots/profile-panel/create-panel-api.mjs:call  # imported through the esbuild baseline-client alias in scripts/bot-browser-adapter.mjs
-runner/src/bots/profile-panel/inks.mjs:ACCENT_INKS  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/inks.mjs:inkText  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/inks.mjs:luminance  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:QUICK_EDGES  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:SPRING_GLIDE  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:SPRING_LEAD  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:SPRING_LIST  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:SPRING_SHAPE  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:SPRING_STRETCH  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:SPRING_TRAIL  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:effectsTier  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:noHover  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:springEasing  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:stepMenuFocus  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:useFlip  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:useMorph  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:useViewport  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
-runner/src/bots/profile-panel/motion.mjs:viewBottom  # upstream-equivalent DS-Bot port pinned whole-file by ported-memory.test.ts
