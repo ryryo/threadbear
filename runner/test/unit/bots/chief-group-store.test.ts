@@ -97,7 +97,7 @@ test('Chief refuses invalid ownership and widened drafts, and checks protection 
   const { store, draft, proof, repo, writer, otherTeam } = setup(t);
   const input = proof();
   for (const changed of [{ workspaceId: randomUUID() }, { ownerRunnerId: 'other' }, { epoch: 2 }, { teamId: otherTeam.id }]) {
-    assert.throws(() => store.createChiefGroup(draft, { ...input, ...changed }, 1, protect), /owner|team/i);
+    assert.throws(() => store.createChiefGroup(draft, { ...input, ...changed }, 1, protect), /identity|team/i);
   }
   for (const changed of [{ adminId: writer.id }, { mode: 'everyone' as const }, { ceiling: 'auto' as const },
     { folder: '/not-a-group-folder' }, { title: ' ' }, { memberIds: [draft.adminId] }, { memberIds: [draft.adminId, draft.adminId] }]) {
