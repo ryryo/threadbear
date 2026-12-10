@@ -51,7 +51,7 @@ import type { Notification } from './runner.ts';
 import type { RemoteThread, RemoteThreads } from './thread-index.ts';
 import type { Download, Post, Subscribe, Upload } from './sync.ts';
 import { picturesSaid, withoutCountLine } from './pictures.ts';
-import { EFFORT_LEVELS, ErrorCode, RpcError, isEffortLevel, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
+import { EFFORT_LEVELS, ErrorCode, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
 
@@ -116,6 +116,10 @@ const MAX_PICTURES = 6;
 // one drops them and sends the words alone. sync.ts RELAY_PICTURES_API_VERSION,
 // not imported so this module doesn't load the whole sync.
 const PICTURES_API = 63;
+// The backend that keeps an agent's mark on a send (convex/relay.ts
+// commandArgs, `by: "agent"`); an older one drops it, and that runner takes
+// the words as Mike's.
+const AGENT_SEND_API = 134;
 // From this one a thread's rows can include a login's notes (role "note"),
 // for a runner that asks: one from before would draw a note as a tool call
 // and take the last turn's card away, so the backend leaves them out
@@ -2032,6 +2036,15 @@ export class Relay {
         return this.heldBody(w, num(p.seq));
       case 'threads.send': {
         const text = typeof p.text === 'string' ? p.text : '';
+        // An agent's (rpc-gate.ts marks a thread's own send notOwner, with
+        // the ceiling it reaches and what holds it back): said to that
+        // runner too, which else takes the words as Mike's own. Never with
+        // answers to a card, which only his apps send.
+        const agent = p.notOwner === true;
+        if (agent) this.needsBackend(w, AGENT_SEND_API, "An agent's message to a thread");
+        const whose = agent
+          ? { by: 'agent', ...(isPermissionMode(p.ceiling) ? { ceiling: p.ceiling } : {}), ...(typeof p.outside === 'string' && p.outside ? { outside: p.outside.slice(0, 40) } : {}) }
+          : Array.isArray(p.answers) && p.answers.length ? { answers: p.answers } : {};
         const started = this.deps.clock.now();
         const pageComments = backendHasForkCapability(this.src().backend ?? this.src().apiVersion ?? 0, ForkCapability.pageComments)
           ? pageCommentsInText(p.pageComments, text, Array.isArray(p.images) ? p.images.length : 0) : undefined;
@@ -2041,7 +2054,7 @@ export class Relay {
         // that no longer has the thread).
         const to = w.runnerId;
         const r = await this.withPictures(to, p.images, started, (images) =>
-          this.command(to, threadId, 'send', { text, ...(pageComments ? { pageComments } : {}), ...(Array.isArray(p.answers) && p.answers.length ? { answers: p.answers } : {}), ...(images.length ? { images } : {}) }, images.length ? { settleBy: started + REPLY_BUDGET_MS } : {}),
+          this.command(to, threadId, 'send', { text, ...whose, ...(!agent && pageComments ? { pageComments } : {}), ...(images.length ? { images } : {}) }, images.length ? { settleBy: started + REPLY_BUDGET_MS } : {}),
         );
         // Not taken in TAKE_MS: it waits in the backend for that runner.
         return { turnId: '', ...(r.state === 'pending' ? { queued: true } : {}) };
