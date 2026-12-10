@@ -6,9 +6,9 @@
 import { pageComments } from './pageComments';
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
-import { botScheduleInterval, botScheduleRevision, botScheduleTarget } from './botScheduleValues';
-import { botNoteReceipt, botWorkspaceProjection } from './botWorkspaceValues';
-import { botWorkerGrant, botWorkerResult } from './botWorkerValues';
+import { botScheduleInterval, botScheduleTarget } from './botScheduleValues';
+import { botWorkspaceProjection } from './botWorkspaceValues';
+import { deprecatedBotTables } from './deprecatedBotTables';
 import { machineTimers } from '@convex-dev/state-machines';
 import { commandStateV } from './commandStates';
 import { moveStateV } from './moveStates';
@@ -993,81 +993,23 @@ export const appSchema = defineSchema({
     // this index is too: about the size of the text, tens of MB at most.
     .searchIndex('search_text', { searchField: 'text' }),
 
-  // What the phone asks a runner to do (step 3). The owning runner takes
-  // pending ones for its runnerId (or "any"), applies them through the
-  // same code the Mac app uses, and marks them done or failed.
-  botWorkerTargets: defineTable({
-    runnerId: v.string(), startedAt: v.string(), sealingKey: v.string(),
-  }).index('by_runnerId', ['runnerId']),
-
-  botWorkerJobs: defineTable({
-    ...botWorkerGrant.fields,
-    ownerRunnerId: v.string(), fingerprint: v.string(), commandId: v.id('commands'),
-    state: v.union(v.literal('queued'), v.literal('running'), v.literal('done')),
-    attempt: v.optional(v.string()), result: v.optional(botWorkerResult),
-  }).index('by_request', ['workspaceId', 'requestId'])
-    .index('by_workerThread', ['workerThread'])
-    .index('by_source', ['workspaceId', 'threadId'])
-    .index('by_workspace_state', ['workspaceId', 'state', 'expiresAt']),
-
-  botWorkspaceOwners: defineTable({
-    workspaceId: v.string(), ownerRunnerId: v.string(), epoch: v.number(),
-    noteErasureRevision: v.optional(v.number()),
-    retiredSourcesCovered: v.optional(v.number()),
-    transfer: v.optional(v.object({
-      moveId: v.string(), sourceRunnerId: v.string(), targetRunnerId: v.string(), epoch: v.number(), checksum: v.string(),
-      bytes: v.number(), parts: v.number(), sealedChecksum: v.string(), stored: v.number(),
-      threadIds: v.array(v.string()),
-      schedules: v.optional(v.array(botScheduleRevision)),
-      state: v.union(v.literal('staged'), v.literal('claimed'), v.literal('cancelled')),
-    })),
-  }).index('by_workspaceId', ['workspaceId']).index('by_owner', ['ownerRunnerId'])
-    .index('by_bot_target', ['transfer.targetRunnerId', 'transfer.state']),
-
-  botWorkspaceParts: defineTable({
-    workspaceId: v.string(), moveId: v.string(), index: v.number(), data: v.string(),
-  }).index('by_part', ['workspaceId', 'moveId', 'index']),
-
-  botWorkspaceMoveCancellations: defineTable({
-    workspaceId: v.string(), moveId: v.string(), sourceRunnerId: v.string(), targetRunnerId: v.string(), epoch: v.number(),
-  }).index('by_move', ['workspaceId', 'moveId']),
-
-  botWorkspaceRetiredSources: defineTable({
-    workspaceId: v.string(), moveId: v.string(), sourceRunnerId: v.string(), epoch: v.number(),
-  }).index('by_workspace_epoch', ['workspaceId', 'epoch']).index('by_move', ['workspaceId', 'moveId']),
-
-  botWorkspaceRetiredNoteReceipts: defineTable({
-    erasureId: v.id('botWorkspaceErasedNotes'), epoch: v.number(),
-  }).index('by_erasure_epoch', ['erasureId', 'epoch']),
-
   botWorkspaces: defineTable({
     runnerId: v.string(),
     workspace: botWorkspaceProjection,
   }).index('by_runnerId', ['runnerId']),
 
-  // A note ID is local to its scope. Keep the erasure after a Runner move
-  // and after its corresponding command receipts have aged out.
-  botWorkspaceErasedNotes: defineTable({
-    workspaceId: v.string(), kind: v.union(v.literal('bot'), v.literal('group')), scopeId: v.string(), entryId: v.string(),
-    revision: v.optional(v.number()),
-    retiredSourceReceipts: v.optional(v.number()),
-    receiptCursor: v.optional(v.string()), receiptsDone: v.optional(v.literal(true)),
-    legacyReceiptCursor: v.optional(v.string()), legacyReceiptsDone: v.optional(v.literal(true)),
-  }).index('by_scope_entry', ['workspaceId', 'kind', 'scopeId', 'entryId']),
+  ...deprecatedBotTables,
 
-  botNoteDraftCopies: defineTable({
-    tokenId: v.id('tokens'), storeId: v.string(), workspaceId: v.string(), kind: v.union(v.literal('bot'), v.literal('group')),
-    scopeId: v.string(), entryId: v.string(), confirmed: v.optional(v.literal(true)),
-  }).index('by_store_target', ['tokenId', 'storeId', 'workspaceId', 'kind', 'scopeId', 'entryId'])
-    .index('by_store_pending', ['tokenId', 'storeId', 'confirmed'])
-    .index('by_target_pending', ['workspaceId', 'kind', 'scopeId', 'entryId', 'confirmed']),
-
+  // What the phone asks a runner to do (step 3). The owning runner takes
+  // pending ones for its runnerId (or "any"), applies them through the
+  // same code the Mac app uses, and marks them done or failed.
   commands: defineTable({
     runnerId: v.string(), // or "any"
     threadId: v.optional(v.string()),
     // interrupt and call (API 44) come only from the main Mac's runner (relay.ts queueCommand).
     // save only from the backend, for a thread's box before it sleeps (boxService.ts askToSave).
-    // quickAsk is legacy (retained so existing rows still validate on deploy).
+    // quickAsk and botWorker are legacy (retained so existing rows still validate
+    // on deploy). No new botWorker command is written; runners fail legacy rows closed.
     kind: v.union(v.literal('send'), v.literal('respond'), v.literal('update'), v.literal('create'), v.literal('page'), v.literal('share'), v.literal('quickAsk'), v.literal('interrupt'), v.literal('call'), v.literal('schedule'), v.literal('picture'), v.literal('press'), v.literal('slashCommands'), v.literal('designReviews'), v.literal('respondReview'), v.literal('save'), v.literal('botProfileEdit'), v.literal('botDeviceAction'), v.literal('botWorker')),
     args: v.any(),
     // The phone or browser token that queued it (phone.ts queue), so only that
@@ -1099,10 +1041,10 @@ export const appSchema = defineSchema({
     // it shows as failed, and its runner's late finish still says how it went.
     lapsedAt: v.optional(v.number()),
     resultThreadId: v.optional(v.string()), // for create, once it lands
-    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Immutable Bot note identity is indexed across every command state and absent on other commands.
-    botNote: v.optional(botNoteReceipt),
-    // eslint-disable-next-line machines/no-optional-on-machine-tables -- The receipt format is fixed on admission and indexed after the command arguments have been discarded.
-    botDeviceReceiptVersion: v.optional(v.literal(1)),
+    // Legacy cross-device Bot note-erasure metadata. No new command writes it,
+    // but permissive optional fields keep any existing production rows valid.
+    botNote: v.optional(v.any()),
+    botDeviceReceiptVersion: v.optional(v.number()),
     result: v.optional(v.string()), // a call's answer as JSON text (API 44), from an allow-listed method (relay.ts CALLS); a slashCommands list (API 62); a design review for the phone (API 86)
     // What it wakes of a sleeping box (boxHooks.ts wakeLevelOf): 1 an asleep
     // one, 2 an archived one too. None for a box's own save.
@@ -1113,8 +1055,6 @@ export const appSchema = defineSchema({
     .index('by_state', ['state'])
     // phone:waiting (API 57): a thread's messages its runner hasn't taken yet.
     .index('by_thread_state', ['threadId', 'state'])
-    .index('by_bot_note_scope', ['botNote.workspaceId', 'botNote.scope.kind', 'botNote.scope.id'])
-    .index('by_device_receipt_version', ['kind', 'botDeviceReceiptVersion'])
     // sync:dropSenderCommands: what a revoked phone or browser left waiting (Daybreak 242).
     .index('by_issuer_state', ['issuerTokenId', 'state'])
     // pruneOld: finished ones by when they finished.
@@ -1132,8 +1072,10 @@ export const appSchema = defineSchema({
   // (moveClaim) is the one mutation where the thread changes hands.
   threadMoves: defineTable({
     moveId: v.string(),
-    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Workspace membership is metadata for the whole Thread move, independent of its state.
-    botWorkspaceMove: v.optional(v.string()),
+    // Legacy Bot workspace-transfer marker. No new move writes it; permissive
+    // metadata keeps any existing production row valid and lets normal move
+    // handling keep those legacy rows out of the ordinary move flow.
+    botWorkspaceMove: v.optional(v.any()),
     threadId: v.string(),
     from: v.string(),
     to: v.string(),
