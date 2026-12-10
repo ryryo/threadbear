@@ -15,7 +15,6 @@ struct InboxView: View {
     @State private var renameTarget: PhoneThread?
     @State private var query = ""
     @State private var olderArchived: [PhoneThread] = []
-    @State private var hasBotWorkspace = false
     /// Settings pushed at launch (`-ThreadbearSettings`, for screenshots).
     @State private var settingsOpen = false
     /// A thread started from the sheet that's ready before the sheet's gone,
@@ -126,17 +125,6 @@ struct InboxView: View {
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
                 // The phone has only the newest 100 archived threads, so Convex
                 // looks through the rest, once typing pauses.
-                .task(id: "\(model.apiVersion ?? -1):\(model.hasForkCapability(ForkBackendCapability.botWorkspaceProjection))") {
-                    hasBotWorkspace = false
-                    guard model.hasForkCapability(ForkBackendCapability.botWorkspaceProjection), let backend = model.backend else { return }
-                    do {
-                        for try await available in backend.botWorkspaceAvailable() {
-                            hasBotWorkspace = available
-                        }
-                    } catch {
-                        hasBotWorkspace = false
-                    }
-                }
                 .task(id: query) {
                     olderArchived = []
                     let text = query.trimmingCharacters(in: .whitespaces)
@@ -154,10 +142,6 @@ struct InboxView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
                             NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gear") }
-                            if hasBotWorkspace {
-                                NavigationLink { DeviceBotsView() } label: { Label("Bots", systemImage: "person.2") }
-                            }
-
                             if model.isFake {
                                 Button { model.leaveDemo() } label: {
                                     Label("Leave the demo", systemImage: "rectangle.portrait.and.arrow.right")

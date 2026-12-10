@@ -7,7 +7,7 @@ import ThreadbearKit
 // Inbox's top bar.
 
 extension AppModel {
-    var hasProjectTasks: Bool { isFake || BackendCompatibility.hasUpstreamApi(apiVersion ?? 0, BackendCompatibility.projectTasksAPIVersion) }
+    var hasProjectTasks: Bool { isFake || (apiVersion ?? 0) >= BackendCompatibility.projectTasksAPIVersion }
 
     /// What a task's thread is doing, from the rows this phone has.
     func taskThreadLive(_ threadId: String) -> TaskThreadLive? {

@@ -1007,12 +1007,9 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
 public struct PhoneIdentity: Codable, Sendable, Hashable {
     public var name: String
     @OptionalFlexibleDate public var expiresAt: Date?
-    /// The legacy backend scalar. Missing from backends deployed before there was one.
+    /// The backend's API version (convex/version.ts). Missing from backends
+    /// deployed before there was one.
     public var apiVersion: Int?
-    /// Upstream's exact API version when the backend advertises it.
-    public var upstreamApiVersion: Int?
-    /// This fork's additive backend capabilities when advertised.
-    public var forkCapabilities: [String]?
     /// The backend can't send notifications (a self-hosted one, which the
     /// push relay doesn't reach: docs/self-hosting.md). Missing means it can.
     public var pushOff: Bool?
@@ -1020,38 +1017,12 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
     /// (ThreadSharing.site). Missing from older backends.
     public var site: String?
     public var sendsNotifications: Bool { pushOff != true }
-    public init(name: String, expiresAt: Date?, apiVersion: Int? = nil, upstreamApiVersion: Int? = nil, forkCapabilities: [String]? = nil, pushOff: Bool? = nil, site: String? = nil) {
+    public init(name: String, expiresAt: Date?, apiVersion: Int? = nil, pushOff: Bool? = nil, site: String? = nil) {
         self.name = name
         self._expiresAt = OptionalFlexibleDate(wrappedValue: expiresAt)
         self.apiVersion = apiVersion
-        self.upstreamApiVersion = upstreamApiVersion
-        self.forkCapabilities = forkCapabilities
         self.pushOff = pushOff
         self.site = site
-    }
-
-    /// Exact when advertised, otherwise the conservative upstream floor the legacy scalar proves.
-    public var effectiveUpstreamApiVersion: Int {
-        upstreamApiVersion ?? BackendCompatibility.legacyUpstreamFloor(apiVersion ?? 0)
-    }
-
-    public func hasForkCapability(_ capability: String) -> Bool {
-        BackendCompatibility.forkCapabilities.contains(capability) && forkCapabilities?.contains(capability) == true
-    }
-
-    /// Exact advertised capabilities, or the conservative legacy ones after a
-    /// normal answer from the authenticated fork-only workspace probe. The
-    /// probe also proves `bot.workspaceProjection` itself, even when the
-    /// numeric floor is lower. Failures prove nothing and pass false here.
-    public func resolvedForkCapabilities(botWorkspaceProven: Bool = false, provenCapabilities extra: [String] = []) -> Set<String> {
-        if let advertised = forkCapabilities { return Set(advertised.filter(BackendCompatibility.forkCapabilities.contains)) }
-        let direct = (botWorkspaceProven ? [ForkBackendCapability.botWorkspaceProjection] : []) + extra
-        guard !direct.isEmpty else { return [] }
-        let scalar = apiVersion ?? 0
-        let evidence = direct.compactMap { BackendCompatibility.forkCapabilities.firstIndex(of: $0) }.map { $0 + 1 }.max() ?? 0
-        var resolved = Set(BackendCompatibility.forkCapabilities.prefix(BackendCompatibility.legacyForkFloorWithEvidence(scalar, evidenceCount: evidence)))
-        resolved.formUnion(direct.filter(BackendCompatibility.forkCapabilities.contains))
-        return resolved
     }
 }
 
@@ -1182,74 +1153,9 @@ public enum BackendCompatibility {
     /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
     public static let artifactAccessRequestsAPIVersion = 129
 
-    /// This fork's additive backend capability names, in their numeric-only order.
-    public static let forkCapabilities = [
-        "phone.registerDevice.locale",
-        "bot.scheduleTargets",
-        "bot.workspaceProjection",
-        "bot.workspaceOwnership",
-        "bot.noteErasure",
-        "bot.retiredNoteErasure",
-        "bot.noteDraftErasure",
-        "messages.pageComments",
-        "bot.scheduleIntervals",
-        "bot.conversationLinks",
-        "bot.webConversationStart",
-    ]
-
-    /// Conservative upstream lower bound for a numeric-only legacy backend.
-    /// Fork capabilities need explicit advertisement.
-    public static func legacyUpstreamFloor(_ version: Int) -> Int {
-        switch version {
-        case ...103: return version
-        case ...107: return 103
-        case ...113: return 105
-        case ...121: return 113
-        case ...123: return version
-        case ...134: return 123
-        case ...137: return 126
-        case ...139: return 128
-        case 140: return 129
-        default: return version
-        }
-    }
-
-    /// How many modern capabilities a positively identified recent numeric-only
-    /// fork backend certainly had. Numbers 104-123 predate that numbering or
-    /// overlap its pre-support history and prove none.
-    public static func legacyForkFloor(_ version: Int) -> Int {
-        switch version {
-        case ...123: return 0
-        case ...126: return version - 123
-        case ...128: return version - 126
-        case 129: return 1
-        case ...140: return version - 129
-        default: return 0
-        }
-    }
-
-    private static func legacyForkCounts(_ version: Int) -> [Int] {
-        [(124, 134), (127, 137), (129, 139), (130, 140)].compactMap { start, end in
-            version >= start && version <= end ? version - start + 1 : nil
-        }
-    }
-
-    /// The minimum capability count after positive evidence of the 1-based
-    /// capability at evidenceCount: a higher endpoint rules out overlapping
-    /// numeric generations that stopped before it.
-    public static func legacyForkFloorWithEvidence(_ version: Int, evidenceCount: Int) -> Int {
-        let possible = legacyForkCounts(version).filter { $0 >= evidenceCount }
-        return possible.min() ?? legacyForkFloor(version)
-    }
-
-    /// `version` is the effective upstream version (PhoneIdentity.effectiveUpstreamApiVersion).
-    public static func hasUpstreamApi(_ version: Int, _ api: Int) -> Bool {
-        version >= api
-    }
-
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
-        let version = identity.effectiveUpstreamApiVersion
+        let version = identity.apiVersion ?? 0
         guard version < minimumAPIVersion else { return nil }
         return "Threadbear on your Mac is older than this app expects, so some things may not work. Update it on the Mac."
     }

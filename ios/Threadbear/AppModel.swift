@@ -91,16 +91,8 @@ final class AppModel {
     private(set) var accessRequestError: String?
     /// Set when the Mac's backend is older than this app needs.
     private(set) var backendProblem: String?
-    /// The backend's effective upstream API version once phone:me has answered (nil before).
+    /// The backend's API version once phone:me has answered (nil before).
     private(set) var apiVersion: Int?
-    private var backendIdentity: PhoneIdentity?
-    private var connectionGeneration = 0
-    /// False while a numeric-only backend's legacy probe can still widen these.
-    private(set) var forkCapabilitiesResolved = false
-    /// Capabilities explicitly advertised by phone:me; empty while unknown or numeric-only.
-    private(set) var forkCapabilities: Set<String> = []
-
-    func hasForkCapability(_ capability: String) -> Bool { isFake || forkCapabilities.contains(capability) }
     /// The website's address as phone:me says it, for share links (nil
     /// before it answers, and from a backend that doesn't say).
     private var siteSaid: String?
@@ -2107,9 +2099,6 @@ final class AppModel {
         authProblem = nil
         backendProblem = nil
         apiVersion = nil
-        backendIdentity = nil
-        forkCapabilities = []
-        forkCapabilitiesResolved = false
         siteSaid = nil
         runners = []
         projects = [:]
@@ -2309,15 +2298,6 @@ final class AppModel {
 
     private func connect(_ backend: any Backend, pairing: Pairing?, registerPush: Bool = true, automatic: Bool = false) {
         stop()
-        let generation = connectionGeneration
-        // Another deployment gets none of the old one's backend facts while
-        // its own phone:me is unanswered.
-        apiVersion = nil
-        backendIdentity = nil
-        forkCapabilities = []
-        forkCapabilitiesResolved = false
-        backendProblem = nil
-        siteSaid = nil
         // Another deployment (or the demo) has its own pins.
         pinnedThreads = []
         self.backend = backend
@@ -2371,46 +2351,39 @@ final class AppModel {
             for await up in backend.connectionStates() { self?.connected = up }
         })
         tasks.append(Task { [weak self] in
-            defer {
-                if registerPush, !Task.isCancelled, self?.connectionGeneration == generation, let token = self?.apnsToken { self?.register(token) }
-            }
             guard let identity = try? await backend.me() else {
                 // Can't tell how new the backend is: the whole list works on any.
-                if !Task.isCancelled, let self, self.connectionGeneration == generation { self.followWakes(backend, small: false) }
+                if !Task.isCancelled, let self { self.followWakes(backend, small: false) }
                 return
             }
             // Once the version's known, so a backend from before 45 isn't
             // asked for phone:wakes, and one since never reads every schedule
             // whole (Backend.wakes says why).
-            if !Task.isCancelled, let self, self.connectionGeneration == generation { self.followWakes(backend, small: identity.effectiveUpstreamApiVersion >= BackendCompatibility.wakesAPIVersion) }
-            guard !Task.isCancelled, self?.connectionGeneration == generation else { return }
+            if !Task.isCancelled, let self { self.followWakes(backend, small: (identity.apiVersion ?? 0) >= BackendCompatibility.wakesAPIVersion) }
             self?.backendProblem = BackendCompatibility.problem(identity)
-            self?.apiVersion = identity.effectiveUpstreamApiVersion
-            self?.backendIdentity = identity
-            self?.forkCapabilities = identity.resolvedForkCapabilities()
-            self?.forkCapabilitiesResolved = identity.forkCapabilities != nil || BackendCompatibility.legacyForkFloor(identity.apiVersion ?? 0) == 0
+            self?.apiVersion = identity.apiVersion ?? 0
             self?.siteSaid = identity.site
             // The inbox started before this was known: over to following its
             // changes. The list on screen stays until the new one answers.
-            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.threadChangesAPIVersion, !Task.isCancelled, let self {
+            if (identity.apiVersion ?? 0) >= BackendCompatibility.threadChangesAPIVersion, !Task.isCancelled, let self {
                 self.listTasks[.inbox]?.cancel()
                 self.listTasks[.inbox] = nil
                 self.followLists()
             }
             // An older backend has no phone:counts, and asking would only
             // fail and retry.
-            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.countsAPIVersion, !Task.isCancelled, let self {
+            if (identity.apiVersion ?? 0) >= BackendCompatibility.countsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.counts()) { model, counts in
                     model.tucks.countsArrived(old: model.counts?.hibernating, new: counts.hibernating)
                     model.counts = counts
                 })
             }
-            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.starredModelsAPIVersion, !Task.isCancelled, let self {
+            if (identity.apiVersion ?? 0) >= BackendCompatibility.starredModelsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.starredModels()) { model, remote in
                     model.receiveStarredModels(remote)
                 })
             }
-            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.userPrefsAPIVersion, !Task.isCancelled, let self {
+            if (identity.apiVersion ?? 0) >= BackendCompatibility.userPrefsAPIVersion, !Task.isCancelled, let self {
                 if let pending = self.pendingReconnectUserPrefs {
                     self.pendingReconnectUserPrefs = nil
                     self.enqueueUserPrefsSave(pending.patch, onlyIfUnset: false, baseline: pending.baseline)
@@ -2419,7 +2392,7 @@ final class AppModel {
                     model.receiveUserPrefs(remote)
                 })
             }
-            if identity.effectiveUpstreamApiVersion >= BackendCompatibility.artifactAccessRequestsAPIVersion, !Task.isCancelled, let self {
+            if (identity.apiVersion ?? 0) >= BackendCompatibility.artifactAccessRequestsAPIVersion, !Task.isCancelled, let self {
                 self.tasks.append(self.follow(backend.artifactAccessRequests()) { model, list in
                     model.artifactAccessRequests = list
                     model.accessRequestsLoaded = true
@@ -2427,28 +2400,9 @@ final class AppModel {
                     model.resolvingAccessRequests = model.resolvingAccessRequests.filter { live.contains($0.key) }
                 })
             }
-            // A normal answer from this read-only authenticated fork-only
-            // endpoint proves a numeric-only backend is the fork, even when
-            // the answer is false. Errors and missing functions prove nothing.
-            if identity.forkCapabilities == nil, BackendCompatibility.legacyForkFloor(identity.apiVersion ?? 0) > 0, !Task.isCancelled, let self {
-                do {
-                    for try await _ in backend.botWorkspaceAvailable() {
-                        // A reconnect cancels this task, but cancellation can
-                        // reach it after the stream yielded. Apply proof only
-                        // while it still belongs to this backend and identity.
-                        guard !Task.isCancelled,
-                              self.connectionGeneration == generation,
-                              self.backendIdentity == identity else { break }
-                        self.forkCapabilities = identity.resolvedForkCapabilities(botWorkspaceProven: true)
-                        self.forkCapabilitiesResolved = true
-                        break
-                    }
-                } catch {
-                    // Unproven stays incapable; a later reconnect may try again.
-                }
-            }
         })
         for row in starting where row.failed == nil { watchStarting(row.id) }
+        if registerPush, let apnsToken { register(apnsToken) }
     }
 
     /// Which threads a schedule will message, for the Hibernating section.
@@ -2495,7 +2449,6 @@ final class AppModel {
     }
 
     private func stop() {
-        connectionGeneration += 1
         cancelProbe()
         tasks.forEach { $0.cancel() }
         tasks = []
@@ -2544,32 +2497,19 @@ final class AppModel {
 
     private func register(_ hex: String) {
         guard let backend, !isFake else { return }
-        let generation = connectionGeneration
         // A development-signed build (every install-phone.sh build) talks to
         // APNs' sandbox; an App Store build would say production.
         let environment = Bundle.main.object(forInfoDictionaryKey: "ThreadbearAPSEnvironment") as? String == "production"
             ? "production" : "sandbox"
         Task {
-            guard connectionGeneration == generation else { return }
             // The relay key goes to a backend that takes it (API 4); an older
             // one would refuse the extra argument.
-            if apiVersion == nil, let identity = try? await backend.me() {
-                guard connectionGeneration == generation else { return }
-                // connect's own answer can have landed while this waited.
-                if apiVersion == nil {
-                    apiVersion = identity.effectiveUpstreamApiVersion
-                    forkCapabilities = identity.resolvedForkCapabilities()
-                }
-            }
-            guard connectionGeneration == generation else { return }
+            if apiVersion == nil, let identity = try? await backend.me() { apiVersion = identity.apiVersion ?? 0 }
             let pushKey = (apiVersion ?? 0) >= BackendCompatibility.pushKeyAPIVersion ? PushKeyStore.loadOrCreate()?.base64EncodedString() : nil
-            let locale = hasForkCapability(ForkBackendCapability.notificationLocale) ? Bundle.main.preferredLocalizations.first : nil
-            do { try await backend.registerDevice(apnsToken: hex, environment: environment, pushKey: pushKey, locale: locale) } catch {
-                guard connectionGeneration == generation else { return }
+            do { try await backend.registerDevice(apnsToken: hex, environment: environment, pushKey: pushKey) } catch {
                 self.lastError = "Couldn't turn on notifications: \(error.localizedDescription)"
                 return
             }
-            guard connectionGeneration == generation else { return }
             // A backend before API 3 has no setting; it notifies every time.
             try? await backend.setNotifications(apnsToken: hex, notify: self.notifyMode)
         }

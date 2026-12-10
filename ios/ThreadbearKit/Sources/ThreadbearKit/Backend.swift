@@ -4,28 +4,6 @@ import Foundation
 /// Reads are live; writes are commands the owning runner picks up and
 /// applies, each returning a command id the app can watch.
 public extension Backend {
-    func registerDevice(apnsToken: String, environment: String, pushKey: String?, locale: String?) async throws {
-        try await registerDevice(apnsToken: apnsToken, environment: environment, pushKey: pushKey)
-    }
-
-    func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String {
-        throw TransportError.server("Bot actions are unavailable on this backend.")
-    }
-    func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error> { AsyncThrowingStream { $0.finish() } }
-    func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error> { AsyncThrowingStream { $0.finish() } }
-    func registerBotNoteDraft(storeID: String, target: PhoneBotNoteTarget) async throws -> Bool {
-        throw TransportError.server("Bot draft registration is unavailable on this backend.")
-    }
-    func botNoteDraftErasures(storeID: String, cursor: String?) -> AsyncThrowingStream<PhoneBotDraftErasures, Error> { AsyncThrowingStream { $0.finish() } }
-    func confirmBotNoteDraftErasures(storeID: String, targets: [PhoneBotNoteTarget]) async throws {
-        throw TransportError.server("Bot draft erasure confirmation is unavailable on this backend.")
-    }
-    func botWorkspaceAvailable() -> AsyncThrowingStream<Bool, Error> { AsyncThrowingStream { $0.finish() } }
-    func botEditStatus(_ commandId: String) -> AsyncThrowingStream<PhoneBotEditStatus?, Error> { AsyncThrowingStream { $0.finish() } }
-    func editBotProfile(workspace: PhoneBotWorkspace, profile: PhoneBotProfile, settings: [String: String], operationId: String) async throws -> String {
-        throw TransportError.server("Bot settings are unavailable on this backend.")
-    }
-
     func designReviews(threadId: String, reviewId: String?) async throws -> String {
         throw TransportError.server("Reviews are unavailable on this backend.")
     }
@@ -105,16 +83,6 @@ public extension Backend {
 }
 
 public protocol Backend: Sendable {
-    func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String
-    func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error>
-    func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error>
-    func registerBotNoteDraft(storeID: String, target: PhoneBotNoteTarget) async throws -> Bool
-    func botNoteDraftErasures(storeID: String, cursor: String?) -> AsyncThrowingStream<PhoneBotDraftErasures, Error>
-    func confirmBotNoteDraftErasures(storeID: String, targets: [PhoneBotNoteTarget]) async throws
-    func botWorkspaceAvailable() -> AsyncThrowingStream<Bool, Error>
-    func botEditStatus(_ commandId: String) -> AsyncThrowingStream<PhoneBotEditStatus?, Error>
-    func editBotProfile(workspace: PhoneBotWorkspace, profile: PhoneBotProfile, settings: [String: String], operationId: String) async throws -> String
-
     func designReviews(threadId: String, reviewId: String?) async throws -> String
     func respondReview(threadId: String, review: PhoneDesignReview, draft: DesignReviewDraft) async throws -> String
     func reviewImages(threadId: String, sources: [String]) -> AsyncThrowingStream<[MessageImage], Error>
@@ -212,8 +180,6 @@ public protocol Backend: Sendable {
     func loadEarlier(threadId: String, beforeSeq: Int) async throws -> String
     /// pushKey (backend API 4): base64 of this phone's relay key (PushKeyStore).
     func registerDevice(apnsToken: String, environment: String, pushKey: String?) async throws
-    /// Fork capability `phone.registerDevice.locale`: the language for standard notification text.
-    func registerDevice(apnsToken: String, environment: String, pushKey: String?, locale: String?) async throws
     /// Backend API 3: when this phone (by its APNs token) is notified.
     func setNotifications(apnsToken: String, notify: NotifyMode) async throws
     /// This phone has `threadId` open on screen (`open`), or has left it: no
@@ -399,55 +365,6 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         let data = try await transport.mutation(name, args(extra))
         // The mutation answers the command id as a bare string.
         return try Self.decode(String.self, data)
-    }
-
-    public func actOnBotWorkspace(workspace: PhoneBotWorkspace, action: PhoneBotAction, operationId: String) async throws -> String {
-        try await command("phone:actOnBotWorkspace", ["runnerId": .string(workspace.ownerRunnerId), "input": .object([
-            "workspaceId": .string(workspace.workspaceId), "epoch": .number(Double(workspace.epoch)),
-            "operationId": .string(operationId), "action": .object(action.arguments),
-        ])])
-    }
-
-    public func botWorkspaces() -> AsyncThrowingStream<[PhoneBotWorkspace], Error> {
-        live("phone:botWorkspaces", [:], as: [PhoneBotWorkspace].self)
-    }
-
-    public func botNoteErasures(_ targets: [PhoneBotNoteTarget]) -> AsyncThrowingStream<[Bool], Error> {
-        live("phone:botNoteErasures", ["targets": .array(targets.map(\.arguments))], as: [Bool].self)
-    }
-
-    public func registerBotNoteDraft(storeID: String, target: PhoneBotNoteTarget) async throws -> Bool {
-        try Self.decode(Bool.self, try await transport.mutation("phone:registerBotNoteDraft", args([
-            "storeId": .string(storeID), "target": target.arguments,
-        ])))
-    }
-
-    public func botNoteDraftErasures(storeID: String, cursor: String?) -> AsyncThrowingStream<PhoneBotDraftErasures, Error> {
-        var arguments: [String: JSONValue] = ["storeId": .string(storeID)]
-        if let cursor { arguments["cursor"] = .string(cursor) }
-        return live("phone:botNoteDraftErasures", arguments, as: PhoneBotDraftErasures.self)
-    }
-
-    public func confirmBotNoteDraftErasures(storeID: String, targets: [PhoneBotNoteTarget]) async throws {
-        _ = try await transport.mutation("phone:confirmBotNoteDraftErasures", args([
-            "storeId": .string(storeID), "targets": .array(targets.map(\.arguments)),
-        ]))
-    }
-
-    public func botWorkspaceAvailable() -> AsyncThrowingStream<Bool, Error> {
-        live("phone:botWorkspaceAvailable", [:], as: Bool.self)
-    }
-
-    public func botEditStatus(_ commandId: String) -> AsyncThrowingStream<PhoneBotEditStatus?, Error> {
-        live("phone:command", ["commandId": .string(commandId)], as: PhoneBotEditStatus?.self, missing: .some(nil))
-    }
-
-    public func editBotProfile(workspace: PhoneBotWorkspace, profile: PhoneBotProfile, settings: [String: String], operationId: String) async throws -> String {
-        try await command("phone:editBotProfile", ["runnerId": .string(workspace.ownerRunnerId), "edit": .object([
-            "workspaceId": .string(workspace.workspaceId), "epoch": .number(Double(workspace.epoch)),
-            "botId": .string(profile.id), "expectedRevision": .number(Double(profile.revision)),
-            "operationId": .string(operationId), "settings": .object(settings.mapValues(JSONValue.string)),
-        ])])
     }
 
     public func designReviews(threadId: String, reviewId: String?) async throws -> String {
@@ -719,13 +636,8 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     }
 
     public func registerDevice(apnsToken: String, environment: String, pushKey: String?) async throws {
-        try await registerDevice(apnsToken: apnsToken, environment: environment, pushKey: pushKey, locale: nil)
-    }
-
-    public func registerDevice(apnsToken: String, environment: String, pushKey: String?, locale: String?) async throws {
         var extra: [String: JSONValue] = ["apnsToken": .string(apnsToken), "environment": .string(environment)]
         if let pushKey { extra["pushKey"] = .string(pushKey) }
-        if let locale { extra["locale"] = .string(locale) }
         _ = try await transport.mutation("phone:registerDevice", args(extra))
     }
 
