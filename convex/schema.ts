@@ -1043,7 +1043,9 @@ export const appSchema = defineSchema({
     resultThreadId: v.optional(v.string()), // for create, once it lands
     // Legacy cross-device Bot note-erasure metadata. No new command writes it,
     // but permissive optional fields keep any existing production rows valid.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Legacy receipt metadata is optional across every command state and retained only so existing rows validate.
     botNote: v.optional(v.any()),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- The legacy receipt version is optional across every command state and retained only so existing rows validate.
     botDeviceReceiptVersion: v.optional(v.number()),
     result: v.optional(v.string()), // a call's answer as JSON text (API 44), from an allow-listed method (relay.ts CALLS); a slashCommands list (API 62); a design review for the phone (API 86)
     // What it wakes of a sleeping box (boxHooks.ts wakeLevelOf): 1 an asleep
@@ -1075,6 +1077,7 @@ export const appSchema = defineSchema({
     // Legacy Bot workspace-transfer marker. No new move writes it; permissive
     // metadata keeps any existing production row valid and lets normal move
     // handling keep those legacy rows out of the ordinary move flow.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- The legacy marker is optional across every move state and retained only so existing rows validate.
     botWorkspaceMove: v.optional(v.any()),
     threadId: v.string(),
     from: v.string(),
