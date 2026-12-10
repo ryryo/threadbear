@@ -55,7 +55,7 @@ test('a Bot model selection survives the Thread write failing and is applied onc
   assert.deepEqual(reopened.chooseInitialModel(selection, () => assert.fail('receipt is final')), original);
   assert.equal(restarted.runner.get(thread.id).model, 'claude-haiku-5-5');
   assert.throws(() => reopened.chooseInitialModel({ ...selection, fingerprint: 'b'.repeat(64) }, () => assert.fail('conflict')), /different selection/);
-  assert.throws(() => reopened.chooseInitialModel({ ...selection, epoch: 2 }, () => assert.fail('stale owner')), /ownership/);
+  assert.throws(() => reopened.chooseInitialModel({ ...selection, epoch: 2 }, () => assert.fail('stale owner')), /identity/);
   assert.throws(() => reopened.chooseInitialModel({ ...selection, conversationId: crypto.randomUUID() }, () => assert.fail('wrong conversation')), /initial conversation/);
 });
 
