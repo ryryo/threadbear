@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
+import { FORK_CAPABILITIES, UPSTREAM_API_VERSION } from '../../src/backend-api.ts';
 
 const OWNER = 'owner-key';
 const MINI_KEY = 'tbr_mac-mini';
@@ -51,6 +52,9 @@ test('a pairing code is traded for a working phone token once, and only its hash
   assert.ok(t.expiresAt - Date.now() > 89 * 86_400_000);
   const me = await call(s.ctx, phone.me, { token: got.token });
   assert.ok(me);
+  assert.equal(me.apiVersion, UPSTREAM_API_VERSION);
+  assert.equal(me.upstreamApiVersion, UPSTREAM_API_VERSION);
+  assert.deepEqual(me.forkCapabilities, [...FORK_CAPABILITIES]);
   // Replayed: refused, and no second token.
   assert.match(await refusal(claim(s.ctx, made.code)), /expired or was already used/);
   assert.equal(s.rows('tokens').length, 1);

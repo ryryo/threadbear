@@ -12,7 +12,7 @@ import { command as commandMachine, queued } from './machines';
 import { messageButton, projectTask, runnerDefaults, threadFields, usagePool, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredModels, readUserPrefs, runnerStatsRows, saveRunnerOrder, saveStarredModels, saveUserPrefs, sha256, watchRunnersFor } from './lib';
 import { API_VERSION } from './version';
-import { FORK_CAPABILITIES, LEGACY_API_VERSION } from './forkCapabilities';
+import { FORK_CAPABILITIES } from './forkCapabilities';
 import { pushLocale } from './pushText';
 import { botDeviceAction, botNoteTarget, botProfileEdit, botWorkspaceProjection } from './botWorkspaceValues';
 import { botConversationStart, botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, safeBotNoteResult, visibleBotWorkspace, visibleStartedConversation } from './botWorkspaceAuthority';
@@ -185,7 +185,7 @@ export const me = query({
   handler: async (ctx, { token }) => {
     const t = await checkPhoneToken(ctx, token);
     const site = siteUrl();
-    return { name: t.name, expiresAt: new Date(t.expiresAt).toISOString(), apiVersion: LEGACY_API_VERSION, upstreamApiVersion: API_VERSION, forkCapabilities: [...FORK_CAPABILITIES], ...(pushOff(process.env) ? { pushOff: true } : {}), ...(site ? { site } : {}) };
+    return { name: t.name, expiresAt: new Date(t.expiresAt).toISOString(), apiVersion: API_VERSION, upstreamApiVersion: API_VERSION, forkCapabilities: [...FORK_CAPABILITIES], ...(pushOff(process.env) ? { pushOff: true } : {}), ...(site ? { site } : {}) };
   },
 });
 

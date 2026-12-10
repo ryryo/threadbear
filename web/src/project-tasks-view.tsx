@@ -12,7 +12,7 @@ import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
 import { errorText } from './command';
 import { go, threadPath } from './route';
-import { useBackendCapabilities } from './backend-probe.ts';
+import { useBackendCapabilities } from './use-backend-capabilities.ts';
 import { canAddTasks, canReadTasks, cleanTitle, grouped, HEADINGS, isClosed, isPending, nextState, ownerLabel, TASK_TITLE_MAX, threadLive, withAdding, withTicks, type Adding, type ProjectTask, type Status, type Tick } from './project-tasks';
 import { type Row } from './sidebar';
 import * as Icon from './icons';
@@ -20,7 +20,7 @@ import * as Icon from './icons';
 export function ProjectTasks({ token, runnerId, projectId, threads }: { token: string; runnerId: string; projectId: string; threads: Row[] }) {
   const translate = useMessages();
   const me = useQuery(api.phone.me, { token });
-  const backend = useBackendCapabilities(token, me);
+  const backend = useBackendCapabilities(me);
   const live = useLiveQuery(api.phone.projectTasks, canReadTasks(backend) ? { token, runnerId, projectId } : 'skip');
   const setState = useMutation(api.phone.setTaskState);
   const createTask = useMutation(api.phone.createTask);

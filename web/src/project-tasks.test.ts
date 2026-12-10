@@ -84,14 +84,14 @@ test('a tick shows at once and is spent once the task moves on', () => {
 test('the project Tasks section needs a backend known to carry the upstream task calls', () => {
   assert.equal(canReadTasks(undefined), false);
   assert.equal(canReadTasks(123), false);
-  assert.equal(canReadTasks(124), false, 'an ambiguous 124 is a pre-renumbering fork backend here');
-  assert.equal(canReadTasks(134), false);
+  assert.equal(canReadTasks(124), true);
+  assert.equal(canReadTasks(134), true);
   assert.equal(canReadTasks(135), true);
   assert.equal(canAddTasks(undefined), false);
   assert.equal(canAddTasks(125), false);
-  assert.equal(canAddTasks(126), false, 'an ambiguous 126 is a pre-renumbering fork backend here');
-  assert.equal(canAddTasks(130), false, 'a pre-renumbering fork backend predates phone:createTask');
-  assert.equal(canAddTasks(134), false, 'the last pre-renumbering fork backend predates phone:createTask');
+  assert.equal(canAddTasks(126), true);
+  assert.equal(canAddTasks(130), true);
+  assert.equal(canAddTasks(134), true);
   assert.equal(canAddTasks(135), true);
   assert.equal(canAddTasks(137), true);
 });

@@ -3,15 +3,12 @@
 export {
   FORK_CAPABILITIES,
   ForkCapability,
-  LEGACY_API_VERSION,
   UPSTREAM_API_VERSION,
   CURRENT_BACKEND_CAPABILITIES,
   backendCapabilitiesOf,
   backendStatusReport,
   backendHasForkCapability,
   backendHasUpstreamApi,
-  legacyForkFloor,
-  legacyUpstreamFloor,
   type BackendAdvertisement,
   type BackendCapabilities,
 } from './backend-capabilities.ts';

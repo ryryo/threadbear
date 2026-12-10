@@ -12,7 +12,7 @@
 // THREADBEAR_SYNC=off turns it off whatever runner.json says, which
 // check.sh sets so no test runner ever writes to the real project.
 import { pageCommentsInText, type PageCommentRef } from './page-comments.ts';
-import { CURRENT_BACKEND_CAPABILITIES, FORK_CAPABILITIES, ForkCapability, LEGACY_API_VERSION, UPSTREAM_API_VERSION, backendCapabilitiesOf, backendHasForkCapability, backendHasUpstreamApi, legacyForkFloor, type BackendCapabilities } from './backend-api.ts';
+import { CURRENT_BACKEND_CAPABILITIES, FORK_CAPABILITIES, ForkCapability, UPSTREAM_API_VERSION, backendCapabilitiesOf, backendHasForkCapability, backendHasUpstreamApi, type BackendCapabilities } from './backend-api.ts';
 import { CommandIntake } from './command-intake.ts';
 import { MEMORY_API_VERSION, VAULT_SYNC_API_VERSION, type MemoryBackend, type MemoryOffer, type MemoryRow } from './memory-sync.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -649,11 +649,11 @@ export type SyncStatus = {
   // The phone's commands: whether the runner is listening for them, how
   // many it has applied since start, and the last one that failed.
   commands?: { state: 'off' | 'on' | 'error'; applied: number; failed: number; lastError?: string };
-  // The backend's legacy scalar and exact upstream version from the last
+  // The backend's API scalar and exact upstream version from the last
   // heartbeat (0 for a backend from before there was one), with this fork's
-  // advertised capabilities. `expected` is the frozen legacy compatibility
-  // scalar; `expectedUpstream` is the upstream version this runner expects.
-  backend?: { apiVersion: number; upstreamApiVersion: number; forkCapabilities: string[]; capabilitiesAdvertised: boolean; expected: number; expectedUpstream: number };
+  // advertised capabilities. `expected` and `expectedUpstream` are the
+  // upstream version this runner expects.
+  backend?: { apiVersion: number; upstreamApiVersion: number; forkCapabilities: string[]; expected: number; expectedUpstream: number };
   // The backend says RUNNER_KEY_NEXT is still set (the owner key only hears
   // it): a rotation (tb runner rotate-owner) waiting for --finish.
   ownerKeyRotating?: boolean;
@@ -2038,17 +2038,10 @@ export class ConvexSync {
   private cacheChanged = false;
   private backendHeard = false;
   // Comment-bearing rows already mirrored without their additive references
-  // while the backend was unproven. appendMessages is idempotent at a seq and
-  // the backend patches these references when the row is sent again.
+  // before the backend advertised them. appendMessages is idempotent at a seq
+  // and the backend patches these references when the row is sent again.
   private strippedPageComments = new Map<string, MessageDoc>();
   private heldPageComments: MessageDoc[] = [];
-  // A successful read-only probe is deployment evidence, so it survives
-  // later numeric-only heartbeats from the same scalar. It is still not
-  // positive evidence across a different scalar or a fresh process.
-  private legacyForkProofFor?: number;
-  private legacyProbeContinuity?: string;
-  private legacyProbeEpoch = 0;
-  private folderKeptRefusedEpoch?: number;
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -2480,68 +2473,15 @@ export class ConvexSync {
   }
 
   private backendKey(caps: BackendCapabilities): string {
-    return `${caps.capabilitiesAdvertised ? 'advertised' : 'inferred'}:${caps.legacyApiVersion}:${caps.upstreamApiVersion}:${[...caps.forkCapabilities].sort().join('|')}`;
+    return `${caps.apiVersion}:${caps.upstreamApiVersion}:${[...caps.forkCapabilities].sort().join('|')}`;
   }
 
   // Backends from before version.ts answer the heartbeat with null: version 0.
-  // New backends separate upstream's exact API version from this fork's
-  // additive capabilities; numeric-only backends get conservative lower bounds.
+  // The scalar is an upstream API number unless upstreamApiVersion says
+  // otherwise; fork capabilities come only from their explicit advertisement.
   private sawBackend(r: unknown): void {
     const raw = (r ?? {}) as { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown };
-    const numeric = backendCapabilitiesOf(raw);
-    // Positive evidence belongs to one continuing numeric-only deployment
-    // story: an exact capability advertisement, or a different numeric key
-    // (a scalar or partial upstream advertisement), means the deployment may
-    // have changed and the probe must answer again.
-    const continuity = numeric.capabilitiesAdvertised ? 'advertised' : this.backendKey(numeric);
-    if (this.legacyProbeContinuity !== undefined && this.legacyProbeContinuity !== continuity) {
-      this.legacyProbeEpoch++;
-      this.legacyForkProofFor = undefined;
-      this.noteLegacyProbeChange();
-    }
-    this.legacyProbeContinuity = continuity;
-    const alreadyProven = !numeric.capabilitiesAdvertised && this.legacyForkProofFor === numeric.legacyApiVersion;
-    const heard = alreadyProven
-      ? backendCapabilitiesOf(raw, { legacyForkProven: true, provenCapabilities: [ForkCapability.botWorkspaceOwnership] })
-      : numeric;
-    this.legacyProbeWanted = !numeric.capabilitiesAdvertised && legacyForkFloor(numeric.legacyApiVersion) !== 0
-      ? { raw, heard: numeric, epoch: this.legacyProbeEpoch }
-      : undefined;
-    this.probeLegacyBackend();
-    this.acceptBackend(heard, (r as { firstSeen?: unknown } | null)?.firstSeen === true);
-  }
-
-  // The runner does have one general read-only fork probe:
-  // botWorkspaceMoves:pending needs only this live runner's authenticated
-  // process, not a real workspace or a dummy id. Even its normal null answer
-  // proves the endpoint exists. A missing function, auth failure, network
-  // failure or malformed answer proves nothing.
-  private legacyBackendProbe?: Promise<void>;
-  private legacyProbeWanted?: { raw: { apiVersion?: unknown; upstreamApiVersion?: unknown; forkCapabilities?: unknown }; heard: BackendCapabilities; epoch: number };
-  // Scheduler attaches are serialized here: Scheduler.attach itself drops a
-  // repeat while one is moving, so a repeat behind a legacy probe must wait
-  // for the first rather than being lost.
-  private legacyProbeNoticeResolve!: () => void;
-  private legacyProbeNotice: Promise<void> = new Promise((resolve) => { this.legacyProbeNoticeResolve = resolve; });
-
-  private noteLegacyProbeChange(): void {
-    const resolve = this.legacyProbeNoticeResolve;
-    this.legacyProbeNotice = new Promise((next) => { this.legacyProbeNoticeResolve = next; });
-    resolve();
-  }
-
-  private legacyProbeOutstanding(): boolean {
-    return this.legacyProbeWanted !== undefined && this.legacyBackendProbe !== undefined;
-  }
-
-  // Waits only for proof that still matters. An exact advertisement or a
-  // numeric-only scalar that needs no probe can supersede a probe whose reply
-  // never comes back; a newer scalar waits behind the old network call and
-  // then for its own proof.
-  private async waitForLegacyProbe(): Promise<void> {
-    while (this.legacyProbeOutstanding()) {
-      await Promise.race([this.legacyBackendProbe, this.legacyProbeNotice]);
-    }
+    this.acceptBackend(backendCapabilitiesOf(raw), (r as { firstSeen?: unknown } | null)?.firstSeen === true);
   }
 
   private scheduleAttachQueue: Promise<void> = Promise.resolve();
@@ -2559,7 +2499,6 @@ export class ConvexSync {
       try {
         do {
           this.scheduleAttachAgain = false;
-          await this.waitForLegacyProbe();
           this.scheduleAttachRunning = true;
           try {
             if ((this.backendApiVersion ?? 0) >= SCHEDULES_API_VERSION && this.running) await this.deps.schedules?.attach(this.scheduleBackend());
@@ -2613,44 +2552,6 @@ export class ConvexSync {
     if (kept.length && this.running) this.scheduleFlush();
   }
 
-  private probeLegacyBackend(): void {
-    const wanted = this.legacyProbeWanted;
-    if (!wanted || !this.running || this.legacyBackendProbe || this.legacyForkProofFor === wanted.heard.legacyApiVersion) return;
-    const { raw, heard, epoch } = wanted;
-    const key = this.backendKey(heard);
-    let probe!: Promise<void>;
-    probe = this.post('query', 'botWorkspaceMoves:pending', { ...this.workerProcess() })
-      .then((answer) => {
-        if (answer !== null && (typeof answer !== 'object' || Array.isArray(answer))) {
-          if (epoch === this.legacyProbeEpoch) this.releaseHeldPageComments();
-          return;
-        }
-        if (!this.running || epoch !== this.legacyProbeEpoch || this.backendKey(this.backendCaps) !== key) return;
-        this.legacyForkProofFor = heard.legacyApiVersion;
-        this.acceptBackend(backendCapabilitiesOf(raw, {
-          legacyForkProven: true,
-          provenCapabilities: [ForkCapability.botWorkspaceOwnership],
-        }), false);
-        this.publishBotWorkspace();
-        if (backendHasForkCapability(this.backendCaps, ForkCapability.botNoteErasure)) {
-          this.deps.resumeBotNoteErasures?.().catch(() => this.deps.log.debug('could not resume a Bot note erasure'));
-        }
-        this.publishBotWorkerResults();
-        this.advertiseBotWorker();
-      })
-      .catch(() => {
-        if (epoch === this.legacyProbeEpoch) this.releaseHeldPageComments();
-      })
-      .finally(() => {
-        if (this.legacyBackendProbe === probe) this.legacyBackendProbe = undefined;
-        // A scalar or advertisement changed while this probe was away: prove
-        // that newer answer once now, rather than waiting for another heartbeat.
-        if (this.legacyProbeWanted && this.legacyProbeWanted.epoch !== epoch) this.probeLegacyBackend();
-        this.noteLegacyProbeChange();
-      });
-    this.legacyBackendProbe = probe;
-  }
-
   private acceptBackend(heard: BackendCapabilities, firstSeen: boolean): void {
     const v = heard.upstreamApiVersion;
     // This deployment has never heard of this runner, though the file says
@@ -2667,7 +2568,7 @@ export class ConvexSync {
     this.backendApiVersion = v;
     const missing = FORK_CAPABILITIES.filter((capability) => !heard.forkCapabilities.has(capability));
     if (v < BACKEND_API_VERSION || missing.length) {
-      this.deps.log.warn('the convex backend is older than this runner', { backend: heard.legacyApiVersion, upstream: v, expected: BACKEND_API_VERSION, missingCapabilities: missing, url: this.deps.config.url });
+      this.deps.log.warn('the convex backend is older than this runner', { backend: heard.apiVersion, upstream: v, expected: BACKEND_API_VERSION, missingCapabilities: missing, url: this.deps.config.url });
     }
     if (!hadWorkspace && backendHasForkCapability(heard, ForkCapability.botWorkspaceProjection) && this.running) {
       for (const t of this.deps.runner.list(ALL)) if (!t.archivedAt || t.botLink) this.mark(t, true);
@@ -2681,10 +2582,9 @@ export class ConvexSync {
       }
       this.releaseHeldPageComments();
       if (this.running) this.scheduleFlush();
-    } else if (!backendHasForkCapability(heard, ForkCapability.pageComments) &&
-        (heard.capabilitiesAdvertised || legacyForkFloor(heard.legacyApiVersion) === 0 || this.legacyForkProofFor === heard.legacyApiVersion)) {
-      // No probe can widen this answer. The comment text still goes; only
-      // the additive references are absent on a backend that cannot store them.
+    } else if (!backendHasForkCapability(heard, ForkCapability.pageComments)) {
+      // The comment text still goes; only the additive references are absent
+      // on a backend that cannot store them.
       this.releaseHeldPageComments();
     }
     if (v >= INDEX_STARTED_BY_API_VERSION) this.index?.refresh();
@@ -2737,7 +2637,7 @@ export class ConvexSync {
     if (this.lastSyncAt !== undefined) s.lastSyncAt = new Date(this.lastSyncAt).toISOString();
     if (this.lastError) s.lastError = this.lastError;
     if (this.retryAt !== undefined) s.retryAt = new Date(this.retryAt).toISOString();
-    if (this.backendApiVersion !== undefined) s.backend = { apiVersion: this.backendCaps.legacyApiVersion, upstreamApiVersion: this.backendCaps.upstreamApiVersion, forkCapabilities: [...this.backendCaps.forkCapabilities], capabilitiesAdvertised: this.backendCaps.capabilitiesAdvertised, expected: LEGACY_API_VERSION, expectedUpstream: BACKEND_API_VERSION };
+    if (this.backendApiVersion !== undefined) s.backend = { apiVersion: this.backendCaps.apiVersion, upstreamApiVersion: this.backendCaps.upstreamApiVersion, forkCapabilities: [...this.backendCaps.forkCapabilities], expected: BACKEND_API_VERSION, expectedUpstream: BACKEND_API_VERSION };
     if (this.ownerKeyRotating) s.ownerKeyRotating = true;
     if (this.pushOff) s.pushOff = true;
     if (this.pushFailing) s.pushFailing = this.pushFailing;
@@ -4628,8 +4528,8 @@ export class ConvexSync {
       const cached = backendCapabilitiesOf(c);
       // A cache is only a wire-shape hint. Fork capabilities are what a backend
       // advertised to an earlier process, not evidence of the one at this URL
-      // now; a fresh heartbeat or legacy probe must enable them again.
-      this.backendCaps = { ...cached, forkCapabilities: new Set(), capabilitiesAdvertised: false };
+      // now; a fresh heartbeat must enable them again.
+      this.backendCaps = { ...cached, forkCapabilities: new Set() };
       this.backendApiVersion = this.backendCaps.upstreamApiVersion;
     }
     if (this.deps.config.full) this.catchUpBodies(c.bodies);
@@ -4695,7 +4595,7 @@ export class ConvexSync {
         url,
         runnerId: this.runnerId,
         ...(this.backendApiVersion !== undefined ? {
-          apiVersion: this.backendCaps.legacyApiVersion,
+          apiVersion: this.backendCaps.apiVersion,
           upstreamApiVersion: this.backendCaps.upstreamApiVersion,
           forkCapabilities: [...this.backendCaps.forkCapabilities],
         } : {}),
@@ -5553,7 +5453,7 @@ export class ConvexSync {
     const v = this.backendApiVersion;
     let messages = v !== undefined && v < 2 ? all.filter((m) => m.role !== 'tool') : all;
     if (!backendHasForkCapability(this.backendCaps, ForkCapability.pageComments)) {
-      const uncertain = !this.backendHeard || this.legacyProbeOutstanding();
+      const uncertain = !this.backendHeard;
       if (uncertain) {
         const held = new Map<string, MessageDoc>();
         for (const m of messages) if (m.pageComments?.length) held.set(`${m.threadId}:${m.seq}`, m);
@@ -5895,14 +5795,7 @@ export class ConvexSync {
           },
         }
       : {};
-    // Some old numeric-only forks used 130 for a different upstream API.
-    // Try only this optional field on those ambiguous versions and remember
-    // a concrete validator refusal for the same backend generation.
-    const folderKeptEpoch = this.legacyProbeEpoch;
-    const tryFolderKept = this.backendHeard && !this.backendCaps.upstreamAdvertised
-      && !this.backendCaps.capabilitiesAdvertised && this.backendCaps.legacyApiVersion >= POOL_FOLDER_KEPT_API_VERSION
-      && (this.backendApiVersion ?? 0) < POOL_FOLDER_KEPT_API_VERSION && this.folderKeptRefusedEpoch !== folderKeptEpoch;
-    const includeFolderKept = tryFolderKept || (this.backendApiVersion ?? 0) >= POOL_FOLDER_KEPT_API_VERSION;
+    const includeFolderKept = (this.backendApiVersion ?? 0) >= POOL_FOLDER_KEPT_API_VERSION;
     const runner = {
       runnerId: this.runnerId,
       name: this.name,
@@ -5975,16 +5868,6 @@ export class ConvexSync {
       (e) => {
         // A box's key turned down: superseded, said once already (boxSuperseded).
         if (this.superseded) return;
-        if (tryFolderKept && runner.usagePools?.some((pool) => pool.folderKept)
-          && /\bArgumentValidationError\b[\s\S]*\bextra field\s+[`'"]?folderKept\b/i.test(String(e))
-          && this.running && seq >= this.heartbeatAnsweredSeq && folderKeptEpoch === this.legacyProbeEpoch) {
-          if (this.folderKeptRefusedEpoch !== folderKeptEpoch) {
-            this.folderKeptRefusedEpoch = folderKeptEpoch;
-            this.heartbeatTimer?.cancel();
-            this.heartbeat();
-          }
-          return;
-        }
         // A key that isn't this runner's (runner.json's sync.runnerId isn't
         // the one `tb runner add` made it for) fails every heartbeat: said
         // once, loudly, as nothing else here would show it.
@@ -6290,7 +6173,6 @@ export class ConvexSync {
     const confirmedCapabilities = (): BackendCapabilities => this.backendHeard ? this.backendCaps : {
       ...this.backendCaps,
       forkCapabilities: new Set<ForkCapability>(),
-      capabilitiesAdvertised: false,
     };
     const supportsBotTargets = () => this.confirmedForkCapability(ForkCapability.botScheduleTargets);
     const supportsBotIntervals = () => this.confirmedForkCapability(ForkCapability.botScheduleIntervals);
@@ -6757,8 +6639,8 @@ export class ConvexSync {
   }
 
   // Bot workspace and worker calls can create, take or use authority. A
-  // cached or numeric-only advertisement is enough for choosing a wire shape,
-  // but not for starting one of these operations in this process.
+  // cached advertisement is enough for choosing a wire shape, but not for
+  // starting one of these operations in this process.
   private confirmedForkCapability(capability: ForkCapability): boolean {
     return this.backendHeard && backendHasForkCapability(this.backendCaps, capability);
   }
@@ -6924,21 +6806,10 @@ export class ConvexSync {
     this.writeBotWorkspaceOrdered().catch(() => this.deps.log.debug('could not mirror Bot workspace'));
   }
 
-  // True only when the backend positively could never have carried the Bot
-  // workspace mirror: an exact capability advertisement without it, or a
-  // scalar from before the mirror's fork generations. A future numeric-only
-  // scalar remains ambiguous rather than being treated as safe.
-  private botWorkspaceProjectionImpossible(): boolean {
-    if (this.backendCaps.capabilitiesAdvertised) return !this.backendCaps.forkCapabilities.has(ForkCapability.botWorkspaceProjection);
-    return this.backendCaps.legacyApiVersion > 0 && this.backendCaps.legacyApiVersion < 124;
-  }
-
   async withdrawBotProfile(botId: string): Promise<() => void> {
-    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) await this.waitForLegacyProbe();
     if (!this.confirmedForkCapability(ForkCapability.botWorkspaceProjection)) {
       if (!this.backendHeard) throw new Error('The Runner must confirm the sync service before making this Bot private.');
-      if (this.botWorkspaceProjectionImpossible()) return () => {};
-      throw new Error('The sync service cannot confirm the public Bot workspace mirror, so the Bot was not made private. Update the backend and try again.');
+      return () => {};
     }
     this.botProfilesWithdrawing.set(botId, (this.botProfilesWithdrawing.get(botId) ?? 0) + 1);
     const resume = () => {

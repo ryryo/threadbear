@@ -557,22 +557,10 @@ data class PhoneRunner(
 data class PhoneIdentity(val name: String, val expiresAt: Instant?, val apiVersion: Int? = null, val upstreamApiVersion: Int? = null, val forkCapabilities: List<String>? = null, val pushOff: Boolean? = null, val site: String? = null) {
     val sendsNotifications get() = pushOff != true
 
-    /** Exact when advertised, otherwise the conservative upstream floor the legacy scalar proves. */
-    val effectiveUpstreamApiVersion get() = upstreamApiVersion ?: BackendApi.legacyUpstreamFloor(apiVersion ?: 0)
+    /** Exact when advertised, otherwise the scalar itself is the upstream version. */
+    val effectiveUpstreamApiVersion get() = upstreamApiVersion ?: apiVersion ?: 0
 
     fun hasForkCapability(capability: String) = capability in BackendApi.FORK_CAPABILITIES && forkCapabilities?.contains(capability) == true
-
-    /** Exact advertised capabilities, or conservative legacy ones after authenticated read-only probes succeed. */
-    fun resolvedForkCapabilities(botWorkspaceProven: Boolean = false, provenCapabilities: List<String> = emptyList()): List<String> {
-        forkCapabilities?.let { advertised -> return BackendApi.FORK_CAPABILITIES.filter { it in advertised } }
-        val direct = (if (botWorkspaceProven) listOf("bot.workspaceProjection") else emptyList()) + provenCapabilities
-        if (direct.isEmpty()) return emptyList()
-        val evidence = direct.mapNotNull { BackendApi.FORK_CAPABILITIES.indexOf(it).takeIf { i -> i >= 0 } }.maxOfOrNull { it + 1 } ?: 0
-        val floor = BackendApi.legacyForkFloorWithEvidence(apiVersion ?: 0, evidence)
-        val proven = BackendApi.FORK_CAPABILITIES.take(floor).toMutableSet()
-        proven += direct.filter { it in BackendApi.FORK_CAPABILITIES }
-        return BackendApi.FORK_CAPABILITIES.filter { it in proven }
-    }
 
     companion object {
         fun read(o: JsonObject) = PhoneIdentity(
@@ -655,37 +643,6 @@ object BackendApi {
     /** From 118 cross-device user preferences sync through Convex (`phone:userPrefs`, `phone:setUserPrefs`). */
     const val USER_PREFS = 118
 
-    /** Conservative upstream lower bound for a numeric-only legacy backend. Fork capabilities need explicit advertisement. */
-    fun legacyUpstreamFloor(version: Int): Int = when {
-        version <= 103 -> version
-        version <= 107 -> 103
-        version <= 113 -> 105
-        version <= 121 -> 113
-        version <= 123 -> version
-        version <= 134 -> 123
-        version <= 137 -> 126
-        version <= 139 -> 128
-        version == 140 -> 129
-        else -> version
-    }
-
-    /** Capability count a positively identified recent numeric-only fork backend certainly had. */
-    fun legacyForkFloor(version: Int): Int = when {
-        version <= 123 -> 0
-        version <= 126 -> version - 123
-        version <= 128 -> version - 126
-        version == 129 -> 1
-        version <= 140 -> version - 129
-        else -> 0
-    }
-
-    private fun legacyForkCounts(version: Int): List<Int> = listOf(124 to 134, 127 to 137, 129 to 139, 130 to 140)
-        .filter { (start, end) -> version in start..end }
-        .map { (start, _) -> version - start + 1 }
-
-    /** The minimum capability count after positive evidence of the 1-based capability at evidenceCount. */
-    fun legacyForkFloorWithEvidence(version: Int, evidenceCount: Int): Int =
-        legacyForkCounts(version).filter { it >= evidenceCount }.minOrNull() ?: legacyForkFloor(version)
 }
 
 /** Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116). */

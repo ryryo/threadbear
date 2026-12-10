@@ -15,7 +15,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { internal } from './_generated/api';
 import { messageButton, projectTask, resetHint, runnerDefaults, screenKept, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
-import { FORK_CAPABILITIES, LEGACY_API_VERSION } from './forkCapabilities';
+import { FORK_CAPABILITIES } from './forkCapabilities';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
 import { artifactAccessRequest, clear, command, machines } from './machines';
@@ -1882,9 +1882,9 @@ export const heartbeat = mutation({
     // heartbeat makes no work, so it doesn't mark the box as holding any.
     held: v.optional(v.boolean()),
   },
-  // The frozen legacy scalar, exact upstream API version and additive fork
-  // capabilities (version.ts, forkCapabilities.ts), so the runner can tell
-  // what it's talking to without renumbering fork features. firstSeen (API 37):
+  // The upstream API scalar and additive fork capabilities (version.ts,
+  // forkCapabilities.ts), so the runner can tell what it's talking to
+  // without renumbering fork features. firstSeen (API 37):
   // this deployment had no row for this runner, so a runner that thinks it has
   // written everything (sync-cache.ts) knows to write it again.
   // ownerKeyRotating (owner key only): RUNNER_KEY_NEXT is still set, which
@@ -2014,7 +2014,7 @@ export const heartbeat = mutation({
       }
     }
     const failing = caller.owner ? pushFailing(await ctx.db.query('pushHealth').first(), Date.now()) : null;
-    return { apiVersion: LEGACY_API_VERSION, upstreamApiVersion: API_VERSION, forkCapabilities: [...FORK_CAPABILITIES], ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
+    return { apiVersion: API_VERSION, upstreamApiVersion: API_VERSION, forkCapabilities: [...FORK_CAPABILITIES], ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(boxRow ? { box: { state: boxRow.boxState.kind } } : {}) };
   },
 });
 

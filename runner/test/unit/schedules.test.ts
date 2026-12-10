@@ -13,7 +13,7 @@ import { nullLogger } from '../../src/log.ts';
 import type { CheckResult } from '../../src/schedule-check.ts';
 import { readRunnerJson } from '../../src/config.ts';
 import { convexPoster, toOwnedScheduleDoc, SCHEDULE_MODEL_FALLBACK_API_VERSION, SCHEDULE_POOLS_API_VERSION, SCHEDULE_PROVIDER_API_VERSION, SCHEDULE_STAR_API_VERSION } from '../../src/sync.ts';
-import { LEGACY_API_VERSION, backendCapabilitiesOf } from '../../src/backend-capabilities.ts';
+import { backendCapabilitiesOf } from '../../src/backend-capabilities.ts';
 import { keptCheckFile } from '../../src/schedule-check.ts';
 import { dropScheduled, scheduleRouter, scheduledSendMethods, sendScheduled } from '../../src/handover.ts';
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS } from '../../src/runner.ts';
@@ -23,7 +23,7 @@ import { handWrittenScreen, screenUrl } from '../../src/runner-screens.ts';
 import type { ScreenInfo } from '../../src/screen.ts';
 
 const exactUpstream = (upstreamApiVersion: number) => backendCapabilitiesOf({
-  apiVersion: LEGACY_API_VERSION, upstreamApiVersion, forkCapabilities: [],
+  apiVersion: upstreamApiVersion, upstreamApiVersion, forkCapabilities: [],
 });
 
 const MIN = 60_000;

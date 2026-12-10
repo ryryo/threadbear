@@ -124,8 +124,8 @@ export function withTicks(tasks: ProjectTask[], ticks: ReadonlyMap<string, Tick>
 
 // Reading and adding them (phone:projectTasks, API 124; phone:createTask, API
 // 126): a backend older than that has no way, so the section stays hidden
-// there until a project has tasks. Ambiguous pre-renumbering fork versions
-// are older for these upstream calls here (backend-api.ts).
+// there until a project has tasks. Numeric backend answers are upstream
+// versions for these upstream calls (backend-api.ts).
 export const CREATE_TASK_API = 126;
 const PROJECT_TASKS_API = 124;
 export const canReadTasks = (backend: BackendAdvertisement | BackendCapabilities | number | undefined) => backend !== undefined && backendHasUpstreamApi(backendCapabilitiesFor(backend), PROJECT_TASKS_API);

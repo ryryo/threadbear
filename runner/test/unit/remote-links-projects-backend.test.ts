@@ -10,6 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
+import { FORK_CAPABILITIES, UPSTREAM_API_VERSION } from '../../src/backend-api.ts';
 
 const OWNER = 'owner-key';
 const MINI_KEY = 'tbr_mac-mini';
@@ -285,7 +286,7 @@ test('phone:projectTasks returns open and recently closed tasks even after 500+ 
 
 test('heartbeat and phone:runners preserve folderKept on usagePools (API 130)', async () => {
   const s = await setup();
-  await call(s.ctx, sync.heartbeat, {
+  const heartbeat = await call(s.ctx, sync.heartbeat, {
     key: OWNER,
     runner: {
       runnerId: LAPTOP,
@@ -300,6 +301,9 @@ test('heartbeat and phone:runners preserve folderKept on usagePools (API 130)', 
       ],
     },
   });
+  assert.equal(heartbeat.apiVersion, UPSTREAM_API_VERSION);
+  assert.equal(heartbeat.upstreamApiVersion, UPSTREAM_API_VERSION);
+  assert.deepEqual(heartbeat.forkCapabilities, [...FORK_CAPABILITIES]);
   const runners = (await call(s.ctx, phone.runners, { token: s.token })) as { runnerId: string; usagePools?: { id: string; folderKept?: boolean }[] }[];
   const mac = runners.find((r) => r.runnerId === LAPTOP)!;
   assert.deepEqual(mac.usagePools?.map((p) => ({ id: p.id, folderKept: p.folderKept })), [

@@ -204,29 +204,22 @@ messages and diffs, and write code that does both:
   what each does.
 - Backend API numbers belong to Mike's upstream contract. Never renumber
   this copy's own backend features after his last number: that collides
-  with his next release and makes an old fork backend indistinguishable
-  from upstream. Keep `API_VERSION` in `convex/version.ts` and
+  with his next release and makes a fork backend indistinguishable from a
+  newer upstream one. Keep `API_VERSION` in `convex/version.ts` and
   `BACKEND_API_VERSION` in `runner/src/sync.ts` at Mike's exact upstream
-  version. Put this copy's additive abilities in `forkCapabilities` in
-  `runner/src/backend-capabilities.ts`, with a stable dotted name, and gate
-  them by that name on every client. `LEGACY_API_VERSION` stays frozen at
-  140 only so clients built before capabilities keep working during a
-  rolling upgrade; it is not upstream API 140 and must never increase.
-  The numeric compatibility guarantee covers the recent 124-140 fork
-  clients. Older fork numbers 104-121 were earlier, different numbering and
-  overlap upstream, so they prove no modern fork capability. When a client
-  must keep working against a numeric-only fork backend, use only positive
-  evidence: for phones and paired Web the normal Boolean answer from
-  `phone:botWorkspaceAvailable`, and for a runner the normal answer from
-  `botWorkspaceMoves:pending` (even `null`), never the scalar, an
-  authentication/network failure, a dummy workspace ID or error behavior.
-  These probes are recovery paths, not the usual update mechanism. This
-  copy's normal runner updater and `deploy.mjs` put the backend deploy before
-  the runner build or restart, and a failed automatic backend deploy holds
-  the runner back. Self-hosted setups without that deploy step, manual
+  version, and have this fork advertise that same number as both
+  `apiVersion` and `upstreamApiVersion`. Put this copy's additive abilities
+  in `forkCapabilities` in `runner/src/backend-capabilities.ts`, with a
+  stable dotted name, and gate them by that name on every client. A
+  numeric-only backend answer is only an upstream API number: clients must
+  not infer fork generations or fork capabilities from it, and must not use
+  endpoint probes, dummy workspace IDs or error behavior to recover them.
+  This copy's normal runner updater and `deploy.mjs` put the backend deploy
+  before the runner build or restart, and a failed automatic backend deploy
+  holds the runner back. Self-hosted setups without that deploy step, manual
   ordering and explicit `--skip-backend` runs do not get that guarantee, so
-  they must keep the same backend-first ordering themselves or accept the
-  narrower legacy-probe behavior.
+  they must keep the same backend-first ordering themselves before expecting
+  fork capabilities.
 - A lint failure listing many old problems in one file is ESLint's
   suppressions: one over a file's count in `eslint-suppressions.json` shows
   every one of that rule there. Fix the new one; don't hand-edit the file.

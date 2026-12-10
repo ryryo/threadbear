@@ -350,7 +350,7 @@ test('ConvexSync watches artifact access requests on owner key >= API 129 and pu
     publish: (n) => published.push(n),
     post: async (_kind, fn, args) => {
       mutations.push({ fn, args });
-      if (fn === 'sync:heartbeat') return { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
+      if (fn === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
       if (fn === 'sync:artifactVisibilityOf') return 'public';
       if (fn === 'sync:resolveArtifactAccessRequest') {
         return {

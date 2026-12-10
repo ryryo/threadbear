@@ -9,7 +9,7 @@ import { LanguageChoices } from './i18n/LanguageMenu';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
 import { ForkCapability, backendHasForkCapability } from './backend-api.ts';
-import { useBackendCapabilities } from './backend-probe.ts';
+import { useBackendCapabilities } from './use-backend-capabilities.ts';
 import { useInbox } from './inbox';
 import { MenuChoice, Pop } from './menu';
 import { go, type RailView, type Route, viewPath } from './route';
@@ -30,7 +30,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
   // The small rows, not phone:schedules: this is on screen all the time.
   const wakes = useLiveQuery(api.phone.wakes, { token });
   const runners = useLiveQuery(api.phone.runners, { token });
-  const backend = useBackendCapabilities(token, useLiveQuery(api.phone.me, { token }));
+  const backend = useBackendCapabilities(useLiveQuery(api.phone.me, { token }));
   const botsAvailable = useLiveQuery(api.phone.botWorkspaceAvailable, backendHasForkCapability(backend, ForkCapability.botWorkspaceProjection) ? { token } : 'skip');
   const now = Date.now();
   if (route.page === 'thread') lastThread = route.threadId;

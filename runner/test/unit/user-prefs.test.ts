@@ -147,7 +147,7 @@ test('ConvexSync watches sync:userPrefs, seeds unset local Mac prefs with retry,
     publish: (n) => published.push(n),
     post: async (_kind, fn, args) => {
       posted.push({ fn, args });
-      if (fn === 'sync:heartbeat') return { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
+      if (fn === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
       if (fn === 'sync:setUserPrefs') {
         if (args.onlyIfUnset && failSeedOnce) {
           failSeedOnce = false;

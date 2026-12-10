@@ -189,140 +189,38 @@ all meet. So:
   `screen.set` and `screen.token` calls (docs/protocol/runners.md, "A
   runner's screen").
 - `convex/version.ts` has `API_VERSION`, upstream's exact version. Along
-  with it, `sync:heartbeat` and `phone:me` return a frozen legacy
-  `apiVersion` of 140 and this fork's exact `forkCapabilities` names. New
-  clients use `upstreamApiVersion` for upstream gates and capability names
-  for fork-only features. The frozen scalar is only for clients built
-  before capabilities during a rolling upgrade; it is not upstream API 140
-  and must never increase. A numeric-only backend is ambiguous with old
-  fork numbering: it proves only its conservative upstream floor and no
-  fork capability. The numeric compatibility guarantee covers only the
-  recent fork clients that used numbers 124-140; older fork numbers 104-121
-  belonged to earlier numbering, overlap upstream and prove no modern fork
-  capability. A failed or missing heartbeat is unknown too, never a
+  with it, `sync:heartbeat` and `phone:me` return that same number as both
+  `apiVersion` and `upstreamApiVersion`, plus this fork's exact
+  `forkCapabilities` names. New clients use `upstreamApiVersion` for
+  upstream gates and capability names for fork-only features. A numeric-only
+  backend is an upstream-only compatibility answer: its number is used
+  directly as the upstream version and it proves no fork capability, whatever
+  number it carries. A failed or missing heartbeat is unknown too, never a
   reason to enable one. The runner shows missing upstream support and
   capabilities in `tb status`; the phone app still uses
   `BackendCompatibility.minimumAPIVersion` for the upstream floor.
 
   The verification matrix is `shared/cases/backend-capabilities.json`, run
-  by Runner, Web, iOS and Android tests. G1 means the 124-134 fork generation
-  on upstream 123, G2 the 127-137 generation on upstream 126, G3 the 129-139
-  generation on upstream 128, and G4 the 130-140 generation on upstream 129.
-  Its numeric-only rows are:
+  by Runner, Web and Android tests. Its numeric-only rows cover both old
+  fork scalars and ordinary upstream versions, and every one has an empty
+  fork capability set. Explicit rows cover exact upstream versions, partial
+  capability sets, unknown capability names and malformed capability entries.
 
-  | legacy scalar | possible generations | upstream floor | fork enabled without proof | floor if fork proven |
-  | ---: | --- | ---: | --- | ---: |
-  | 103 | upstream 103 | 103 | none | 0 |
-  | 104 | upstream 104, historic fork | 103 | none | 0 |
-  | 112 | upstream 112, historic fork | 105 | none | 0 |
-  | 121 | upstream 121, historic fork | 113 | none | 0 |
-  | 123 | upstream 123, historic fork tail | 123 | none | 0 |
-  | 124 | upstream 124, G1 fork 1 | 123 | none | 1 |
-  | 126 | upstream 126, G1 fork 1-3 | 123 | none | 3 |
-  | 127 | upstream 127, G1 fork 1-4, G2 fork 1 | 123 | none | 1 |
-  | 129 | upstream 129, G1 fork 1-6, G2 fork 1-3, G3 fork 1 | 123 | none | 1 |
-  | 131 | G1 fork 1-8, G2 fork 1-5, G3 fork 1-3, G4 fork 1-2 | 123 | none | 2 |
-  | 134 | G1 fork 1-11, G2 fork 1-8, G3 fork 1-6, G4 fork 1-5 | 123 | none | 5 |
-  | 137 | G2 fork 1-11, G3 fork 1-9, G4 fork 1-8 | 126 | none | 8 |
-  | 138 | G3 fork 1-10, G4 fork 1-9 | 128 | none | 9 |
-  | 139 | G3 fork 1-11, G4 fork 1-10 | 128 | none | 10 |
-  | 140 | G4 fork 1-11, future upstream 140 | 129 | none | 11 |
-  | 141+ | upstream 141 or newer | same number | none | 0 |
+  A runner may keep an earlier advertisement in its sync cache as a
+  wire-shape hint, including the exact upstream version. The cache is not
+  deployment evidence for fork capabilities: after a restart those
+  capabilities stay disabled until a heartbeat in the current process
+  confirms the explicit contract. This also covers replacing the backend
+  with pure upstream at the same URL.
 
-  “Floor if fork proven” is not a probe result by itself. It is only the
-  minimum modern capability count after separate positive evidence that the
-  backend really is a recent numeric-only fork. No client may use the scalar
-  alone for that proof, and 104-123 always have floor 0 because those were
-  earlier, different fork numbering. Positive evidence of a later endpoint can
-  narrow the overlapping generations and raise the conservative count used,
-  while the endpoint's own capability is added directly. A network failure,
-  timeout, malformed answer or missing `forkCapabilities` field is unknown
-  and enables none.
-
-  The positive evidence a phone or paired Web client may use is one normal
-  answer from `phone:botWorkspaceAvailable`: it is authenticated, read-only,
-  and fork-only, and even `false` proves that the endpoint itself exists.
-  The answer does not prove authorization for any workspace; it only proves
-  that this is the fork. The client then uses the conservative floor narrowed
-  by proof of capability 3 and adds `bot.workspaceProjection`, which the
-  endpoint's existence directly proves. A missing function, authentication
-  failure, network failure,
-  timeout or malformed answer proves nothing and enables nothing. Clients
-  must not use dummy workspace IDs, workspace data or error behavior as a
-  probe.
-
-  Without positive proof on the current scalar 140, the lost fork paths are:
-  notification locale registration, Bot schedule targets and intervals,
-  public Bot workspace projection and conversation links, workspace ownership
-  moves and workers, note/draft/retired-note erasure, page comments in the
-  message mirror, and starting Bot conversations from paired Web. The probes
-  above recover these paths on a recent numeric-only fork; they remain closed
-  on upstream or on an older fork generation that does not have the probe
-  endpoint.
-
-  The runner's general probe is the authenticated read-only
-  `botWorkspaceMoves:pending` query. It needs only this live runner process,
-  not a real workspace, dummy ID or workspace data. Even its normal `null`
-  answer proves that the endpoint exists; a missing function, authentication
-  failure, network failure, timeout or malformed answer proves nothing. The
-  runner makes this probe after a numeric-only heartbeat in the supported
-  124-140 range. When it succeeds, the conservative numeric floor applies and
-  `bot.workspaceOwnership` is directly proven. Evidence of a later endpoint
-  also narrows which overlapping generations are possible: capability 4 did
-  not exist in a generation whose numeric release stopped before it, so scalar
-  131 has a floor of 5 after this runner probe rather than the unconditional
-  floor of 2. The phone/Web projection probe likewise proves capability 3. A
-  scalar 140 fork therefore recovers all eleven current capabilities without
-  waiting for a backend upgrade, while a future numeric-only upstream 140
-  fails the probe and gets none.
-
-  A runner may keep an earlier advertisement in its sync cache as a wire-shape
-  hint, including the exact upstream version. The cache is not deployment
-  evidence for fork capabilities: after a restart those capabilities stay
-  disabled until a heartbeat in the current process confirms the explicit
-  contract or the legacy probe proves a recent numeric-only fork again. This
-  also covers replacing the backend with pure upstream at the same URL.
-
-  The probe does not prove or create workspace authority. Every later
-  projection, move, worker, device command and erasure still passes the
-  backend's owner-runner, workspace and epoch checks. While the probe is
-  unanswered, comment-bearing user messages wait instead of being mirrored
-  without their references. If such a row was already mirrored without them
-  (for example before this safeguard), the runner remembers that shape and
-  sends it again after proof; the backend patches the existing message row at
-  the same thread/sequence rather than duplicating it.
-
-  Some very early numeric-only forks still cannot be positively identified
-  this way. Scalars 124-125 cannot have either probe endpoint, scalar 126 can
-  have the phone projection probe but not the runner ownership probe, and a
-  scalar whose actual generation predates the probe endpoint remains
-  indistinguishable from upstream when the probe is absent. Those backends
-  keep only upstream behavior until the backend is upgraded.
-
-  The normal distribution path is already backend first. `RunnerUpdater.check`
-  runs `runBackendDeploy` for each new main commit before building the runner,
-  and a failed backend deploy stops that runner update. A manual `deploy.mjs`
-  run also deploys the backend and website before restarting the runner. In
-  that normal path the explicit advertisement is the compatibility mechanism;
-  no client needs a legacy probe merely because a routine update rolled out.
-
-  The probes are the recovery and interop path outside that normal ordering:
-  a client meets a backend that is already numeric-only, an operator uses
-  `--skip-backend` or updates pieces by hand, or a self-hosted/sandboxed
-  setup has no deploy key for the automatic backend step. Explicit skips and
-  self-hosted deployments therefore still have to deploy the backend before
-  their runners and clients if they need exact capability advertisement. The
-  probes widen what can be recovered safely from recent numeric-only fork
-  backends, but they are not a replacement for the explicit contract.
-
-  This fallback deliberately replaces the old numeric helpers, whose answers
-  depended on which copy a client used. For example, for old scalar 138 and
-  upstream API 127 the Runner helper answered true while the Web helper
-  answered false. For old scalar 137 and fork feature 140 both helpers
-  answered true even though scalar 137 can mean a G4 fork with only features
-  1-8 (or a G3 fork with only 1-9). Those rows are ambiguous,
-  so the new contract treats them as unproven rather than picking either
-  numeric answer.
+  The normal distribution path is backend first. `RunnerUpdater.check` runs
+  `runBackendDeploy` for each new main commit before building the runner,
+  and a failed backend deploy stops that runner update. A manual
+  `deploy.mjs` run also deploys the backend and website before restarting
+  the runner. In that normal path the explicit advertisement is the only
+  compatibility mechanism. Self-hosted deployments, manual ordering and
+  explicit `--skip-backend` runs still have to deploy the backend before
+  their runners and clients if they need fork capabilities.
 
 Project coordinators (API 102) add optional `coordinatorProjectId` to the
 phone thread and sidebar index rows so desktop knows which project home to open.
@@ -344,12 +242,11 @@ function takes `token` (a phone token from `tokens:issue`) and throws
 Queries:
 
 - `phone:me({ token })` → `{ name, expiresAt, apiVersion, upstreamApiVersion?, forkCapabilities?, pushOff?, site? }`.
-  `apiVersion` is frozen at 140 only for clients built before backend
-  capabilities; it is not upstream API 140. New clients use the exact
-  `upstreamApiVersion` for upstream numeric gates and the exact
-  `forkCapabilities` names for this fork's additive features. A numeric-only
-  backend is ambiguous with old fork numbering, so it proves only the
-  conservative upstream floor and no fork capability. `pushOff` is true when this backend can't send notifications (a
+  This fork returns upstream's exact `API_VERSION` as both `apiVersion` and
+  `upstreamApiVersion`. New clients use `upstreamApiVersion` for upstream
+  numeric gates and the exact `forkCapabilities` names for this fork's
+  additive features. A numeric-only backend is read as an upstream API
+  number with no fork capabilities. `pushOff` is true when this backend can't send notifications (a
   self-hosted one, docs/self-hosting.md); the phone's Settings says so in
   place of the Notify me picker. `site` is the website's address
   (`CONVEX_SITE_URL`), which a shared thread's link starts with
@@ -357,9 +254,7 @@ Queries:
   (an older backend) take a cloud deployment's `.convex.site` twin.
 - `phone:botWorkspaceAvailable({ token })` → `true` when a Bot workspace is
   visible to this token, otherwise `false` (fork capability
-  `bot.workspaceProjection`). It is authenticated and read-only. Because the
-  endpoint itself is fork-only, either normal Boolean answer is positive
-  evidence that a numeric-only backend is this fork; errors prove nothing.
+  `bot.workspaceProjection`). It is authenticated and read-only.
 - `phone:runners({ token })` → `[{ runnerId, name, version, lastSeenAt,
   draining }]`. Offline is `lastSeenAt` older than 3 minutes (a runner
   that stopped for good has `lastSeenAt` of 1970).

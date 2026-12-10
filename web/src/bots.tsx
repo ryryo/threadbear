@@ -6,7 +6,7 @@ import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
 import { useLiveQuery } from './live';
 import { ForkCapability, backendHasForkCapability } from './backend-api.ts';
-import { useBackendCapabilities } from './backend-probe.ts';
+import { useBackendCapabilities } from './use-backend-capabilities.ts';
 import { go, threadPath } from './route';
 import { CommandNote, useCommand } from './command-state';
 import { clearErasedDrafts, dropManagedNoteDraft, managedNoteStoreId, managedNoteWasErased, matchesManagedNoteDraft, matchesNoteTarget, noteDraftTarget,
@@ -534,7 +534,7 @@ function ManagedNoteSweep({ token }: { token: string }) {
 
 export default function BotsPage({ token }: { token: string }) {
   const me = useLiveQuery(api.phone.me, { token });
-  const backend = useBackendCapabilities(token, me);
+  const backend = useBackendCapabilities(me);
   const capable = backendHasForkCapability(backend, ForkCapability.botWorkspaceProjection);
   const checkErasure = backendHasForkCapability(backend, ForkCapability.botNoteErasure);
   const registerDrafts = backendHasForkCapability(backend, ForkCapability.botNoteDraftErasure);

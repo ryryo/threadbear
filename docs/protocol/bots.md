@@ -406,9 +406,12 @@ the Private identity on disk from creation, including after archive.
 Converting a Bot with existing conversations requires all affected threads
 to be stopped. It records a pending conversion and blocks further sync and
 execution before changing the folders. It reports success after the old
-mirror rows and sidebar entries have been withdrawn. If capability is unknown,
-the Runner waits for an in-flight legacy probe and reports an error if support
-remains unconfirmed. A failed withdrawal or interruption can be retried.
+mirror rows and sidebar entries have been withdrawn. Before the backend's
+first answer in this Runner process, the conversion reports an error rather
+than guessing. Once an answer has arrived, only its explicit
+`bot.workspaceProjection` capability starts the withdrawal; without it there
+is no supported mirror to withdraw. A failed withdrawal or interruption can
+be retried.
 An agent's `send_message` from a Private Bot to a local ordinary thread
 requires a one-use approval card. The card carries the destination thread
 ID, the entire text and its SHA-256 hash. Approval is local and owner-only.

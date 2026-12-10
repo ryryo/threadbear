@@ -1,16 +1,15 @@
 {
-  "about": "Backend API advertisement compatibility. input is a heartbeat or phone:me answer. upstreamApiVersion is the effective exact or conservative upstream version; forkCapabilities is what may be enabled without separate positive fork evidence; legacyForkFloor is the unconditional minimum modern capability count; positive evidence of a later endpoint can narrow the overlapping generations and raise the conservative count used for forkCapabilities. The generation list records why a scalar is ambiguous. Platforms: runner, web, ios, android.",
+  "about": "Backend API advertisement compatibility. input is a heartbeat or phone:me answer. upstreamApiVersion is exact when advertised and otherwise apiVersion itself; forkCapabilities is the exact advertised set, empty when absent. A numeric-only backend never implies a fork capability. Platforms: runner, web, android.",
   "platforms": [
     "runner",
     "web",
-    "ios",
     "android"
   ],
   "cases": [
     {
       "name": "exact current advertisement",
       "input": {
-        "apiVersion": 140,
+        "apiVersion": 134,
         "upstreamApiVersion": 134,
         "forkCapabilities": [
           "phone.registerDevice.locale",
@@ -26,9 +25,6 @@
           "bot.webConversationStart"
         ]
       },
-      "generations": [
-        "capability-aware fork backend"
-      ],
       "expect": {
         "upstreamApiVersion": 134,
         "forkCapabilities": [
@@ -43,49 +39,86 @@
           "bot.scheduleIntervals",
           "bot.conversationLinks",
           "bot.webConversationStart"
-        ],
-        "legacyForkFloor": 11
+        ]
       }
     },
     {
       "name": "exact partial advertisement",
       "input": {
-        "apiVersion": 140,
+        "apiVersion": 134,
         "upstreamApiVersion": 128,
         "forkCapabilities": [
           "bot.noteErasure"
         ]
       },
-      "generations": [
-        "capability-aware fork backend"
-      ],
       "expect": {
         "upstreamApiVersion": 128,
         "forkCapabilities": [
           "bot.noteErasure"
-        ],
-        "legacyForkFloor": 11
+        ]
       }
     },
     {
       "name": "unknown capability names are ignored",
       "input": {
-        "apiVersion": 140,
+        "apiVersion": 134,
         "upstreamApiVersion": 129,
         "forkCapabilities": [
           "bot.noteErasure",
           "bot.futureThing"
         ]
       },
-      "generations": [
-        "newer capability-aware fork backend"
-      ],
       "expect": {
         "upstreamApiVersion": 129,
         "forkCapabilities": [
           "bot.noteErasure"
-        ],
-        "legacyForkFloor": 11
+        ]
+      }
+    },
+    {
+      "name": "empty fork capability advertisement stays empty",
+      "input": {
+        "apiVersion": 134,
+        "upstreamApiVersion": 134,
+        "forkCapabilities": []
+      },
+      "expect": {
+        "upstreamApiVersion": 134,
+        "forkCapabilities": []
+      }
+    },
+    {
+      "name": "malformed fork capability entries are ignored",
+      "input": {
+        "apiVersion": 134,
+        "upstreamApiVersion": 134,
+        "forkCapabilities": [
+          "bot.noteErasure",
+          12,
+          null,
+          {
+            "bad": "shape"
+          },
+          "bot.futureThing"
+        ]
+      },
+      "expect": {
+        "upstreamApiVersion": 134,
+        "forkCapabilities": [
+          "bot.noteErasure"
+        ]
+      }
+    },
+    {
+      "name": "a non-array fork capability field advertises none",
+      "input": {
+        "apiVersion": 134,
+        "upstreamApiVersion": 134,
+        "forkCapabilities": "bot.noteErasure"
+      },
+      "expect": {
+        "upstreamApiVersion": 134,
+        "forkCapabilities": []
       }
     },
     {
@@ -93,326 +126,50 @@
       "input": {
         "apiVersion": 103
       },
-      "generations": [
-        "upstream 103"
-      ],
       "expect": {
         "upstreamApiVersion": 103,
-        "forkCapabilities": [],
-        "legacyForkFloor": 0
+        "forkCapabilities": []
       }
     },
     {
-      "name": "historic overlap 104",
-      "input": {
-        "apiVersion": 104
-      },
-      "generations": [
-        "upstream 104",
-        "historic fork generation beginning at 104"
-      ],
-      "expect": {
-        "upstreamApiVersion": 103,
-        "forkCapabilities": [],
-        "legacyForkFloor": 0
-      }
-    },
-    {
-      "name": "historic overlap 112",
-      "input": {
-        "apiVersion": 112
-      },
-      "generations": [
-        "upstream 112",
-        "historic fork generation overlapping 112"
-      ],
-      "expect": {
-        "upstreamApiVersion": 105,
-        "forkCapabilities": [],
-        "legacyForkFloor": 0
-      }
-    },
-    {
-      "name": "historic overlap 121",
-      "input": {
-        "apiVersion": 121
-      },
-      "generations": [
-        "upstream 121",
-        "historic fork generation overlapping 121"
-      ],
-      "expect": {
-        "upstreamApiVersion": 113,
-        "forkCapabilities": [],
-        "legacyForkFloor": 0
-      }
-    },
-    {
-      "name": "plain or historically ambiguous 123",
-      "input": {
-        "apiVersion": 123
-      },
-      "generations": [
-        "upstream 123",
-        "historic fork tail overlapping 123"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 0
-      }
-    },
-    {
-      "name": "ambiguous 124",
+      "name": "numeric-only 124 is upstream 124 and proves no fork capability",
       "input": {
         "apiVersion": 124
       },
-      "generations": [
-        "upstream 124",
-        "G1 fork with capability 1"
-      ],
       "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 1
+        "upstreamApiVersion": 124,
+        "forkCapabilities": []
       }
     },
     {
-      "name": "ambiguous 126",
-      "input": {
-        "apiVersion": 126
-      },
-      "generations": [
-        "upstream 126",
-        "G1 fork with capabilities 1-3"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 3
-      }
-    },
-    {
-      "name": "ambiguous 127",
-      "input": {
-        "apiVersion": 127
-      },
-      "generations": [
-        "upstream 127",
-        "G1 fork with capabilities 1-4",
-        "G2 fork with capability 1"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 1
-      }
-    },
-    {
-      "name": "ambiguous 129",
-      "input": {
-        "apiVersion": 129
-      },
-      "generations": [
-        "upstream 129",
-        "G1 fork with capabilities 1-6",
-        "G2 fork with capabilities 1-3",
-        "G3 fork with capability 1"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 1
-      }
-    },
-    {
-      "name": "ambiguous 131",
-      "input": {
-        "apiVersion": 131
-      },
-      "generations": [
-        "G1 fork with capabilities 1-8",
-        "G2 fork with capabilities 1-5",
-        "G3 fork with capabilities 1-3",
-        "G4 fork with capabilities 1-2"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 2
-      }
-    },
-    {
-      "name": "numeric-only 131 with a successful workspace probe",
-      "input": {
-        "apiVersion": 131
-      },
-      "proof": {
-        "botWorkspaceAvailable": true
-      },
-      "generations": [
-        "positively identified fork backend; scalar itself still ambiguous"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [
-          "phone.registerDevice.locale",
-          "bot.scheduleTargets",
-          "bot.workspaceProjection"
-        ],
-        "legacyForkFloor": 2
-      }
-    },
-    {
-      "name": "numeric-only 130 with a successful workspace probe",
-      "input": {
-        "apiVersion": 130
-      },
-      "proof": {
-        "botWorkspaceAvailable": true
-      },
-      "generations": [
-        "positively identified fork backend; workspace proof rules out generations before capability 3"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [
-          "phone.registerDevice.locale",
-          "bot.scheduleTargets",
-          "bot.workspaceProjection",
-          "bot.workspaceOwnership"
-        ],
-        "legacyForkFloor": 1
-      }
-    },
-    {
-      "name": "numeric-only 131 with a successful runner move probe",
-      "input": {
-        "apiVersion": 131
-      },
-      "proof": {
-        "botWorkspaceMovePending": true
-      },
-      "generations": [
-        "positively identified fork backend; ownership proof rules out generations before capability 4"
-      ],
-      "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [
-          "phone.registerDevice.locale",
-          "bot.scheduleTargets",
-          "bot.workspaceProjection",
-          "bot.workspaceOwnership",
-          "bot.noteErasure"
-        ],
-        "legacyForkFloor": 2
-      }
-    },
-    {
-      "name": "numeric-only 140 with a successful workspace probe",
-      "input": {
-        "apiVersion": 140
-      },
-      "proof": {
-        "botWorkspaceAvailable": true
-      },
-      "generations": [
-        "positively identified recent fork backend"
-      ],
-      "expect": {
-        "upstreamApiVersion": 129,
-        "forkCapabilities": [
-          "phone.registerDevice.locale",
-          "bot.scheduleTargets",
-          "bot.workspaceProjection",
-          "bot.workspaceOwnership",
-          "bot.noteErasure",
-          "bot.retiredNoteErasure",
-          "bot.noteDraftErasure",
-          "messages.pageComments",
-          "bot.scheduleIntervals",
-          "bot.conversationLinks",
-          "bot.webConversationStart"
-        ],
-        "legacyForkFloor": 11
-      }
-    },
-    {
-      "name": "ambiguous 134",
+      "name": "numeric-only 134 is upstream 134 and proves no fork capability",
       "input": {
         "apiVersion": 134
       },
-      "generations": [
-        "G1 fork with capabilities 1-11",
-        "G2 fork with capabilities 1-8",
-        "G3 fork with capabilities 1-6",
-        "G4 fork with capabilities 1-5"
-      ],
       "expect": {
-        "upstreamApiVersion": 123,
-        "forkCapabilities": [],
-        "legacyForkFloor": 5
+        "upstreamApiVersion": 134,
+        "forkCapabilities": []
       }
     },
     {
-      "name": "ambiguous 137",
-      "input": {
-        "apiVersion": 137
-      },
-      "generations": [
-        "G2 fork with capabilities 1-11",
-        "G3 fork with capabilities 1-9",
-        "G4 fork with capabilities 1-8"
-      ],
-      "expect": {
-        "upstreamApiVersion": 126,
-        "forkCapabilities": [],
-        "legacyForkFloor": 8
-      }
-    },
-    {
-      "name": "ambiguous 138",
-      "input": {
-        "apiVersion": 138
-      },
-      "generations": [
-        "G3 fork with capabilities 1-10",
-        "G4 fork with capabilities 1-9"
-      ],
-      "expect": {
-        "upstreamApiVersion": 128,
-        "forkCapabilities": [],
-        "legacyForkFloor": 9
-      }
-    },
-    {
-      "name": "ambiguous 139",
-      "input": {
-        "apiVersion": 139
-      },
-      "generations": [
-        "G3 fork with capabilities 1-11",
-        "G4 fork with capabilities 1-10"
-      ],
-      "expect": {
-        "upstreamApiVersion": 128,
-        "forkCapabilities": [],
-        "legacyForkFloor": 10
-      }
-    },
-    {
-      "name": "frozen legacy 140",
+      "name": "numeric-only 140 is upstream 140 and proves no fork capability",
       "input": {
         "apiVersion": 140
       },
-      "generations": [
-        "G4 fork with capabilities 1-11",
-        "future upstream 140"
-      ],
+      "expect": {
+        "upstreamApiVersion": 140,
+        "forkCapabilities": []
+      }
+    },
+    {
+      "name": "explicit upstream version without capabilities",
+      "input": {
+        "apiVersion": 140,
+        "upstreamApiVersion": 129
+      },
       "expect": {
         "upstreamApiVersion": 129,
-        "forkCapabilities": [],
-        "legacyForkFloor": 11
+        "forkCapabilities": []
       }
     },
     {
@@ -420,30 +177,18 @@
       "input": {
         "apiVersion": 141
       },
-      "generations": [
-        "upstream 141 or newer"
-      ],
       "expect": {
         "upstreamApiVersion": 141,
-        "forkCapabilities": [],
-        "legacyForkFloor": 0
+        "forkCapabilities": []
       }
-    }
-  ],
-  "oldHelperEvidence": [
-    {
-      "scalar": 138,
-      "gate": "upstream API 127",
-      "runner": true,
-      "web": false,
-      "meaning": "the two numeric helper copies disagreed, so the scalar was not a usable upstream gate"
     },
     {
-      "scalar": 137,
-      "gate": "fork feature 140",
-      "runner": true,
-      "web": true,
-      "meaning": "both numeric helpers over-enabled the feature although 137 can be G4 with only features 1-8 or G3 with only 1-9"
+      "name": "missing version is zero",
+      "input": {},
+      "expect": {
+        "upstreamApiVersion": 0,
+        "forkCapabilities": []
+      }
     }
   ]
 }

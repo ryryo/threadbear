@@ -69,13 +69,6 @@ class PhoneBackend(
     suspend fun me(): PhoneIdentity =
         PhoneIdentity.read(parseJson(transport.query("phone:me", args())) as? JsonObject ?: throw TransportError.Server("No identity"))
 
-    /** One-shot authenticated fork-only probe: any normal Boolean answer, even false, proves the endpoint exists. */
-    suspend fun botWorkspaceAvailable(): Boolean {
-        val answer = parseJson(transport.query("phone:botWorkspaceAvailable", args()))
-        return (answer as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
-            ?: throw TransportError.Server("Couldn't read the server's answer")
-    }
-
     fun runners(): Flow<List<PhoneRunner>> = live("phone:runners", args()) { it.lossyList(PhoneRunner::read) }
 
     /** One-shot `phone:runners` read for ConnectionWatchdog liveness probes (uncached HTTP when configured). */

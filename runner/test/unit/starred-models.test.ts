@@ -130,7 +130,7 @@ test('ConvexSync watches sync:starredModels, retries transient seed failure, and
     publish: (n) => published.push(n),
     post: async (_kind, fn, args) => {
       posted.push({ fn, args });
-      if (fn === 'sync:heartbeat') return { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
+      if (fn === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
       if (fn === 'sync:setStarredModels') {
         if (args.onlyIfUnset && failNextSeed) {
           failNextSeed = false;
@@ -218,7 +218,7 @@ test('ConvexSync setStarredModels returns synced: false on an older backend or r
     log: nullLogger,
     post: async (_kind, fn) => {
       posted.push(fn);
-      if (fn === 'sync:heartbeat') return { apiVersion: 140, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
+      if (fn === 'sync:heartbeat') return { apiVersion: BACKEND_API_VERSION, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [] };
       return null;
     },
     subscriber: { subscribe: () => () => {}, close: () => {} },
