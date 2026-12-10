@@ -1525,7 +1525,7 @@ impl SidePane {
         if core::folder_panel_path(&from).is_none() {
             cx.defer(move |cx| {
                 app.update(cx, |app, cx| {
-                    app.open_preview_panel(&path, Some(name), None, false, Some(&from), &thread, cx)
+                    app.open_preview_panel(&path, Some(name), None, false, &thread, cx)
                 });
             });
             return;

@@ -3378,13 +3378,8 @@ impl Threadbear {
     /// One file or folder panel's tab becomes another's, in the same place
     /// and still following its thread, its Forward steps and trail with it.
     /// The old one's state goes when the dock no longer has it
-    /// (`thread_tabs_layout_changed`).
+    /// (`prune_preview_panels`).
     fn swap_preview_panel(&mut self, old_panel: &str, new_panel: &str, cx: &mut Context<Self>) {
-        if let Some(home) = self.thread_panels.thread_tabs.remove(old_panel) {
-            self.thread_panels
-                .thread_tabs
-                .insert(new_panel.to_owned(), home);
-        }
         self.side.update(cx, |s, _| {
             if let Some(nav) = s.navs.remove(old_panel) {
                 s.navs.insert(new_panel.to_owned(), nav);
