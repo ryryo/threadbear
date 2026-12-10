@@ -1193,16 +1193,13 @@ output cannot renew image work. Rejected oversized output imports no images.
   its official CLI with tools disabled. Private conversations stay out of
   Convex and require a dedicated work folder. Private protection and the first
   tidy use format 2 and need the updated supervisor before the Runner can write.
-  Work sent to another Runner uses a sealed snapshot and a grant for that
-  request. A workspace move saves its progress in `<home>/bots-transfer.json`
-  and a temporary pack in `<home>/bots-transfer-<moveId>.pack`. The transfer
-  uses the existing Thread placement code and removes the pack when the move
-  settles. Convex switches the workspace owner, linked Threads and Bot schedule
-  rows together. The first remote worker or workspace move requires format 9.
-  Giving up a delegated wait records the parent notification and any later
-  reply reference in the request journal. Such records require format 10 and
-  a compatible destination Runner when the workspace moves.
-  Later formats cover note erasure (11), Bot and Chief creation receipts
+  Bot work is no longer sent to another Runner, and Bot workspaces no longer
+  move; existing installations may already have raised the format marker for
+  those retired records. Giving up a delegated wait records the parent
+  notification and any later reply reference in the request journal. Such records
+  require format 10.
+  Later formats cover managed note-backup and legacy erasure records (11),
+  Bot and Chief creation receipts
   (12–13), note moves (14), Pin and Hide (15), optional Group administrators
   (16), and Chief-managed profile fields (17). A Bot reservation that repeats
   by elapsed time raises the required format to 18 before writing its

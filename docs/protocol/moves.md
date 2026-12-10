@@ -405,10 +405,9 @@ the mirror back as state. The Mac app doesn't use it.
   `upstreamApiVersion`, `forkCapabilities`). On a later start that memory
   is only the previous wire-shape contract: it lets rows be projected the
   way the backend last accepted them while the first heartbeat is still
-  unanswered. It is not a fresh capability confirmation. Operations that
-  issue or use Bot workspace authority — workspace projection/withdrawal,
-  worker grants and moves, device commands and note erasure — wait for a
-  heartbeat answered in this process. A failed or missing heartbeat neither
+  unanswered. It is not a fresh capability confirmation. Bot workspace
+  projection/withdrawal and device commands wait for a heartbeat
+  answered in this process. A failed or missing heartbeat neither
   confirms nor widens anything, and a numeric-only heartbeat clears cached
   fork capabilities before new work. A start from the file
   removes, once it has settled, the rows the file has for threads that

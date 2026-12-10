@@ -15,10 +15,6 @@
           "phone.registerDevice.locale",
           "bot.scheduleTargets",
           "bot.workspaceProjection",
-          "bot.workspaceOwnership",
-          "bot.noteErasure",
-          "bot.retiredNoteErasure",
-          "bot.noteDraftErasure",
           "messages.pageComments",
           "bot.scheduleIntervals",
           "bot.conversationLinks",
@@ -31,10 +27,6 @@
           "phone.registerDevice.locale",
           "bot.scheduleTargets",
           "bot.workspaceProjection",
-          "bot.workspaceOwnership",
-          "bot.noteErasure",
-          "bot.retiredNoteErasure",
-          "bot.noteDraftErasure",
           "messages.pageComments",
           "bot.scheduleIntervals",
           "bot.conversationLinks",
@@ -48,13 +40,13 @@
         "apiVersion": 134,
         "upstreamApiVersion": 128,
         "forkCapabilities": [
-          "bot.noteErasure"
+          "bot.scheduleTargets"
         ]
       },
       "expect": {
         "upstreamApiVersion": 128,
         "forkCapabilities": [
-          "bot.noteErasure"
+          "bot.scheduleTargets"
         ]
       }
     },
@@ -64,14 +56,14 @@
         "apiVersion": 134,
         "upstreamApiVersion": 129,
         "forkCapabilities": [
-          "bot.noteErasure",
+          "bot.scheduleTargets",
           "bot.futureThing"
         ]
       },
       "expect": {
         "upstreamApiVersion": 129,
         "forkCapabilities": [
-          "bot.noteErasure"
+          "bot.scheduleTargets"
         ]
       }
     },
@@ -93,7 +85,7 @@
         "apiVersion": 134,
         "upstreamApiVersion": 134,
         "forkCapabilities": [
-          "bot.noteErasure",
+          "bot.scheduleTargets",
           12,
           null,
           {
@@ -105,7 +97,7 @@
       "expect": {
         "upstreamApiVersion": 134,
         "forkCapabilities": [
-          "bot.noteErasure"
+          "bot.scheduleTargets"
         ]
       }
     },
@@ -114,7 +106,7 @@
       "input": {
         "apiVersion": 134,
         "upstreamApiVersion": 134,
-        "forkCapabilities": "bot.noteErasure"
+        "forkCapabilities": "bot.scheduleTargets"
       },
       "expect": {
         "upstreamApiVersion": 134,

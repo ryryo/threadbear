@@ -52,7 +52,7 @@ ownership, the selected Bot and memory revisions again before delivering a
 reply or applying an update. The local request ID deduplicates retries for the
 open view. A refresh keeps the last successful summary and its timestamp while
 its original notes still match the authorized sources. Changes to its model,
-permission to read its sources or the scope's permanent-erasure record invalidate
+permission to read its sources or the scope's legacy permanent-erasure record invalidate
 that result. A late model reply must still match the exact input and the open view.
 An unsuccessful refresh leaves a retry action. Polling does not retry the same
 failed input. Neither the generated summary nor the answer is saved to disk.
@@ -98,7 +98,7 @@ another page.
 That revision belongs to this panel and accounts for each visible scope's
 journal head and most recent erasure. A changed revision requires a fresh
 read. The panel distinguishes undo records from the changes they undo.
-History omits erasure receipts and their removed content.
+History omits legacy erasure receipts and their removed content.
 A personal conversation's memory can also show its pending review proposals.
 The local owner lease advertises `pendingReview` on `/api/conversation-memory`.
 On the same origin, `POST /api/memory-proposals` lists pending proposals with
@@ -110,7 +110,7 @@ When entries are requested, `/api/memory-view` includes the latest visible tidy
 with its counts, up to 20 changed entries, scope, journal ID and current scope
 revision. The dialog uses the regular Undo mutation to restore the batch.
 An undone batch no longer appears. The preview uses the journal snapshots
-already subject to permanent erasure.
+already subject to a legacy permanent erasure.
 `/api/memory-change` accepts the selected scope label, an entry or change
 identifier, the displayed scope revision, the page context and an
 operation ID for Remove or Undo. The Runner resolves the scope from the
@@ -217,7 +217,7 @@ changing the default login. Until publication it cannot appear in the
 roster, Thread lists, search, Projects, relay or device projections or
 accept messages. The roster atomically commits the Bot, conversation link
 and receipt. A restart completes the same publication using the stored
-identity. A workspace with a reservation cannot be transferred. The
+identity. The
 supervisor that owns the workspace must support the reservation format
 before the first write.
 
@@ -245,7 +245,7 @@ takes the returned `epoch`, Bot `revision`, catalog `generation`, the chosen
 `modelRef` and an `operationId`. The Runner returns the same receipt
 for the same selection. The Bot's model and receipt are written together;
 the initial Thread stores that selection and its operation ID together.
-Dispatch and workspace transfer wait for the selection to finish. Once
+Dispatch waits for the selection to finish. Once
 applied, the receipt does not reapply the initial choice over later Thread
 settings. A reopened conversation can call
 `bots.conversations.resumeInitialModel` with the target, epoch and pending
@@ -269,9 +269,7 @@ returns the accepted retry's turn ID, including after a restart. A later failure
 has a separate action. An unfinished, ambiguous or superseded attempt cannot be
 retried through an older card. A Thread key, relay and paired device cannot use
 this action. If the user writes before the accepted retry starts, their message
-takes priority and the retry's receipt remains readable without dispatch. After
-a workspace move, only the current owner on the destination Runner can resume
-the same saved failure.
+takes priority and the retry's receipt remains readable without dispatch.
 Before passing the greeting to the CLI the Runner records dispatch. A crash
 before that record can retry safely. With dispatch recorded, recovery uses
 the ordinary interrupted-turn handling instead of automatically sending
@@ -322,8 +320,7 @@ fit the Bot’s login, model, permission ceiling and folder restrictions. The
 Runner reserves the identity before saving the link in the ThreadStore.
 Repeating the operation completes the same reserved link. It retains the
 original transcript and CLI session settings. Copy receipts and attachment
-reservations require Bot data format 11. The recorded copies and attached
-links use workspace envelope version 3 when they move.
+reservations require Bot data format 11.
 
 ## Bot memory review and visibility
 
@@ -335,7 +332,7 @@ rejected count are recorded once.
 In the same running Runner, if the owner settles a full automatic review
 and accepts at least eight proposals that change memory, the review can
 read the same authenticated message range again using the updated memory.
-The Runner verifies the original input, erasure state and model binding
+The Runner verifies the original input, legacy erasure state and model binding
 before requesting the next review. Its proposals still need owner approval.
 The first range can be read at most six times, and subsequent ranges at
 most five times. A restart leaves any saved proposals available for
@@ -458,17 +455,13 @@ no-reply result to the parent’s original conversation. Other children still
 have to finish. An already running turn can finish, while any queued input
 for the abandoned child is dropped. A late answer remains readable through `bots.requests.get`
 and does not queue another result. Saving this state requires Bot data
-format 10. Its workspace transfer uses envelope version 2 so an unsupported
-target cannot stage or claim it.
+format 10.
 
-A memory journal with a permanent-erasure record requires Bot data format 11
-and uses workspace envelope version 3. The receiver must protect format 11
-before saving the pack or recording a claim. An interrupted journal rewrite must
-be recovered before it can travel with the workspace.
-Bot creation reserves its first Thread using data format 12. Published creation
-receipts travel in workspace envelope version 4. The receiver must protect
-format 12 before accepting that envelope. Unfinished creations stay at the
-source until they are recovered.
+A memory journal with a legacy permanent-erasure record requires Bot data
+format 11. An interrupted journal rewrite must be recovered before memory
+backups or restores use that scope.
+Bot creation reserves its first Thread using data format 12. Unfinished
+creations are recovered on the owning Runner before they are used.
 `bots.requests.retry` takes the same fields and reconciles delivery state.
 `bots.requests.rerun` takes those fields, a new or edited `text` and an
 `operationId`. The owner creates a new attempt linked by `rerunOf` to the
@@ -580,8 +573,7 @@ the model's default. A folder change asks the owner to confirm the resolved
 folder for this Bot, even if the general tool was allowed. A null folder
 clears the override. These settings apply to new conversations. Avatar
 edits select a character or reset it. The owner can upload photos in Settings.
-An extended grant requires Bot data format 17. A workspace bundle carrying
-one of these grants declares bundle format 9.
+An extended grant requires Bot data format 17.
 `stopOtherBot` names the Bots it may stop. Group
 grants are saved independently for creation and updates. An empty grant
 set gives the Chief no management authority.
@@ -642,9 +634,7 @@ if its saved creation belongs to the same Chief request. Existing explicitly
 granted member IDs keep their meaning. The Runner checks each call and only
 publishes a `bot.creation.result` after the matching save.
 The owner Runner can recover a missing result from the saved receipt and its
-original input. It finishes recovering results before freezing the workspace
-for a move. Format 13 protects the receipts and the new grant. Workspace
-bundles containing either require bundle format 5.
+original input. Bot data format 13 protects the receipts and the new grant.
 
 `bots.settings.permissionCeiling` takes a Bot ID, expected revision and the
 highest native permission mode it can use. A narrower limit stops an active
@@ -670,7 +660,6 @@ again when the owner selects an admin.
 `bots.groups.list` reports `canClearAdmin` for clients that request
 `optionalAdmin`. Group records without an admin are returned only to
 clients that request it. Saving such a Group requires Bot data format 16.
-A workspace bundle containing such a Group declares bundle format 8.
 
 The owner can use Group settings to save shared instructions (`notice`)
 and select an existing working folder (`workFolder`). These are optional
@@ -765,7 +754,7 @@ Bot and Group notes, Group history previews, and the status of requests and
 background tasks. The owning Runner removes Private Bot records before sending
 the view and withdraws the earlier public profile before making a Bot private.
 
-An edit names its workspace, owner epoch, Bot ID, base revision and operation
+An edit names its workspace, workspace epoch, Bot ID, base revision and operation
 ID. The backend queues it through the ordinary command lifecycle. Only the
 owning primary Runner can apply it. The profile and its acceptance receipt
 are saved together. A retry with the same operation ID can read that receipt.
@@ -820,82 +809,15 @@ a named topic. The default order is own, current Group if any, then Team.
 Explicit scope names are resolved by the Runner using the active Bot and its
 current permissions. `bot_forget` removes one uniquely identified note from
 the current writable scope or an explicitly authorized scope and keeps the
-removed entry in the change history. Permanent erasure is a separate owner action.
+removed entry in the change history.
 
 The owner's Memory dialog can pin a note or change whether a Team note is
 resident in every conversation. It lists available move destinations in the same
 Team. The Runner binds the selection to the current panel and both memory
 revisions, then publishes the destination before removing the source. A moved
-note retains its ID and history in both scopes. Permanent erasure of that note
-requires linked erasure across its scopes.
+note retains its ID and history in both scopes.
 
-With fork capability `bot.noteErasure`, a Runner can submit a scoped note erasure to the mirror only while it owns
-an unfrozen workspace. The mirror remembers the workspace ID, scope kind,
-scope ID and note ID across changes of Runner and epoch. It removes that row
-from its device projection and ignores the same row in later projections,
-including a projection sent before the erasure. A connected device cannot
-queue another edit or removal for the erased ID. An already queued edit or
-removal does not reach the Runner, and a late command completion for that ID
-cannot save the result or draft text. The mirror retains the scope with
-new note-command receipts. As soon as it remembers the erasure, reads omit the
-erased row and any draft addressed to that row. Repeating the erasure request
-with the same IDs redacts retained receipts in bounded transactions. Its
-`done` field confirms that the mirror checked scoped receipts and older
-receipts that might contain the erased note. When scope cannot be recovered
-from a retained result, the mirror keeps that result until the ordinary
-command-retention sweep expires it and replies with `waitingForLegacy`.
-The same request can resume checking without guessing a scope. The operation
-is internal to the Runner.
-Fork capability `bot.noteDraftErasure` adds confirmations for registered device draft stores.
-Before writing an edit or removal draft for an existing note, a device
-registers the exact workspace, scope and note under its pairing and
-storage ID. The server records no draft text. After removing the locally
-persisted copy, the same paired store confirms the exact erasure.
-An offline, expired or revoked pairing with an outstanding copy keeps
-that note pending. Confirmation of registered stores makes no claim
-about drafts saved before registration was supported.
-On the website, a managed draft is stored in the origin's shared storage.
-The tab's session keeps its reference. Duplicating a tab cannot give it
-a second stored copy of the note body. The browser saves and erases
-under the same origin lock, and keeps an exact marker so a delayed save
-cannot put the note body back. The phone uses its existing app storage
-with an installation-specific ID. A device that cannot register a new
-targeted draft keeps that change in memory.
-The owning Runner records a body-free intent after the journal has validated
-the requested change and before it writes. Subsequent successful sync
-heartbeats resume the journal, linked review checkpoints and mirror steps
-with the same identity. A failure to sanitize a linked review leaves the
-intent pending, and the next pass can continue after a partial write.
-Running a workspace move waits for the saved erasure intent to clear.
-
-The local owner can start a permanent erasure with `bots.memory.erase`
-when `bots.memory.erasureStatus` reports `available` for a Bot or Group
-scope. Pass the returned workspace ID and epoch, exact scope and note
-ID, the current memory revision, a stable operation ID and
-`confirmed: true`. A changed revision or ownership invalidates the
-confirmation. Retrying a submitted operation preserves the receipt.
-The status includes the pending note IDs, operation IDs and progress.
-The history keeps a body-free receipt and shows completion once the
-local and registered copies are confirmed. Conversation transcripts,
-provider histories, external backups and unregistered drafts are managed
-separately.
-A workspace that has erased notes must carry the authority’s current note
-erasure revision in both its offer and its claim. Only the owner and that
-move's intended recipient can read the paged requirements. Before accepting
-the pack, each checks the matching journal receipts and absence of erased
-note bodies in the relevant memory scope. Older Runners can still move
-workspaces that have no permanent note erasures. A managed restore preflight
-checks the workspace and owner epoch of the backup candidate, then verifies
-the same current erasure records. It refuses stale or mixed copies. Checking
-a frozen candidate does not change the backup or install it.
-
-The Runner can scrub an older managed workspace archive whose saved
-identity, memory layout and linked review records it recognizes. It
-keeps unrelated files and replaces the archive atomically after
-verification. An unresolved journal, unknown file in the target scope or
-unrecognized review keeps the erasure pending.
-
-On an owning Runner with a compatible supervisor and backend,
+On an owning Runner with a compatible supervisor,
 `bots.status` advertises `managedMemoryRestore`. The owner can list the
 Runner’s staged backup IDs and saved times with `bots.memory.backups`.
 `bots.memory.createBackup` takes a Bot or Group `scope`, its
@@ -904,7 +826,7 @@ notes to the Runner's `bot-backups` folder and returns the updated backup
 list. It copies neither note history nor conversation content. The same
 operation ID can recover the saved result after a lost reply. The backup
 is refused if the scope, its revision or the owning Runner changes while
-the current erasure records are checked.
+the archive is checked.
 `bots.memory.backupNotes` takes `backupId` and `scope` and returns the
 verified `checksum`, the live scope `revision`, and `notes` containing
 only the ID and text of each restorable note in that scope. Listing the
@@ -913,89 +835,11 @@ archive does not write a note. The owner then explicitly selects a note.
 The owner can recover a specific note with `bots.memory.recoverFromBackup`.
 It takes `backupId`, `checksum`, `scope`, `entryId`, `expectedRevision`
 and `operationId`. It reads only the chosen pre-staged local pack at
-`bot-backups/<backupId>.pack`. The Runner verifies its checksum, owner
-epoch and current erasures before applying a change. It uses the current
-scope’s existing journal to append the selected note, with its original
-ID and metadata, only if both its topic and the scope remain valid.
-It refuses a changed live revision or an existing or erased note, and
-rechecks the current secret policy. The backup, other notes and the
-Runner’s other records stay intact. A successful or interrupted write
-can be retried with the same operation ID.
-A paired device can query `phone:botNoteErasures` with at most 32 exact
-workspace, scope and note IDs from its own drafts. The booleans in the
-reply follow the input order. Neither the old Runner nor whether the
-scope currently appears in the mirror affects the lookup. An absent note
-or an unsupported backend gives the device no reason to discard a draft.
-
-### Workers on another Runner
-
-A workspace owner can give a regular public Bot conversation a worker
-on another connected Runner. `bots.workers.start` takes its Thread ID,
-the other Runner's ID, the prompt, and a stable operation ID. The owner
-seals the approved Bot context to that Runner's key. The backend queues
-only its workspace and request IDs through the usual command queue.
-The worker then claims the bounded grant and runs one native Thread
-under its permission ceiling. Private Bots stay on their owning Runner.
-
-The worker keeps the answer in its own Thread events.
-`bots.workers.result` takes the originating Thread ID and request ID
-and returns the worker Thread and the saved result sequence once ready.
-`bots.workers.history` takes the originating Thread ID and returns up to
-20 recent requests with their Runner, state and saved result reference.
-Both reads use the request's original conversation. The current workspace
-owner can read those requests after a workspace transfer.
-A transport retry uses the original request. Only the workspace owner
-has access to the grant's result. A worker's grant does not give it
-permission to update the owner's Bot settings or workspace.
-
-### Workspace moves
-
-While a workspace is preparing, frozen or being received, the Runner
-holds linked conversation queues. It refuses new messages, settings
-changes and deletion of those conversations, including after a restart.
-If the owner cancels before an offer, the existing queues can resume.
-Once the ownership claim succeeds, the source can no longer change
-those conversations.
-
-When `bots.status` reports `workspaceMoves`, the owner can start a move
-with `bots.workspace.move`. It takes a destination Runner ID, a stable
-move ID and an explicit Project choice. `bots.workspace.movePreview`
-lists the source Project IDs, including scopes with saved notes, and the
-available destination Runners. With a `runnerId` it also lists active
-Projects on that Runner. The destination checks the selected IDs again
-before claiming.
-Use `projects: "detach"` to detach every Project or
-`projects: {assign: {sourceId: targetId}}` to name each destination
-by ID. An assignment to the same ID keeps that scope. An assignment to
-null leaves that Project behind. Titles do not select destinations.
-Detaching leaves Project memberships and Project-scoped notes on the
-source. Bot, Team and Group notes travel with the workspace.
-`bots.workspace.moveStatus` returns the local transfer state.
-`bots.workspace.cancelMove` takes that same move ID. A frozen source
-reopens only with a cancellation from the authority. A target places
-the validated Threads before claiming and opens them after the claim.
-Bot reservations already in the backend move in the same claim as the
-workspace and its Threads. They retain their IDs, timing, run history
-and permission ceilings. A reservation with an unsettled run prevents
-the move. A reservation cannot start or be edited during the claim.
-The authority also remembers a cancellation issued before the offer
-arrives. A late copy of the cancelled offer cannot freeze the workspace.
-
-For a claimed move the authority keeps the source Runner, workspace, move
-ID and retiring epoch. These records survive later moves and contain no
-note text. Staged and cancelled moves do not add a retired source. The
-most recent claim from an older backend is recorded before starting a
-new move. Claims already replaced by the older backend are outside this
-record; absence of earlier sources is not proof that old copies are gone.
-
-With fork capability `bot.retiredNoteErasure`, a signed-in retiring Runner reads pending erasures for
-its own workspace, move ID and retiring epoch. The list contains scoped
-note IDs and their revisions. The Runner acknowledges each exact erasure
-after it applies it locally and the sealed transport parts are gone.
-An unresolved copy of one note does not block another. The current owner
-waits for each retiring generation's acknowledgment of the selected note.
-A missing ownership generation also keeps the erasure pending.
-
-The backend drops the sealed transport parts in bounded batches after a
-claim or cancellation. An active offer keeps its parts for restart and
-retry. A new offer cannot reuse the ID of a recorded completed move.
+`bot-backups/<backupId>.pack`. The Runner verifies its checksum, saved
+workspace identity and memory layout before applying a change. It uses the
+current scope’s existing journal to append the selected note, with its
+original ID and metadata, only if both its topic and the scope remain
+valid. It refuses a changed live revision or an existing or erased note,
+and rechecks the current secret policy. The backup, other notes and the
+Runner’s other records stay intact. A successful or interrupted write can
+be retried with the same operation ID.

@@ -2761,7 +2761,7 @@ same conversation and draft. In the original Bot profile, **Manage** also
 opens the memory summary. Use **Ask or update** to ask about the saved notes or request changes using the Bot's
 saved login and model. The **Memory options** menu switches between the
 summary, all entries and change history in the same dialog. Use **Open in
-Memory tab** for native scope management, backups and permanent deletion.
+Memory tab** for native scope management, backups and deletion.
 When memory has been tidied, **All entries** shows the latest tidy and the
 notes it affected. Expand the card to see the notes or choose **Undo** to
 restore the batch while the affected files are unchanged.
@@ -2855,10 +2855,6 @@ a new conversation for a Bot, use its **Schedule a new conversation**
 action. **Bot schedules** shows schedules across conversations on the
 owning Runner.
 
-From a Bot conversation, choose **Run on another Runner** and give it a brief.
-The owning Runner keeps the Bot settings and memory. **Worker requests** shows
-the runs and opens their results from the original conversation.
-
 Open a Bot's **Settings** to edit its name, label, instructions, model,
 thinking level, list visibility or permission limit in one panel. Use
 **Working folder** or **Privacy** to choose a folder in the desktop dialog.
@@ -2888,22 +2884,7 @@ In **Memory**, select a Bot or Group scope and choose **Open note backups**.
 Choose **Back up these notes** to save the current notes on this Runner.
 To restore from a backup, choose the backup, select a note and
 confirm **Restore this note**. The Runner checks the scope, current note
-revision and deletion records before bringing back that one note.
-
-To erase a Bot or Group note and its managed copies, choose
-**Erase note permanently** next to that note. For a note you already
-removed from memory, use the same action in **History**. Confirm the scope
-and note in the dialog. **Check note erasure status** shows whether this
-Runner, a previous Runner or a paired device still has a registered copy.
-Conversation history, provider copies, external backups and
-unregistered drafts can still contain the note.
-
-Use **Move Bot workspace** to transfer ownership of the entire workspace.
-Choose the destination Runner and decide where each Project's Bot notes and
-conversation links should go. You can leave a Project on the original Runner.
-Finish or stop active work before starting the transfer. Conversation history and
-Bot schedules go with it. **Cancel workspace transfer** is available until the
-destination claims the workspace.
+revision and memory records before bringing back that one note.
 
 **Set private work folder** gives a Bot a dedicated folder. Stop any existing
 conversations before using it. The Runner withdraws their shared copies and
