@@ -932,12 +932,10 @@ export type RunnerDeps = {
   admitChiefCreation?: (rec: ThreadRecord) => ChiefCreationAdmission | undefined;
   bindChiefCreation?: (threadId: string, tool: 'create_bot' | 'create_group', input: unknown) => void;
   botPermissionCeiling?: (rec: ThreadRecord) => PermissionMode | undefined;
-  botWorkspaceBlocked?: (rec: ThreadRecord) => boolean;
   botInitialModelPending?: (rec: ThreadRecord) => boolean;
   botKickoffAllowed?: (rec: ThreadRecord) => boolean;
   botTaskQueue?: (threadId: string, task: NonNullable<BotInputRef['task']>) => 'allow' | 'wait' | 'drop';
   botTaskRosterActive?: (rec: ThreadRecord) => boolean | undefined;
-  botWorkerQueue?: (threadId: string, requestId: string) => 'allow' | 'wait' | 'drop';
   botGroupQueue?: (threadId: string, group: NonNullable<BotInputRef['group']>) => 'allow' | 'wait' | 'drop';
   botRequestQueue?: (threadId: string, request: NonNullable<BotInputRef['request']>) => 'allow' | 'wait' | 'drop';
   botFolderRefusal?: (cwd: string, privateBotId?: string) => string | undefined;
@@ -1107,14 +1105,12 @@ export class Runner {
   private readonly bindChiefCreation?: RunnerDeps['bindChiefCreation'];
   private readonly chiefCreationInputs = new WeakMap<QueuedSend, ChiefCreationAdmission>();
   private readonly botPermissionCeiling?: RunnerDeps['botPermissionCeiling'];
-  private readonly botWorkspaceBlocked?: RunnerDeps['botWorkspaceBlocked'];
   private readonly botInitialModelPending?: RunnerDeps['botInitialModelPending'];
   private readonly botKickoffAllowed?: RunnerDeps['botKickoffAllowed'];
   private botRequestQueue?: RunnerDeps['botRequestQueue'];
   private botTaskQueue?: RunnerDeps['botTaskQueue'];
   private readonly botTaskRosterActive?: RunnerDeps['botTaskRosterActive'];
   private readonly botGroupQueue?: RunnerDeps['botGroupQueue'];
-  private readonly botWorkerQueue?: RunnerDeps['botWorkerQueue'];
   private botFolderRefusal?: (cwd: string, privateBotId?: string) => string | undefined;
   private pendingBotPrivacy?: (threadId: string) => string | undefined;
   memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
@@ -1289,14 +1285,12 @@ export class Runner {
     this.admitChiefCreation = deps.admitChiefCreation;
     this.bindChiefCreation = deps.bindChiefCreation;
     this.botPermissionCeiling = deps.botPermissionCeiling;
-    this.botWorkspaceBlocked = deps.botWorkspaceBlocked;
     this.botInitialModelPending = deps.botInitialModelPending;
     this.botKickoffAllowed = deps.botKickoffAllowed;
     this.botRequestQueue = deps.botRequestQueue;
     this.botTaskQueue = deps.botTaskQueue;
     this.botTaskRosterActive = deps.botTaskRosterActive;
     this.botGroupQueue = deps.botGroupQueue;
-    this.botWorkerQueue = deps.botWorkerQueue;
     this.botFolderRefusal = deps.botFolderRefusal;
     this.pendingBotPrivacy = deps.pendingBotPrivacy;
     this.memoryBrief = deps.memoryBrief;
@@ -3105,7 +3099,6 @@ export class Runner {
         !rec.botCreation || rec.copied || !this.botContext || this.botKickoffAllowed?.(rec) === false) {
       throw new RpcError(ErrorCode.notAllowed, 'This Bot conversation cannot be repaired here.');
     }
-    this.requireWritableBotWorkspace(rec);
     const inputId = scheduledMessageId(rec.id, 'bot-first-input', rec.botCreation.operationId);
     const turnId = scheduledMessageId(rec.id, inputId, action.failedTurnId);
     const log = this.store.log(rec.id);
@@ -3137,7 +3130,7 @@ export class Runner {
   private botKickoffReady(st: ThreadState, block: BotKickoffHold | undefined, resumeBlocked = false): boolean {
     const { rec } = st;
     if (st.rt.deleted || st.rt.moving || this.bucket(rec) !== 'inbox' || !rec.model ||
-        this.botWorkspaceBlocked?.(rec) || this.botInitialModelPending?.(rec) || this.botKickoffAllowed?.(rec) === false) return false;
+        this.botInitialModelPending?.(rec) || this.botKickoffAllowed?.(rec) === false) return false;
     const account = this.usableAccounts().find(a => a.id === rec.accountId && a.provider === rec.provider);
     if (!account || !loginOk(account) || !this.modelFits(account, rec.model) ||
         (account.models !== undefined && !modelRow(account, rec.model, rec.explicitModel))) return false;
@@ -3213,7 +3206,6 @@ export class Runner {
 
   send(threadId: string, text: string, images: ImageRef[] = [], opts: SendOptions = {}): { turnId: string; held?: true } {
     const st = this.mustGet(threadId);
-    this.requireWritableBotWorkspace(st.rec);
     this.checkAccepting();
     // A thread a draining runner is letting go of is about to be the new
     // runner's; a message queued here now would be lost on the way. The Mac
@@ -3252,10 +3244,6 @@ export class Runner {
     }
   }
 
-  private requireWritableBotWorkspace(rec: ThreadRecord): void {
-    if (this.botWorkspaceBlocked?.(rec)) throw new RpcError(ErrorCode.busy, 'The Bot workspace is frozen for a move.');
-  }
-
   sendTo(st: ThreadState, text: string, images: ImageRef[], opts: SendOptions = {}): string {
     const { rec, rt } = st;
     // Signed by a thread outside content holds back (send_message's line,
@@ -3277,10 +3265,7 @@ export class Runner {
     if (taskId && this.botTaskQueue?.(rec.id, { id: taskId, role: 'work' }) !== 'allow') {
       throw new RpcError(ErrorCode.notAllowed, 'This Bot task is no longer accepting messages.');
     }
-    if (rec.botWorker && opts.botWorker !== rec.botWorker.requestId) {
-      throw new RpcError(ErrorCode.notAllowed, 'Post new work through the approved Bot worker request.');
-    }
-    const botDelivery = opts.botRequest || opts.botTask || opts.botGroup || opts.botWorker;
+    const botDelivery = opts.botRequest || opts.botTask || opts.botGroup;
     const kickoff = opts.botKickoff;
     if (kickoff) {
       const pending = this.botKickoffState(st);
@@ -3292,11 +3277,10 @@ export class Runner {
       throw new RpcError(ErrorCode.notAllowed, 'Post new work from the Bot Group.');
     }
     if (botDelivery && (!rec.botLink || !opts.messageId || !opts.botSource ||
-        [opts.botRequest, opts.botTask, opts.botGroup, opts.botWorker].filter(Boolean).length !== 1 ||
+        [opts.botRequest, opts.botTask, opts.botGroup].filter(Boolean).length !== 1 ||
         (opts.botRequest && this.botRequestQueue?.(rec.id, opts.botRequest) !== 'allow') ||
         (opts.botTask && this.botTaskQueue?.(rec.id, opts.botTask) !== 'allow') ||
-        (opts.botGroup && this.botGroupQueue?.(rec.id, opts.botGroup) !== 'allow') ||
-        (opts.botWorker && this.botWorkerQueue?.(rec.id, opts.botWorker) !== 'allow'))) {
+        (opts.botGroup && this.botGroupQueue?.(rec.id, opts.botGroup) !== 'allow'))) {
       throw new RpcError(ErrorCode.notAllowed, 'This Bot delivery is not allowed in this conversation.');
     }
     // Written with less access than it has now: Mike's to read, not its
@@ -3410,7 +3394,6 @@ export class Runner {
       ...(opts.botRequest ? { request: opts.botRequest } : {}),
       ...(taskInput ? { task: taskInput } : {}),
       ...(opts.botGroup ? { group: opts.botGroup } : {}),
-      ...(opts.botWorker ? { worker: opts.botWorker } : {}),
       ...(kickoff && { kickoff: true }),
       ...(opts.scheduledRevision !== undefined && { scheduledRevision: opts.scheduledRevision }),
     };
@@ -6139,7 +6122,6 @@ export class Runner {
     this.checkControlCeiling(params.threadId, params.controlCeiling);
     const { rec, rt } = st;
     if (params.permissionMode !== undefined) this.checkRaiseOverCeiling(st, params.permissionMode);
-    this.requireWritableBotWorkspace(rec);
     if (this.botInitialModelPending?.(rec)) throw new RpcError(ErrorCode.busy, 'Wait for the Bot model selection to finish.');
     if (params.permissionMode !== undefined) this.checkBotPermission(rec, params.permissionMode);
     // Mike explicitly picking Full access from the app's permission menu lifts
@@ -6598,7 +6580,6 @@ export class Runner {
 
   applyInitialBotModel(st: ThreadState, binding: { accountId: string; provider: Provider; model: string; effort?: EffortLevel }, operationId: string): void {
     const { rec, rt } = st;
-    this.requireWritableBotWorkspace(rec);
     this.checkAccepting();
     if (rt.turn || rt.editing || rt.moving || rt.deleted) throw new RpcError(ErrorCode.busy, 'Wait for the Bot conversation to become idle.');
     const { accountId, provider, model, effort } = binding;
@@ -6630,7 +6611,6 @@ export class Runner {
   // a mistake can be undone by hand) and forgets it.
   delete(threadId: string): Record<string, never> {
     const st = this.mustGet(threadId);
-    this.requireWritableBotWorkspace(st.rec);
     if (this.botInitialModelPending?.(st.rec)) throw new RpcError(ErrorCode.busy, 'Wait for the Bot model selection to finish.');
     if (st.rec.coordinatorHelperFor && this.coordinators?.forThread(st.rec.coordinatorHelperFor)) {
       throw new RpcError(ErrorCode.badParams, 'A coordinator helper session is managed by its project coordinator.');
@@ -7253,8 +7233,7 @@ export class Runner {
   // Starts the next queued message if nothing is running. Returns true if
   // one started. One that can't be written (disk full) stays at the front.
   kickQueue(st: ThreadState): boolean {
-    if (this.stopping || st.rt.editing || movingFreezes(st.rt.moving) || st.rt.holds?.size || this.botWorkspaceBlocked?.(st.rec) ||
-        this.botInitialModelPending?.(st.rec)) return false;
+    if (this.stopping || st.rt.editing || movingFreezes(st.rt.moving) || st.rt.holds?.size || this.botInitialModelPending?.(st.rec)) return false;
     // A paused, stopping or turned-off coordinator (or its helper) keeps
     // its queue: popping a message only to fail it at dispatch lost helper
     // reports on a pause or handover (Gemini's review, 26 Nov 2026). Resume
@@ -7342,13 +7321,11 @@ export class Runner {
     const botRequest = offered.botInput?.request;
     const botTask = offered.botInput?.task;
     const botGroup = offered.botInput?.group;
-    const botWorker = offered.botInput?.worker;
-    if (botRequest || botTask || botGroup || botWorker) {
+    if (botRequest || botTask || botGroup) {
       const receipt = this.store.log(st.rec.id);
       const decision = (botRequest ? this.botRequestQueue?.(st.rec.id, botRequest) :
         botTask ? this.botTaskQueue?.(st.rec.id, botTask) :
-          botGroup ? this.botGroupQueue?.(st.rec.id, botGroup) :
-            botWorker && this.botWorkerQueue?.(st.rec.id, botWorker)) ?? 'wait';
+          this.botGroupQueue?.(st.rec.id, botGroup!)) ?? 'wait';
       if (decision === 'wait') return false;
       // Recovery from an earlier partial send may reconstruct this queue
       // item. The flushed event means the input may already have run.
@@ -7718,7 +7695,7 @@ export class Runner {
     const attentionSeq = card?.carriedFrom ?? rec.lastTurnCompletedSeq;
     const s: ThreadSummary = {
       id: rec.id,
-      ...(rec.botLink && !rec.botWorker ? { botLink: rec.botLink } : {}),
+      ...(rec.botLink ? { botLink: rec.botLink } : {}),
       ...(rec.botCreation && !rec.copied && { botInitialConversation: true as const }),
       ...(privateBotId ? { privateBotId } : {}),
       title: rec.title,
@@ -7816,7 +7793,7 @@ export class Runner {
     }
     if (rec.schedule) s.schedule = { ...rec.schedule };
     if (rec.startedBy) s.startedBy = { ...rec.startedBy };
-    if (rec.botLink?.taskId && !rec.botWorker && !rec.copied) {
+    if (rec.botLink?.taskId && !rec.copied) {
       const taskActive = this.botTaskRosterActive?.(rec);
       if (taskActive !== undefined) s.botTaskActive = taskActive;
     }
@@ -8851,7 +8828,7 @@ for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, c
 // allowed at; lowered since, the send is refused here, where it's queued, so
 // no wait after the tool's own check (a handover's reconnect) lets it through
 // (finding 226, checkSender).
-export type SendOptions = { outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; pageComments?: import("./page-comments.ts").PageCommentRef[]; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[]; botSource?: BotInputSource; localChiefRequest?: true; botRequest?: NonNullable<BotInputRef['request']>; botTask?: NonNullable<BotInputRef['task']>; botGroup?: NonNullable<BotInputRef['group']>; botWorker?: string; botKickoff?: string; scheduledRevision?: number; agentSignal?: AbortSignal };
+export type SendOptions = { outside?: string; notOwner?: true; mikesAct?: true; ceiling?: PermissionMode; sender?: { threadId: string; mode: PermissionMode }; helperRunId?: string; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; preserveSchedule?: boolean; queue?: boolean; answers?: AskAnswer[]; askViews?: AskViews; editOf?: number; pageComments?: import("./page-comments.ts").PageCommentRef[]; messageId?: string; scheduledSince?: number; videos?: PhoneVideoInput[]; botSource?: BotInputSource; localChiefRequest?: true; botRequest?: NonNullable<BotInputRef['request']>; botTask?: NonNullable<BotInputRef['task']>; botGroup?: NonNullable<BotInputRef['group']>; botKickoff?: string; scheduledRevision?: number; agentSignal?: AbortSignal };
 
 type ScheduledDelivery = { seq: number; started: boolean; text: string; images: ImageRef[]; scheduledRevision?: number; superseded?: false } | { superseded: true; started: true };
 

@@ -35,8 +35,7 @@ function fixture(t: TestContext) {
   let connected = true;
   let owns = true;
   const runtime = new BotRuntime({ home: h.home, runner: () => h.runner, owner: () => 'fixture-owner',
-    guarded: () => true, owns: () => owns, canChangePrivacy: () => true,
-    readyForNoteErasure: () => true, eraseNoteFromMirror: async () => ({ done: true }) });
+    guarded: () => true, owns: () => owns, canChangePrivacy: () => true });
   const startReviews = () => runtime.startReviews({ clock: h.clock, redact: scrubber.strict,
     onError: () => assert.fail('no automatic review should run in this fixture'), askers: { claude: ({ prompt }) => {
       const reply = Promise.withResolvers<{ ok: true; text: string }>();
@@ -118,36 +117,6 @@ test('Bot profile HTTP keeps exact last success after an ordinary add and a fail
   f.pending(2).reply.resolve({ ok: true, text });
   assert.deepEqual(state(await f.read(lease, { summarize: true })), [{ text, at: prior.at + 1500 }, true, false, null]);
   assert.equal(f.calls.length, 3);
-});
-
-test('Bot profile drops an edited source and invalidates saved and pending results on a real erasure epoch change', async t => {
-  const f = fixture(t);
-  const lease = await f.open();
-  const removed = f.change('add', { text: 'Has an obsolete violet folder' }, 'empty');
-  const current = f.change('add', { text: 'Prefers mint tea' }, removed.revision);
-  await f.save(lease, 'Mint tea and a violet folder.');
-  const edited = f.change('edit', { entryId: current.note!.id, text: 'Prefers jasmine tea' }, current.revision);
-  assert.deepEqual(state(await f.read(lease)), [null, false, false, null]);
-  const last = f.change('remove', { entryId: removed.note!.id }, edited.revision);
-  const safe = await f.save(lease, 'You prefer jasmine tea.');
-  assert.deepEqual(state(await f.read(lease, { regenerate: true })), [safe, true, true, null]);
-  const { workspaceId, epoch } = f.repo.workspaceIdentity();
-  const status = f.runtime.methods['bots.memory.erasureStatus']({ scope: f.scope });
-  assert.deepEqual(status, { workspaceId, epoch, available: true, pending: [] });
-  f.runtime.methods['bots.memory.erase']({ workspaceId, epoch, scope: f.scope, entryId: removed.note!.id,
-    expectedRevision: last.revision, operationId: randomUUID(), confirmed: true });
-  // The erased note was already absent from the prompt. Only the scope's
-  // erasure receipt distinguishes this from an otherwise unchanged source set.
-  const erased = await f.read(lease);
-  assert.deepEqual(state(erased), [null, false, false, null]);
-  assert.equal(erased.entries.length, 1);
-  f.pending(2).reply.resolve({ ok: true, text: 'Obsolete violet folder.' });
-  await tick();
-  assert.deepEqual(state(await f.read(lease)), [null, false, false, null]);
-  assert.deepEqual(state(await f.read(lease, { summarize: true })), [null, false, true, null]);
-  assert.doesNotMatch(f.pending(3).prompt, /violet folder|mint tea/);
-  f.pending(3).reply.resolve({ ok: true, text: safe.text });
-  assert.deepEqual(state(await f.read(lease)), [safe, true, false, null]);
 });
 
 test('Bot profile rechecks current strict redaction, selected Team and lease authority', async t => {
@@ -305,47 +274,6 @@ test('ordinary profile returns entries and history only for the authorized Bot a
   assert.equal((await historyRequest(lease, { scope: unrelated.team.id })).status, 400);
   f.setConnected(false);
   assert.equal((await historyRequest(lease)).status, 403);
-});
-
-test('history paging cannot revive a previously visible entry after permanent erasure', async t => {
-  const f = fixture(t);
-  const lease = await f.open();
-  let revision = 'empty';
-  for (let index = 0; index < 51; index++) {
-    revision = f.change('add', { text: `Editorial source ${String(index).padStart(2, '0')}` }, revision).revision;
-  }
-  const added = f.change('add', { text: '紫色の封筒にある初稿' }, revision);
-  const response = await historyRequest(lease);
-  assert.equal(response.status, 200);
-  const first = await response.json() as DialogHistory;
-  assert.equal(first.rows.length, 50);
-  assert.ok(first.rows.some(row => row.text === '紫色の封筒にある初稿'));
-  assert.ok(first.more);
-  const pagination = { before: first.more, revision: first.revision };
-  const overflow = await historyRequest(lease, pagination);
-  assert.equal(overflow.status, 200);
-  const last = await overflow.json() as DialogHistory;
-  assert.equal(last.rows.length, 2);
-  assert.equal(last.more, null);
-  assert.equal(last.revision, first.revision);
-  assert.equal(new Set([...first.rows, ...last.rows].map(row => row.id)).size, 52);
-
-  const { workspaceId, epoch } = f.repo.workspaceIdentity();
-  f.runtime.methods['bots.memory.erase']({ workspaceId, epoch, scope: f.scope, entryId: added.note!.id,
-    expectedRevision: added.revision, operationId: randomUUID(), confirmed: true });
-  assert.equal((await historyRequest(lease, pagination)).status, 409);
-  const current = await historyRequest(lease);
-  assert.equal(current.status, 200);
-  const refreshed = await current.json() as DialogHistory;
-  assert.doesNotMatch(JSON.stringify(refreshed), /紫色の封筒/);
-  const entries = await f.raw(lease, { entries: true });
-  assert.equal(entries.status, 200);
-  assert.doesNotMatch(JSON.stringify(await entries.json()), /紫色の封筒/);
-
-  assert.ok(refreshed.more);
-  const reopened = await f.open();
-  const previousPanel = { before: refreshed.more, revision: refreshed.revision };
-  assert.equal((await historyRequest(reopened, previousPanel)).status, 409);
 });
 
 test('history distinguishes an undo from the change it already undid', async t => {

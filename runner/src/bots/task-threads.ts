@@ -228,7 +228,7 @@ export class BotTaskThreads {
     const { runner, repo, owns } = this.options;
     const { rec, rt } = this.local(target.threadId);
     const link = rec.botLink;
-    if (!owns() || runner.stopping || runner.draining || rt.moving || rec.moved || rec.archivedAt || rec.botWorker ||
+    if (!owns() || runner.stopping || runner.draining || rt.moving || rec.moved || rec.archivedAt ||
         !link || link.groupId || link.taskId || link.botId !== target.botId || link.conversationId !== target.conversationId ||
         !repo.matchesConversation(target.botId, target.conversationId, target.threadId)) {
       throw new RpcError(ErrorCode.notAllowed, 'This Bot conversation is unavailable.');

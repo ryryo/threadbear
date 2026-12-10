@@ -460,21 +460,6 @@ Feature: Bot workspace
     And I back up the current Bot notes
     Then I can open the newly created backup
 
-  @bots.note_erasure
-  Scenario: Permanent erasure needs a confirmation and shows the pending copies in history
-    Given the app is connected to an isolated Bot Runner
-    When I open the scoped notes for the Editorial Bot
-    And I click the permanent erasure control for its note
-    And I cancel permanent note erasure
-    Then the Bot's notes show "現在の覚書"
-    When I click the permanent erasure control for its note
-    And I confirm permanent note erasure
-    Then the note erasure says "Waiting for registered devices"
-    When I check note erasure status again
-    Then the note erasure says "Managed copies erased"
-    And the Bot's notes do not show "現在の覚書"
-    And the erased note has no undo action
-
   @bots.scoped_notes @bots
   Scenario: A workspace note stays in the workspace's memory
     Given the app is connected to an isolated Bot Runner
@@ -1003,25 +988,3 @@ Feature: Bot workspace
     And I create, rename and pause a schedule in the conversation panel
     Then the paused schedule belongs to the Group "Editorial"
     And the Group composer can post its original draft and my next keystrokes
-
-  @bots.worker @remote-threads
-  Scenario: The owner opens a completed worker's result from the Bot conversation
-    Given the app is connected to an isolated Bot Runner
-    When I open the conversations for the worker's Bot
-    And I ask "mac-mini" to do work for the Bot saying "見出しを確認してください"
-    Then I can open the remote worker's saved Thread
-    When I open the conversations for the worker's Bot
-    And I open the worker requests for that conversation
-    Then I can open the remote worker's saved Thread
-
-  @bots.workspace_move
-  Scenario: The owner chooses a destination and Project before starting a workspace move
-    Given the app is connected to an isolated Bot Runner
-    When I open the Bot workspace move
-    And I choose "Studio Mac" as the Bot workspace destination
-    Then I cannot move the workspace before choosing what to do with its Project
-    When I assign the Bot workspace Project to "Editorial on Studio Mac"
-    And I confirm the Bot workspace move
-    Then I can see that the Bot workspace transfer is waiting for the destination
-    When I cancel the Bot workspace transfer
-    Then I can see that the Bot workspace transfer was cancelled

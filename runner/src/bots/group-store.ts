@@ -268,7 +268,7 @@ export class GroupStore {
       const assertOwner = () => {
         const { workspaceId, ownerRunnerId, epoch } = this.repo.workspaceIdentity();
         if (workspaceId !== origin.workspaceId || ownerRunnerId !== origin.ownerRunnerId || epoch !== origin.epoch) {
-          throw new Error('The Chief Group workspace ownership changed.');
+          throw new Error('The Chief Group workspace identity changed.');
         }
       };
       assertOwner();

@@ -25,7 +25,7 @@ import { cutSafely } from '../safe-cut.ts';
 import type { Spare } from './warm-start.ts';
 import { heldMode } from './outside.ts';
 
-type ThreadIdentity = { id: string; sessionId: string; botLink?: ThreadRecord['botLink']; botWorker?: ThreadRecord['botWorker']; privateBotId?: string };
+type ThreadIdentity = { id: string; sessionId: string; botLink?: ThreadRecord['botLink']; privateBotId?: string };
 // What a box's thread says when it was made again (boxThreadLost).
 export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: its last cloud machine stopped before it saved them. It carries on here in a fresh copy of the repo.";
 
@@ -382,7 +382,6 @@ export const newThreadsPart = {
     const rec: ThreadRecord = {
       id,
       ...(ids?.botLink ? { botLink: ids.botLink } : {}),
-      ...(ids?.botWorker ? { botWorker: ids.botWorker } : {}),
       ...(privateBotId ? { privateBotId } : {}),
       title: params.title?.trim() ? cutSafely(params.title.trim(), 200) : titleFrom(params.text, !params.images?.length && params.videos?.length ? 'Video' : 'Image'),
       titleSet: Boolean(params.title?.trim()),

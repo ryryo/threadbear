@@ -61,7 +61,7 @@ export function isRosterTaskActive(state: TaskState | undefined): boolean {
 const taskFingerprint = (title: string, brief: string, folder?: string, retryOf?: string) =>
   createHash('sha256').update(JSON.stringify({ title: oneLine(title, TITLE_MAX).toWellFormed(), brief, folder, retryOf })).digest('hex');
 
-export function readTaskJournal(raw: string): Map<string, SavedTask> {
+function readTaskJournal(raw: string): Map<string, SavedTask> {
   const rows = JSON.parse(raw) as SavedTask[];
   if (!Array.isArray(rows)) throw new Error('Invalid Bot task journal');
   const map = new Map<string, SavedTask>();

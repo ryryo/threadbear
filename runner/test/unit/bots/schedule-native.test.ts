@@ -21,7 +21,7 @@ import { toOwnedScheduleDoc } from '../../../src/sync.ts';
 import { Scheduler } from '../../../src/schedules.ts';
 import { makeHarness, tick } from '../../helpers/fakes.ts';
 
-function setup(moving?: () => boolean, intervals?: { available: () => boolean; protect: (elapsed?: boolean) => void }) {
+function setup(intervals?: { available: () => boolean; protect: (elapsed?: boolean) => void }) {
   let conversations: BotConversations;
   let groups: BotGroups;
   const h = makeHarness(undefined, {}, {
@@ -40,33 +40,12 @@ function setup(moving?: () => boolean, intervals?: { available: () => boolean; p
   const targets = new BotScheduleTargets({ runner: h.runner, repo, conversations, groups: () => groups });
   const scheduler = new Scheduler({
     runner: h.runner, home: h.home, clock: h.clock, log: nullLogger, zone: () => 'UTC',
-    botSchedules: { targets: () => targets, protect: intervals?.protect ?? (() => {}), supportsIntervals: intervals?.available, moving },
+    botSchedules: { targets: () => targets, protect: intervals?.protect ?? (() => {}), supportsIntervals: intervals?.available },
   });
   scheduler.start();
   const future = new Date(h.clock.now() + 60_000).toISOString();
   return { h, chief, writer, repo, conversations, groups, targets, scheduler, future };
 }
-
-test('a workspace fence holds due Bot reservations until placement has reopened the workspace', async () => {
-  let moving = false;
-  const { h, chief, repo, scheduler, future } = setup(() => moving);
-  const sc = await scheduler.create({ text: 'レビューをお願い', at: future, botTarget: { kind: 'newConversation', botId: chief.id } });
-  assert.throws(() => scheduler.workspaceScheduleRevisions(), /all Bot reservations to sync/);
-  moving = true;
-  await assert.rejects(scheduler.runNow(sc.id, 'full', true), /workspace is moving/);
-  h.clock.advance(120_000);
-  await tick();
-  assert.equal(scheduler.find(sc.id).lastRun, undefined);
-  assert.equal(repo.conversations(chief.id).length, 0);
-  moving = false;
-  h.clock.advance(120_000);
-  await tick();
-  assert.equal(scheduler.find(sc.id).runs, 1);
-  assert.equal(repo.conversations(chief.id).length, 1);
-  h.clock.advance(120_000);
-  await tick();
-  assert.equal(scheduler.find(sc.id).runs, 1);
-});
 
 test('the schedule binds an authorized conversation and reuses the native fire receipt', async () => {
   const { h, chief, writer, repo, conversations, targets, future } = setup();
@@ -263,7 +242,7 @@ test('the workspace panel opens an initial edit only for the exact conversation 
 test('an elapsed Bot schedule protects storage before writing and preserves its first slot', async () => {
   let supported = false;
   const protectedModes: (boolean | undefined)[] = [];
-  const { h, chief, scheduler, repo } = setup(undefined, {
+  const { h, chief, scheduler, repo } = setup({
     available: () => supported, protect: elapsed => protectedModes.push(elapsed),
   });
   const when = { kind: 'every' as const, everySeconds: 420 };
@@ -304,7 +283,7 @@ test('an elapsed Bot schedule protects storage before writing and preserves its 
 });
 
 test('the backend projection keeps elapsed timing only when it supports the full rule', async () => {
-  const { chief, scheduler } = setup(undefined, { available: () => true, protect: () => {} });
+  const { chief, scheduler } = setup({ available: () => true, protect: () => {} });
   const row = await scheduler.create({ text: 'Review the draft', botTiming: { kind: 'every', everySeconds: 60 },
     botTarget: { kind: 'newConversation', botId: chief.id } });
   const stored = { ...row, runnerId: 'runner' };
@@ -316,14 +295,14 @@ test('the backend projection keeps elapsed timing only when it supports the full
 });
 
 test('refusing to protect the data leaves elapsed reservations unsaved', async () => {
-  const { chief, scheduler } = setup(undefined, { available: () => true, protect: () => { throw new Error('wait for ownership'); } });
+  const { chief, scheduler } = setup({ available: () => true, protect: () => { throw new Error('wait for ownership'); } });
   await assert.rejects(scheduler.create({ text: 'Review the draft', botTiming: { kind: 'every', everySeconds: 420 },
     botTarget: { kind: 'newConversation', botId: chief.id } }), /wait for ownership/);
   assert.deepEqual(scheduler.botScheduleList(), []);
 });
 
 test('a desktop editor that only knows clock times cannot accidentally replace an interval', async () => {
-  const { chief, scheduler, targets, future } = setup(undefined, { available: () => true, protect: () => {} });
+  const { chief, scheduler, targets, future } = setup({ available: () => true, protect: () => {} });
   const row = await scheduler.create({ text: 'Review the draft', botTiming: { kind: 'every', everySeconds: 420 },
     botTarget: { kind: 'newConversation', botId: chief.id } });
   const update = botScheduleMethods(scheduler, () => true, () => targets)['bots.schedules.update']!;

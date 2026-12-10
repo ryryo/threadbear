@@ -359,7 +359,6 @@ impl Threadbear {
     fn show_groups(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_workspace_conversation();
         self.set_mode(SidebarMode::Bots, cx);
-        self.bots.workspace_move.visible = false;
         self.bots.show_teams = false;
         self.bots.show_schedules = false;
         self.bots.groups.visible = true;

@@ -601,29 +601,6 @@ async function click(world: ThreadbearWorld, tip: string) {
   }
 }
 
-When("I open the conversations for the worker's Bot", async function (this: BotWorld) {
-  await click(this, 'Bots: assistants with their own settings and notes');
-  await click(this, 'Editorial Bot');
-  await click(this, 'Conversations');
-});
-
-When('I ask {string} to do work for the Bot saying {string}', async function (this: BotWorld, runner: string, brief: string) {
-  await click(this, 'Run on another Runner');
-  await click(this, runner);
-  await this.app.do({ cmd: 'type', here: true, text: brief });
-  await click(this, 'Save');
-});
-
-When('I open the worker requests for that conversation', async function (this: BotWorld) {
-  await click(this, 'Worker requests');
-});
-
-Then("I can open the remote worker's saved Thread", async function (this: BotWorld) {
-  await click(this, 'Open worker Thread');
-  await this.until('the completed worker Thread on mac-mini', d =>
-    d.selection?.id === 'mini_media' && d.transcript.state === 'loaded');
-});
-
 When('I open requests in the Bot workspace', async function (this: BotWorld) {
   await click(this, 'Bots: assistants with their own settings and notes');
   await click(this, 'Editorial Bot');
@@ -637,53 +614,6 @@ When('I give up waiting for a delegated Bot request', async function (this: BotW
 Then('I can read the late Bot reply', async function (this: BotWorld) {
   await click(this, 'Read result');
   await seeRequestResult(this, '遅れて届いた見出し案。');
-});
-
-When('I open the Bot workspace move', async function (this: BotWorld) {
-  await click(this, 'Bots: assistants with their own settings and notes');
-  await click(this, 'Move Bot workspace');
-});
-
-When('I choose {string} as the Bot workspace destination', async function (this: BotWorld, runner: string) {
-  await click(this, runner);
-});
-
-Then('I cannot move the workspace before choosing what to do with its Project', async function (this: BotWorld) {
-  const deadline = Date.now() + 10_000;
-  do {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string; disabled?: boolean }[];
-    const start = labels.find(row => row.label === 'Start workspace transfer');
-    if (start) {
-      assert.equal(start.disabled, true);
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 100));
-  } while (Date.now() < deadline);
-  assert.fail('The start transfer control did not appear.');
-});
-
-When('I assign the Bot workspace Project to {string}', async function (this: BotWorld, project: string) {
-  await click(this, 'Choose a destination for Editorial');
-  await click(this, project);
-});
-
-When('I confirm the Bot workspace move', async function (this: BotWorld) {
-  await click(this, 'Start workspace transfer');
-});
-
-When('I cancel the Bot workspace transfer', async function (this: BotWorld) {
-  await click(this, 'Cancel workspace transfer');
-});
-
-Then(/^I can see that the Bot workspace transfer (is waiting for the destination|was cancelled)$/, async function (this: BotWorld, state: string) {
-  const expected = state === 'was cancelled' ? 'Transfer cancelled' : 'Waiting for the destination Runner';
-  const deadline = Date.now() + 10_000;
-  do {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
-    if (labels.some(row => row.label === expected)) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  } while (Date.now() < deadline);
-  assert.fail(`Could not see the transfer status: ${expected}`);
 });
 
 When('I create a Bot called {string} from the Bots page', async function (this: BotWorld, name: string) {
@@ -1671,32 +1601,6 @@ async function openEditorialNotes(world: BotWorld) {
 When('I open the scoped notes for the Editorial Bot', async function (this: BotWorld) {
   await openEditorialNotes(this);
 });
-When('I click the permanent erasure control for its note', async function (this: BotWorld) {
-  await click(this, 'Erase note permanently');
-});
-When('I cancel permanent note erasure', async function (this: BotWorld) {
-  await click(this, 'Cancel');
-});
-When('I confirm permanent note erasure', async function (this: BotWorld) {
-  await click(this, 'Erase permanently');
-});
-When('I check note erasure status again', async function (this: BotWorld) {
-  await click(this, 'Check note erasure status');
-});
-Then('the note erasure says {string}', async function (this: BotWorld, expected: string) {
-  const deadline = Date.now() + 10_000;
-  do {
-    const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
-    if (labels.some(row => row.label === expected)) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  } while (Date.now() < deadline);
-  assert.fail(`Could not see the note erasure status: ${expected}`);
-});
-Then('the erased note has no undo action', async function (this: BotWorld) {
-  const labels = JSON.parse(await this.app.do({ cmd: 'labels' })) as { label: string }[];
-  assert.equal(labels.some(row => row.label === 'Undo change'), false);
-});
-
 When("I view the backup for the Bot's memory", async function (this: BotWorld) {
   await openBotBackups(this);
   await click(this, '2026-11-27T10:00:00.000Z · 10000000');

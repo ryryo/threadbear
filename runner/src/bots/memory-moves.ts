@@ -50,26 +50,6 @@ function readMoveFile(path: string): Intent[] {
   return readRecords(readFileSync(path, 'utf8'));
 }
 
-export function assertMemoryErasureIsIndependent(root: string, identity: Pick<BotWorkspaceIdentity, 'workspaceId' | 'epoch'>,
-  note: { scope: Ref; entryId: string }): void {
-  const rows = readMoveFile(join(root, 'memory-moves.json'));
-  if (rows.some(row => row.owner.workspaceId !== identity.workspaceId || row.owner.epoch > identity.epoch)) {
-    throw new Error('The memory move receipt belongs to a different workspace.');
-  }
-  if (rows.some(row => row.input.target.entryId === note.entryId && [row.input.from, row.input.to].some(scope => sameScope(scope, note.scope)))) {
-    throw new Error('This note needs linked memory erasure. Its managed copies cannot be erased one scope at a time.');
-  }
-}
-
-export function verifyMemoryMoveArchive(text: string, identity: Pick<BotWorkspaceIdentity, 'workspaceId' | 'epoch'>): void {
-  for (const row of readRecords(text)) {
-    if (!row.receipt) throw new Error('Finish the pending memory move before transferring the Bot workspace.');
-    if (row.owner.workspaceId !== identity.workspaceId || row.owner.epoch > identity.epoch) {
-      throw new Error('The memory move receipt belongs to a different workspace.');
-    }
-  }
-}
-
 function fingerprint(info: MemoryMoveSnapshot, steps: readonly MemoryMoveStep[] = []): string {
   const files = new Map(info.files.map(file => [file.file, file.content]));
   for (const step of steps) {

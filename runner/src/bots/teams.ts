@@ -141,7 +141,7 @@ export class BotTeams {
   admitCreation(rec: ThreadRecord): ChiefCreationAdmission | undefined {
     const { repo, protectChiefCreation } = this.ports;
     const link = rec.botLink;
-    if (!protectChiefCreation || !link || link.groupId || link.taskId || rec.botWorker || rec.copied || rec.moved || rec.archivedAt) return undefined;
+    if (!protectChiefCreation || !link || link.groupId || link.taskId || rec.copied || rec.moved || rec.archivedAt) return undefined;
     const teamId = repo.teamIdForBot(link.botId);
     if (teamId === repo.workspaceId() || !repo.matchesConversation(link.botId, link.conversationId, rec.id)) return undefined;
     const bot = repo.get(link.botId);
@@ -211,7 +211,7 @@ export class BotTeams {
     if (origin.workspaceId !== workspaceId || origin.ownerRunnerId !== ownerRunnerId || origin.epoch !== epoch) return;
     const st = runner.threads.get(origin.threadId);
     const link = st?.rec.botLink;
-    if (!st || st.rt.deleted || st.rt.moving || st.rec.copied || st.rec.moved || st.rec.botWorker ||
+    if (!st || st.rt.deleted || st.rt.moving || st.rec.copied || st.rec.moved ||
         link?.botId !== origin.chiefId || link.conversationId !== origin.conversationId || link.groupId || link.taskId ||
         !repo.matchesConversation(origin.chiefId, origin.conversationId, origin.threadId) ||
         cutOut(st.rec, origin.inputSeq)) return;

@@ -423,14 +423,10 @@ const devicesRefusal = () => {
 };
 
 let mockInstructions = { text: '' };
-let botWorkerRequest;
 let childWaitAbandoned = false;
-const workerBot = { id: 'editorial-bot', name: 'Editorial Bot', role: '', instructions: '', revision: 1 };
-let botWorkspaceMove = null;
+const editorialBot = { id: 'editorial-bot', name: 'Editorial Bot', role: '', instructions: '', revision: 1 };
 let restoredBotNote = false;
 let createdBotBackup;
-let erasedBotNote;
-let botErasureChecks = 0;
 const settings = {
   defaultCwd: defaults.cwd, idleMinutes: 30, maxLiveCLIs: 6, followMain: true, bulletReplies: true, oneReply: true, labReview: true, labReviewers: [{ provider: 'codex', model: 'gpt-6.1-sol' }, { provider: 'claude', effort: 'xhigh' }], labPanel: [], labPanelLines: 150, keepAwake: true, fullSync: false, spareWeek: true, quietInbox: false,
   models: {
@@ -1074,7 +1070,7 @@ let mockAccessRequests = [];
 
 async function dispatch(client, method, p) {
   const abandonFixture = Boolean(process.env.TB_MOCK_BOT_ABANDON);
-  if ((process.env.TB_MOCK_BOT_WORKER || abandonFixture) && method.startsWith('bots.')) {
+  if (abandonFixture && method.startsWith('bots.')) {
     const source = [...threads.values()].find(t => !t.runnerId && !t.summary.archivedAt)?.summary.id;
     const child = () => ({
       id: 'child-request', parentRequestId: 'parent-request', targetBotId: 'recipient',
@@ -1083,11 +1079,11 @@ async function dispatch(client, method, p) {
     });
     switch (method) {
       case 'bots.status':
-        return { enabled: true, available: true, workers: !abandonFixture, requestAbandonment: abandonFixture };
-      case 'bots.list': return { bots: [workerBot] };
+        return { enabled: true, available: true, requestAbandonment: abandonFixture };
+      case 'bots.list': return { bots: [editorialBot] };
       case 'bots.get':
-        if (p.botId !== workerBot.id || !source) throw rpcError(-32602, 'Expected the Bot from the workspace.');
-        return { bot: workerBot, conversations: [{ id: 'editorial-conversation', threadId: source }], capabilities: { requests: abandonFixture } };
+        if (p.botId !== editorialBot.id || !source) throw rpcError(-32602, 'Expected the Bot from the workspace.');
+        return { bot: editorialBot, conversations: [{ id: 'editorial-conversation', threadId: source }], capabilities: { requests: abandonFixture } };
       case 'bots.requests.list':
         if (!abandonFixture || p.threadId !== source) throw rpcError(-32602, 'Expected the origin conversation.');
         return { requests: [child()] };
@@ -1102,43 +1098,10 @@ async function dispatch(client, method, p) {
           throw rpcError(-32602, 'Expected the abandoned child in its original conversation.');
         }
         return { row: child(), result: { text: '遅れて届いた見出し案。', whole: true } };
-      case 'bots.workers.targets':
-        if (p.threadId !== source) throw rpcError(-32602, 'Expected the owner conversation.');
-        return { runners: [{ id: BRUCE, name: 'mac-mini' }] };
-      case 'bots.workers.start':
-        if (p.threadId !== source || p.targetRunnerId !== BRUCE || p.text !== '見出しを確認してください' || !p.operationId) {
-          throw rpcError(-32602, 'Expected the owner conversation, target, brief and operation ID.');
-        }
-        botWorkerRequest = { requestId: 'editorial-worker-request', targetRunnerId: BRUCE, state: 'done', result: { threadId: 'mini_media' } };
-        return { requestId: botWorkerRequest.requestId };
-      case 'bots.workers.history':
-        if (p.threadId !== source) throw rpcError(-32602, 'Expected the owner conversation.');
-        return botWorkerRequest ? [botWorkerRequest] : [];
-    }
-  }
-  if (process.env.TB_MOCK_BOT_MOVE) {
-    switch (method) {
-      case 'bots.status': return { enabled: true, available: true, workspaceMoves: true };
-      case 'bots.list': return { bots: [] };
-      case 'bots.workspace.moveStatus': return { move: botWorkspaceMove };
-      case 'bots.workspace.movePreview':
-        return {
-          projects: [{ id: 'p_editorial', title: 'Editorial' }],
-          runners: [{ id: 'studio', name: 'Studio Mac' }],
-          ...(p.runnerId === 'studio' ? { destinationProjects: [{ id: 'p_studio_editorial', title: 'Editorial on Studio Mac' }] } : {}),
-        };
-      case 'bots.workspace.move':
-        if (p.runnerId !== 'studio' || p.projects?.assign?.p_editorial !== 'p_studio_editorial') throw rpcError(-32602, 'Expected the explicit destination Project.');
-        botWorkspaceMove = { moveId: p.moveId, state: 'frozen', target: p.runnerId };
-        return { moveId: p.moveId, state: 'staged' };
-      case 'bots.workspace.cancelMove':
-        if (p.moveId !== botWorkspaceMove?.moveId) throw rpcError(-32602, 'Expected the pending move ID.');
-        botWorkspaceMove = { ...botWorkspaceMove, state: 'cancelled' };
-        return {};
     }
   }
   if (process.env.TB_MOCK_BOT_RESTORE && method.startsWith('bots.')) {
-    const scope = { kind: 'bot', id: workerBot.id };
+    const scope = { kind: 'bot', id: editorialBot.id };
     const backupId = '10000000-0000-4000-8000-000000000001';
     const olderBackup = { id: backupId, updatedAt: '2026-11-27T10:00:00.000Z' };
     const checksum = 'a'.repeat(64);
@@ -1149,28 +1112,15 @@ async function dispatch(client, method, p) {
     const correctScope = p.scope?.kind === scope.kind && p.scope?.id === scope.id;
     switch (method) {
       case 'bots.status': return { enabled: true, available: true, managedMemoryRestore: true };
-      case 'bots.list': return { bots: [workerBot] };
-      case 'bots.get': return { bot: workerBot, conversations: [], capabilities: { scopedMemory: true } };
-      case 'bots.memory.scopes': return { scopes: [{ ...scope, title: workerBot.name, archived: false }] };
-      case 'bots.memory.scope.history': return { rows: erasedBotNote
-        ? [{ id: nextRevision, entryId: 'current-note', time: '2026-11-27T11:00:00.000Z', op: 'erase' }] : [] };
+      case 'bots.list': return { bots: [editorialBot] };
+      case 'bots.get': return { bot: editorialBot, conversations: [], capabilities: { scopedMemory: true } };
+      case 'bots.memory.scopes': return { scopes: [{ ...scope, title: editorialBot.name, archived: false }] };
+      case 'bots.memory.scope.history': return { rows: [] };
       case 'bots.memory.scope.read': return {
-        notes: [...(erasedBotNote ? [] : [{ id: 'current-note', text: '現在の覚書', pinned: false }]),
+        notes: [{ id: 'current-note', text: '現在の覚書', pinned: false },
           ...(restoredBotNote ? [{ ...note, pinned: false }] : [])],
-        revision: restoredBotNote || erasedBotNote ? nextRevision : revision,
+        revision: restoredBotNote ? nextRevision : revision,
       };
-      case 'bots.memory.erasureStatus':
-        if (!correctScope) throw rpcError(-32602, 'Expected the selected Bot memory scope.');
-        return { workspaceId, epoch: 1, available: process.env.TB_MOCK_BOT_ERASURE === '1',
-          pending: erasedBotNote && botErasureChecks++ === 0
-            ? [{ entryId: 'current-note', operationId: erasedBotNote, state: 'waitingForDevices' }] : [] };
-      case 'bots.memory.erase':
-        if (!process.env.TB_MOCK_BOT_ERASURE || !correctScope || p.workspaceId !== workspaceId || p.epoch !== 1 ||
-            p.entryId !== 'current-note' || p.expectedRevision !== revision || p.confirmed !== true || !p.operationId) {
-          throw rpcError(-32602, 'Expected exact scope, note, revision, and confirmation.');
-        }
-        erasedBotNote = p.operationId;
-        return { revision: nextRevision };
       case 'bots.memory.backups': return { backups: createdBotBackup ? [createdBotBackup, olderBackup] : [olderBackup] };
       case 'bots.memory.createBackup':
         if (!correctScope || p.expectedRevision !== revision || !p.operationId) throw rpcError(-32602, 'Expected the chosen scope and revision.');

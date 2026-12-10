@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { BotRepository, workspaceTransferConversations } from '../../../src/bots/repository.ts';
+import { BotRepository, completeBotWorkspaceConversations } from '../../../src/bots/repository.ts';
 import { BotConversations } from '../../../src/bots/conversations.ts';
 import { activeBotInput } from '../../../src/bots/turn-proof.ts';
 import { ThreadStore } from '../../../src/store.ts';
@@ -41,7 +41,7 @@ test('a Bot model selection survives the Thread write failing and is applied onc
   };
   assert.throws(() => service.chooseInitialModel(selection, () => request.modelBinding), /disk full/);
   assert.equal(repo.get(bot.id).modelBinding?.model, request.modelBinding.model);
-  assert.throws(() => workspaceTransferConversations(readFileSync(join(root, 'state.json'), 'utf8'), repo.workspaceIdentity()), /reserved Bot/);
+  assert.throws(() => completeBotWorkspaceConversations(readFileSync(join(root, 'state.json'), 'utf8'), repo.workspaceIdentity()), /reserved Bot/);
 
   const restarted = h.restart();
   repo = new BotRepository(root, 'owner');
@@ -180,7 +180,7 @@ test('an unfinished Bot creation reserves the name and identities without publis
   assert.deepEqual(repo.list(), []);
   assert.throws(() => repo.get(reserved.bot.id), /Unknown Bot/);
   assert.throws(() => repo.create({ name: ' 編集者 ' }), /already exists/);
-  assert.throws(() => workspaceTransferConversations(readFileSync(join(root, 'state.json'), 'utf8'), repo.workspaceIdentity()), /Finish the reserved Bot/);
+  assert.throws(() => completeBotWorkspaceConversations(readFileSync(join(root, 'state.json'), 'utf8'), repo.workspaceIdentity()), /Finish the reserved Bot/);
 
   repo = new BotRepository(root, 'owner');
   assert.deepEqual(repo.reserveCreation('original-create', digest, request, () => assert.fail('a retry must not reserve again')), reserved);
@@ -216,7 +216,7 @@ test('publication commits the selected appearance, model, conversation and recei
   assert.deepEqual(repo.creation('create', digest), receipt);
   assert.deepEqual(repo.commitCreation('create', receipt.threadId), receipt);
   assert.throws(() => repo.creation('create', 'c'.repeat(64)), /different Bot creation/);
-  assert.equal(workspaceTransferConversations(readFileSync(join(root, 'state.json'), 'utf8'), repo.workspaceIdentity())[0]?.threadId, receipt.threadId);
+  assert.equal(completeBotWorkspaceConversations(readFileSync(join(root, 'state.json'), 'utf8'), repo.workspaceIdentity())[0]?.threadId, receipt.threadId);
 });
 
 test('an unsupported supervisor is rejected before reserving a name or writing Bot state', () => {

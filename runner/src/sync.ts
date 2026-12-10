@@ -962,8 +962,6 @@ export type SyncDeps = {
   cachePath?: string;
   runner: Host;
   commands?: CommandHost;
-  botWorkers?: () => import('./bots/worker.ts').BotWorkers | undefined;
-  resumeBotNoteErasures?: () => Promise<void>;
   botWorkspace?: (scrub: (text: string) => string, excluded?: ReadonlySet<string>) => ReturnType<import('./bots/device-workspace.ts').DeviceBotWorkspace['snapshot']> | null;
   // The runner's key pair for secrets the phone answers (secrets.ts).
   // Absent in small tests: then a secret card isn't mirrored.
@@ -5853,11 +5851,6 @@ export class ConvexSync {
         this.lookForReplyImages();
         this.retryCommands();
         this.publishBotWorkspace();
-        if (backendHasForkCapability(this.backendCaps, ForkCapability.botNoteErasure) && this.running) {
-          this.deps.resumeBotNoteErasures?.().catch(() => this.deps.log.debug('could not resume a Bot note erasure'));
-        }
-        this.publishBotWorkerResults();
-        this.advertiseBotWorker();
         this.attachSchedules();
         if ((this.backendApiVersion ?? 0) >= SHARED_POOLS_API_VERSION && this.running) this.deps.pools?.attach(this.poolBackend());
         if ((this.backendApiVersion ?? 0) >= MEMORY_API_VERSION && this.running) this.deps.memory?.attach(this.memoryBackend());
@@ -6638,101 +6631,11 @@ export class ConvexSync {
     return out;
   }
 
-  // Bot workspace and worker calls can create, take or use authority. A
-  // cached advertisement is enough for choosing a wire shape, but not for
+  // Bot workspace projection and device commands write through the backend.
+  // A cached advertisement is enough for choosing a wire shape, but not for
   // starting one of these operations in this process.
   private confirmedForkCapability(capability: ForkCapability): boolean {
     return this.backendHeard && backendHasForkCapability(this.backendCaps, capability);
-  }
-
-  private workerAdvertised = false;
-  private workerAdvertising = false;
-
-  private advertiseBotWorker(): void {
-    if (this.workerAdvertised || this.workerAdvertising || !this.running || !this.deps.botWorkers?.() ||
-        !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership) || !this.deps.secretBox) return;
-    this.workerAdvertising = true;
-    this.post('mutation', 'botWorkerGrants:advertise', { ...this.workerProcess(), sealingKey: this.deps.secretBox.publicKey() })
-      .then(() => { this.workerAdvertised = true; })
-      .catch(() => this.deps.log.debug('could not advertise Bot workers'))
-      .finally(() => { this.workerAdvertising = false; });
-  }
-
-  botWorkersAvailable(): boolean {
-    return this.running && backendHasForkCapability(this.backendCaps, ForkCapability.botWorkspaceOwnership);
-  }
-
-  botWorkspaceMoveCall(
-    kind: 'query' | 'mutation', method: import('./bots/workspace-wire.ts').WorkspaceMoveCall, params: Record<string, unknown>,
-  ): Promise<unknown> {
-    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to move Bot workspaces.');
-    return this.post(kind, method, { ...params, ...this.workerProcess() });
-  }
-
-  async botWorkerTarget(workspaceId: string, epoch: number, targetRunnerId: string): Promise<string> {
-    if (!this.running || !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to start Bot workers.');
-    await this.writeBotWorkspaceOrdered();
-    const key = await this.post('query', 'botWorkerGrants:target', { ...this.workerProcess(), workspaceId, epoch, targetRunnerId });
-    if (typeof key !== 'string') throw new Error('That Runner is offline or cannot run Bot workers.');
-    return key;
-  }
-
-  async botWorkerTargets(workspaceId: string, epoch: number, forMove: boolean): Promise<unknown> {
-    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to list Bot Runners.');
-    await this.writeBotWorkspaceOrdered();
-    return this.post('query', 'botWorkerGrants:targets', { ...this.workerProcess(), workspaceId, epoch, forMove });
-  }
-
-  async issueBotWorker({ ownerRunnerId, ...grant }: import('./bots/worker.ts').BotWorkerGrant): Promise<unknown> {
-    if (!this.running || ownerRunnerId !== this.runnerId || !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) {
-      throw new Error('This Runner cannot start the Bot worker through sync.');
-    }
-    return this.post('mutation', 'botWorkerGrants:issue', { ...this.workerProcess(), grant });
-  }
-
-  botWorkerResult(workspaceId: string, threadId: string, requestId: string): Promise<unknown> {
-    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to read Bot worker results.');
-    return this.post('query', 'botWorkerGrants:result', { ...this.workerProcess(), workspaceId, threadId, requestId });
-  }
-
-  botWorkerHistory(workspaceId: string, threadId: string): Promise<unknown> {
-    if (!this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('Sync needs an updated backend to read Bot worker history.');
-    return this.post('query', 'botWorkerGrants:history', { ...this.workerProcess(), workspaceId, threadId });
-  }
-
-  private botWorkersReporting = false;
-  private readonly botWorkerReported = new Set<string>();
-
-  private workerAttempt(workspaceId: string, requestId: string): string {
-    return crypto.createHash('sha256').update(JSON.stringify([workspaceId, requestId, this.runnerId])).digest('hex');
-  }
-
-  private workerProcess() {
-    return { key: this.deps.key, runnerId: this.runnerId, startedAt: this.deps.startedAt };
-  }
-
-  private publishBotWorkerResults(): void {
-    const workers = this.deps.botWorkers?.();
-    if (!workers || !this.running || this.botWorkersReporting || !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) return;
-    this.botWorkersReporting = true;
-    this.writeBotWorkerResults(workers).catch(() => this.deps.log.debug('could not mirror Bot worker results'))
-      .finally(() => { this.botWorkersReporting = false; });
-  }
-
-  private async writeBotWorkerResults(workers: import('./bots/worker.ts').BotWorkers): Promise<void> {
-    for (const threadId of workers.completed()) {
-      if (this.botWorkerReported.has(threadId)) continue;
-      const result = workers.result(threadId);
-      if (!result) continue;
-      try {
-        await this.post('mutation', 'botWorkerGrants:complete', {
-          ...this.workerProcess(), ...result, attempt: this.workerAttempt(result.workspaceId, result.requestId),
-        });
-        this.botWorkerReported.add(threadId);
-      } catch {
-        // The worker's saved Thread remains the source for a later retry.
-      }
-    }
   }
 
   private botProjection?: string;
@@ -6763,41 +6666,6 @@ export class ConvexSync {
 
   private writeBotWorkspaceOrdered(): Promise<void> {
     return this.orderBotWorkspace(() => this.writeBotWorkspace());
-  }
-
-  botNoteErasuresAvailable(): boolean {
-    return this.running && this.confirmedForkCapability(ForkCapability.botNoteErasure);
-  }
-
-  botRetiredNoteErasuresAvailable(): boolean {
-    return this.running && this.confirmedForkCapability(ForkCapability.botRetiredNoteErasure);
-  }
-
-  botManagedNoteErasuresAvailable(): boolean {
-    return this.running && this.confirmedForkCapability(ForkCapability.botNoteDraftErasure);
-  }
-
-  async eraseBotWorkspaceNote(input: import('./bots/device-workspace.ts').BotNoteErasure): Promise<import('./bots/device-workspace.ts').BotNoteErasureReply> {
-    if (!this.botManagedNoteErasuresAvailable()) {
-      throw new Error('Sync needs an updated backend to erase a Bot note.');
-    }
-    return this.orderBotWorkspace(async () => {
-      if (!this.running) throw new Error('Sync stopped before it could erase the Bot note.');
-      const response = await this.post('mutation', 'sync:eraseBotWorkspaceNote', { ...input, ...this.workerProcess() });
-      if (response && typeof response === 'object' && 'done' in response && typeof response.done === 'boolean') {
-        if (!('waitingForLegacy' in response) && !('waitingForSources' in response) && !('waitingForDevices' in response)) return { done: response.done };
-        if (response.done === false && 'waitingForLegacy' in response && response.waitingForLegacy === true) {
-          return { done: false, waitingForLegacy: true };
-        }
-        if (response.done === false && 'waitingForSources' in response && response.waitingForSources === true) {
-          return { done: false, waitingForSources: true };
-        }
-        if (response.done === false && 'waitingForDevices' in response && response.waitingForDevices === true) {
-          return { done: false, waitingForDevices: true };
-        }
-      }
-      throw new Error('Sync did not acknowledge the Bot note erasure.');
-    });
   }
 
   private publishBotWorkspace(): void {
@@ -6874,17 +6742,6 @@ export class ConvexSync {
       return threadId;
     };
     switch (c.kind) {
-      case 'botWorker': {
-        const workers = this.deps.botWorkers?.();
-        if (!workers || typeof a.workspaceId !== 'string' || typeof a.requestId !== 'string' ||
-            !this.confirmedForkCapability(ForkCapability.botWorkspaceOwnership)) throw new Error('This Runner cannot take a Bot worker request.');
-        const { workspaceId, requestId } = a;
-        const grant = await this.post('mutation', 'botWorkerGrants:take', {
-          ...this.workerProcess(), workspaceId, requestId, attempt: this.workerAttempt(workspaceId, requestId),
-        });
-        if (!grant) throw new Error('This Bot worker request is no longer available.');
-        return workers.admit(grant);
-      }
       case 'botProfileEdit':
       case 'botDeviceAction': {
         const apply = c.kind === 'botProfileEdit' ? host.botProfileEdit : host.botDeviceAction;

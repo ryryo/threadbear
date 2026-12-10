@@ -28,7 +28,7 @@ export class BotConversations {
   readonly scopedMemory: ScopedMemory;
 
   constructor(runner: Runner, repo: BotRepository, root: string, redact?: (text: string) => string,
-    options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectErasure' | 'protectMove'> & {
+    options?: Pick<ConstructorParameters<typeof ScopedMemory>[0], 'group' | 'groups' | 'protectMove'> & {
       mayAttach?: (threadId: string) => boolean; canModify?: () => boolean; protectRoster?: () => void; protectCreation?: () => void;
     }) {
     this.runner = runner;
@@ -146,7 +146,7 @@ export class BotConversations {
   private applyInitialModel(receipt: InitialModelReceipt): void {
     const { runner, repo } = this;
     const st = this.initialModelThread(receipt);
-    if (this.canModify?.() === false || receipt.epoch !== repo.workspaceIdentity().epoch) throw new Error('The Bot workspace ownership changed.');
+    if (this.canModify?.() === false || receipt.epoch !== repo.workspaceIdentity().epoch) throw new Error('The Bot workspace identity changed.');
     this.protectCreation?.();
     if (st.rec.botInitialModelOperationId !== receipt.operationId) {
       runner.applyInitialBotModel(st, receipt.binding, receipt.operationId);
@@ -236,7 +236,7 @@ export class BotConversations {
     const { repo, runner } = this;
     runner.checkAccepting();
     const state = runner.threads.get(threadId);
-    if (!state || state.rt.deleted || state.rec.copied || state.rec.botWorker || state.rec.coordinatorHelperFor ||
+    if (!state || state.rt.deleted || state.rec.copied || state.rec.coordinatorHelperFor ||
         this.canModify?.() === false || this.mayAttach?.(threadId) === false) {
       throw new Error('Only an owned local Thread can be attached.');
     }

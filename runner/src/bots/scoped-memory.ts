@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import type { Projects } from '../projects.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
-import { assertMemoryErasureIsIndependent, BotMemoryMoves, type MemoryMoveRef } from './memory-moves.ts';
+import { BotMemoryMoves, type MemoryMoveRef } from './memory-moves.ts';
 import { canUseMemory, type MemoryActor, type MemoryScope } from './memory-policy.ts';
 import { PersonalMemory } from './ported/personal-memory.js';
 import type { BotRepository } from './repository.ts';
@@ -15,7 +15,6 @@ export class ScopedMemory {
     group?: (id: string) => Group | undefined;
     groups?: () => readonly (Group & { id: string })[];
     redact?: (text: string) => string;
-    protectErasure?: () => void;
     protectMove?: () => void;
   };
   private readonly moves?: BotMemoryMoves;
@@ -54,21 +53,7 @@ export class ScopedMemory {
     return this.openScope(ref, actor, access, explicit);
   }
 
-  erase(ref: ScopeRef, actor: MemoryActor, { entryId, operationId, expectedRevision, time }: {
-    entryId: string; operationId: string; expectedRevision: string; time: string;
-  }, beforeWrite?: () => void) {
-    if (actor.kind !== 'owner') throw new RpcError(ErrorCode.notAllowed, 'Only the owner can erase a memory note.');
-    const protect = this.options.protectErasure;
-    if (!protect) throw new RpcError(ErrorCode.notAllowed, 'Permanent memory erasure is unavailable.');
-    if (ref.kind !== 'project') assertMemoryErasureIsIndependent(this.options.root, this.options.repo.workspaceIdentity(),
-      { scope: { kind: ref.kind, id: ref.id }, entryId });
-    return this.openScope(ref, actor, 'erase').erase(entryId, operationId, expectedRevision, time, () => {
-      protect();
-      beforeWrite?.();
-    });
-  }
-
-  private openScope(ref: ScopeRef, actor: MemoryActor, access: 'read' | 'write' | 'erase', explicit = false): PersonalMemory {
+  private openScope(ref: ScopeRef, actor: MemoryActor, access: 'read' | 'write', explicit = false): PersonalMemory {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ref.id)) throw new RpcError(ErrorCode.badParams, 'Invalid memory scope');
     const { root, repo, projects, group, redact } = this.options;
     const { kind, id } = ref;
@@ -100,7 +85,7 @@ export class ScopedMemory {
         break;
       }
     }
-    if ((archived && access === 'write') || !canUseMemory(actor, scope, access === 'erase' ? 'write' : access, explicit)) {
+    if ((archived && access === 'write') || !canUseMemory(actor, scope, access, explicit)) {
       throw new RpcError(ErrorCode.notAllowed, 'This actor cannot use that memory scope.');
     }
     // The original Bot folder stays exactly where P1 wrote it. All other

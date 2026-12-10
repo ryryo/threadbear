@@ -49,7 +49,6 @@ impl Threadbear {
         edit: Option<Value>,
         cx: &mut Context<Self>,
     ) {
-        self.bots.workspace_move.visible = false;
         self.bots.show_schedules = true;
         self.dismiss_conversation_memory(cx);
         self.bots.groups.visible = false;

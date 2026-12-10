@@ -175,27 +175,21 @@ function load(file: string, ownerRunnerId: string): State {
   }
 }
 
-function readWorkspaceTransferState(raw: string, from: BotWorkspaceIdentity): State {
+function readBotWorkspaceState(raw: string, from: BotWorkspaceIdentity): State {
   const current = state.parse(JSON.parse(raw));
   if (current.ownerRunnerId !== from.ownerRunnerId || current.workspaceId !== from.workspaceId || current.ownerEpoch !== from.epoch) {
-    throw new Error('The saved Bot workspace identity does not match its transfer manifest.');
+    throw new Error('The saved Bot workspace identity does not match the expected workspace.');
   }
   return current;
 }
 
-export function workspaceTransferConversations(raw: string, from: BotWorkspaceIdentity): Conversation[] {
-  const current = readWorkspaceTransferState(raw, from);
+export function completeBotWorkspaceConversations(raw: string, from: BotWorkspaceIdentity): Conversation[] {
+  const current = readBotWorkspaceState(raw, from);
   if (current.pendingConversations.length || current.creations?.some(row => row.status === 'reserved') ||
       current.initialModels?.some(row => !row.applied)) {
-    throw new Error('Finish the reserved Bot conversations before moving this workspace.');
+    throw new Error('Finish the reserved Bot conversations before using this workspace state.');
   }
   return current.conversations;
-}
-
-// This is used only on a verified transfer bundle, never the source state.
-export function rehomeBotWorkspaceState(raw: string, from: BotWorkspaceIdentity, runnerId: string): string {
-  const current = readWorkspaceTransferState(raw, from);
-  return JSON.stringify({ ...current, ownerRunnerId: runnerId, ownerEpoch: from.epoch + 1 }) + '\n';
 }
 
 /** The owning Runner holds its normal data lock for this repository's lifetime. */
@@ -416,7 +410,7 @@ export class BotRepository {
 
   reserveInitialModel(input: InitialModelRequest, binding: () => NonNullable<Bot['modelBinding']>): InitialModelReceipt {
     const action = initialModelRequest.parse(input);
-    if (action.epoch !== this.current.ownerEpoch) throw new Error('The Bot workspace ownership changed.');
+    if (action.epoch !== this.current.ownerEpoch) throw new Error('The Bot workspace identity changed.');
     const pending = this.current.initialModels ?? [];
     const previous = pending.find(row => row.operationId === action.operationId);
     if (previous) {

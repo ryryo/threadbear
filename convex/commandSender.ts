@@ -12,14 +12,12 @@ import type { Doc } from './_generated/dataModel';
 
 // A command a runner or the backend queued (relay.ts queueCommand and
 // boxes.ts mark theirs from: 'mac'; a box's save is the backend's own), so
-// no phone or browser token stands behind it. botWorker commands come only
-// from runner-authenticated botWorkerGrants, never from a phone or browser,
-// so existing queued ones are trusted too. A phone's args never carry
+// no phone or browser token stands behind it. A phone's args never carry
 // `from` (phone.ts's validators), and every phone or browser command keeps
 // its token (issuerTokenId): one with neither is a phone's from before that
 // (7 Dec 2026), whose sender can't be checked.
 export function queuedByBackend(c: { kind: string; args?: unknown }): boolean {
-  return (c.args as { from?: unknown } | undefined)?.from === 'mac' || c.kind === 'save' || c.kind === 'botWorker';
+  return (c.args as { from?: unknown } | undefined)?.from === 'mac' || c.kind === 'save';
 }
 
 export const SENDER_GONE_NOTE = 'The phone or browser that sent it was signed out before its runner took it.';

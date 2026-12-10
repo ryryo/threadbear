@@ -353,7 +353,6 @@ impl Threadbear {
                     self.bots.show_teams = false;
                     self.bots.show_schedules = false;
                     self.bots.groups.visible = false;
-                    self.bots.workspace_move.visible = false;
                     self.edit_bot(Edit::New, name, window, cx);
                 }
             }
@@ -521,7 +520,6 @@ impl Threadbear {
         self.bots.selected = Some(target.bot.clone());
         self.bots.show_teams = false;
         self.bots.show_schedules = false;
-        self.bots.workspace_move.visible = false;
         self.open_workspace_thread(target.thread.clone(), window, cx);
         if text.is_empty() {
             self.bots.new_chat.draft = None;

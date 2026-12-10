@@ -259,7 +259,6 @@ export type BotInputRef = {
   task?: { id: string; role: 'work' | 'result' };
   group?: { groupId: string; roundId: string; callId: string };
   scheduledRevision?: number;
-  worker?: string;
   kickoff?: true;
 };
 

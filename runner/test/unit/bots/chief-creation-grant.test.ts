@@ -192,12 +192,12 @@ for (const [name, allowCoder, lostResult] of [
         writeFileSync(join(home, 'bots-format.json'), `${BOT_CHIEF_CREATION_FORMAT}\n`);
         t.mock.method(runtime, 'chiefCreationAvailable', () => true);
         t.mock.method(runtime, 'teams', () => teams);
-        assert.throws(() => runtime.workspaceIdleForMove(), /append failed/);
+        assert.throws(() => runtime.recoverChiefCreationResults(error => { throw error; }), /append failed/);
         t.mock.restoreAll();
         t.mock.method(runtime, 'chiefCreationAvailable', () => true);
         t.mock.method(runtime, 'teams', () => teams);
-        assert.equal(runtime.workspaceIdleForMove(), true);
-        assert.equal(runtime.workspaceIdleForMove(), true);
+        assert.doesNotThrow(() => runtime.recoverChiefCreationResults(error => { throw error; }));
+        assert.doesNotThrow(() => runtime.recoverChiefCreationResults(error => { throw error; }));
       } else {
         const replay = await call('create_group', input);
         assert.deepEqual(replay, group);

@@ -106,7 +106,7 @@ function load(file: string): Map<string, RequestRow> {
   }
 }
 
-export function readRequestJournal(text: string): Map<string, RequestRow> {
+function readRequestJournal(text: string): Map<string, RequestRow> {
   const input: unknown = JSON.parse(text);
   if (!Array.isArray(input)) throw new Error('Invalid Bot requests store');
   const rows = new Map<string, RequestRow>();

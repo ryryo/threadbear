@@ -5259,7 +5259,7 @@ test('a backend-change schedule attach waits behind one already moving', async (
   }
 });
 
-test('cached backend capabilities choose a wire shape but do not issue Bot authority before a fresh heartbeat', async () => {
+test('cached backend capabilities do not enable fork features before a fresh heartbeat', async () => {
   let finishHeartbeat!: (value: unknown) => void;
   const heartbeat = new Promise((resolve) => { finishHeartbeat = resolve; });
   const dir = tmpDir('tb-caps-cache-');
@@ -5278,17 +5278,13 @@ test('cached backend capabilities choose a wire shape but do not issue Bot autho
   const { sync, calls } = setup({
     answer: fn => {
       if (fn === 'sync:heartbeat') return heartbeat;
-      if (fn === 'botWorkerGrants:target') return 'sealing-key';
       return null;
     },
     extra: { cachePath },
   });
   sync.start();
   try {
-    assert.equal(sync.botWorkersAvailable(), false, 'cached fork capabilities do not make workers available');
     assert.equal(sync.status().backend?.forkCapabilities?.length, 0, 'the cache keeps only the upstream wire shape');
-    await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
-    assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), false);
     const schedules = sync.scheduleBackend();
     assert.equal(schedules.supportsBotTargets, false, 'cached fork capabilities do not enable Bot schedule targets');
     assert.equal(schedules.supportsBotIntervals, false, 'cached fork capabilities do not enable elapsed Bot schedules');
@@ -5302,8 +5298,6 @@ test('cached backend capabilities choose a wire shape but do not issue Bot autho
     assert.equal('intervalGuard' in (calls.find(call => call.fn === 'sync:claimSchedule')?.args ?? {}), false);
     finishHeartbeat(currentBackendHeartbeat());
     await tick();
-    assert.equal(await sync.botWorkerTarget('workspace', 1, 'target-runner'), 'sealing-key');
-    assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), true);
     assert.equal(schedules.supportsBotTargets, true);
     assert.equal(schedules.supportsBotIntervals, true);
     await schedules.claim('s-bot', 'due', 'now');
@@ -5328,7 +5322,7 @@ test('cached fork capabilities stay disabled when the heartbeat fails or upstrea
       threads: {},
       heads: {},
     }));
-    const { sync, calls } = setup({
+    const { sync } = setup({
       answer: fn => {
         if (fn === 'sync:heartbeat') return mode === 'failure' ? Promise.reject(new Error('offline')) : { apiVersion: 140 };
         return null;
@@ -5338,10 +5332,7 @@ test('cached fork capabilities stay disabled when the heartbeat fails or upstrea
     sync.start();
     try {
       await tick();
-      assert.equal(sync.botWorkersAvailable(), false, mode);
       assert.equal(sync.status().backend?.forkCapabilities?.length, 0, mode);
-      await assert.rejects(sync.botWorkerTarget('workspace', 1, 'target-runner'), /updated backend/);
-      assert.equal(calls.some(call => call.fn === 'botWorkerGrants:target'), false, mode);
     } finally {
       await sync.stop();
     }
@@ -5511,96 +5502,6 @@ test('making a Bot private is a no-op when the backend cannot have a mirror', as
   }
 });
 
-test('Bot note erasure waits for the previous projection and retries the exact identity after a lost reply', async () => {
-  let release!: () => void;
-  const previous = new Promise<void>(resolve => { release = resolve; });
-  let attempts = 0;
-  const { sync, calls } = setup({
-    answer: method => {
-      if (method === 'sync:heartbeat') return currentBackendHeartbeat();
-      if (method === 'sync:setBotWorkspace') return previous;
-      if (method === 'sync:eraseBotWorkspaceNote') {
-        attempts++;
-        if (attempts === 1) throw new Error('lost erasure reply');
-        if (attempts === 2) return { done: false, waitingForLegacy: true };
-        if (attempts === 3) return { done: false, waitingForSources: true };
-        if (attempts === 4) return { done: false, waitingForDevices: true };
-        return { done: true };
-      }
-      return null;
-    },
-    extra: { botWorkspace: () => ({
-      workspaceId: 'workspace', ownerRunnerId: 'r1', epoch: 2, profiles: [], notes: [], tasks: [], requests: [], groups: [],
-    }) },
-  });
-  const input = { workspaceId: 'workspace', epoch: 2, scope: { kind: 'bot' as const, id: 'editor' }, entryId: '1234' };
-  const mirror = () => calls.filter(call => call.fn === 'sync:setBotWorkspace' || call.fn === 'sync:eraseBotWorkspaceNote');
-  sync.start();
-  try {
-    await tick();
-    assert.deepEqual(mirror().map(call => call.fn), ['sync:setBotWorkspace']);
-    const pending = assert.rejects(sync.eraseBotWorkspaceNote(input), /lost erasure reply/);
-    await tick();
-    assert.deepEqual(mirror().map(call => call.fn), ['sync:setBotWorkspace']);
-    release();
-    await pending;
-    assert.deepEqual(await sync.eraseBotWorkspaceNote(input), { done: false, waitingForLegacy: true });
-    assert.deepEqual(await sync.eraseBotWorkspaceNote(input), { done: false, waitingForSources: true });
-    assert.deepEqual(await sync.eraseBotWorkspaceNote(input), { done: false, waitingForDevices: true });
-    assert.deepEqual(await sync.eraseBotWorkspaceNote(input), { done: true });
-    const [, first, retry, afterRetention, afterSources, afterDevices] = mirror();
-    assert.deepEqual(first?.args, retry?.args);
-    assert.deepEqual(retry?.args, afterRetention?.args);
-    assert.deepEqual(afterRetention?.args, afterSources?.args);
-    assert.deepEqual(afterSources?.args, afterDevices?.args);
-    assert.equal(first?.args.workspaceId, input.workspaceId);
-    assert.equal(first?.args.epoch, input.epoch);
-  } finally {
-    release();
-    await sync.stop();
-  }
-});
-
-test('Bot erasure cannot be acknowledged by an older backend or an unrecognized reply', async () => {
-  for (const [heartbeat, capable] of [[{ apiVersion: 117 }, false], [{ apiVersion: 119 }, false], [currentBackendHeartbeat(), true]] as const) {
-    const { sync, calls } = setup({ answer: fn => fn === 'sync:heartbeat' ? heartbeat : null });
-    sync.start();
-    try {
-      await tick();
-      await assert.rejects(sync.eraseBotWorkspaceNote({ workspaceId: 'workspace', epoch: 1,
-        scope: { kind: 'group', id: 'room' }, entryId: 'abcd' }),
-      capable ? /did not acknowledge/ : /updated backend/);
-      assert.equal(calls.some(call => call.fn === 'sync:eraseBotWorkspaceNote'), capable);
-    } finally {
-      await sync.stop();
-    }
-  }
-});
-
-test('successful heartbeats retry the saved note erasure queue only on capable backends', async () => {
-  for (const { answer, expected } of [
-    { answer: { apiVersion: 123 }, expected: 0 },
-    { answer: { apiVersion: 134 }, expected: 0 },
-    { answer: { apiVersion: 140 }, expected: 0 },
-    { answer: { apiVersion: BACKEND_API_VERSION, upstreamApiVersion: BACKEND_API_VERSION, forkCapabilities: [ForkCapability.botNoteErasure] }, expected: 2 },
-  ]) {
-    let runs = 0;
-    const { h, sync } = setup({
-      answer: method => method === 'sync:heartbeat' ? answer : null,
-      extra: { resumeBotNoteErasures: async () => { runs++; } },
-    });
-    sync.start();
-    try {
-      await tick(20);
-      h.clock.advance(HEARTBEAT_MS);
-      await tick(20);
-      assert.equal(runs, expected, `backend heartbeat ${JSON.stringify(answer)}`);
-    } finally {
-      await sync.stop();
-    }
-  }
-});
-
 test('numeric backend versions are upstream-only without explicit fork capabilities', () => {
   for (const version of [124, 129, 134, 140]) {
     const numeric = backendCapabilitiesOf({ apiVersion: version });
@@ -5615,8 +5516,8 @@ test('numeric backend versions are upstream-only without explicit fork capabilit
   assert.equal(exact.upstreamApiVersion, 129);
   assert.equal(backendHasUpstreamApi(exact, 129), true);
   assert.equal(backendHasUpstreamApi(exact, 130), false);
-  assert.equal(backendHasForkCapability(exact, ForkCapability.botNoteErasure), true);
-  assert.equal(backendHasForkCapability(backendCapabilitiesOf({ apiVersion: 140 }), ForkCapability.botNoteErasure), false);
+  assert.equal(backendHasForkCapability(exact, ForkCapability.botScheduleTargets), true);
+  assert.equal(backendHasForkCapability(backendCapabilitiesOf({ apiVersion: 140 }), ForkCapability.botScheduleTargets), false);
 });
 
 test('backup pool fields and shared member writes are gated on backend API 111', async () => {

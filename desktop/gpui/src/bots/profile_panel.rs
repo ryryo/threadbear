@@ -290,7 +290,6 @@ impl Threadbear {
         self.home_page() == Some(SidebarMode::Bots)
             && self.open_project().is_none()
             && self.bots.show_schedules
-            && !self.bots.workspace_move.visible
     }
 
     pub(super) fn open_original_workspace_schedules(

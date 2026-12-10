@@ -189,14 +189,8 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_COORDINATORS;
   if (pickle.tags.some((t) => t.name === '@bots.abandon')) process.env.TB_MOCK_BOT_ABANDON = '1';
   else delete process.env.TB_MOCK_BOT_ABANDON;
-  if (pickle.tags.some((t) => t.name === '@bots.worker')) process.env.TB_MOCK_BOT_WORKER = '1';
-  else delete process.env.TB_MOCK_BOT_WORKER;
-  if (pickle.tags.some((t) => t.name === '@bots.workspace_move')) process.env.TB_MOCK_BOT_MOVE = '1';
-  else delete process.env.TB_MOCK_BOT_MOVE;
-  if (pickle.tags.some((t) => ['@bots.managed_restore', '@bots.note_erasure'].includes(t.name))) process.env.TB_MOCK_BOT_RESTORE = '1';
+  if (pickle.tags.some((t) => t.name === '@bots.managed_restore')) process.env.TB_MOCK_BOT_RESTORE = '1';
   else delete process.env.TB_MOCK_BOT_RESTORE;
-  if (pickle.tags.some((t) => t.name === '@bots.note_erasure')) process.env.TB_MOCK_BOT_ERASURE = '1';
-  else delete process.env.TB_MOCK_BOT_ERASURE;
   if (pickle.tags.some((t) => ['@bots.execution_settings', '@bots.profile_management'].includes(t.name))) {
     process.env.TB_BOT_SETTINGS_WORK_FOLDER = fs.realpathSync.native(tempFolder('bot-settings-work'));
     process.env.TB_BOT_SETTINGS_PRIVATE_FOLDER = fs.realpathSync.native(tempFolder('bot-settings-private'));

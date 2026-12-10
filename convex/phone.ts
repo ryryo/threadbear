@@ -14,8 +14,8 @@ import { checkPhoneToken, hasLiveKey, pageLimit, readRunnerOrder, readStarredMod
 import { API_VERSION } from './version';
 import { FORK_CAPABILITIES } from './forkCapabilities';
 import { pushLocale } from './pushText';
-import { botDeviceAction, botNoteTarget, botProfileEdit, botWorkspaceProjection } from './botWorkspaceValues';
-import { botConversationStart, botNoteCommand, botNoteErased, botWorkspaceOwner, erasedBotNoteCommand, safeBotNoteResult, visibleBotWorkspace, visibleStartedConversation } from './botWorkspaceAuthority';
+import { botDeviceAction, botProfileEdit, botWorkspaceProjection } from './botWorkspaceValues';
+import { botConversationStart, visibleBotWorkspace, visibleStartedConversation } from './botWorkspaceAuthority';
 import { pushOff } from './pushHealth';
 import { imagesFrom, phoneImage, replyImagesFrom, siteUrl } from './share';
 import { commandStorageIds, countTasks, deleteIfUnused, endCommandFiles, eventBodyAnswer, finishedArgs, keptTaskUsage, MAX_FILES_PER_COMMAND, readEventBody, storedTask, takeBounded, TASK_READ_BYTES, taskUsage } from './sync';
@@ -605,12 +605,12 @@ export const command = query({
     if (c.kind === 'designReviews' && c.result) result = c.result;
     else if ((c.kind === 'slashCommands' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction') && c.result) {
       try {
-        result = JSON.parse(c.kind === 'botDeviceAction' ? await safeBotNoteResult(ctx, c, c.result) : c.result);
+        result = JSON.parse(c.result);
       } catch {
         result = undefined;
       }
     }
-    const note = c.note && await erasedBotNoteCommand(ctx, c) ? 'This Bot memory note was permanently erased.' : c.note;
+    const note = c.note;
     const start = c.kind === 'botDeviceAction' ? botConversationStart(c.args) : undefined;
     const threadId = start && c.resultThreadId
       ? await visibleStartedConversation(ctx, c.runnerId, c.resultThreadId, start) : c.resultThreadId;
@@ -1067,85 +1067,6 @@ export const botSchedules = query({
   },
 });
 
-export const botNoteErasures = query({
-  args: { token: v.string(), targets: v.array(botNoteTarget) },
-  returns: v.array(v.boolean()),
-  handler: async (ctx, { token, targets }) => {
-    await checkPhoneToken(ctx, token);
-    checkDraftTargets(targets);
-    return Promise.all(targets.map(({ workspaceId, scope, entryId }) => botNoteErased(ctx, workspaceId, scope, entryId)));
-  },
-});
-
-type BotNoteTarget = Infer<typeof botNoteTarget>;
-const storeArgs = { token: v.string(), storeId: v.string() };
-function checkDraftStoreId(storeId: string) {
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(storeId)) {
-    throw new ConvexError({ kind: 'badArgs', message: 'Invalid Bot note draft storage ID.' });
-  }
-}
-function checkDraftTargets(targets: BotNoteTarget[]) {
-  if (targets.length > 32 || targets.some(target =>
-    [target.workspaceId, target.scope.id, target.entryId].some(id => !id || id.length > 128))) {
-    throw new ConvexError({ kind: 'badArgs', message: 'Invalid Bot note erasure lookup.' });
-  }
-}
-function noteDraftCopy(ctx: QueryCtx | MutationCtx, tokenId: Id<'tokens'>, storeId: string, t: BotNoteTarget) {
-  return ctx.db.query('botNoteDraftCopies').withIndex('by_store_target', q => q.eq('tokenId', tokenId).eq('storeId', storeId)
-    .eq('workspaceId', t.workspaceId).eq('kind', t.scope.kind).eq('scopeId', t.scope.id).eq('entryId', t.entryId)).unique();
-}
-
-export const registerBotNoteDraft = mutation({
-  args: { ...storeArgs, target: botNoteTarget },
-  returns: v.boolean(),
-  handler: async (ctx, { token, storeId, target }) => {
-    const { id: tokenId } = await checkPhoneToken(ctx, token);
-    checkDraftStoreId(storeId);
-    checkDraftTargets([target]);
-    const { workspaceId, scope, entryId } = target;
-    if (await botNoteErased(ctx, workspaceId, scope, entryId)) return false;
-    if (!await botWorkspaceOwner(ctx, workspaceId)) throw new ConvexError({ kind: 'notFound', message: 'This Bot workspace is unavailable.' });
-    if (!await noteDraftCopy(ctx, tokenId, storeId, target)) {
-      await ctx.db.insert('botNoteDraftCopies', { tokenId, storeId, workspaceId, kind: scope.kind, scopeId: scope.id, entryId });
-    }
-    return true;
-  },
-});
-
-export const botNoteDraftErasures = query({
-  args: { ...storeArgs, cursor: v.optional(v.string()) },
-  returns: v.object({ targets: v.array(botNoteTarget), cursor: v.union(v.string(), v.null()) }),
-  handler: async (ctx, { token, storeId, cursor }) => {
-    const { id: tokenId } = await checkPhoneToken(ctx, token);
-    checkDraftStoreId(storeId);
-    const page = await ctx.db.query('botNoteDraftCopies').withIndex('by_store_pending',
-      q => q.eq('tokenId', tokenId).eq('storeId', storeId).eq('confirmed', undefined)).paginate({ numItems: 32, cursor: cursor ?? null });
-    const targets = await Promise.all(page.page.map(async ({ workspaceId, kind, scopeId, entryId }) => {
-      const scope = { kind, id: scopeId };
-      return await botNoteErased(ctx, workspaceId, scope, entryId) ? { workspaceId, scope, entryId } : null;
-    }));
-    return { targets: targets.filter(t => t !== null), cursor: page.isDone ? null : page.continueCursor };
-  },
-});
-
-export const confirmBotNoteDraftErasures = mutation({
-  args: { ...storeArgs, targets: v.array(botNoteTarget) },
-  returns: v.array(botNoteTarget),
-  handler: async (ctx, { token, storeId, targets }) => {
-    const { id: tokenId } = await checkPhoneToken(ctx, token);
-    checkDraftStoreId(storeId);
-    checkDraftTargets(targets);
-    const confirmed: BotNoteTarget[] = [];
-    for (const target of targets) {
-      const copy = await noteDraftCopy(ctx, tokenId, storeId, target);
-      if (!copy || !await botNoteErased(ctx, target.workspaceId, target.scope, target.entryId)) continue;
-      if (!copy.confirmed) await ctx.db.patch('botNoteDraftCopies', copy._id, { confirmed: true });
-      confirmed.push(target);
-    }
-    return confirmed;
-  },
-});
-
 export const editBotProfile = mutation({
   args: { token: v.string(), runnerId: v.string(), edit: botProfileEdit },
   returns: v.id('commands'),
@@ -1192,14 +1113,10 @@ export const actOnBotWorkspace = mutation({
       : action.kind === 'task.stop' ? workspace.tasks.some(task => task.id === action.taskId)
       : workspace.notes.some(note => note.scopeId === action.scope.id && note.scope === action.scope.kind);
     if (!visible) throw new ConvexError({ kind: 'notFound', message: 'That work is unavailable on this device.' });
-    if ((action.kind === 'note.edit' || action.kind === 'note.remove') &&
-        await botNoteErased(ctx, input.workspaceId, action.scope, action.entryId)) {
-      throw new ConvexError({ kind: 'notFound', message: 'This Bot memory note was permanently erased.' });
-    }
     if (input.operationId.length > 128 || ('text' in action && action.text.length > (action.kind === 'group.post' ? 30_000 : 300))) {
       throw new ConvexError({ kind: 'badArgs', message: 'The Bot action is too long.' });
     }
-    return queue(ctx, me.id, runnerId, 'botDeviceAction', undefined, input, botNoteCommand(input));
+    return queue(ctx, me.id, runnerId, 'botDeviceAction', undefined, input);
   },
 });
 
@@ -2126,7 +2043,7 @@ async function knownRunner(ctx: QueryCtx, runnerId: string): Promise<string> {
 // issuerTokenId so only that token can take it back (cancel), and so its
 // runner runs it only while that token is still good (commandSender.ts senderGone).
 // Each counts against SEND_LIMITS, checked before anything else here.
-async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'botProfileEdit' | 'botDeviceAction', threadId: string | undefined, args: Record<string, unknown>, botNote?: Doc<'commands'>['botNote']) {
+async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, kind: 'send' | 'respond' | 'update' | 'create' | 'page' | 'share' | 'schedule' | 'picture' | 'press' | 'slashCommands' | 'interrupt' | 'designReviews' | 'respondReview' | 'botProfileEdit' | 'botDeviceAction', threadId: string | undefined, args: Record<string, unknown>) {
   const limits = limitKeys('send', issuer, SEND_LIMITS);
   await withinLimits(ctx, limits, 'Too many sent');
   let n = 0;
@@ -2146,7 +2063,7 @@ async function queue(ctx: MutationCtx, issuer: Id<'tokens'>, runnerId: string, k
     }
   }
   const commandId = await queued(ctx, { runnerId, ...(threadId ? { threadId } : {}), kind, args, issuerTokenId: issuer, createdAt: Date.now(),
-    ...(kind === 'botDeviceAction' ? { botDeviceReceiptVersion: 1 } : {}), ...(botNote ? { botNote } : {}) });
+    });
   for (const storageId of new Set(commandStorageIds(args))) await ctx.db.insert('commandFiles', { storageId, commandId });
   await countLimits(ctx, limits);
   return commandId;

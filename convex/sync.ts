@@ -8,8 +8,8 @@ import { boundedReviewResult } from './reviewResult';
 import { pageComments, pageCommentsInText } from './pageComments';
 import { ConvexError, v, type GenericValidator } from 'convex/values';
 import { botScheduleInterval, botScheduleTarget } from './botScheduleValues';
-import { botNoteScope, botWorkspaceProjection } from './botWorkspaceValues';
-import { botConversationStart, botNoteCommand, botNoteErasure, botSchedulesFrozen, botWorkspaceOwner, erasedBotNoteCommand, pendingBotNoteDrafts, requireBotRunnerProcess, requireBotWorkspaceWrite, retiredBotSourcesErased, safeBotNoteResult, visibleStartedConversation, withoutErasedBotNotes } from './botWorkspaceAuthority';
+import { botWorkspaceProjection } from './botWorkspaceValues';
+import { botConversationStart, visibleStartedConversation } from './botWorkspaceAuthority';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { internal } from './_generated/api';
@@ -2685,135 +2685,11 @@ export const setBotWorkspace = mutation({
       return null;
     }
     if (workspace.ownerRunnerId !== runnerId) throw forbidden('mirror a different Bot workspace');
-    await requireBotWorkspaceWrite(ctx, workspace.workspaceId, runnerId, workspace.epoch);
     capDoc(caller, 'A Bot workspace projection', workspace, 400 * 1_024);
-    const notes = await Promise.all(workspace.notes.map(async note => ({
-      ...note, rows: await withoutErasedBotNotes(ctx, workspace.workspaceId, { kind: note.scope, id: note.scopeId }, note.rows),
-    })));
-    const safe = clean({ ...workspace, notes });
+    const safe = clean(workspace);
     if (row) await ctx.db.patch('botWorkspaces', row._id, { workspace: safe });
     else await ctx.db.insert('botWorkspaces', { runnerId, workspace: safe });
     return null;
-  },
-});
-
-const ERASED_BOT_NOTE = 'This Bot memory note was permanently erased.';
-
-type NoteErasure = Doc<'botWorkspaceErasedNotes'>;
-
-async function redactNoteReceipt(ctx: MutationCtx, erasure: NoteErasure, receipt: Doc<'commands'>): Promise<void> {
-  const targeted = receipt.botNote?.entryId === erasure.entryId;
-  if (targeted && receipt.state === 'pending') await command.send(ctx, receipt._id, { type: 'CANCEL' });
-  else if (targeted && (receipt.commandState.kind === 'taken' || receipt.commandState.kind === 'lapsed')) {
-    await command.send(ctx, receipt._id, { type: 'FINISH', ok: false });
-  }
-  const result = receipt.result === undefined ? undefined : await safeBotNoteResult(ctx, receipt, receipt.result);
-  const args = targeted ? finishedArgs(receipt.args) : undefined;
-  const note = targeted && (receipt.state !== 'done' || receipt.note !== undefined) ? ERASED_BOT_NOTE : undefined;
-  if (result !== receipt.result || args || note) {
-    await ctx.db.patch('commands', receipt._id, { result, ...(args ? { args } : {}), ...(note ? { note } : {}) });
-  }
-}
-
-async function redactNoteReceipts(ctx: MutationCtx, erasure: NoteErasure): Promise<boolean> {
-  // Results can be 256 KiB each. Keep each transaction comfortably below the
-  // read and write limits, and remember where it ended if the Runner restarts.
-  const page = await ctx.db.query('commands').withIndex('by_bot_note_scope',
-    q => q.eq('botNote.workspaceId', erasure.workspaceId).eq('botNote.scope.kind', erasure.kind).eq('botNote.scope.id', erasure.scopeId))
-    .paginate({ numItems: 12, cursor: erasure.receiptCursor ?? null });
-  for (const receipt of page.page) await redactNoteReceipt(ctx, erasure, receipt);
-  await ctx.db.patch('botWorkspaceErasedNotes', erasure._id,
-    page.isDone ? { receiptsDone: true, receiptCursor: undefined } : { receiptCursor: page.continueCursor });
-  return page.isDone;
-}
-
-function legacyBotDeviceReceipts(ctx: MutationCtx) {
-  return ctx.db.query('commands').withIndex('by_device_receipt_version',
-    q => q.eq('kind', 'botDeviceAction').eq('botDeviceReceiptVersion', undefined));
-}
-
-function mightContainErasedNote(receipt: Doc<'commands'>, entryId: string): boolean {
-  if (receipt.note) return true;
-  if (receipt.result === undefined) return false;
-  try {
-    const body = JSON.parse(receipt.result) as { outcome?: unknown; draft?: unknown; rows?: { id?: unknown }[] } | null;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return true;
-    if ('revision' in body && typeof body.revision !== 'string' ||
-        'eventId' in body && typeof body.eventId !== 'string') return true;
-    if (body.outcome === 'saved') {
-      return Object.keys(body).some(key => key !== 'outcome' && key !== 'revision' && key !== 'eventId');
-    }
-    if (body.outcome !== 'conflict' || body.draft !== undefined || !Array.isArray(body.rows) ||
-        Object.keys(body).some(key => key !== 'outcome' && key !== 'revision' && key !== 'rows')) return true;
-    return body.rows.some(row => typeof row?.id !== 'string' || row.id === entryId);
-  } catch {
-    return true;
-  }
-}
-
-async function checkLegacyNoteReceipts(ctx: MutationCtx, erasure: NoteErasure): Promise<{ done: boolean; waitingForLegacy?: true }> {
-  const page = await legacyBotDeviceReceipts(ctx).paginate({ numItems: 12, cursor: erasure.legacyReceiptCursor ?? null });
-  let waiting = false;
-  for (const receipt of page.page) {
-    const botNote = botNoteCommand(receipt.args);
-    if (botNote) {
-      // A legacy request that still has its args can be identified precisely.
-      // Mark it in the same transaction before any of those args are dropped.
-      await ctx.db.patch('commands', receipt._id, { botNote, botDeviceReceiptVersion: 1 });
-      if (botNote.workspaceId === erasure.workspaceId && botNote.scope.kind === erasure.kind && botNote.scope.id === erasure.scopeId) {
-        await redactNoteReceipt(ctx, erasure, { ...receipt, botNote });
-      }
-    } else if (mightContainErasedNote(receipt, erasure.entryId)) {
-      waiting = true;
-    }
-  }
-  if (waiting) return { done: false, waitingForLegacy: true };
-  await ctx.db.patch('botWorkspaceErasedNotes', erasure._id,
-    page.isDone ? { legacyReceiptsDone: true, legacyReceiptCursor: undefined } : { legacyReceiptCursor: page.continueCursor });
-  return { done: page.isDone };
-}
-
-export const eraseBotWorkspaceNote = mutation({
-  args: { key: v.string(), runnerId: v.string(), startedAt: v.string(), workspaceId: v.string(), epoch: v.number(), scope: botNoteScope, entryId: v.string() },
-  returns: v.object({ done: v.boolean(), waitingForLegacy: v.optional(v.literal(true)), waitingForSources: v.optional(v.literal(true)),
-    waitingForDevices: v.optional(v.literal(true)) }),
-  handler: async (ctx, { key, runnerId, startedAt, workspaceId, epoch, scope, entryId }) => {
-    const caller = await runnerAuth(ctx, key, 'eraseBotWorkspaceNote');
-    await requireBotRunnerProcess(ctx, caller, runnerId, startedAt);
-    const owner = await botWorkspaceOwner(ctx, workspaceId);
-    if (!owner || owner.ownerRunnerId !== runnerId || owner.epoch !== epoch || owner.transfer?.state === 'staged') {
-      throw forbidden('erase a note in a Bot workspace this Runner does not currently own');
-    }
-    if (!scope.id || scope.id.length > 128 || !entryId || entryId.length > 128) {
-      throw new ConvexError({ kind: 'badArgs', message: 'Invalid Bot memory note identity.' });
-    }
-    let revision = owner.noteErasureRevision ?? 0;
-    let erasure = await botNoteErasure(ctx, workspaceId, scope, entryId);
-    if (!erasure) {
-      revision++;
-      const id = await ctx.db.insert('botWorkspaceErasedNotes', { workspaceId, kind: scope.kind, scopeId: scope.id, entryId, revision });
-      await ctx.db.patch('botWorkspaceOwners', owner._id, { noteErasureRevision: revision });
-      erasure = (await ctx.db.get('botWorkspaceErasedNotes', id))!;
-      const row = await ctx.db.query('botWorkspaces').withIndex('by_runnerId', q => q.eq('runnerId', runnerId)).unique();
-      if (row?.workspace.workspaceId === workspaceId && row.workspace.epoch === epoch) {
-        const notes = row.workspace.notes.map(note =>
-          note.scope === scope.kind && note.scopeId === scope.id
-            ? { ...note, rows: note.rows.filter(item => item.id !== entryId) } : note);
-        await ctx.db.patch('botWorkspaces', row._id, { workspace: { ...row.workspace, notes } });
-      }
-    }
-    if (!erasure.legacyReceiptsDone) {
-      if (erasure.receiptsDone) {
-        const result = await checkLegacyNoteReceipts(ctx, erasure);
-        if (!result.done) return result;
-      } else {
-        if (!await redactNoteReceipts(ctx, erasure) || await legacyBotDeviceReceipts(ctx).first()) return { done: false };
-        await ctx.db.patch('botWorkspaceErasedNotes', erasure._id, { legacyReceiptsDone: true });
-      }
-    }
-    if (!await retiredBotSourcesErased(ctx, owner, erasure.retiredSourceReceipts ?? 0)) return { done: false, waitingForSources: true as const };
-    if (await pendingBotNoteDrafts(ctx, workspaceId, scope, entryId)) return { done: false, waitingForDevices: true as const };
-    return { done: true };
   },
 });
 
@@ -3302,7 +3178,7 @@ function visibleTo<T extends { runnerId: string }>(caller: Caller, row: T | unde
 async function runOf(ctx: MutationCtx, caller: Caller, scheduleId: string, holder: string) {
   const row = visibleTo(caller, await scheduleRow(ctx, scheduleId));
   return row && !(await ownerFenced(ctx, caller, row.runnerId)) &&
-    (!row.botTarget || (holder.startsWith(row.runnerId + ':') && !(await botSchedulesFrozen(ctx, row.runnerId)))) ? row : undefined;
+    (!row.botTarget || (holder.startsWith(row.runnerId + ':'))) ? row : undefined;
 }
 
 // Whether any row with this schedule id, owned or an old mirrored one (from
@@ -3418,7 +3294,6 @@ export const saveSchedule = mutation({
     checkRunnerId(schedule.runnerId);
     if (!caller.owner && !SCHEDULE_ID.test(schedule.id)) throw new ConvexError({ kind: 'badArgs', message: "A runner key's schedule ids are UUIDs, as its runner makes them." });
     if (!mayWrite(caller, schedule.runnerId, row?.runnerId) || (await scheduleIdTaken(ctx, caller, schedule.id))) throw forbidden(`save schedule ${schedule.id}`);
-    if ((schedule.botTarget || row?.botTarget) && await botSchedulesFrozen(ctx, schedule.runnerId)) throw forbidden('edit a moving Bot schedule');
     if (expectedUpdatedAt !== undefined && (row?.updatedAt !== expectedUpdatedAt || !row.botTarget)) {
       throw new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before saving.' });
     }
@@ -3497,7 +3372,6 @@ export const deleteSchedule = mutation({
     const row = visibleTo(caller, await scheduleRow(ctx, scheduleId));
     if (!row) return false;
     if (row.botTiming && intervalGuard !== 1) return false;
-    if (row.botTarget && await botSchedulesFrozen(ctx, row.runnerId)) throw forbidden('delete a moving Bot schedule');
     if (row.botTarget && row.updatedAt !== expectedUpdatedAt) {
       throw new ConvexError({ kind: 'conflict', message: 'This Bot schedule changed. Reload it before deleting.' });
     }
@@ -3578,7 +3452,6 @@ export const claimSchedule = mutation({
     await actAs(ctx, caller, runnerId);
     const row = await scheduleRow(ctx, scheduleId);
     if (!row || row.runnerId !== runnerId || (row.botTiming && intervalGuard !== 1)) return false;
-    if (row.botTarget && await botSchedulesFrozen(ctx, runnerId)) return false;
     const now = Date.now();
     if (row.claim && row.claim.until > now && row.claim.holder !== holder) return false;
     if (kind === 'due' && (row.paused || row.nextRunAt !== expect)) return false;
@@ -4106,7 +3979,6 @@ export const pendingCommands = query({
         // One whose phone was signed out is never handed out: takeCommand
         // fails it if asked, and the revoke's sweep does (dropSenderCommands).
         if (await senderGone(ctx, c)) continue;
-        if (await erasedBotNoteCommand(ctx, c)) continue;
         out.push({ commandId: c._id, kind: c.kind, ...(c.threadId ? { threadId: c.threadId } : {}), args: c.args, createdAt: c.createdAt });
       }
     }
@@ -4145,7 +4017,6 @@ export const takeCommand = mutation({
     if (c.state === 'taken' && attempt !== undefined) {
       if (cantStitch) return false;
       if (!(await mayConsume(ctx, caller, c))) throw forbidden("take that command: it isn't for its runner");
-      if (await erasedBotNoteCommand(ctx, c)) return false;
       return (await command.send(ctx, commandId, { type: 'TAKE', attempt })).status === 'done';
     }
     if (c.state !== 'pending') return false;
@@ -4155,13 +4026,6 @@ export const takeCommand = mutation({
     const gone = await senderGone(ctx, c);
     if (gone) {
       await failUntaken(ctx, c, 'SENDER_GONE', gone);
-      return false;
-    }
-    if (await erasedBotNoteCommand(ctx, c)) {
-      await command.send(ctx, commandId, { type: 'CANCEL' });
-      const botNote = c.botNote ?? botNoteCommand(c.args);
-      await ctx.db.patch(commandId, { args: finishedArgs(c.args), note: ERASED_BOT_NOTE,
-        ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
       return false;
     }
     // After that check, so an older runner asking still settles a dead sender's video.
@@ -4307,12 +4171,6 @@ export const finishCommand = mutation({
     if (c.commandState.kind !== 'taken' && c.commandState.kind !== 'lapsed') return null;
     const botChat = c.kind === 'botDeviceAction' ? botConversationStart(c.args) : undefined;
     if (botChat && caller.box) throw forbidden('finish starting a Bot conversation');
-    const erasedNote = await erasedBotNoteCommand(ctx, c);
-    if (erasedNote) {
-      ok = false;
-      result = undefined;
-      note = ERASED_BOT_NOTE;
-    }
     // A call's answer, a slashCommands list (API 62) or a design review (API 86).
     // And (API 77; effort from API 112) a login, model or effort change's:
     // what that runner applied, which may not be what was asked for.
@@ -4327,7 +4185,6 @@ export const finishCommand = mutation({
     // userinfo (an ssh user that's a token), as moves:moveInfo stores it
     // (Daybreak 143, security review 17 Nov 2026).
     if (kept !== undefined && c.kind === 'call' && c.args?.method === 'moves.describe') kept = withoutOriginCredentials(kept);
-    if (kept !== undefined && c.kind === 'botDeviceAction') kept = await safeBotNoteResult(ctx, c, kept);
     // The thread a create made is the command's runner's (it writes the row
     // before finishing): never another runner's id, which the main Mac would
     // then open as this runner's new thread.
@@ -4349,8 +4206,7 @@ export const finishCommand = mutation({
     await ctx.db.patch(commandId, { note: said, ...(made ? { resultThreadId: made } : {}), ...(kept !== undefined ? { result: kept } : {}) });
     // Its words, and a secret's sealed answer (docs/protocol/threads.md, "Secrets"), have
     // done their job: see finishedArgs.
-    const botNote = c.kind === 'botDeviceAction' && !c.botDeviceReceiptVersion ? botNoteCommand(c.args) : undefined;
-    await ctx.db.patch(commandId, { args: made && botChat ? botChat : finishedArgs(c.args), ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
+    await ctx.db.patch(commandId, { args: made && botChat ? botChat : finishedArgs(c.args) });
     // The runner has its copy of the phone's photos by now, and images are
     // meant to live on the Mac. A failed send keeps its photos on the phone,
     // which uploads them again.
@@ -4409,10 +4265,8 @@ export const commandEnded = internalMutation({
     if (!c) return null;
     if (why === 'lapsed' && c.commandState.kind !== 'lapsed') return null;
     const note = why === 'lapsed' ? LAPSED_NOTE : c.takenAt !== undefined ? 'Its runner never finished it.' : 'No runner took it in time.';
-    const botNote = c.kind === 'botDeviceAction' && !c.botDeviceReceiptVersion ? botNoteCommand(c.args) : undefined;
     const botChat = c.kind === 'botDeviceAction' && why === 'lapsed' ? botConversationStart(c.args) : undefined;
-    await ctx.db.patch(commandId, { args: botChat ?? (why === 'lapsed' ? lapsedArgs(c.args) : finishedArgs(c.args)),
-      note, ...(botNote ? { botNote, botDeviceReceiptVersion: 1 } : {}) });
+    await ctx.db.patch(commandId, { args: botChat ?? (why === 'lapsed' ? lapsedArgs(c.args) : finishedArgs(c.args)), note });
     await endCommandFiles(ctx, commandId);
     for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);
     return null;

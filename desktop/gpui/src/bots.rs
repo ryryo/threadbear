@@ -24,14 +24,12 @@ mod groups;
 mod managed_restore;
 pub(crate) mod marks;
 mod new_chat;
-mod note_erasure;
 mod profile_panel;
 mod roster;
 mod schedules;
 mod tasks;
 mod teams;
 mod workspace;
-mod workspace_move;
 use tasks::TaskCard;
 use teams::TeamCard;
 
@@ -223,7 +221,6 @@ struct Change {
     restored: Option<String>,
     entry_id: Option<String>,
     erased_entry_id: Option<String>,
-    erasure_target: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -254,7 +251,6 @@ enum Edit {
     TaskStart,
     TaskWrite(String),
     TaskRetry(String, u64),
-    Worker(String, String),
 }
 
 impl Edit {
@@ -273,7 +269,6 @@ impl Edit {
             Self::TaskStart => tr!("Task title on the first line, then the brief"),
             Self::TaskWrite(_) => tr!("Instruction for the task"),
             Self::TaskRetry(_, _) => tr!("Brief for the new task run"),
-            Self::Worker(_, _) => tr!("Instructions for the other Runner"),
         }
     }
 }
@@ -286,38 +281,6 @@ struct Editor {
     memory_revision: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct BotWorkerTarget {
-    id: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BotWorkerRequest {
-    request_id: String,
-    target_runner_id: String,
-    state: BotWorkerState,
-    result: Option<BotWorkerReply>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BotWorkerReply {
-    thread_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum BotWorkerState {
-    Queued,
-    Running,
-    Done,
-    Expired,
-    #[serde(other)]
-    Unknown,
-}
-
 #[derive(Default)]
 pub(crate) struct BotsState {
     offered: bool,
@@ -327,19 +290,14 @@ pub(crate) struct BotsState {
     requests_available: bool,
     request_abandonment: bool,
     tasks_available: bool,
-    workers_available: bool,
-    worker_choices: Option<(String, Vec<BotWorkerTarget>)>,
-    worker_history: Option<(String, Vec<BotWorkerRequest>)>,
     teams_available: bool,
     show_teams: bool,
     schedules_available: bool,
     show_schedules: bool,
     schedule_rows: Vec<Value>,
     groups: groups::GroupsState,
-    workspace_move: workspace_move::WorkspaceMove,
     roster: roster::RosterOperations,
     restore: managed_restore::ManagedRestore,
-    note_erasure: Option<note_erasure::ErasureStatus>,
     profile_panel: profile_panel::ProfilePanel,
     conversation_memory: conversation_memory::ConversationMemory,
     new_chat: new_chat::NewChat,
@@ -449,7 +407,6 @@ impl Threadbear {
         self.bots.requests_available = value["requests"].as_bool().unwrap_or(false);
         self.bots.tasks_available = value["tasks"].as_bool().unwrap_or(false);
         self.bots.request_abandonment = value["requestAbandonment"].as_bool().unwrap_or(false);
-        self.bots.workers_available = value["workers"].as_bool().unwrap_or(false);
         self.bots.teams_available = value["teams"].as_bool().unwrap_or(false);
         self.bots.schedules_available = value["schedules"].as_bool().unwrap_or(false);
         self.bots.profile_panel.workspace_schedules =
@@ -459,10 +416,6 @@ impl Threadbear {
             .unwrap_or(false);
         self.bots.conversation_memory.schedules_available =
             value["conversationSchedules"].as_bool().unwrap_or(false);
-        self.bots.workspace_move.available = value["workspaceMoves"].as_bool().unwrap_or(false);
-        if !self.bots.workspace_move.available {
-            self.bots.workspace_move.visible = false;
-        }
         self.bots.groups.available = value["groups"].as_bool().unwrap_or(false);
         self.bots.groups.settings_available = value["groupSettings"].as_bool().unwrap_or(false);
         self.bots.roster.available = value["rosterOperations"].as_bool().unwrap_or(false);
@@ -578,7 +531,6 @@ impl Threadbear {
         self.bots.show_teams = false;
         self.bots.show_schedules = false;
         self.bots.groups.visible = false;
-        self.bots.workspace_move.visible = false;
         self.bots.roster.close_attachment();
         self.dismiss_bot_profile(false, cx);
         self.bots.selected = Some(id.clone());
@@ -679,14 +631,8 @@ impl Threadbear {
     fn load_bot_memory(&mut self, append: bool, cx: &mut Context<Self>) {
         if !append {
             self.bots.restore.close();
-            self.bots.note_erasure = None;
         }
         let scoped = self.bots.scope.is_some();
-        let erasure_scope = self
-            .bots
-            .scope
-            .as_ref()
-            .is_some_and(|scope| matches!(scope.kind.as_str(), "bot" | "group"));
         let catalog = !append
             && self
                 .bots
@@ -745,15 +691,7 @@ impl Threadbear {
                     };
                     let notes = call(client.clone(), read, source.clone()).await?;
                     let history = call(client.clone(), recent, history).await?;
-                    let erasure = if erasure_scope {
-                        call(client, "bots.memory.erasureStatus", source)
-                            .await
-                            .ok()
-                            .and_then(|value| serde_json::from_value(value).ok())
-                    } else {
-                        None
-                    };
-                    Some((notes, history, erasure))
+                    Some((notes, history))
                 } else {
                     None
                 };
@@ -768,7 +706,7 @@ impl Threadbear {
                             this.bots.scopes = serde_json::from_value(scopes["scopes"].clone())
                                 .unwrap_or_default();
                         }
-                        if let Some((notes, history, erasure)) = memory {
+                        if let Some((notes, history)) = memory {
                             this.bots.notes =
                                 serde_json::from_value(notes["notes"].clone()).unwrap_or_default();
                             this.bots.memory_revision =
@@ -780,7 +718,6 @@ impl Threadbear {
                             }
                             this.bots.changes.extend(rows);
                             this.bots.more = history["more"].as_str().map(str::to_owned);
-                            this.bots.note_erasure = erasure;
                         }
                         this.bots.error = None;
                     }
@@ -961,7 +898,6 @@ impl Threadbear {
             } else if let Some((team, chief)) = self.bots.profile_panel.chief_grants() {
                 if self.uses_original_chief_grants(cx)
                     && self.original_chief_is_selected(team, chief)
-                    && !self.bots.workspace_move.visible
                 {
                     return self.render_original_profile(window, cx);
                 }
@@ -971,7 +907,6 @@ impl Threadbear {
                     && self.original_group_is_selected(group)
                     && !self.bots.show_schedules
                     && !self.bots.show_teams
-                    && !self.bots.workspace_move.visible
                 {
                     return self.render_original_profile(window, cx);
                 }
@@ -979,7 +914,6 @@ impl Threadbear {
             } else if self.bots.show_schedules
                 || self.bots.show_teams
                 || self.bots.groups.visible
-                || self.bots.workspace_move.visible
                 || self.bots.editor.is_some()
                 || !self.bots.available
                 || if self.bots.profile_panel.creating() {
@@ -1017,11 +951,6 @@ impl Threadbear {
                 .child(self.bots.reason.clone().unwrap_or_else(|| {
                     tr!("Checking whether Bots are available on this Runner…").into()
                 }))
-                .into_any_element();
-        }
-        if self.bots.workspace_move.visible && self.bots.workspace_move.available {
-            return page
-                .child(self.render_workspace_move(cx))
                 .into_any_element();
         }
         if self.bots.show_schedules && self.bots.schedules_available {
@@ -1619,16 +1548,10 @@ impl Threadbear {
             let title = self.bot_conversation_title(index, &row.thread_id, &detail.bot.name);
             let thread = row.thread_id.clone();
             let source = thread.clone();
-            let worker_source = thread.clone();
-            let history_source = thread.clone();
             let missing = !self.threads.contains_key(&thread);
             let scheduled = row.id.as_ref().filter(|_| !missing && self.bots.schedules_available && detail.bot.archived_at.is_none())
                 .map(|conversation| json!({ "kind": "conversation", "botId": bot_id, "conversationId": conversation, "threadId": thread }));
             let schedule_title = title.clone();
-            let worker = self.bots.workers_available
-                && !missing
-                && detail.bot.privacy.is_none()
-                && detail.bot.archived_at.is_none();
             let open = bot_button(
                 SharedString::from(format!("bot-conversation-{thread}")),
                 title,
@@ -1677,129 +1600,18 @@ impl Threadbear {
                         );
                     }))
                 }));
-            let worker_actions = worker.then(|| {
-                h_flex()
-                    .gap(px(6.))
-                    .flex_wrap()
-                    .border_t_1()
-                    .border_color(style::hairline(cx))
-                    .pt(px(4.))
-                    .child(
-                        bot_button(
-                            SharedString::from(format!("bot-worker-{index}")),
-                            tr!("Run on another Runner"),
-                            self.bots.busy,
-                        )
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.bot_write(
-                                    "bots.workers.targets",
-                                    json!({ "threadId": worker_source }),
-                                    After::WorkerChoices(worker_source.clone()),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                    .child(
-                        bot_button(
-                            SharedString::from(format!("bot-worker-history-{index}")),
-                            tr!("Worker requests"),
-                            self.bots.busy,
-                        )
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.load_bot_worker_history(history_source.clone(), window, cx);
-                            },
-                        )),
-                    )
-            });
             list = list.child(
-                bot_card(cx)
-                    .gap(px(4.))
-                    .child(
-                        h_flex()
-                            .gap(px(4.))
-                            .justify_between()
-                            .flex_wrap()
-                            .child(open)
-                            .child(actions),
-                    )
-                    .children(worker_actions),
+                bot_card(cx).gap(px(4.)).child(
+                    h_flex()
+                        .gap(px(4.))
+                        .justify_between()
+                        .flex_wrap()
+                        .child(open)
+                        .child(actions),
+                ),
             );
         }
 
-        if let Some((source, runners)) = self.bots.worker_choices.as_ref().filter(|(source, _)| {
-            detail
-                .conversations
-                .iter()
-                .any(|row| &row.thread_id == source)
-        }) {
-            list = list.child(tr!("Choose a Runner"));
-            for runner in runners {
-                let source = source.clone();
-                let target = runner.id.clone();
-                list = list.child(
-                    bot_button(
-                        SharedString::from(format!("bot-worker-target-{target}")),
-                        runner.name.clone(),
-                        self.bots.busy,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_bot(
-                            Edit::Worker(source.clone(), target.clone()),
-                            String::new(),
-                            window,
-                            cx,
-                        );
-                    })),
-                );
-            }
-        }
-        if let Some((_, requests)) = self.bots.worker_history.as_ref().filter(|(source, _)| {
-            detail
-                .conversations
-                .iter()
-                .any(|row| &row.thread_id == source)
-        }) {
-            if requests.is_empty() {
-                list = list.child(tr!("No worker requests for this conversation."));
-            }
-            for request in requests {
-                let state = match request.state {
-                    BotWorkerState::Queued => tr!("Queued"),
-                    BotWorkerState::Running => tr!("Running"),
-                    BotWorkerState::Done => tr!("Finished"),
-                    BotWorkerState::Expired => tr!("Expired"),
-                    BotWorkerState::Unknown => tr!("Status unavailable"),
-                };
-                let mut row = h_flex()
-                    .gap(px(8.))
-                    .child(self.runner_name_of(&request.target_runner_id))
-                    .child(state);
-                if let Some(result) = &request.result {
-                    let thread = result.thread_id.clone();
-                    row = row.child(
-                        bot_button(
-                            SharedString::from(format!("bot-worker-open-{}", request.request_id)),
-                            tr!("Open worker Thread"),
-                            self.bots.busy,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_thread_from_page(thread.clone(), window, cx);
-                            },
-                        )),
-                    );
-                }
-                list = list.child(row);
-            }
-        }
         list.into_any_element()
     }
 
@@ -2227,7 +2039,6 @@ impl Threadbear {
         for note in &self.bots.notes {
             section = section.child(self.render_bot_note(note, &target, disabled, cx));
         }
-        section = section.children(self.render_note_erasure_pending(cx));
         section
             .child(self.render_bot_history(&target, disabled, cx))
             .into_any_element()
@@ -2545,7 +2356,6 @@ impl Threadbear {
             (None, false) => String::new(),
         };
         let topic = note.topic.as_ref().map(|topic| format!("Topic: {topic}"));
-        let erase = self.note_erase_button(&note.id, &note.text, &note.id, cx);
         bot_card(cx)
             .child(
                 div()
@@ -2591,8 +2401,7 @@ impl Threadbear {
                                 this.bot_write(remove, params.clone(), After::Memory, window, cx)
                             },
                         )),
-                    )
-                    .children(erase),
+                    ),
             )
             .into_any_element()
     }
@@ -2643,15 +2452,6 @@ impl Threadbear {
             } else {
                 "bots.memory.restore"
             };
-            let erasure_status = (change.op == "erase")
-                .then(|| self.note_erasure_caption(change.entry_id.as_deref(), cx));
-            let erase = change.erasure_target.as_ref().and_then(|entry| {
-                if self.bots.notes.iter().any(|note| note.id == *entry) {
-                    None
-                } else {
-                    self.note_erase_button(entry, text, &change.id, cx)
-                }
-            });
             history = history.child(
                 h_flex()
                     .gap(px(8.))
@@ -2667,8 +2467,7 @@ impl Threadbear {
                             .child(bot_meta(caption, cx))
                             .when(!text.is_empty(), |row| {
                                 row.child(div().child(text.to_owned()))
-                            })
-                            .children(erasure_status),
+                            }),
                     )
                     .when(
                         change.op != "erase" && change.erased_entry_id.is_none(),
@@ -2692,8 +2491,7 @@ impl Threadbear {
                                 )),
                             )
                         },
-                    )
-                    .children(erase),
+                    ),
             );
         }
         if self.bots.more.is_some() {
@@ -2809,9 +2607,6 @@ impl Threadbear {
 }
 
 enum After {
-    WorkerChoices(String),
-    WorkerQueued(String),
-    WorkerHistory(String),
     Requests,
     Tasks,
     Teams,
@@ -2934,11 +2729,6 @@ impl Threadbear {
                     After::Tasks,
                 )
             }
-            Edit::Worker(source, target) => (
-                "bots.workers.start",
-                json!({ "threadId": source, "targetRunnerId": target, "text": text }),
-                After::WorkerQueued(source.clone()),
-            ),
             Edit::TaskWrite(task_id) => (
                 "bots.tasks.send",
                 json!({ "taskId": task_id, "text": text }),
@@ -3052,14 +2842,12 @@ impl Threadbear {
                         | "bots.settings.automaticTidy"
                         | "bots.requests.rerun"
                         | "bots.tasks.start"
-                        | "bots.workers.start"
                         | "bots.tasks.send"
                         | "bots.tasks.retry"
                         | "bots.duplicate"
                         | "bots.conversations.attach"
                         | "bots.memory.createBackup"
                         | "bots.memory.recoverFromBackup"
-                        | "bots.memory.erase"
                 ))
         {
             let operation = match &self.bots.pending_write {
@@ -3117,21 +2905,6 @@ impl Threadbear {
         .detach();
     }
 
-    fn load_bot_worker_history(
-        &mut self,
-        source: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.bot_write(
-            "bots.workers.history",
-            json!({ "threadId": source }),
-            After::WorkerHistory(source),
-            window,
-            cx,
-        );
-    }
-
     fn bot_written(
         &mut self,
         after: After,
@@ -3140,36 +2913,6 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         match after {
-            After::WorkerChoices(source) => {
-                let runners =
-                    serde_json::from_value::<Vec<BotWorkerTarget>>(value["runners"].clone())
-                        .unwrap_or_default();
-                if runners.is_empty() {
-                    self.bots.worker_choices = None;
-                    self.bots.error =
-                        Some(tr!("No other Runner can take Bot work right now.").into());
-                } else {
-                    self.bots.worker_choices = Some((source, runners));
-                }
-            }
-            After::WorkerQueued(source) => {
-                if value["requestId"].as_str().is_some() {
-                    self.bots.editor = None;
-                    self.bots.worker_choices = None;
-                    self.load_bot_worker_history(source, window, cx);
-                } else {
-                    self.bots.error =
-                        Some(tr!("The Runner did not return the worker request.").into());
-                }
-            }
-            After::WorkerHistory(source) => {
-                match serde_json::from_value::<Vec<BotWorkerRequest>>(value) {
-                    Ok(rows) => self.bots.worker_history = Some((source, rows)),
-                    Err(_) => {
-                        self.bots.error = Some(tr!("Worker requests could not be read.").into())
-                    }
-                }
-            }
             After::Profile => {
                 let Ok(profile) = serde_json::from_value::<Profile>(value["bot"].clone()) else {
                     self.bots.error = Some(tr!("The Runner did not return the saved Bot.").into());

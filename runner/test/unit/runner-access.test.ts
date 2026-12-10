@@ -133,28 +133,7 @@ test('the owner key can do everything', () => {
 const KEYLESS = ['exchange'];
 
 test('every Runner endpoint declares its access and calls the gate under the documented name', () => {
-  const aliases: Record<string, Record<string, string>> = {
-    'botWorkerGrants.ts': {
-      advertise: 'advertiseBotWorker',
-      target: 'getBotWorkerTarget',
-      targets: 'listBotWorkerTargets',
-      issue: 'issueBotWorkerGrant',
-      take: 'takeBotWorkerGrant',
-      complete: 'completeBotWorkerGrant',
-      result: 'readBotWorkerResult',
-      history: 'readBotWorkerHistory',
-    },
-    'botWorkspaceMoves.ts': {
-      destinationProjects: 'previewBotWorkspaceMove',
-      begin: 'beginBotWorkspaceMove',
-      putPart: 'putBotWorkspacePart',
-      part: 'readBotWorkspacePart',
-      pending: 'pendingBotWorkspaceMove',
-      state: 'stateBotWorkspaceMove',
-      claim: 'claimBotWorkspaceMove',
-      cancel: 'cancelBotWorkspaceMove',
-    },
-  };
+  const aliases: Record<string, Record<string, string>> = {};
   const files = ['sync.ts', 'relay.ts', 'moves.ts', 'boxes.ts', 'boxService.ts', ...Object.keys(aliases)];
   const exported = [];
   for (const file of files) {

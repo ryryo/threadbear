@@ -132,7 +132,6 @@ impl Threadbear {
                     this.bots.groups.visible = false;
                     this.bots.show_teams = false;
                     this.bots.show_schedules = false;
-                    this.bots.workspace_move.visible = false;
                     this.bots.selected = Some(id);
                     this.open_workspace_thread(target.thread_id.clone(), window, cx);
                 } else {
@@ -364,15 +363,6 @@ impl Threadbear {
                                 this.remember_workspace_conversation();
                                 this.set_mode(SidebarMode::Bots, cx);
                                 this.open_bot_schedules(cx);
-                            }))
-                    }))
-                    .children(self.bots.workspace_move.available.then(|| {
-                        bot_button("move-bot-workspace", tr!("Move Bot workspace"), disabled)
-                            .ghost()
-                            .selected(self.bots.workspace_move.visible)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_mode(SidebarMode::Bots, cx);
-                                this.open_workspace_move(cx);
                             }))
                     })),
             )

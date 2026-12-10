@@ -192,7 +192,6 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
 
 export type ThreadRecord = {
   id: string;
-  botWorker?: import('./bots/worker.ts').BotWorkerLink;
   botLink?: ThreadSummary['botLink'];
   botCreation?: BotCreationRef;
   botInitialModelOperationId?: string;

@@ -10,14 +10,13 @@ import type { Runner } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { BotConversations } from './conversations.ts';
 import { BotCreationCatalog } from './create-catalog.ts';
-import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CHIEF_PROFILE_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ELAPSED_SCHEDULE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_OPTIONAL_GROUP_ADMIN_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, BOT_TRANSFER_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
+import { BOT_ABANDON_FORMAT, BOT_CHIEF_CREATION_FORMAT, BOT_CHIEF_PROFILE_FORMAT, BOT_CREATION_FORMAT, BOT_DEVICE_FORMAT, BOT_ELAPSED_SCHEDULE_FORMAT, BOT_ERASE_FORMAT, BOT_GROUP_FORMAT, BOT_MEMORY_MOVE_FORMAT, BOT_OPTIONAL_GROUP_ADMIN_FORMAT, BOT_REQUEST_FORMAT, BOT_ROSTER_FLAGS_FORMAT, BOT_SCHEDULE_FORMAT, BOT_TASK_FORMAT, BOT_TEAM_FORMAT, hasChiefCreationData, hasPrivateBotData, PRIVATE_BOT_FORMAT, protectBotData, supervisorGuardsBotData } from './format.ts';
 import { ReviewQueue } from './memory-review.ts';
 import { foldersOverlap } from './privacy-folders.ts';
 import { BotRepository, botOperationId, initialModelTarget, type BotWorkspaceIdentity, type InitialModelTarget } from './repository.ts';
 import { rosterMark } from './roster-mark.mjs';
 import { modelRow } from '../runner/models.ts';
 import { BotReviews, type BotReviewOptions } from './reviews.ts';
-import { ReviewCheckpoints } from './review-checkpoints.ts';
 import { botMethods, botRequestMethods, method } from './rpc.ts';
 import { closeProfilePanelInput, openProfilePanelInput, ProfileCreationUnconfirmed, ProfilePanelServer, type ConversationMemoryConnection, type ProfileCreationNotice, type ProfileFolderConnection, type ProfileMemoryRequest } from './profile-panel.ts';
 import { taskConversationPanel } from './task-conversation-panel.ts';
@@ -35,8 +34,7 @@ import { GroupStore } from './group-store.ts';
 import { BotGroups } from './groups.ts';
 import { groupMethods } from './group-rpc.ts';
 import type { GroupPanelConnection, GroupPanelPorts, GroupPanelSnapshot } from './group-settings-panel.ts';
-import { DeviceBotWorkspace, type BotNoteErasure, type BotNoteErasureReply } from './device-workspace.ts';
-import { BotNoteErasureQueue, noteErasureInput, noteErasureStatusInput, type ConfirmedNoteErasure, type NoteErasureIntent } from './memory-erasure-queue.ts';
+import { DeviceBotWorkspace } from './device-workspace.ts';
 import { deviceAction } from './device-actions.ts';
 import type { BotScheduleScope } from './schedule-rpc.ts';
 import { conversationSchedulePanel } from './conversation-schedule-panel.ts';
@@ -50,8 +48,7 @@ import { activeBotInput } from './turn-proof.ts';
 import { reviewGroupMemory } from './group-auto-memory.ts';
 import type { GroupBook } from './group-store.ts';
 
-import { BotWorkspaceTransfer } from './workspace-transfer.ts';
-import { captureManagedMemoryBackup, listManagedMemoryBackups, openManagedMemoryBackup, saveManagedMemoryBackup, savedManagedMemoryBackup, scopedBackupNotes, scrubManagedMemoryBackups, selectBackupMemoryNote, type BackupMemoryCreateInput, type BackupMemoryPreviewInput, type BackupMemoryRestoreInput } from './managed-memory-restore.ts';
+import { captureManagedMemoryBackup, listManagedMemoryBackups, openManagedMemoryBackup, saveManagedMemoryBackup, savedManagedMemoryBackup, scopedBackupNotes, selectBackupMemoryNote, verifyManagedMemoryBackup, type BackupMemoryCreateInput, type BackupMemoryPreviewInput, type BackupMemoryRestoreInput } from './managed-memory-restore.ts';
 import type { PersonalMemory } from './ported/personal-memory.js';
 import type { PackEntry } from '../move-pack.ts';
 
@@ -60,7 +57,6 @@ function memberGroupName(bots: { id: string; name: string }[], members: string[]
   return members.flatMap(id => bots.find(bot => bot.id === id)?.name ?? []).join(', ').slice(0, 120).trimEnd() || 'Group';
 }
 
-type BackupPreflight<T> = (files: readonly PackEntry[], identity: BotWorkspaceIdentity, apply: () => T) => Promise<T>;
 type BackupPreview = { checksum: string; revision: string; notes: { id: string; text: string }[] };
 
 type Options = {
@@ -73,8 +69,6 @@ type Options = {
   protectPrivacy?: () => void;
   withdrawShared?: (threadIds: readonly string[]) => Promise<void>;
   withdrawDeviceProfile?: (botId: string) => Promise<() => void>;
-  eraseNoteFromMirror?: (input: BotNoteErasure) => Promise<BotNoteErasureReply>;
-  readyForNoteErasure?: () => boolean;
   archiveExporting?: () => boolean;
   peerOwns?: (threadId: string) => boolean;
   threadUnavailableForAttachment?: (threadId: string) => boolean;
@@ -84,7 +78,6 @@ type ReviewDeps = Pick<BotReviewOptions, 'redact' | 'askers' | 'privateFolder'> 
 export class BotRuntime {
   private readonly options: Options;
   private repository?: BotRepository;
-  private transferService?: BotWorkspaceTransfer;
   private privateData?: boolean;
   private readonly privacyChange = new Map<string, Promise<unknown>>();
   private workspace?: { repo: BotRepository; conversations: BotConversations };
@@ -95,7 +88,6 @@ export class BotRuntime {
   private groupService?: BotGroups;
   private scheduleTargets?: BotScheduleTargets;
   private deviceWorkspace?: DeviceBotWorkspace;
-  private noteErasureQueue?: BotNoteErasureQueue;
   private profilePanel?: ProfilePanelServer;
   private groupWake = false;
   private permissionChanges?: PermissionChanges;
@@ -149,8 +141,6 @@ export class BotRuntime {
         return binding;
       });
     }),
-    'bots.memory.erasureStatus': method(noteErasureStatusInput, ({ scope }) => this.noteErasureStatus(scope)),
-    'bots.memory.erase': method(noteErasureInput, input => this.eraseConfirmedNote(input)),
   });
 
   constructor(options: Options) {
@@ -476,7 +466,7 @@ export class BotRuntime {
       const state = runner.threads.get(threadId);
       const link = state?.rec.botLink;
       if (runner.stopping || runner.draining || !state || state.rt.deleted || state.rt.moving ||
-          state.rec.archivedAt || state.rec.copied || state.rec.moved || state.rec.botWorker ||
+          state.rec.archivedAt || state.rec.copied || state.rec.moved ||
           link?.botId !== botId || link?.conversationId !== conversationId || link?.groupId || link?.taskId) return undefined;
       const repo = this.repo();
       if (!repo.matchesConversation(botId, conversationId, threadId)) return undefined;
@@ -728,7 +718,7 @@ export class BotRuntime {
     if (!current) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
     const rec = kept ? runner.store.load(threadId) : state?.rec;
     const link = rec?.botLink;
-    if (!rec || rec.copied || rec.archivedAt || rec.botWorker || !link || link.taskId) throw new RpcError(ErrorCode.notAllowed, 'A linked Bot or Group conversation is required.');
+    if (!rec || rec.copied || rec.archivedAt || !link || link.taskId) throw new RpcError(ErrorCode.notAllowed, 'A linked Bot or Group conversation is required.');
     const source = activeBotInput(kept ? runner.store.peerLog(threadId) : runner.store.log(threadId), turnId);
     const bot = repo.get(link.botId);
     if (bot.archivedAt || bot.privacy?.moving || rec.privateBotId !== (bot.privacy ? bot.id : undefined)) {
@@ -776,25 +766,6 @@ export class BotRuntime {
     });
   }
 
-  permissionCeiling(rec: ThreadRecord): PermissionMode | undefined {
-    if (!rec.botLink || rec.copied) return undefined;
-    if (this.blocksWorkspaceThread(rec)) throw new RpcError(ErrorCode.busy, 'The Bot workspace is frozen for a move.');
-    const limit = this.repo().get(rec.botLink.botId).permissionCeiling;
-    if (rec.botLink.groupId) return lowerMode(limit ?? 'full', this.groups().threads.check(rec).group.ceiling);
-    if (rec.botLink.taskId && this.tasksAvailable()) {
-      const task = this.tasks().check(rec);
-      if (task.group) {
-        if (!this.groupsAvailable() || !this.groups().taskActive(task)) return 'plan';
-        return lowerMode(limit ?? 'full', this.groups().store.get(task.group.groupId).group.ceiling);
-      }
-    }
-    return limit;
-  }
-
-  blocksWorkspaceThread(rec: ThreadRecord): boolean {
-    return Boolean(rec.botLink && !rec.copied && !rec.botWorker && this.workspaceIsMoving());
-  }
-
   initialModelPending(rec: ThreadRecord): boolean {
     return Boolean(rec.botCreation && !rec.copied && this.repo().initialModelPending(rec.id));
   }
@@ -807,66 +778,18 @@ export class BotRuntime {
     }
   }
 
-  workspaceIsMoving(): boolean {
-    return this.transferBlocked() !== false;
-  }
-
-  workspaceMovesAvailable(): boolean {
-    const { home, owns, canChangePrivacy } = this.options;
-    return owns() && !!canChangePrivacy?.() && supervisorGuardsBotData(home, BOT_TRANSFER_FORMAT)
-      && this.transferBlocked() !== 'corrupt';
-  }
-
-  workspaceMoveStore(): BotWorkspaceTransfer {
-    if (this.transferBlocked() === 'corrupt') throw new RpcError(ErrorCode.notAllowed, 'The Bot workspace transfer record could not be read.');
-    if (!this.workspaceMovesAvailable()) throw new RpcError(ErrorCode.notAllowed, 'Bot workspace moves need the primary Runner and its updated supervisor.');
-    return this.transfer();
-  }
-
-  workspaceMoveIdentity(moveId: string, target: string) {
-    const current = this.workspaceMoveStore().progress();
-    if ((current?.state === 'preparing' || current?.state === 'frozen') &&
-        current.moveId === moveId && current.target === target) return current.identity;
-    const { repo } = this.getWorkspace();
-    const bots = repo.list();
-    if (bots.length === 0) throw new RpcError(ErrorCode.badParams, 'This Runner has no Bot workspace to move.');
-    if (bots.some(bot => bot.privacy)) throw new RpcError(ErrorCode.notAllowed, 'Private Bots need their original work folders on this Runner.');
-    return repo.workspaceIdentity();
-  }
-
-  workspaceIdleForMove(): boolean {
-    if (this.repo().hasReservedCreations()) return false;
-    if (this.noteErasures().pending() || this.privacyChange.size || (this.tasksAvailable() && this.tasks().activeCount())) return false;
-    if (this.groupsAvailable()) {
-      const { store } = this.groups();
-      if (store.list().some(group => ['running', 'finalizing'].includes(store.get(group.id).round?.status ?? ''))) return false;
-    }
-    if (this.requestsAvailable()) {
-      const requests = this.requests();
-      for (const { rec } of this.options.runner().threads.values()) {
-        if (rec.botLink && !rec.botWorker && !rec.copied && requests.pendingFrom(rec.id)) return false;
+  permissionCeiling(rec: ThreadRecord): PermissionMode | undefined {
+    if (!rec.botLink || rec.copied) return undefined;
+    const limit = this.repo().get(rec.botLink.botId).permissionCeiling;
+    if (rec.botLink.groupId) return lowerMode(limit ?? 'full', this.groups().threads.check(rec).group.ceiling);
+    if (rec.botLink.taskId && this.tasksAvailable()) {
+      const task = this.tasks().check(rec);
+      if (task.group) {
+        if (!this.groupsAvailable() || !this.groups().taskActive(task)) return 'plan';
+        return lowerMode(limit ?? 'full', this.groups().store.get(task.group.groupId).group.ceiling);
       }
     }
-    if (hasChiefCreationData(this.options.home)) {
-      if (!this.chiefCreationAvailable()) return false;
-      // Keep receipts under their original owner. Fill any missing results in
-      // the source transcript before the move freezes and packs the Threads.
-      this.teams().recoverCreationResults();
-    }
-    return true;
-  }
-
-  workspaceAdopted(): void {
-    const reviewDeps = this.reviewDeps;
-    this.stopReviews();
-    this.repository = this.workspace = undefined;
-    this.privateData = undefined;
-    this.requestService = this.taskService = this.groupService = this.teamService = undefined;
-    this.scheduleTargets = this.deviceWorkspace = undefined;
-    this.reconcileRequests();
-    this.reconcileTasks();
-    this.reconcileGroups();
-    if (reviewDeps) this.startReviews(reviewDeps);
+    return limit;
   }
 
   private async setBotCeiling(botId: string, revision: number, ceiling: PermissionMode) {
@@ -963,36 +886,6 @@ export class BotRuntime {
     });
   }
 
-  private workerConversation(threadId: string) {
-    if (!supervisorGuardsBotData(this.options.home, BOT_TRANSFER_FORMAT) || !this.options.canChangePrivacy?.()) {
-      throw new RpcError(ErrorCode.busy, 'Wait for the Bot Runner to update and finish the handover.');
-    }
-    const { repo, conversations } = this.getWorkspace();
-    const runner = this.options.runner();
-    const state = runner.threads.get(threadId);
-    const link = state?.rec.botLink;
-    if (!link || link.groupId || link.taskId || state.rec.botWorker || state.rec.copied || state.rec.archivedAt ||
-        runner.privateBotOf(threadId) || !repo.matchesConversation(link.botId, link.conversationId, threadId)) {
-      throw new RpcError(ErrorCode.notAllowed, 'Run a worker from the Bot’s regular conversation.');
-    }
-    const bot = repo.get(link.botId);
-    if (bot.privacy) throw new RpcError(ErrorCode.notAllowed, 'The Bot worker conversation must be public.');
-    return { bot, repo, conversations, runner };
-  }
-
-  workerReadSource(threadId: string) {
-    return this.workerConversation(threadId).repo.workspaceIdentity();
-  }
-
-  workerRequestSource(threadId: string) {
-    const { bot, repo, conversations, runner } = this.workerConversation(threadId);
-    const ceiling = lowerMode(runner.authoritySaved(threadId).mode, bot.permissionCeiling ?? 'full');
-    if (bot.archivedAt || ceiling === 'plan') throw new RpcError(ErrorCode.notAllowed, 'This Bot cannot start work on another Runner.');
-    return { ...repo.workspaceIdentity(), botId: bot.id, profileRevision: bot.revision, threadId, ceiling,
-      title: bot.name, instructions: conversations.botContext(bot),
-    };
-  }
-
   devicesAvailable(): boolean {
     return this.unavailable() === undefined && supervisorGuardsBotData(this.options.home, BOT_DEVICE_FORMAT);
   }
@@ -1006,73 +899,14 @@ export class BotRuntime {
     );
   }
 
-  private canEraseNotes(): boolean {
-    return !!this.options.eraseNoteFromMirror && this.unavailable() === undefined &&
-      this.options.canChangePrivacy?.() === true && supervisorGuardsBotData(this.options.home, BOT_ERASE_FORMAT);
-  }
-
-  private noteErasures(): BotNoteErasureQueue {
-    return this.noteErasureQueue ??= new BotNoteErasureQueue({
-      home: this.options.home,
-      identity: () => this.getWorkspace().repo.workspaceIdentity(),
-      canWrite: () => this.canEraseNotes(),
-      eraseLocal: (intent, beforeWrite) => this.getWorkspace().conversations.scopedMemory.erase(
-        intent.scope, { kind: 'owner' }, intent, beforeWrite,
-      ),
-      eraseLocalReviews: ({ scope }) => {
-        if (scope.kind !== 'bot') return;
-        const { repo, conversations } = this.getWorkspace();
-        const memory = conversations.scopedMemory.open(scope, { kind: 'owner' }, 'read');
-        new ReviewCheckpoints(join(this.options.home, 'bots', 'reviews'))
-          .eraseMemoryCopies(scope.id, repo.conversations(scope.id), memory.history());
-      },
-      eraseLocalBackups: ({ scope, entryId, operationId }) => {
-        const { repo, conversations } = this.getWorkspace();
-        const memory = conversations.scopedMemory.open(scope, { kind: 'owner' }, 'read');
-        const receipt = memory.history().find(row => row.op === 'erase' && row.entryId === entryId && row.transaction?.operationId === operationId);
-        if (!receipt) throw new Error('The Bot note erasure receipt is missing.');
-        scrubManagedMemoryBackups(this.options.home, repo.workspaceIdentity(), { scope, entryId }, receipt);
-      },
-      eraseMirror: async input => {
-        const erase = this.options.eraseNoteFromMirror;
-        if (!erase) throw new Error('Bot note erasure needs sync.');
-        return erase(input);
-      },
-    });
-  }
-
-  beginNoteErasure(intent: NoteErasureIntent): { revision: string } {
-    return this.noteErasures().begin(intent);
-  }
-
-  private noteErasureStatus(scope: NoteErasureIntent['scope']) {
-    const { repo, conversations } = this.getWorkspace();
-    conversations.scopedMemory.open(scope, { kind: 'owner' }, 'read');
-    const { workspaceId, epoch } = repo.workspaceIdentity();
-    return { workspaceId, epoch, available: this.canEraseNotes() && this.options.readyForNoteErasure?.() === true,
-      pending: this.noteErasures().progress({ workspaceId, epoch }, scope) };
-  }
-
-  private eraseConfirmedNote(input: ConfirmedNoteErasure): { revision: string } {
-    if (!this.options.readyForNoteErasure?.()) throw new RpcError(ErrorCode.notAllowed, 'Bot note erasure needs an updated backend.');
-    const identity = this.getWorkspace().repo.workspaceIdentity();
-    if (identity.workspaceId !== input.workspaceId || identity.epoch !== input.epoch) {
-      throw new RpcError(ErrorCode.notAllowed, 'Bot workspace ownership changed. Reload the notes before erasing.');
-    }
-    return this.beginNoteErasure({ ...input, time: this.options.runner().isoNow() });
-  }
-
-  async resumeNoteErasures(): Promise<void> {
-    await this.noteErasures().resume();
-  }
-
   managedMemoryRestoreAvailable(): boolean {
-    return this.canEraseNotes() && !this.noteErasures().pending();
+    return this.unavailable() === undefined && this.options.canChangePrivacy?.() === true &&
+      supervisorGuardsBotData(this.options.home, BOT_ERASE_FORMAT);
   }
 
   private restoreWorkspace() {
     if (!this.managedMemoryRestoreAvailable()) {
-      throw new RpcError(ErrorCode.busy, 'An owning Runner with no pending erasures is required to restore a Bot note.');
+      throw new RpcError(ErrorCode.busy, 'The owning Runner is required to restore a Bot note.');
     }
     return this.getWorkspace();
   }
@@ -1082,13 +916,13 @@ export class BotRuntime {
     return { backups: listManagedMemoryBackups(this.options.home) };
   }
 
-  async createMemoryBackup(input: BackupMemoryCreateInput, verified: BackupPreflight<ReturnType<BotRuntime['listMemoryBackups']>>) {
+  async createMemoryBackup(input: BackupMemoryCreateInput): Promise<ReturnType<BotRuntime['listMemoryBackups']>> {
     const { repo, conversations } = this.restoreWorkspace();
     const identity = repo.workspaceIdentity();
     const memory = conversations.scopedMemory.open(input.scope, { kind: 'owner' }, 'write');
     if (savedManagedMemoryBackup(this.options.home, identity, input)) return this.listMemoryBackups();
     const capture = captureManagedMemoryBackup(identity, input, memory);
-    return verified(capture.files, identity, () => {
+    return this.verifyMemoryBackup(capture.files, identity, () => {
       const current = this.restoreWorkspace();
       const owner = current.repo.workspaceIdentity();
       if (current.repo !== repo || owner.workspaceId !== identity.workspaceId || owner.epoch !== identity.epoch || owner.ownerRunnerId !== identity.ownerRunnerId) {
@@ -1102,12 +936,12 @@ export class BotRuntime {
     });
   }
 
-  private checkedMemoryBackup<T>(input: BackupMemoryPreviewInput & { checksum?: string }, verified: BackupPreflight<T>,
-    use: (memory: PersonalMemory, files: readonly PackEntry[], checksum: string) => T): Promise<T> {
+  private checkedMemoryBackup<T>(input: BackupMemoryPreviewInput & { checksum?: string },
+    use: (memory: PersonalMemory, files: readonly PackEntry[], checksum: string) => T): T {
     const { repo } = this.restoreWorkspace();
     const identity = repo.workspaceIdentity();
     const { files, checksum } = openManagedMemoryBackup(this.options.home, input);
-    return verified(files, identity, () => {
+    return this.verifyMemoryBackup(files, identity, () => {
       const current = this.restoreWorkspace();
       if (current.repo !== repo || current.repo.workspaceIdentity().epoch !== identity.epoch) {
         throw new RpcError(ErrorCode.busy, 'The Bot workspace owner changed while checking the backup.');
@@ -1117,16 +951,22 @@ export class BotRuntime {
     });
   }
 
-  previewMemoryBackup(input: BackupMemoryPreviewInput, verified: BackupPreflight<BackupPreview>) {
-    return this.checkedMemoryBackup(input, verified, (memory, files, checksum) => ({
+  previewMemoryBackup(input: BackupMemoryPreviewInput): BackupPreview {
+    return this.checkedMemoryBackup(input, (memory, files, checksum) => ({
       checksum, revision: memory.revision(), notes: memory.previewBackupNotes(scopedBackupNotes(files, input.scope, checksum)),
     }));
   }
 
-  recoverMemoryFromBackup(input: BackupMemoryRestoreInput, verified: BackupPreflight<{ revision: string }>) {
-    return this.checkedMemoryBackup(input, verified, (memory, files) =>
+  recoverMemoryFromBackup(input: BackupMemoryRestoreInput): { revision: string } {
+    return this.checkedMemoryBackup(input, (memory, files) =>
       memory.restoreBackupNote(selectBackupMemoryNote(files, input), input.operationId, input.expectedRevision,
         this.options.runner().isoNow(), () => protectBotData(this.options.home, BOT_ERASE_FORMAT)));
+  }
+
+  private verifyMemoryBackup<T>(files: readonly PackEntry[], identity: BotWorkspaceIdentity, apply: () => T): T {
+    if (identity.ownerRunnerId !== this.options.owner()) throw new Error('Only the workspace owner can check a Bot backup.');
+    verifyManagedMemoryBackup(files, identity);
+    return apply();
   }
 
   private deviceDetails(visible: ReadonlySet<string>, scrub: (value: string) => string) {
@@ -1493,26 +1333,7 @@ export class BotRuntime {
     const { guarded, owns } = this.options;
     if (!owns()) return 'Bot controls are available on the owning Runner.';
     if (!guarded()) return 'Bots need the updated Runner supervisor to be running.';
-    const blocked = this.transferBlocked();
-    if (blocked === 'corrupt') return 'The Bot workspace transfer record could not be read.';
-    if (blocked) return 'The Bot workspace is frozen for a move.';
     return undefined;
-  }
-
-  private transferBlocked(): boolean | 'corrupt' {
-    try {
-      return this.transfer().blocked();
-    } catch {
-      return 'corrupt';
-    }
-  }
-
-  private transfer(): BotWorkspaceTransfer {
-    const { home, owner, owns } = this.options;
-    return this.transferService ??= new BotWorkspaceTransfer(home, owner(), format => {
-      if (!owns() || !this.options.canChangePrivacy?.()) throw new RpcError(ErrorCode.busy, 'Wait for the Runner to finish handing over.');
-      protectBotData(home, format ?? BOT_TRANSFER_FORMAT);
-    });
   }
 
   private getWorkspace() {
@@ -1535,10 +1356,6 @@ export class BotRuntime {
             protectBotData(home, BOT_CREATION_FORMAT);
           },
           mayAttach: id => this.options.canChangePrivacy?.() === true && !this.options.peerOwns?.(id) && !this.options.threadUnavailableForAttachment?.(id),
-          protectErasure: () => {
-            if (!this.canEraseNotes()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot erase Bot notes now.');
-            protectBotData(home, BOT_ERASE_FORMAT);
-          },
           protectMove: () => {
             if (!this.memoryMovesAvailable()) throw new RpcError(ErrorCode.notAllowed, 'This Runner cannot move memory notes now.');
             protectBotData(home, BOT_MEMORY_MOVE_FORMAT);
@@ -1592,9 +1409,6 @@ export class BotRuntime {
   private repo(): BotRepository {
     const { home, owner } = this.options;
     return this.repository ??= new BotRepository(join(home, 'bots'), owner(), () => {
-      const blocked = this.transferBlocked();
-      if (blocked === 'corrupt') throw new RpcError(ErrorCode.busy, 'The Bot workspace transfer record could not be read.');
-      if (blocked) throw new RpcError(ErrorCode.busy, 'The Bot workspace is frozen for a move.');
       protectBotData(home);
     });
   }
