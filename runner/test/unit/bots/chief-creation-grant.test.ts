@@ -146,7 +146,7 @@ for (const [name, allowCoder, lostResult] of [
       // Runner gate. The adapter's turn binding is covered in codex-adapter.test.
       const codex = allowCoder && !lostResult;
       const tools = buildThreadbearTools(h.runner, threadId, Date.now, undefined, undefined, undefined,
-        { botTeams: teams, ...(codex && { provider: 'codex' }) });
+        { bots: { teams }, ...(codex && { provider: 'codex' }) });
       const codexGate = new CodexTools(tools as ToolDefinition[], {
         requestApproval: async () => ({ decision: 'allow' }),
         cwd: () => home, mode: () => 'ask', rules: () => [], addRules: () => {},

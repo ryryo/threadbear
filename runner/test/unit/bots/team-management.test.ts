@@ -62,7 +62,7 @@ test('the Chief can list and filter the current team without exposing another te
   const approvals: string[] = [];
   const list = async (threadId: string, args: { bot?: string; group?: string } = {}) => {
     const tools = buildThreadbearTools(h.runner, threadId, Date.now, undefined, undefined, undefined,
-      { provider: 'codex', botTeams: service });
+      { provider: 'codex', bots: { teams: service } });
     const codex = new CodexTools(tools as ToolDefinition[], {
       requestApproval: async ({ name }) => {
         approvals.push(name);

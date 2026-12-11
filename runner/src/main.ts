@@ -571,6 +571,13 @@ async function main(): Promise<void> {
     const link = runner.threads.get(threadId)?.rec.botLink;
     return bots.teamsAvailable() && link && !link.taskId && !link.groupId && !privateAgent(threadId) ? bots.teams() : undefined;
   };
+  const botControls = (threadId: string) => ({
+    requests: requestTools(threadId),
+    tasks: taskTools(threadId),
+    teams: teamTools(threadId),
+    groups: groupTools(threadId),
+    memory: memoryTool(threadId),
+  });
   const browserControl = (thread: string): BrowserControl | undefined => {
     if (process.platform !== 'darwin' || boxBoot || privateAgent(thread)) return undefined;
     return async (command, signal) => {
@@ -610,7 +617,7 @@ async function main(): Promise<void> {
         () => privateAgent(threadId) ? undefined : remoteControl(),
         () => privateAgent(threadId) ? undefined : runner.coordinators,
         () => privateAgent(threadId) ? undefined : vaultTools(), () => privateAgent(threadId) ? undefined : taskControl,
-        requestTools(threadId), taskTools(threadId), teamTools(threadId), groupTools(threadId), memoryTool(threadId), browserControl(threadId)),
+        botControls(threadId), browserControl(threadId)),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({ ...opts, threadId })).map(([name, server]) => [
           name,
@@ -640,11 +647,7 @@ async function main(): Promise<void> {
       gatewayHealth: localOnly ? undefined : gatewayHealth, remote: () => localOnly ? undefined : remoteControl(),
       coordinators: () => localOnly ? undefined : runner.coordinators,
       memory: () => localOnly ? undefined : vaultTools(), tasks: () => localOnly ? undefined : taskControl,
-      botRequests: requestTools(threadId),
-      botTasks: taskTools(threadId),
-      botTeams: teamTools(threadId),
-      botGroups: groupTools(threadId),
-      botMemory: memoryTool(threadId),
+      bots: botControls(threadId),
       browser: browserControl(threadId),
     });
   };

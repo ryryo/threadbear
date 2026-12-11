@@ -268,7 +268,7 @@ test('message_bot shares the permission ceiling checked for the destination name
   await tick();
   h.adapter.last.init();
   const control = new ThreadRouter(runner, () => undefined, undefined, source.threadId);
-  const tools = buildThreadbearTools(control, source.threadId, Date.now, undefined, undefined, undefined, { botRequests: requests });
+  const tools = buildThreadbearTools(control, source.threadId, Date.now, undefined, undefined, undefined, { bots: { requests } });
   const tool = tools.find(item => item.name === 'message_bot');
   assert.ok(tool);
   const pending = tool.handler({ bot: writer.name, request: 'proofread', text: 'Check the headline', when: 'queue' } as never, {});
