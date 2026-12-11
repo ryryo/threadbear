@@ -964,22 +964,7 @@ if [ "$RUNNER_ONLY" = 0 ]; then
   else
     skip "site build" "nothing the site reads changed"
   fi
-  if needed '^runner/src/bots/profile-panel/|^scripts/build-bot-profile-panel\.mjs$|^package-lock\.json$'; then
-    step "bot profile assets" "$ROOT" node scripts/build-bot-profile-panel.mjs --check
-  else
-    skip "bot profile assets" "no bundled profile sources changed"
-  fi
-  if needed '^runner/src/bots/profile-panel/|^third_party/dsbot/baseline/|^scripts/build-bot-create-panel\.mjs$|^package-lock\.json$'; then
-    step "bot creation assets" "$ROOT" node scripts/build-bot-create-panel.mjs --check
-  else
-    skip "bot creation assets" "no bundled creation sources changed"
-  fi
-  if needed '^desktop/|^shared/i18n/|^scripts/i18n'; then
-    step "localization" "$ROOT" node scripts/i18n-check.ts
-    step "localization tests" "$ROOT" node --test scripts/i18n.test.ts
-  else
-    skip "localization" "no desktop or translation files changed"
-  fi
+  [ -f "$ROOT/scripts/fork-checks.sh" ] && . "$ROOT/scripts/fork-checks.sh"
   # The GPUI specs (features/) line up with their step files, and every
   # scenario has a features.md id tag of its own: the Desktop workflow's
   # first step. On 13 Nov a spec tagged on its Feature line only passed

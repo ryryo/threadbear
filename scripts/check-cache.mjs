@@ -42,7 +42,7 @@ export const RECORD_DAYS = 7;
 const VERSION = 'check-cache 1';
 
 // What every key holds besides its own inputs: the check itself.
-const CHECK_FILES = ['check.sh', 'scripts/check-cache.mjs', 'scripts/limit-step.mjs', 'runner/scripts/find-node.sh'];
+const CHECK_FILES = ['check.sh', 'scripts/fork-checks.sh', 'scripts/check-cache.mjs', 'scripts/limit-step.mjs', 'runner/scripts/find-node.sh'];
 // And every test file's: git's and npm's settings for the checkout, which a
 // test running git or npm in it (or in a copy of these) reads.
 const REPO_SETTINGS = ['.gitattributes', '.gitignore', 'runner/.gitignore', '.git-blame-ignore-revs', '.npmrc', 'runner/.npmrc', '.nvmrc', 'runner/.nvmrc'];
