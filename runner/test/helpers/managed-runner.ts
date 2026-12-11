@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { MARK_NAMES } from '../../src/peer.ts';
 import { pointCurrentAt } from '../../src/release.ts';
+import { RunnerClient } from '../../src/client.ts';
+import { PATIENCE_MS } from './patience.ts';
 
 export const RUNNER_DIR = path.join(import.meta.dirname, '..', '..');
 
@@ -250,4 +253,65 @@ export function installLaunch(home: string, current: string): string {
   fs.copyFileSync(path.join(RUNNER_DIR, 'launch.mjs'), launch);
   pointCurrentAt(home, current);
   return launch;
+}
+
+export function startRunner(entry: string, home: string, extra: Record<string, string> = {}) {
+  let out = '';
+  const proc: ChildProcess = spawn(process.execPath, [entry], {
+    env: { ...isolatedRunnerEnv(home), ...extra },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  proc.stdout!.on('data', (d) => (out += d));
+  proc.stderr!.on('data', (d) => (out += d));
+  const exited = new Promise<number | null>((r) => proc.once('exit', (code) => r(code)));
+  const listening = new Promise<number>((resolve, reject) => {
+    proc.stdout!.on('data', () => {
+      const m = /listening on (\d+)/.exec(out);
+      if (m) resolve(Number(m[1]));
+    });
+    void exited.then((code) => reject(new Error(`exited ${code}: ${out}`)));
+  });
+  listening.catch(() => {});
+  return { proc, out: () => out, listening, exited };
+}
+
+export async function connectRunner(home: string, port: number, client = 'test') {
+  const token = fs.readFileSync(path.join(home, 'secrets', 'runner-token'), 'utf8').trim();
+  // The runner under test runs at background priority with the rest of the
+  // check, and can take longer than the usual 5 s to prove itself.
+  // Under heavy load the runner's peer-process lookup can time out and close
+  // with 4503 ("try again"); retry just as tb-connect.ts does.
+  const end = Date.now() + 2 * PATIENCE_MS;
+  for (;;) {
+    let c: RunnerClient | undefined;
+    try {
+      c = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, token, { authTimeoutMs: PATIENCE_MS });
+      const notices: string[] = [];
+      c.onNotification((m, p) => m === 'runner.notice' && notices.push(p.message));
+      const hello = await c.call('hello', { client, version: '1' });
+      await new Promise((r) => setTimeout(r, 50));
+      return { c, hello, notices };
+    } catch (e) {
+      let code = c?.closeInfo?.code;
+      if (code === undefined && c && e instanceof Error && /^connection not open \(state [23]\)/.test(e.message)) {
+        const closed = await Promise.race([c.waitClosed(), new Promise<undefined>((r) => setTimeout(() => r(undefined), 500))]);
+        code = closed?.code;
+      }
+      c?.close();
+      const is4503 = code === 4503 || (e instanceof Error && /\b4503\b/.test(e.message));
+      if (Date.now() >= end || !is4503) throw e;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+
+// The port the nth runner the supervisor started listens on.
+export async function nthListening(out: () => string, n: number, ms = PATIENCE_MS): Promise<number> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const ports = [...out().matchAll(/listening on (\d+)/g)].map((m) => Number(m[1]));
+    if (ports.length >= n) return ports[n - 1];
+    if (Date.now() > end) throw new Error(`no listening line #${n}:\n${out()}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
