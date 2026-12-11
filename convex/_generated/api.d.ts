@@ -33,7 +33,6 @@ import type * as commandMachine from "../commandMachine.js";
 import type * as commandSender from "../commandSender.js";
 import type * as commandStates from "../commandStates.js";
 import type * as crons from "../crons.js";
-import type * as deprecatedBotTables from "../deprecatedBotTables.js";
 import type * as devices from "../devices.js";
 import type * as forkCapabilities from "../forkCapabilities.js";
 import type * as http from "../http.js";
@@ -109,7 +108,6 @@ declare const fullApi: ApiFromModules<{
   commandSender: typeof commandSender;
   commandStates: typeof commandStates;
   crons: typeof crons;
-  deprecatedBotTables: typeof deprecatedBotTables;
   devices: typeof devices;
   forkCapabilities: typeof forkCapabilities;
   http: typeof http;

@@ -8,7 +8,6 @@ import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
 import { botScheduleInterval, botScheduleTarget } from './botScheduleValues';
 import { botWorkspaceProjection } from './botWorkspaceValues';
-import { deprecatedBotTables } from './deprecatedBotTables';
 import { machineTimers } from '@convex-dev/state-machines';
 import { commandStateV } from './commandStates';
 import { moveStateV } from './moveStates';
@@ -997,8 +996,6 @@ export const appSchema = defineSchema({
     runnerId: v.string(),
     workspace: botWorkspaceProjection,
   }).index('by_runnerId', ['runnerId']),
-
-  ...deprecatedBotTables,
 
   // What the phone asks a runner to do (step 3). The owning runner takes
   // pending ones for its runnerId (or "any"), applies them through the

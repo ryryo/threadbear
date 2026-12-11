@@ -19,10 +19,7 @@ dashboard panel.
 - `convex/schema.ts`: `runners`, `threads`, `messages`, `commands`,
   `projects`, `schedules`, `accounts`, `tokens`, `devices`, `runnerKeys`,
   `threadTombstones`, `runnerLogins` (docs/protocol/keys.md, "Runner keys")
-  and the active `botWorkspaces` mirror. The retired cross-Mac Bot worker,
-  workspace-transfer and note-erasure tables stay as permissive shells in
-  `convex/deprecatedBotTables.ts` so a deploy cannot fail while production
-  rows remain.
+  and the active `botWorkspaces` mirror.
 - `convex/sync.ts`: the runner's mutations (`upsertThreads`,
   `removeThreads`, `prune`, `heartbeat`, `bye`, `appendMessages`,
   `setProjects`, `upsertProjects`, `setSchedules`, `setAccounts`, `takeCommand`,
