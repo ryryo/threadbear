@@ -13,18 +13,18 @@ import { NAME_MAX } from './ported/requests.js';
 import { forgetInput, recallInput, rememberInput, type ForgetInput, type RecallInput, type RememberInput } from './memory-tool.ts';
 import type { MemoryNote } from './ported/personal-memory.js';
 
-export type BotRequestTools = Pick<BotRequests, 'sendBot'>;
-export type BotMemoryTool = ((input: RememberInput) => Promise<{ revision: string; note?: MemoryNote }>) & {
+type BotRequestTools = Pick<BotRequests, 'sendBot'>;
+type BotMemoryTool = ((input: RememberInput) => Promise<{ revision: string; note?: MemoryNote }>) & {
   recall?: (input: RecallInput) => string;
   forget?: (input: ForgetInput) => string;
 };
 type GroupDelegate = import('./groups.ts').BotGroups['delegate'];
-export type BotGroupTools = {
+type BotGroupTools = {
   delegate: (...args: Parameters<GroupDelegate>) => ReturnType<GroupDelegate> | Promise<ReturnType<GroupDelegate>>;
   say?: import('./groups.ts').BotGroups['say'];
 };
-export type BotTaskTools = Pick<BotTaskThreads, 'start'>;
-export type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'editGroup' |
+type BotTaskTools = Pick<BotTaskThreads, 'start'>;
+type BotTeamTools = Pick<BotTeams, 'read' | 'listBots' | 'createBot' | 'createBotForRequest' | 'createGroupForRequest' | 'editBot' | 'editGroup' |
   'postToGroup' | 'archiveGroup' | 'groupTodo' | 'stopBot'>;
 
 export type BotsMcpControls = {
