@@ -1232,13 +1232,7 @@ impl Threadbear {
                         crate::browser_direct::cancel(id);
                     }
                 }
-                "bots.profilePanel.memory" => self.manage_profile_memory(&params, cx),
-                "bots.profilePanel.folder" => self.pick_profile_folder(&params, cx),
-                "bots.profilePanel.groupNavigate" => self.navigate_group_profile(&params, cx),
-                "bots.profilePanel.memoryClosed" => self.conversation_memory_closed(&params, cx),
-                "bots.memory.updated" => self.note_conversation_memory_update(&params, cx),
-                "bots.groups.updated" => self.note_group_settings_updated(cx),
-                "bots.profilePanel.creation" => self.finish_bot_creation(&params, cx),
+                _ if self.handle_bot_notification(method.as_str(), &params, cx) => {}
                 "thread.updated" => {
                     if let Some(mut t) =
                         threadbear_core::wire::read::<ThreadSummary>(params["thread"].clone())
@@ -1494,9 +1488,7 @@ impl Threadbear {
                     if let Some(pane) = self.kept.get(id, cx) {
                         pane.update(cx, |p, cx| p.event(&params, cx));
                     }
-                    if params["event"]["type"].as_str() == Some("bot.creation.result") {
-                        self.note_chief_creation(id, cx);
-                    }
+                    self.handle_bot_event(id, &params["event"], cx);
                     // Each pane draws its own events again, a few at a time
                     // (its 33 ms flush), so the app isn't told: telling it
                     // drew the sidebar, the main panel and the side pane

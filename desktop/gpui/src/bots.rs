@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::{tr, trf};
 
+mod bridge;
 mod chief_results;
 mod conversation_memory;
 mod groups;
