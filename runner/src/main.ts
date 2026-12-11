@@ -27,7 +27,7 @@ import { win32Helper } from './win32-helper.ts';
 import { RELEASE, markConfigStop, markGoodLater, onStopRequest, onSupervisorGone, ownCheckout, readRelease, readState, requestHandover, supervised, takeRollbackNotice, tellLaunchListening } from './release.ts';
 import { PatchTrust } from './patch-trust.ts';
 import type { RunnerUpdates } from './runner.ts';
-import { dropScheduled, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
+import { dropScheduled, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
 import { RunnerUpdater, releaseTreeAt, releaseTreeAtAsync } from './update.ts';
 import { forgetProven, noteProven, readProven } from './proven-runners.ts';
 import { RELEASE_NOTES_SYSTEM, SETTLE_MS, Upstream } from './upstream.ts';
@@ -74,7 +74,6 @@ import { CodexAdapter } from './adapters/codex/adapter.ts';
 import { AcpAdapter } from './adapters/acp/adapter.ts';
 import { ACP_AGENTS, ACP_PROVIDERS, opencodeEnv, type AcpProvider } from './adapters/acp/agents.ts';
 import { acpAsker } from './models/acp-oneshot.ts';
-import { askCli, cliDir } from './models/claude-pool.ts';
 import { codexAsker } from './models/codex-oneshot.ts';
 import { PROVIDER_INFO } from './providers.ts';
 import { resolveCodexBinary } from './adapters/codex/appserver.ts';
@@ -95,15 +94,7 @@ import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { acquireLock } from './lock.ts';
-import { BOT_ERASE_FORMAT, checkBotDataFormat, supervisorGuardsBotData } from './bots/format.ts';
-import { BotRuntime } from './bots/runtime.ts';
-import { keptGroupCall } from './bots/group-rpc.ts';
-import { acceptKeptBotRequest, BotRequestHandover } from './bots/request-handover.ts';
-import type { PublicDraft, RequestApproval } from './bots/request-service.ts';
-import { keptRemember, type ForgetInput, type RecallInput, type RememberInput } from './bots/memory-tool.ts';
-import { method as botMethod } from './bots/rpc.ts';
-import { backupMemoryCreateInput, backupMemoryPreviewInput, backupMemoryRestoreInput } from './bots/managed-memory-restore.ts';
-import { botConversationSchedules, botScheduleMethods } from './bots/schedule-rpc.ts';
+import { BotsBridge, checkBotsDataFormat } from './bots/bridge.ts';
 import { guardRunnerPaths, isDirectory, isRunnerSecret, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
 import { protectedRunnerPaths } from './secrets-guard.ts';
 import { useGitSnapshotHome } from './safe-git.ts';
@@ -242,7 +233,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   process.on('exit', () => lock.release());
-  checkBotDataFormat(cfg.home);
+  checkBotsDataFormat(cfg.home);
   // When an agent below Full access could have written a patch folder with
   // nothing to stop it, kept across restarts (patch-exposure.ts).
   setExposure(new Exposure({ file: path.join(cfg.home, 'patch-exposure.json') }));
@@ -390,16 +381,27 @@ async function main(): Promise<void> {
   let primaryLink: PrimaryLink | undefined;
   const router = (): ThreadRouter => (routerCache ??= new ThreadRouter(runner, () => elsewhere, () => crossHooks));
   const agentRouter = (threadId: string): ThreadRouter => new ThreadRouter(runner, () => elsewhere, () => crossHooks, threadId);
-  const privateAgent = (threadId: string): boolean => Boolean(runner.privateBotOf(threadId));
+  const privateAgent = (threadId: string): boolean => botsBridge.isPrivate(threadId);
   // Other runners (cross-runner.ts), set once the relay is made.
   let crossHooks: CrossRunnerHooks | undefined;
   let routerCache: ThreadRouter | undefined;
   let updaterReady = false;
   // Set once this runner has handed over and is finishing its kept turns.
   let draining = false;
-  const scheduleControl = (threadId: string) => runner.threads.get(threadId)?.rec.botLink
-    ? botConversationSchedules(scheduler, () => bots.botScheduleScope(threadId))
-    : scheduleRouter(scheduler, () => primaryLink);
+  const botsBridge = new BotsBridge({
+    home: cfg.home,
+    box: Boolean(box),
+    runner: () => runner,
+    owner: () => syncRunnerId,
+    draining: () => draining,
+    peers: () => peers,
+    primaryLink: () => primaryLink,
+    scheduler: () => scheduler,
+    moves: () => movesRef,
+    syncUrl: () => cfg.sync.url,
+    sync: () => sync,
+  });
+  const scheduleControl = (threadId: string) => botsBridge.scheduleControl(threadId);
   // Projects belong to the primary: a draining runner's agent tools change
   // them there rather than write projects.json beside it, and a kept thread
   // joins or leaves one here (docs/protocol/updates.md, "Handovers").
@@ -501,7 +503,7 @@ async function main(): Promise<void> {
   const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string }): Record<string, RunnerMcpServer> => {
     if (opts?.threadId && privateAgent(opts.threadId)) return {};
     const out: Record<string, RunnerMcpServer> = {};
-    const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) && !bots.hasPrivateBots() ? archiveMcpServer() : undefined;
+    const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) && !botsBridge.hasPrivateBots() ? archiveMcpServer() : undefined;
     if (archive) out[ARCHIVE_MCP_NAME] = { kind: 'stdio', ...archive };
     if (!opts?.coordinator) {
       for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
@@ -510,74 +512,6 @@ async function main(): Promise<void> {
     }
     return out;
   };
-  const botRequestHandover = new BotRequestHandover();
-  const memoryTool = (threadId: string) => {
-    const record = runner.threads.get(threadId)?.rec;
-    const link = record?.botLink;
-    if (box || !link || link.taskId) return undefined;
-    const activeTurn = () => {
-      const turnId = runner.threads.get(threadId)?.rt.turn?.turnId;
-      if (!turnId) throw new RpcError(ErrorCode.moved, 'The Bot no longer has that active turn.');
-      return turnId;
-    };
-    const remember = async (input: RememberInput) => {
-      const turnId = activeTurn();
-      if (!draining) return bots.rememberFromTurn(threadId, turnId, input);
-      if (!primaryLink || !runner.keeping()?.includes(threadId)) throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to save Bot notes.');
-      return primaryLink.call<ReturnType<BotRuntime['rememberFromTurn']>>('drain.bots.remember', { threadId, turnId, input });
-    };
-    const localTurn = () => {
-      if (draining) throw new RpcError(ErrorCode.busy, 'Wait for the primary Runner to take this Bot conversation.');
-      return activeTurn();
-    };
-    return Object.assign(remember, {
-      recall: (input: RecallInput) => bots.recallFromTurn(threadId, localTurn(), input),
-      forget: (input: ForgetInput) => bots.forgetFromTurn(threadId, localTurn(), input),
-    });
-  };
-  const requestTools = (threadId: string) => {
-    const record = runner.threads.get(threadId)?.rec;
-    const link = record?.botLink;
-    return bots.requestsAvailable() && link && !link.groupId ? {
-      sendBot: (id: string, input: PublicDraft, authorize: RequestApproval) => {
-        if (!draining) return bots.requests().sendBot(id, input, authorize);
-        const turnId = runner.threads.get(id)?.rt.turn?.turnId;
-        if (!primaryLink || !turnId || !runner.keeping()?.includes(id)) {
-          throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to take Bot requests.');
-        }
-        return botRequestHandover.send(primaryLink, id, turnId, input, authorize, () => {
-          if (runner.threads.get(id)?.rt.turn?.turnId !== turnId) throw new RpcError(ErrorCode.moved, 'The kept Bot turn has ended.');
-          return runner.accessOf(id);
-        });
-      },
-    } : undefined;
-  };
-  const groupTools = (threadId: string) => bots.groupsAvailable() && runner.threads.get(threadId)?.rec.botLink?.groupId
-    ? {
-      say: (id: string, text: string) => bots.groups().say(id, text),
-      delegate: async (id: string, operationId: string, members: string[], note: string) => {
-        if (!draining) return bots.groups().delegate(id, operationId, members, note);
-        const turn = runner.threads.get(id)?.rt.turn;
-        if (!primaryLink || !turn) throw new RpcError(ErrorCode.busy, 'The primary Runner is not ready to take Group calls.');
-        return primaryLink.call<{ key: string; count: number }>('drain.bots.delegate', {
-          threadId: id, turnId: turn.turnId, operationId, members, note,
-        });
-      } } : undefined;
-  const taskTools = (threadId: string) => {
-    const link = runner.threads.get(threadId)?.rec.botLink;
-    return bots.tasksAvailable() && link && !link.taskId ? bots.tasks() : undefined;
-  };
-  const teamTools = (threadId: string) => {
-    const link = runner.threads.get(threadId)?.rec.botLink;
-    return bots.teamsAvailable() && link && !link.taskId && !link.groupId && !privateAgent(threadId) ? bots.teams() : undefined;
-  };
-  const botControls = (threadId: string) => ({
-    requests: requestTools(threadId),
-    tasks: taskTools(threadId),
-    teams: teamTools(threadId),
-    groups: groupTools(threadId),
-    memory: memoryTool(threadId),
-  });
   const browserControl = (thread: string): BrowserControl | undefined => {
     if (process.platform !== 'darwin' || boxBoot || privateAgent(thread)) return undefined;
     return async (command, signal) => {
@@ -617,7 +551,7 @@ async function main(): Promise<void> {
         () => privateAgent(threadId) ? undefined : remoteControl(),
         () => privateAgent(threadId) ? undefined : runner.coordinators,
         () => privateAgent(threadId) ? undefined : vaultTools(), () => privateAgent(threadId) ? undefined : taskControl,
-        botControls(threadId), browserControl(threadId)),
+        botsBridge.mcpTools(threadId), browserControl(threadId)),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({ ...opts, threadId })).map(([name, server]) => [
           name,
@@ -647,7 +581,7 @@ async function main(): Promise<void> {
       gatewayHealth: localOnly ? undefined : gatewayHealth, remote: () => localOnly ? undefined : remoteControl(),
       coordinators: () => localOnly ? undefined : runner.coordinators,
       memory: () => localOnly ? undefined : vaultTools(), tasks: () => localOnly ? undefined : taskControl,
-      bots: botControls(threadId),
+      bots: botsBridge.mcpTools(threadId),
       browser: browserControl(threadId),
     });
   };
@@ -729,25 +663,7 @@ async function main(): Promise<void> {
   // process may mirror the workspace.
   let movesRef: Moves | undefined;
   const syncRunnerId = cfg.sync.runnerId ?? ensureRunnerId(cfg.home);
-  const vaultOn = () => experimentOn(cfg.home, VAULT_EXPERIMENT) && !bots.hasPrivateBots();
-  const bots: BotRuntime = new BotRuntime({
-    home: cfg.home, runner: () => runner, owner: () => syncRunnerId,
-    guarded: () => supervisorGuardsBotData(cfg.home),
-    owns: () => !box && !draining,
-    canChangePrivacy: () => !draining && peers.status().length === 0,
-    peerOwns: id => peers.owns(id),
-    threadUnavailableForAttachment: id => Boolean(movesRef?.gone(id) || movesRef?.movingOf(id)),
-    archiveExporting: () => experimentOn(cfg.home, ARCHIVE_EXPERIMENT),
-    withdrawDeviceProfile: async id => {
-      if (cfg.sync.url || fs.existsSync(path.join(cfg.home, 'sync-state.json'))) return sync.withdrawBotProfile(id);
-      return () => {};
-    },
-    withdrawShared: async ids => {
-      if (cfg.sync.url || fs.existsSync(path.join(cfg.home, 'sync-state.json')) || fs.existsSync(path.join(cfg.home, 'sync-sent.json'))) {
-        await sync.removeForBotPrivacy(ids);
-      }
-    },
-  });
+  const vaultOn = () => experimentOn(cfg.home, VAULT_EXPERIMENT) && !botsBridge.hasPrivateBots();
   // Unified git-backed Markdown Memory Vault (memory-vault.ts, memoryVault experiment),
   // HMAC-keyed by the runner's startup token so direct filesystem edits cannot bypass gates.
   // A snapshot view a thread here names stays. Whether one none names is
@@ -807,17 +723,7 @@ async function main(): Promise<void> {
     // His own, then the habits of the recipes that are on (recipes.ts): both
     // are for every thread, and a change to either is news the same way.
     standingInstructions: () => [instructions.given().trim(), recipesHabits?.() ?? ''].filter(Boolean).join('\n\n'),
-    botContext: (rec) => bots.context(rec),
-    admitChiefCreation: rec => bots.admitChiefCreation(rec),
-    bindChiefCreation: (threadId, tool, input) => bots.teams().bindCreationCall(threadId, tool, input),
-    botPermissionCeiling: rec => bots.permissionCeiling(rec),
-    botInitialModelPending: rec => bots.initialModelPending(rec),
-    botKickoffAllowed: rec => bots.allowsKickoff(rec),
-    botRequestQueue: (threadId, ref) => bots.requestQueue(threadId, ref),
-    botTaskQueue: (threadId, ref) => bots.taskQueue(threadId, ref),
-    botTaskRosterActive: box ? undefined : rec => bots.taskRosterActive(rec),
-    botGroupQueue: (threadId, ref) => bots.groupQueue(threadId, ref),
-    ...(box ? {} : { botFolderRefusal: (cwd, id) => bots.folderRefusal(cwd, id), pendingBotPrivacy: id => bots.pendingPrivateThread(id) }),
+    ...botsBridge.runnerHooks(),
     ...runnerVaultHooks(memoryVault, {
       on: () => vaultOn(),
       home: os.homedir(),
@@ -878,7 +784,7 @@ async function main(): Promise<void> {
       // An experiment switched (virtualRunners' Runs on entries): the sidebar's watch catches up.
       if (n.method === 'settings.updated') {
         sync.refreshIndex();
-        runner.releaseHeldBotKickoffs();
+        botsBridge.settingsChanged();
       }
     },
     poolIds: () => runner.listPools().pools.map((p) => p.id),
@@ -904,10 +810,7 @@ async function main(): Promise<void> {
         // A review the old runner couldn't start (runner/lab-review.ts),
         // after the resume, which it would otherwise turn away.
         runner.startOwedReviews(threadId);
-        bots.reconcileRequests(threadId);
-        bots.reconcileTasks(threadId);
-        bots.reconcileGroups();
-        runner.releaseBotKickoff(threadId);
+        botsBridge.adopted(threadId);
         // It may have finished on the old runner while a thread waiting on
         // it had already come across. After its own carry-ons, which are
         // new work, so a finish they replace doesn't count.
@@ -924,11 +827,7 @@ async function main(): Promise<void> {
     projectWaitReport: (thread, turnId) => runner.coordinators?.reportPeerTurn(thread, turnId),
     onChange: () => {
       publishUpdates();
-      bots.reconcileGroups();
-      if (!box) bots.recoverChiefCreationResults(error => log.warn('could not recover a Chief creation result', { error: String(error) }));
-      if (!box) bots.recoverMemoryMoves(error => log.warn('could not complete a memory move', { error: String(error) }));
-      bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
-      runner.releaseHeldBotKickoffs();
+      botsBridge.peersChanged(log);
     },
     sweep: async (pid) => {
       const theirs = new ProcessRegistry(paths.run(cfg.home), log, drainChildrenName(pid));
@@ -954,16 +853,9 @@ async function main(): Promise<void> {
     tasksOn: () => taskStore.on(),
     projectTaskLines: (projectId) => taskLines(taskStore.list({ projectId }), projects.find(projectId)?.title ?? projectId) });
   runner.coordinators = coordinators;
-  if (!box) bots.recoverCreations(error => log.warn('could not publish a reserved Bot creation', { error: String(error) }));
-  if (!box) bots.recoverMemoryMoves(error => log.warn('could not complete a memory move', { error: String(error) }));
+  botsBridge.recoverBeforeStart(log);
   runner.start({ skip: kept, deferBackground: true });
-  if (!box) {
-    bots.recoverChiefCreationResults(error => log.warn('could not recover a Chief creation result', { error: String(error) }));
-    const recoverBotModels = () => bots.recoverInitialModels(error => log.warn('could not complete a Bot model selection', { error: String(error) }));
-    recoverBotModels();
-    runner.onNotification(note => { if (note.method === 'accounts.updated') recoverBotModels(); });
-  }
-  if (!box) bots.startRequests();
+  botsBridge.recoverAfterStart(log);
   // App-restart watches with words from before ceilings: bound now.
   appRestarts.bindOldCeilings((id) => (runner.has(id) ? runner.authoritySaved(id).mode : undefined));
   // Threads handed over while it connected, now that start has run. As
@@ -1031,8 +923,7 @@ async function main(): Promise<void> {
   let screenRpc: ScreenRpc | undefined;
   scheduler = new Scheduler({
     runner,
-    botSchedules: { targets: () => bots.scheduledTargets(), protect: elapsed => bots.protectScheduleData(elapsed),
-      supportsIntervals: () => bots.elapsedSchedulesAvailable() },
+    botSchedules: botsBridge.schedulerHooks(),
     home: cfg.home,
     clock: realClock,
     log,
@@ -1160,19 +1051,15 @@ async function main(): Promise<void> {
     scrubber.known.add(box.secrets.boxKey);
     scrubber.known.add(box.secrets.threadKey);
   }
-  if (!box && !draining) {
-    const askCodex = codexAsker({ codexBinary: () => updates.codexBinary(), registry });
-    const cwd = cliDir(cfg.home);
-    const timeoutMs = 60_000;
-    bots.startReviews({
-      clock: realClock, redact: scrubber.strict, privateFolder: folder => models.isPrivateFolder(folder),
-      askers: {
-        claude: ({ prompt, ...req }) => askCli({ ...req, user: prompt, cwd, timeoutMs, claudePath: cfg.claudePath, registry }),
-        codex: ({ prompt, ...req }) => askCodex({ ...req, user: prompt, cwd, timeoutMs }),
-      },
-      onError: threadId => log.warn('Bot memory review could not finish', { threadId }),
-    });
-  }
+  botsBridge.startReviews({
+    codexBinary: () => updates.codexBinary(),
+    claudePath: cfg.claudePath,
+    registry,
+    models,
+    redact: scrubber.strict,
+    clock: realClock,
+    log,
+  });
   // A box whose key the backend turns down has been superseded by a newer
   // box for its thread: it stops its CLI and exits, so the provider's
   // machine stops (docs/protocol/boxes.md, "Box mode"). `stop` is made further
@@ -1366,10 +1253,7 @@ async function main(): Promise<void> {
   // Off with followMain, like the rest of following main.
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
   let remoteFixer: RemoteUpdateFixer | undefined;
-  const privateBotThread = (id: string) => runner.privateBotOf(id) ?? peers.find(id)?.privateBotId;
-  const requireMirrorThread = (id: string) => {
-    if (privateBotThread(id)) throw new RpcError(ErrorCode.threadNotFound, `Thread not found: ${id}`);
-  };
+  const requireMirrorThread = (id: string) => botsBridge.requireMirrorThread(id);
   const sync: ConvexSync = new ConvexSync({
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
     use: new ConvexUseTally({ home: cfg.home }),
@@ -1389,31 +1273,12 @@ async function main(): Promise<void> {
     // A thread past a move's switch is the other runner's: never written
     // from here again (runner/moves.ts).
     runner: {
-      onNotification: (fn) =>
-        runner.onNotification((n) => {
-          // A thread.updated names its thread inside `thread`, the rest by threadId.
-          const p = n.params as { threadId?: unknown; thread?: { id?: unknown } } | undefined;
-          const id = p?.threadId ?? p?.thread?.id;
-          if ((n.method === 'thread.deleted' && n.params.privateBotId) || (n.method === 'thread.updated' && n.params.thread.privateBotId) ||
-              (typeof id === 'string' && privateBotThread(id))) return;
-          // Its delete still goes through: sync forgets the thread as
-          // sent then, rather than removing the other runner's row.
-          if (typeof id === 'string' && movesRef?.gone(id) && n.method !== 'thread.deleted') return;
-          fn(n);
-        }),
-      list: (include) => runner.list(include).filter((t) => !t.privateBotId && !movesRef?.gone(t.id)),
-      ids: () => runner.listedIds().filter((id) => !privateBotThread(id) && !movesRef?.gone(id)),
-      listShared: () => runner.sharedSummaries().filter((t) => !t.privateBotId && !movesRef?.gone(t.id)),
-      isPrivate: (id) => Boolean(privateBotThread(id)),
-      get: (id) => { requireMirrorThread(id); return runner.get(id); },
-      peek: (id) => { requireMirrorThread(id); return runner.peek(id); },
-      events: (id, o) => { requireMirrorThread(id); return runner.events(id, o); },
-      cuts: (id) => { requireMirrorThread(id); return runner.cuts(id); },
+      ...botsBridge.mirrorHooks(),
       ...(box
         ? {}
         : {
             listProjects: () => projects.list({ archived: true }),
-            listSchedules: () => scheduler.list().filter(schedule => !schedule.threadId || !privateBotThread(schedule.threadId)),
+            listSchedules: () => scheduler.list().filter(schedule => botsBridge.mirrorScheduleVisible(schedule.threadId)),
             listAccounts: () => runner.hello().accounts,
             listPools: () => runner.listPools(),
             defaults: () => {
@@ -1428,21 +1293,15 @@ async function main(): Promise<void> {
               };
             },
           }),
-      buttons: (id) => { requireMirrorThread(id); return runner.listButtons(id).buttons; },
     },
     // The phone's commands, through the same methods the app's RPCs use,
     // on whichever runner has the thread.
     ...(box ? {} : {
-      botWorkspace: (scrub: (text: string) => string, excluded?: ReadonlySet<string>) => {
-        if (!bots.devicesAvailable()) return null;
-        const workspace = bots.devices().snapshot(scrub, excluded);
-        return workspace.profiles.length ? workspace : null;
-      },
+      botWorkspace: (scrub: (text: string) => string, excluded?: ReadonlySet<string>) => botsBridge.workspaceSnapshot(scrub, excluded),
     }),
     commands: {
       ...phoneCommands(runner, peers, requireMirrorThread),
-      botProfileEdit: (input, scrub) => bots.devices().edit(input, scrub),
-      botDeviceAction: (input, scrub) => bots.applyDeviceAction(input, scrub),
+      ...botsBridge.deviceCommands(),
       // A schedule's own runner gets its command, so the scheduler here is its.
       // Mike's, from his phone: resuming lifts a schedule's ceiling, as from the
       // app (schedules.ts, "Ceilings").
@@ -1776,8 +1635,8 @@ async function main(): Promise<void> {
   const agentArchive = new AgentArchive({
     home: cfg.home,
     log,
-    on: () => experimentOn(cfg.home, ARCHIVE_EXPERIMENT) && !bots.hasPrivateBots(),
-    records: () => [...runner.threads.values()].filter(({ rec }) => !runner.privateBotOf(rec.id)).map(t => t.rec),
+    on: () => experimentOn(cfg.home, ARCHIVE_EXPERIMENT) && !botsBridge.hasPrivateBots(),
+    records: () => botsBridge.archiveRecords(),
     projectTitles: () => new Map(projects.list({ archived: true }).map((p) => [p.id, p.title])),
     runnerName: () => cfg.sync.name ?? os.hostname(),
     loginDirs: () => accounts.list(),
@@ -1977,38 +1836,7 @@ async function main(): Promise<void> {
     }),
     ...archiveMethods(agentArchive),
   };
-  Object.assign(methods, bots.methods, botScheduleMethods(scheduler, () => bots.botSchedulesAvailable(), () => bots.scheduledTargets()));
-  Object.assign(methods, {
-    'drain.bots.request': acceptKeptBotRequest(() => bots.requests(), peers.call.bind(peers)),
-    'drain.bots.remember': botMethod(keptRemember, ({ threadId, turnId, input }) => bots.rememberFromTurn(threadId, turnId, input, true)),
-  });
-  Object.assign(methods, { 'drain.bots.delegate': (input: Record<string, unknown>) => {
-    const parsed = keptGroupCall.safeParse(input);
-    if (!parsed.success) throw new RpcError(ErrorCode.badParams, 'Invalid saved Group call.');
-    const { threadId, turnId, operationId, members, note } = parsed.data;
-    if (!peers.owns(threadId)) throw new RpcError(ErrorCode.notAllowed, 'That Thread is not kept by a draining Runner.');
-    const rec = runner.store.load(threadId);
-    if (!rec) throw new RpcError(ErrorCode.threadNotFound, 'The saved Group Thread is unavailable.');
-    return bots.groups().delegateKept(rec, turnId, operationId, members, note);
-  } });
-  methods['bots.status'] = () => ({
-    ...bots.status(),
-    rosterOperations: !box && !draining && supervisorGuardsBotData(cfg.home, BOT_ERASE_FORMAT),
-    managedMemoryRestore: bots.managedMemoryRestoreAvailable(),
-  });
-  Object.assign(methods, {
-    'bots.memory.backups': () => bots.listMemoryBackups(),
-    'bots.memory.createBackup': botMethod(backupMemoryCreateInput, input => bots.createMemoryBackup(input)),
-    'bots.memory.backupNotes': botMethod(backupMemoryPreviewInput, input => bots.previewMemoryBackup(input)),
-    'bots.memory.recoverFromBackup': botMethod(backupMemoryRestoreInput, input => bots.recoverMemoryFromBackup(input)),
-  });
-  const updateSettings = methods['settings.update'];
-  methods['settings.update'] = p => {
-    if ((p.experiments as Record<string, unknown> | undefined)?.[ARCHIVE_EXPERIMENT] === true && bots.hasPrivateBots()) {
-      throw new RpcError(ErrorCode.notAllowed, 'Agent Archive reads CLI transcripts and is unavailable while this Runner stores private Bots.');
-    }
-    return updateSettings(p);
-  };
+  botsBridge.registerMethods(methods, scheduler);
   const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
   const readArtifactFile = (filePath: string, expectedDigest?: string): { bytes: Buffer; digest: string } => {
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
@@ -2709,7 +2537,7 @@ async function main(): Promise<void> {
     log,
     clis: updates,
     methods,
-    botProfilePanel: bots.profilePanelControl(scheduler),
+    botProfilePanel: botsBridge.profilePanelControl(scheduler),
     remote: peers,
     relay,
     virtualStart: (p) => virtualRunners.start(p),
@@ -2889,8 +2717,7 @@ async function main(): Promise<void> {
   const stop = async (signal: string, opts?: { save?: boolean }) => {
     if (stopping) return;
     stopping = true;
-    bots.stopReviews();
-    bots.stopRequests();
+    botsBridge.stop();
     const drainGone = draining && drainFileWritten && !fs.existsSync(drainFile(cfg.home, process.pid));
     const save = opts?.save !== false && !drainGone;
     // Leaving after an uncaught error: this process may be half way through
@@ -3081,7 +2908,7 @@ async function main(): Promise<void> {
         callerOf: (sock) => threadOfSocket(sock, { registry, known: (id) => runner.has(id), log, own, keyOf: (id) => makeThreadKey(token, id) }),
         methods: {
           ...scheduledSendMethods(runner),
-          'drain.bots.authorizeRequest': botRequestHandover.authorize,
+          'drain.bots.authorizeRequest': botsBridge.authorizeRequest,
           'drain.hello': () => {
             primaryHeard = true;
             // After this answer, so the primary has subscribed first.
