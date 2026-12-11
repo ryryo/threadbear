@@ -164,6 +164,7 @@ test('check.sh --part runs just the Linux steps or just the Mac ones, which toge
     };
     const copy = (rel: string, mode?: number) => put(rel, fs.readFileSync(path.join(repo, rel), 'utf8'), mode);
     copy('check.sh', 0o755);
+    copy('scripts/fork-checks.sh');
     copy('scripts/check-remote.sh', 0o755);
     copy('runner/scripts/find-node.sh');
     copy('scripts/limit-step.mjs');
