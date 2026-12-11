@@ -1,7 +1,7 @@
 // The Bot-specific threadbear MCP tools, kept out of the upstream tool
 // assembly so release bring-ins meet one narrow seam instead of this file's
 // implementation details.
-import { tool, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { tool, type createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { PermissionMode } from '../protocol.ts';
 import type { Authority } from '../access.ts';
@@ -67,7 +67,9 @@ export type BotMcpContext = {
 // The Bot tools in the same position and with the same schemas, approval
 // cards and result text as when they were assembled inline. `handle` above
 // intentionally shares the general tools' cancellation and error shape.
-export function botMcpTools(ctx: BotMcpContext): SdkMcpToolDefinition<any>[] {
+type SdkMcpTools = NonNullable<Parameters<typeof createSdkMcpServer>[0]['tools']>;
+
+export function botMcpTools(ctx: BotMcpContext): SdkMcpTools {
   const { selfId } = ctx;
   const botRequests = ctx.bots?.requests;
   const botMemory = ctx.bots?.memory;
