@@ -56,7 +56,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [bots.md](protocol/bots.md) | Bot conversations, Memory in a Bot or Group conversation, Bot memory update notifications, Creation with an initial conversation, Bot memory review and visibility, Requests between Bot conversations, Background Bot tasks, Teams and Chiefs, Groups and rounds, Scheduled Bot work, Connected devices, Managed note backups |
 | [browser-control.md](protocol/browser-control.md) | Direct control of embedded Browser tabs, Browser site and OS permissions, Browser HTTP authentication, Transient highlight and ref legend (OBS-06 draft), Page comments in a message, Page annotation drawings in drafts |
-| [outside.md](protocol/outside.md) | Outside content, The hold's states |
+| [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
 | [trust-shared.md](protocol/trust-shared.md) | What a trusted patch shares |
 <!-- /sections -->
 

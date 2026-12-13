@@ -46,6 +46,7 @@ pub mod juice;
 pub mod keyboard;
 pub mod librarian;
 pub mod link_marks;
+pub mod live_pages;
 pub mod local_files;
 #[cfg(windows)]
 mod local_path;
@@ -59,6 +60,7 @@ pub mod navigation;
 pub mod navigation_swipe;
 pub mod nested;
 pub mod new_thread;
+pub mod new_thread_stats;
 pub mod older_pages;
 pub mod open_anything;
 pub mod open_policy;

@@ -11,6 +11,7 @@ pub enum SettingsSection {
     NewThreads,
     Usage,
     Sleep,
+    Emails,
     Quitting,
     Updates,
     Appearance,
@@ -26,6 +27,7 @@ pub enum SettingsSection {
     PrivateFolders,
     Pools,
     Plugins,
+    Connectors,
     DefaultRunner,
     Runners,
     RunnerVersion,
@@ -38,10 +40,11 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::NewThreads,
         Self::Usage,
         Self::Sleep,
+        Self::Emails,
         Self::Quitting,
         Self::Updates,
         Self::Appearance,
@@ -57,6 +60,7 @@ impl SettingsSection {
         Self::PrivateFolders,
         Self::Pools,
         Self::Plugins,
+        Self::Connectors,
         Self::DefaultRunner,
         Self::Runners,
         Self::RunnerVersion,
@@ -71,9 +75,12 @@ impl SettingsSection {
     /// The tab's script/link name (matches `settings_window::Tab::name`).
     pub const fn tab_name(self) -> &'static str {
         match self {
-            Self::NewThreads | Self::Usage | Self::Sleep | Self::Quitting | Self::Updates => {
-                "general"
-            }
+            Self::NewThreads
+            | Self::Usage
+            | Self::Sleep
+            | Self::Emails
+            | Self::Quitting
+            | Self::Updates => "general",
             Self::Appearance | Self::Panels | Self::MessageBox => "appearance",
             Self::Notifications | Self::QuietInbox => "notifications",
             Self::Keyboard => "keyboard",
@@ -82,6 +89,7 @@ impl SettingsSection {
             Self::SmallJobs | Self::PrivateFolders => "models",
             Self::Pools => "pools",
             Self::Plugins => "plugins",
+            Self::Connectors => "connectors",
             Self::DefaultRunner | Self::Runners | Self::RunnerVersion => "runners",
             Self::DevicesAdd | Self::DevicesPaired | Self::FullSync => "devices",
             Self::Experiments | Self::ActivityLog | Self::WebRuntime => "advanced",
@@ -93,6 +101,7 @@ impl SettingsSection {
             Self::NewThreads => "New threads",
             Self::Usage => "Usage",
             Self::Sleep => "Sleep",
+            Self::Emails => "Emails",
             Self::Quitting => "Quitting",
             Self::Updates => "Updates from Mike",
             Self::Appearance => "Appearance",
@@ -108,6 +117,7 @@ impl SettingsSection {
             Self::PrivateFolders => "Private folders",
             Self::Pools => "Pools",
             Self::Plugins => "Plugins",
+            Self::Connectors => "Connectors",
             Self::DefaultRunner => "Default runner",
             Self::Runners => "Runners",
             Self::RunnerVersion => "Runner",
@@ -129,6 +139,9 @@ impl SettingsSection {
                 "general usage spare week unused quota weekly fable sonnet opus limits model reset"
             }
             Self::Sleep => "general sleep keep mac awake caffeinate power working idle",
+            Self::Emails => {
+                "general emails mail hold held auto outside content prompt injection safety send post ask first"
+            }
             Self::Quitting => "general quitting ask before quitting quit confirm cmd+q close app",
             Self::Updates => "general updates from mike bring them in releases fork upstream",
             Self::Appearance => {
@@ -154,7 +167,7 @@ impl SettingsSection {
                 "code review lab reviewers panel every change big risky changes codex gemini claude grok opencode"
             }
             Self::PullRequests => {
-                "code review pull requests pr github auto-fix wand watch comments failing checks ci merge conflict"
+                "code review pull requests pr github auto-fix wand watch comments failing checks ci merge conflict repos repositories owner organisation organization also never allow exclude"
             }
             Self::SmallJobs => {
                 "models small jobs run on titles librarian haiku pool provider order"
@@ -164,8 +177,13 @@ impl SettingsSection {
             }
             Self::Pools => "pools accounts logins rotation failover backup claude codex",
             Self::Plugins => "plugins agent plugins mcp skills folders extensions",
+            Self::Connectors => {
+                "connectors gateway services signed in sign out connect plugbear notion sentry gmail"
+            }
             Self::DefaultRunner => "runners default runner new threads start on machine this mac",
-            Self::Runners => "runners machines order online remote sync",
+            Self::Runners => {
+                "runners machines order online offline remote sync cpu memory disk screen logins uptime build"
+            }
             Self::RunnerVersion => "runners runner version daemon background update",
             Self::DevicesAdd => {
                 "phone browser devices add pair iphone qr code website open signed in"

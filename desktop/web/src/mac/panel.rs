@@ -36,6 +36,10 @@ use super::host::{
 use crate::panel_rules::{
     browse, browser_popup, popup, site, Browse, BrowserPopup, Event, Kind, LeaveGate, Popup,
 };
+use crate::panel_rules::{
+    browse, browser_popup, grants, popup, site, Browse, BrowserPopup, Event, Kind, LeaveGate, Popup,
+    LOOPBACK_NETWORK,
+};
 use cef::*;
 use futures::channel::{mpsc, oneshot};
 use serde_json::{json, Value as Json};
@@ -121,6 +125,9 @@ pub(crate) struct Shared {
     /// context. A permission lease is scoped to this exact binding.
     profile_instance: u64,
     direct_input: AtomicU64,
+    /// The Convex dashboard of a local deployment: it may reach this Mac's
+    /// own address (panel_rules::grants).
+    local_convex: bool,
     can_go_back: AtomicBool,
     can_go_forward: AtomicBool,
     loading: AtomicBool,
@@ -305,11 +312,17 @@ fn context_for(
             Some(profile) => Some(profile.context()),
             None => browser_context(),
         },
+        Kind::Convex { local: true, .. } => local_convex_context(),
         Kind::Convex { .. } => convex_context(),
         Kind::Preview(_) => super::sealed::context(),
     };
     if context.is_none() && matches!(kind, Kind::Browser | Kind::Preview(_)) {
         return Err("the sealed pages' context isn't there".into());
+    }
+    // Never Chromium's shared context, which is kept on disk: the page
+    // gets a deploy key, and a local one's leave to reach this Mac.
+    if context.is_none() && matches!(kind, Kind::Convex { .. }) {
+        return Err("the Convex dashboards' context isn't there".into());
     }
     if matches!(kind, Kind::Preview(p) if p.scripts) && !super::sealed::all_rules() {
         return Err("the web runtime couldn't keep a page with scripts off the network here, so it isn't run".into());
@@ -377,7 +390,11 @@ fn panel_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, Client) 
                 file_picker,
                 PanelFocus::new(shared.clone()),
                 PanelFind::new(shared.clone()),
-                browser_permission_cef::handler(shared.clone()),
+                if matches!(kind, Kind::Browser) {
+                    browser_permission_cef::handler(shared.clone())
+                } else {
+                    PanelPermissions::new(shared.clone())
+                },
             );
             (settings, client)
         }
@@ -387,6 +404,7 @@ fn panel_client(kind: &Kind, shared: &Arc<Shared>) -> (BrowserSettings, Client) 
 pub(crate) fn release_contexts() {
     BROWSER_CONTEXT.take();
     CONVEX_CONTEXT.take();
+    LOCAL_CONVEX_CONTEXT.take();
 }
 
 /// Content-free popup counts for the automation dump.
@@ -554,6 +572,28 @@ impl Drop for OwnedJob {
     }
 }
 
+thread_local! {
+    /// The local deployments' dashboards' context, kept apart from the cloud
+    /// ones': Chromium remembers a permission for a site in its context, and
+    /// only these pages may reach this Mac's own address.
+    static LOCAL_CONVEX_CONTEXT: RefCell<Option<RequestContext>> = const { RefCell::new(None) };
+}
+
+fn local_convex_context() -> Option<RequestContext> {
+    LOCAL_CONVEX_CONTEXT.with(|c| {
+        if c.borrow().is_none() {
+            *c.borrow_mut() =
+                request_context_create_context(Some(&RequestContextSettings::default()), None);
+        }
+        c.borrow().clone()
+    })
+}
+
+const _: () = assert!(
+    LOOPBACK_NETWORK
+        == sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_LOOPBACK_NETWORK as u32
+);
+
 pub struct PanelPage {
     environment: environment::Environment,
     browser: Browser,
@@ -654,6 +694,7 @@ impl PanelPage {
                 .map(|profile| profile.lease().instance().get())
                 .unwrap_or(0),
             direct_input: AtomicU64::new(u64::MAX),
+            local_convex: matches!(kind, Kind::Convex { local: true, .. }),
             can_go_back: AtomicBool::new(false),
             can_go_forward: AtomicBool::new(false),
             loading: AtomicBool::new(true),
@@ -817,7 +858,10 @@ impl PanelPage {
             }
             return Ok((page, rx));
         }
-        if let Kind::Convex { credentials_script } = kind {
+        if let Kind::Convex {
+            credentials_script, ..
+        } = kind
+        {
             // In every frame from the start, as a WKUserScript at document
             // start; the script itself only answers on the dashboard's origin
             // and only the page's own request.
@@ -942,6 +986,12 @@ impl PanelPage {
 
     pub fn loads(&self) -> u32 {
         self.shared.loads.load(Ordering::Acquire)
+    }
+
+    /// Whether the page may talk to this Mac's own address: only a local
+    /// deployment's Convex dashboard (panel_rules::grants).
+    pub fn reaches_this_mac(&self) -> bool {
+        self.shared.local_convex
     }
 
     pub fn title(&self) -> String {
@@ -2334,6 +2384,9 @@ wrap_client! {
     }
 
     impl Client {
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.permissions.clone())
+        }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(self.requests.clone())
         }
@@ -2523,6 +2576,37 @@ wrap_request_handler! {
             if let Some(files) = self.shared.files.get() {
                 let _ = files.renderer_gone();
             }
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct PanelPermissions {
+        shared: Arc<Shared>,
+    }
+
+    impl PermissionHandler {
+        // What a page asks Chromium's leave for. One thing is granted, a
+        // local deployment's Convex dashboard reaching this Mac's own
+        // address (panel_rules::grants); the rest is left unanswered, which
+        // in a view like this one (Alloy) Chromium takes as no.
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> c_int {
+            let origin = requesting_origin.map(|o| o.to_string()).unwrap_or_default();
+            let (true, Some(callback)) = (
+                grants(self.shared.local_convex, &origin, &self.shared.home(), requested_permissions),
+                callback,
+            ) else {
+                return 0;
+            };
+            callback.cont(PermissionRequestResult::ACCEPT);
+            1
         }
     }
 }

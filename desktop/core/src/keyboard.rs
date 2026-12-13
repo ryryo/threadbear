@@ -63,11 +63,14 @@ pub fn search_prompt() -> &'static str {
 pub fn group(command: ShortcutCommand) -> Group {
     use ShortcutCommand::*;
     match command {
-        NewThread | Archive | Hibernate | Stop | CopyTranscript | AttachFiles => Group::Threads,
+        NewThread | NewTab | Archive | Hibernate | Stop | CopyTranscript | AttachFiles => {
+            Group::Threads
+        }
         FindInThread => Group::Edit,
         Back | Forward | NextInboxThread | OpenAnything | OpenAnythingAlso
         | OpenAnythingPalette | FocusMessageBox | ShowInbox | ShowScheduled | ShowProjects
-        | ShowLibrarian | ShowRecipes | ShowHibernating | ShowArchived | Settings => Group::Go,
+        | ShowLibrarian | ShowRecipes | ShowLivePages | ShowHibernating | ShowArchived
+        | Settings => Group::Go,
         ZoomIn | ZoomOut | ActualSize | ToggleThreads | TogglePanels | ToggleTerminal
         | ToggleTerminalAlso | ToggleThreadsAlso | ResetPanelLayout | CollapseThreads
         | ToggleSidebarPanels => Group::View,
@@ -539,6 +542,7 @@ mod tests {
             titles(Group::Threads),
             [
                 "New Thread",
+                "New Tab",
                 "Archive",
                 "Hibernate",
                 "Stop",
