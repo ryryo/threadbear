@@ -1525,7 +1525,7 @@ impl SidePane {
         if core::folder_panel_path(&from).is_none() {
             cx.defer(move |cx| {
                 app.update(cx, |app, cx| {
-                    app.open_preview_panel(&path, Some(name), None, false, &thread, cx)
+                    app.open_preview_panel(&path, Some(name), None, false, Some(&from), &thread, cx)
                 });
             });
             return;
@@ -2238,10 +2238,19 @@ impl SidePane {
         }
         // Opening a file from a folder gives it its own home tab.
         if let Some(app) = self.app.upgrade() {
+            let preferred = preview.from.clone();
             let thread = thread.clone();
             cx.defer(move |cx| {
                 app.update(cx, |app, cx| {
-                    app.open_preview_panel(&path, Some(name), None, false, &thread, cx)
+                    app.open_preview_panel(
+                        &path,
+                        Some(name),
+                        None,
+                        false,
+                        Some(&preferred),
+                        &thread,
+                        cx,
+                    )
                 });
             });
         }
@@ -3374,10 +3383,13 @@ impl Render for FolderPanelView {
 
 impl Threadbear {
     /// Opens a folder as a normal dock panel in the thread's right group.
+    /// Upstream's `preferred_section` chooses a sibling group there; this
+    /// copy's owner-aware home group already holds sections and previews together.
     pub(crate) fn open_folder_panel(
         &mut self,
         path: &str,
         title: Option<String>,
+        _preferred_section: Option<&str>,
         thread: &ThreadSummary,
         cx: &mut Context<Self>,
     ) {

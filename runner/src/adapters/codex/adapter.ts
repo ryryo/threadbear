@@ -844,7 +844,7 @@ export class CodexSession implements AgentSession {
     // below for the thread's own config, as the owner may have turned one
     // off meanwhile.
     const coordinator = opts.coordinator?.role === 'coordinator';
-    this.deps.mcpServers?.({ coordinator });
+    this.deps.mcpServers?.({ coordinator, threadId: opts.threadId });
     const home = await this.hooks.readyHome(opts.account);
     await this.proc.start();
     if (this.state !== 'starting') {
@@ -853,7 +853,6 @@ export class CodexSession implements AgentSession {
       await this.proc.close();
       return;
     }
-    const coordinator = opts.coordinator?.role === 'coordinator';
     const supplied = mcpServerConfig(this.deps.mcpServers?.({ coordinator, threadId: opts.threadId }));
     const lockdown = coordinator ? coordinatorMcpOff(await this.configuredMcpServers(opts.cwd), 'mcp_servers.agent-archive.command' in supplied) : {};
     const keepArchive = coordinator && 'mcp_servers.agent-archive.enabled_tools' in lockdown;

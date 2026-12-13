@@ -4241,7 +4241,7 @@ pub(crate) fn preview_command(
         side.update(cx, |pane, cx| pane.go_forward(&pick, cx));
     } else if let Some(path) = cmd["path"].as_str() {
         app.update(cx, |t, cx| {
-            t.open_preview_panel(path, None, None, false, thread, cx)
+            t.open_preview_panel(path, None, None, false, None, thread, cx)
         });
     } else if let Some(url) = cmd["url"].as_str() {
         side.update(cx, |pane, cx| pane.preview_web_link(url, None, thread, cx));

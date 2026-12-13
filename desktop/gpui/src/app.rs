@@ -1033,7 +1033,15 @@ impl Threadbear {
                     // Only the pane: an agent showing a file never starts its app.
                     // The agent's showing, not Mike's opening: not counted on the
                     // Live pages list (the runner lists what agents show itself).
-                    self.show_preview_panel(&path, Some(item.title), None, false, None, &thread, cx);
+                    self.show_preview_panel(
+                        &path,
+                        Some(item.title),
+                        None,
+                        false,
+                        None,
+                        &thread,
+                        cx,
+                    );
                 } else if let Some(url) = item.url {
                     if crate::reply_links::web_click()
                         == threadbear_core::reply_links::WebLinkAction::Panel
@@ -1045,7 +1053,6 @@ impl Threadbear {
                         crate::open_gate::open_web(&url, cx);
                     }
                 }
-            }
             }
             self.tell_panel_shown(&request, &thread);
             return;

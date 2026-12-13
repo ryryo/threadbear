@@ -156,6 +156,7 @@ fn open_in_pane(page: &LivePage, window: &mut Window, cx: &mut App) {
             Some(page.title.clone()),
             None,
             true,
+            None,
             &thread,
             cx,
         );

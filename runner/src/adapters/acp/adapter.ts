@@ -984,7 +984,7 @@ export class AcpSession implements AgentSession {
     // again below for the session, as the owner may have turned one off
     // while the agent initialized.
     const coordinator = opts.coordinator?.role === 'coordinator';
-    deps.mcpServers?.({ coordinator });
+    deps.mcpServers?.({ coordinator, threadId: opts.threadId });
     this.init = await this.proc.start(initializeTimeoutMs);
     if (this.state !== 'starting') return void (await this.proc.close());
     if (!deps.agent.identifies(this.init)) {

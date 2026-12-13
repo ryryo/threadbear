@@ -190,26 +190,31 @@ test('usage.stats names logins outside the token tally without inventing rows', 
   s.accounts.push({ id: 'gemini-main', provider: 'antigravity', configDir: path.join(s.home, 'gemini') });
   s.accounts.push({ id: 'devin-main', provider: 'devin', configDir: path.join(s.home, 'devin') });
   s.accounts.push({ id: 'grok-main', provider: 'grok', configDir: path.join(s.home, 'grok') });
+  s.accounts.push({ id: 'cursor-main', provider: 'cursor', configDir: path.join(s.home, 'cursor') });
   const tally = s.make();
-  assert.deepEqual(tally.untrackedAccounts(), ['grok-main']);
+  assert.deepEqual(tally.untrackedAccounts(), ['cursor-main']);
   const history = new UsageHistory({ dataDir: s.data, clock: s.clock, log: nullLogger });
   const stats = usageStatsMethods({ tally, history, clock: s.clock })['usage.stats']({}) as { tokens: unknown[]; untracked?: string[] };
-  assert.deepEqual(stats.untracked, ['grok-main']);
+  assert.deepEqual(stats.untracked, ['cursor-main']);
   assert.deepEqual(stats.tokens, [], 'no synthetic zero rows');
 });
 
 test('tally: prompt receipts dedupe across restart and fold once', async () => {
   const s = setup();
+  s.accounts.push({ id: 'devin-main', provider: 'devin', configDir: path.join(s.home, 'devin') });
+  s.accounts.push({ id: 'antigravity-main', provider: 'antigravity', configDir: path.join(s.home, 'gemini') });
   const receipts = new UsageReceipts(s.data);
   const overlapping = new UsageReceipts(s.data);
-  receipts.record('thread-1', 'turn-1', 'claude-a', NOW - 20 * 60_000, [100, 20, 30, 10]);
-  overlapping.record('thread-1', 'turn-1', 'claude-a', NOW - 20 * 60_000, [100, 20, 30, 10]);
+  receipts.record('thread-1', 'turn-1', 'devin-main', NOW - 20 * 60_000, [100, 20, 30, 10]);
+  overlapping.record('thread-1', 'turn-1', 'devin-main', NOW - 20 * 60_000, [100, 20, 30, 10]);
+  receipts.record('thread-1', 'turn-legacy', 'antigravity-main', NOW - 20 * 60_000, [9, 9, 0, 0]);
   const first = s.make();
   await first.pass(); await first.flushed();
-  assert.deepEqual(hoursOf(first, 'claude-a'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]]);
+  assert.deepEqual(hoursOf(first, 'devin-main'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]]);
+  assert.deepEqual(hoursOf(first, 'antigravity-main'), [], 'a disk-tallied login’s old receipt is not counted again');
   const again = s.make();
   await again.pass(); await again.flushed();
-  assert.deepEqual(hoursOf(again, 'claude-a'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]], 'replayed or undeleted receipts do not double count');
+  assert.deepEqual(hoursOf(again, 'devin-main'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]], 'replayed or undeleted receipts do not double count');
 });
 
 test('receipts: disabled readers create no DB, bad paths recover, and age pruning keeps overlap-safe rows', async () => {

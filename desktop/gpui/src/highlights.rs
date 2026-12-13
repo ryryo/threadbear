@@ -1133,7 +1133,7 @@ impl SidePane {
         let (path, thread) = (path.to_owned(), thread.clone());
         cx.defer(move |cx| {
             app.update(cx, |app, cx| {
-                app.open_preview_panel(&path, title, lines, false, &thread, cx)
+                app.open_preview_panel(&path, title, lines, false, None, &thread, cx)
             });
         });
     }

@@ -812,14 +812,7 @@ impl Threadbear {
     pub(crate) fn is_pane_section(panel: &str) -> bool {
         !matches!(
             panel,
-            THREADS
-                | MAIN
-                | USAGE
-                | UPDATES
-                | SETUP
-                | TERMINAL
-                | HOME_PANE_SLOT
-                | TASK_DETAIL
+            THREADS | MAIN | USAGE | UPDATES | SETUP | TERMINAL | HOME_PANE_SLOT | TASK_DETAIL
         ) && crate::thread_panels::pinned_thread(panel).is_none()
             && crate::pinned_panels::pinned(panel).is_none()
             && threadbear_core::pull_requests::panel_url(panel).is_none()

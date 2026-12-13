@@ -99,9 +99,11 @@ impl SettingsWindow {
 
 {}",
             rules::runners_about(orderable),
-            rules::ABOUT.join("
+            rules::ABOUT.join(
+                "
 
-")
+"
+            )
         );
         sections.push(section(
             "settings-runners",

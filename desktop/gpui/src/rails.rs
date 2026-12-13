@@ -739,12 +739,8 @@ impl Threadbear {
             ));
         }
         if self.bots_on() {
-            let mut button = view_button(RailButton::new(
-                "rail-bots",
-                "person.2",
-                "Bots",
-                mode == SidebarMode::Bots,
-            ));
+            let mut button =
+                view_button("rail-bots", "person.2", "Bots", mode == SidebarMode::Bots);
             button.tip = "Bots: assistants with their own settings and notes".into();
             views.push(rail_button(button, |this, _, cx| this.open_bots(cx), cx));
         }
@@ -906,8 +902,11 @@ impl Threadbear {
         .named(threadbear_core::tr!("Settings"), names);
         button.tip = self.shortcut_tip(threadbear_core::tr!("Settings"), ShortcutCommand::Settings);
         if let Some(line) = &connectors_need {
-            button.tip = format!("{}
-{line}", button.tip);
+            button.tip = format!(
+                "{}
+{line}",
+                button.tip
+            );
         }
         button.dot = connectors_need.is_some();
         button.hint = self.shortcut_display(ShortcutCommand::Settings);

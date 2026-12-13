@@ -34,11 +34,8 @@ use super::host::{
     tb_view_set_hidden, tb_view_set_parent, tb_view_watch_input, tb_view_wrap_browser,
 };
 use crate::panel_rules::{
-    browse, browser_popup, popup, site, Browse, BrowserPopup, Event, Kind, LeaveGate, Popup,
-};
-use crate::panel_rules::{
-    browse, browser_popup, grants, popup, site, Browse, BrowserPopup, Event, Kind, LeaveGate, Popup,
-    LOOPBACK_NETWORK,
+    browse, browser_popup, grants, popup, site, Browse, BrowserPopup, Event, Kind, LeaveGate,
+    Popup, LOOPBACK_NETWORK,
 };
 use cef::*;
 use futures::channel::{mpsc, oneshot};
@@ -2416,9 +2413,6 @@ wrap_client! {
         }
         fn find_handler(&self) -> Option<FindHandler> {
             Some(self.find.clone())
-        }
-        fn permission_handler(&self) -> Option<PermissionHandler> {
-            Some(self.permissions.clone())
         }
     }
 }

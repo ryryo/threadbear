@@ -11,7 +11,9 @@
 // tests can pin one.
 use crate::inbox::parse_ms;
 use crate::logins::{provider_title, Account, Pool};
-use crate::new_thread::{account_label, clock, day_name, login_name, percent, pool_providers, reset_day_words};
+use crate::new_thread::{
+    account_label, clock, day_name, login_name, percent, pool_providers, reset_day_words,
+};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday};
 use serde_json::Value;
 use std::collections::HashMap;

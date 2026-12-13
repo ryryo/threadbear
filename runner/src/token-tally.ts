@@ -204,7 +204,14 @@ export class TokenTally {
   rows(since: number): { accountId: string; hours: HourRow[] }[] {
     const merged = new Map<string, Map<number, Counts>>();
     for (const [accountId, m] of this.hours) merged.set(accountId, new Map(m));
+    const providers = new Map(this.accounts().map((account) => [account.id, account.provider]));
     for (const r of this.receipts?.rows(since) ?? []) {
+      const provider = providers.get(r.accountId);
+      // Claude, Codex, OpenCode, Grok and Gemini are already counted from
+      // their transcripts. Their old receipts must not count a second time.
+      // A removed account has no disk tally now, so its receipt can still be
+      // the only surviving record.
+      if (provider !== undefined && ['claude', 'codex', 'opencode', 'grok', 'antigravity'].includes(provider)) continue;
       const hour = Math.floor(r.at / HOUR_MS) * HOUR_MS;
       const m = merged.get(r.accountId) ?? new Map<number, Counts>();
       const cur = m.get(hour) ?? [0, 0, 0, 0];
@@ -232,7 +239,7 @@ export class TokenTally {
 
   // Logins whose provider has no accurate token source the tally can read.
   untrackedAccounts(): string[] {
-    const tracked = new Set(['claude', 'codex', 'opencode', 'antigravity', 'devin']);
+    const tracked = new Set(['claude', 'codex', 'opencode', 'grok', 'antigravity', 'devin']);
     return this.accounts().filter((a) => !tracked.has(a.provider)).map((a) => a.id);
   }
 

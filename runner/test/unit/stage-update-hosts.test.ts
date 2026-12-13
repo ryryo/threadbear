@@ -360,13 +360,8 @@ test('make-bundle.sh public release clears checkout/origin and writes the tag ve
   const calls = path.join(dir, 'calls');
   write(archive, 'fixture');
   // A public release doesn't stage a runtime, even when an archive is named.
-  write(path.join(bins, 'threadbear-gpui'), `#!/bin/sh
-echo "$*" >> '${calls}'
-exit 0
-`, 0o755);
-  write(path.join(bins, 'threadbear-web-helper'), '#!/bin/sh
-exit 0
-', 0o755);
+  write(path.join(bins, 'threadbear-gpui'), `#!/bin/sh\necho "$*" >> '${calls}'\nexit 0\n`, 0o755);
+  write(path.join(bins, 'threadbear-web-helper'), '#!/bin/sh\nexit 0\n', 0o755);
   const r = spawnSync('bash', [MAKE_BUNDLE, bins, bundle], {
     encoding: 'utf8',
     env: {

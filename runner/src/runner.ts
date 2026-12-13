@@ -882,7 +882,7 @@ export type RunnerDeps = {
   accounts: AccountSource;
   // D's UsageStore: live readings go to it, and its changes reach clients.
   usage?: UsageSink;
-  // Durable counts-only ACP prompt receipts (Gemini/Devin), writable through handover.
+  // Durable counts-only Devin prompt receipts, writable through handover.
   tokenReceipts?: UsageReceipts;
   // Which logins are signed out (sign-in-state.ts): told of refused and
   // working turns, and its changes reach clients.
@@ -5049,9 +5049,10 @@ export class Runner {
     // the one the turn ran on, which a move mid-turn has taken off rec. Not
     // after a command the runner answered itself (/status), which ran nothing.
     if (!turn.local) this.limitRecheck?.afterTurn(rt.sessionAccountId ?? rec.accountId);
-    // Gemini/Devin usage exists only on live ACP prompt responses. Write the
-    // durable receipt here: a draining runner must not write token-tally.json.
-    if (!turn.local && r.usage && ((rt.sessionProvider ?? rec.provider) === 'antigravity' || (rt.sessionProvider ?? rec.provider) === 'devin')) {
+    // Devin usage exists only on live ACP prompt responses. Write the durable
+    // receipt here: a draining runner must not write token-tally.json. Grok
+    // and Gemini are read back from their own transcripts instead.
+    if (!turn.local && r.usage && (rt.sessionProvider ?? rec.provider) === 'devin') {
       const n = (key: string) => typeof r.usage?.[key] === 'number' && Number.isFinite(r.usage[key] as number) && (r.usage[key] as number) >= 0 ? r.usage[key] as number : 0;
       const counts: Counts = [n('inputTokens'), n('outputTokens'), n('cacheReadTokens'), n('cacheWriteTokens')];
       if (counts.some((v) => v > 0)) this.tokenReceipts?.record(rec.id, turn.turnId, rt.sessionAccountId ?? rec.accountId ?? '', this.clock.now(), counts);
