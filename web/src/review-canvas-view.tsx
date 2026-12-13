@@ -71,10 +71,10 @@ type CanvasPicture = {
   cardUrl?: string;
 };
 
-export type ShotKey = `${number}:${number}`;
-export const shotKey = (o: number, s: number): ShotKey => `${o}:${s}`;
+type ShotKey = `${number}:${number}`;
+const shotKey = (o: number, s: number): ShotKey => `${o}:${s}`;
 
-export type PlaybackKind = 'clip' | 'sound' | 'page';
+type PlaybackKind = 'clip' | 'sound' | 'page';
 
 export type CanvasSnapshot = {
   stop: number;
@@ -142,7 +142,7 @@ const defaultLabels = {
 };
 type CanvasLabels = typeof defaultLabels;
 
-export type ReviewCanvasViewProps = {
+type ReviewCanvasViewProps = {
   labels?: CanvasLabels;
   review: DesignReview;
   draft: ReviewDraft;
@@ -1449,7 +1449,7 @@ function maxBottom(b: BoardLayout) {
   return b.bounds.y + b.bounds.h;
 }
 
-export function markPlace(board: BoardLayout, review: DesignReview, m: UserMark): { part: Rect; points: Point[] } | undefined {
+function markPlace(board: BoardLayout, review: DesignReview, m: UserMark): { part: Rect; points: Point[] } | undefined {
   const o = review.options.findIndex((x) => x.id === m.optionId);
   const laid = board.options[o]?.shots[m.shot];
   if (!laid) return undefined;

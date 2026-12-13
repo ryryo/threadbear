@@ -43,7 +43,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [updates.md](protocol/updates.md) | Runner updates, Mike's releases, Your changes to the old app, Restarts, App restarts, Handovers, Stopped background work, Stuck background jobs, Background wait loops, Waiting on its own shells, A thread's CLI, Frozen CLIs, A dialog on a Mac's screen |
 | [settings.md](protocol/settings.md) | ACP agents, Settings and models, Standing instructions, Shared memory, Explain, Usage history, Pools |
 | [hibernation.md](protocol/hibernation.md) | Hibernate in words, Or if inbox empties |
-| [threads.md](protocol/threads.md) | Pictures in a message, Videos from the phone, Queued calls, Plan first, Slash commands, Context breakdown, Editing a message, Who started a thread, Who archived a thread, Search, Searching Agent Archive, What Mike last asked, What Mike first asked (taken out), Loose ends, Nested threads, A quiet inbox, Inbox guess, Secrets |
+| [threads.md](protocol/threads.md) | Pictures in a message, Videos from the phone, Queued calls, Plan first, Slash commands, Context breakdown, Editing a message, Who started a thread, Who archived a thread, Search, Asking for a thread, Searching Agent Archive, What Mike last asked, What Mike first asked (taken out), Loose ends, Nested threads, A quiet inbox, Inbox guess, Secrets |
 | [patches.md](protocol/patches.md) | Patches, The Convex panel |
 | [trust.md](protocol/trust.md) | Trusting a repo's patches, What changed, Trusting a folder's Claude Code hooks, Git used for worktrees and deployment |
 | [panels.md](protocol/panels.md) | Highlights, Worktrees, Showing panels, The Browser panel, Named Browser profiles, Browser login popups on macOS, Resetting one Browser origin's site data, Human inspection of a Browser page, Picture in picture of a Browser page, Pull requests, Connectors |
@@ -56,7 +56,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [bots.md](protocol/bots.md) | Bot conversations, Memory in a Bot or Group conversation, Bot memory update notifications, Creation with an initial conversation, Bot memory review and visibility, Requests between Bot conversations, Background Bot tasks, Teams and Chiefs, Groups and rounds, Scheduled Bot work, Connected devices, Managed note backups |
 | [browser-control.md](protocol/browser-control.md) | Direct control of embedded Browser tabs, Browser site and OS permissions, Browser HTTP authentication, Transient highlight and ref legend (OBS-06 draft), Page comments in a message, Page annotation drawings in drafts |
-| [outside.md](protocol/outside.md) | Outside content |
+| [outside.md](protocol/outside.md) | Outside content, The hold's states |
 | [trust-shared.md](protocol/trust-shared.md) | What a trusted patch shares |
 <!-- /sections -->
 

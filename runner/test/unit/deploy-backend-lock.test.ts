@@ -11,10 +11,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
 // @ts-expect-error: the deploy manifest is a built-ins-only JavaScript module.
 import { FUNCTION_PATHS, SITE_PATHS } from '../../scripts/backend-snapshot.mjs';
+import { backendRepo } from '../helpers/backend-repo.ts';
 import { skipOnWindows } from '../helpers/platform.ts';
 
-const repo = path.resolve(import.meta.dirname, '../../..');
-const script = path.join(repo, 'runner/scripts/deploy-backend.mjs');
+const script = path.join(import.meta.dirname, '../../scripts/deploy-backend.mjs');
+const repo = backendRepo();
 
 // The same hashes the script compares (its treeOf).
 function joinHashes(out: string): string {
