@@ -217,6 +217,29 @@ test('tally: prompt receipts dedupe across restart and fold once', async () => {
   assert.deepEqual(hoursOf(again, 'devin-main'), [[H('2026-10-29T10:00:00Z'), 100, 20, 30, 10]], 'replayed or undeleted receipts do not double count');
 });
 
+test('tally: a removed login’s old receipt never counts on top of its surviving disk tally', async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.claudeDir, 'projects', 'proj', 'a.jsonl'), assistant('m1', '2026-10-29T10:05:00Z', { input: 5, output: 5 }) + '\n');
+  const receipts = new UsageReceipts(s.data);
+  receipts.record('thread-1', 'turn-legacy', 'claude-a', NOW - 20 * 60_000, [9, 9, 0, 0]);
+  receipts.record('thread-1', 'turn-early', 'claude-a', Date.parse('2026-10-29T07:40:00Z'), [3, 3, 0, 0]);
+  receipts.record('thread-1', 'turn-other', 'devin-gone', NOW - 20 * 60_000, [7, 7, 0, 0]);
+  const tally = s.make();
+  await tally.pass();
+  assert.deepEqual(hoursOf(tally, 'claude-a'), [[H('2026-10-29T10:00:00Z'), 5, 5, 0, 0]], 'an active disk-tallied login’s receipt is not counted again');
+  // The login goes: its disk tally is kept 92 days, and the receipt must not add to it.
+  s.accounts.splice(0, s.accounts.length);
+  assert.deepEqual(
+    hoursOf(tally, 'claude-a'),
+    [
+      [H('2026-10-29T07:00:00Z'), 3, 3, 0, 0],
+      [H('2026-10-29T10:00:00Z'), 5, 5, 0, 0],
+    ],
+    'a removed login’s receipt never counts on top of its disk tally, but one in an hour the tally never read still counts',
+  );
+  assert.deepEqual(hoursOf(tally, 'devin-gone'), [[H('2026-10-29T10:00:00Z'), 7, 7, 0, 0]], 'one the disk tally never read keeps its receipt as the only record');
+});
+
 test('receipts: disabled readers create no DB, bad paths recover, and age pruning keeps overlap-safe rows', async () => {
   const s = setup();
   const disabled = new TokenTally({ dataDir: s.data, clock: s.clock, log: nullLogger, accounts: () => s.accounts, liveReceipts: false });

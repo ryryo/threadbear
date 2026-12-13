@@ -207,12 +207,15 @@ export class TokenTally {
     const providers = new Map(this.accounts().map((account) => [account.id, account.provider]));
     for (const r of this.receipts?.rows(since) ?? []) {
       const provider = providers.get(r.accountId);
-      // Claude, Codex, OpenCode, Grok and Gemini are already counted from
-      // their transcripts. Their old receipts must not count a second time.
-      // A removed account has no disk tally now, so its receipt can still be
-      // the only surviving record.
-      if (provider !== undefined && ['claude', 'codex', 'opencode', 'grok', 'antigravity'].includes(provider)) continue;
       const hour = Math.floor(r.at / HOUR_MS) * HOUR_MS;
+      // Claude, Codex, OpenCode, Grok and Gemini are counted from their
+      // transcripts now, so a receipt of one still listed is always the
+      // same usage a second time. A removed login's disk tally is kept 92
+      // days, so only the hours it holds are the receipt's again: one it
+      // never read (older than the first read reaches, or a transcript
+      // since deleted) is still the receipt's alone, and must count.
+      if (provider !== undefined && ['claude', 'codex', 'opencode', 'grok', 'antigravity'].includes(provider)) continue;
+      if (this.hours.get(r.accountId)?.has(hour)) continue;
       const m = merged.get(r.accountId) ?? new Map<number, Counts>();
       const cur = m.get(hour) ?? [0, 0, 0, 0];
       m.set(hour, cur.map((n, i) => n + r.counts[i]) as Counts);

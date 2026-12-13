@@ -268,7 +268,9 @@ never for a private folder) choosing from a fixed list. One Mike or an
 agent chose (`projects.setIcon`, `update_project`'s `icon`) is never
 swapped for another by the librarian, but a chosen picture is copied
 again on the hourly look when its file changes (still theirs), and keeps
-its last copy if the file goes.
+its last copy if the file goes. One chosen from a WebP isn't followed:
+the conversion to PNG happens in the app, which the runner can't redo,
+and the copy's hash is the PNG's, never the WebP's.
 
 **No fix threads.** From 30 Oct to 2 Nov 2026 a look could start a thread
 to fix a problem Mike mentioned with his tools. It was removed before going

@@ -1834,7 +1834,7 @@ export class Runner {
     // (a model added on the lab's side) are read.
     const now = this.clock.now();
     const moved = (a: Account) => this.probedWith.has(a.id) && this.adapters[a.provider]?.binaryKey?.() !== this.probedWith.get(a.id);
-    const stale = (a: Account) => this.probed.has(a.id) && !this.modelProbes.has(a.id) && now - (this.probedAt.get(a.id) ?? now) >= MODEL_LIST_REFRESH_MS;
+    const stale = (a: Account) => this.probed.has(a.id) && !this.modelProbes.has(this.modelProbeKey(a)) && now - (this.probedAt.get(a.id) ?? now) >= MODEL_LIST_REFRESH_MS;
     const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a) || stale(a)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id), true);
     const due = new Set(

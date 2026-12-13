@@ -1390,6 +1390,38 @@ test("a login's model list is read again an hour on, so a model the lab adds tur
   assert.equal(calls, 2, 'then not again until the next hour');
 });
 
+test("a model list read still in flight past the hour is not started again", async () => {
+  const h = makeHarness(undefined, {}, { accounts: new FakeAccounts([{ id: 'claude-main', provider: 'claude', title: 'Claude', configDir: '/tmp/claude' }]) });
+  const opus = { id: 'opus', model: 'claude-opus-5-5', title: 'Opus' };
+  let calls = 0;
+  let gate: Promise<void> = Promise.resolve();
+  h.adapter.models = async () => {
+    calls++;
+    await gate;
+    return [opus];
+  };
+  await h.runner.probeModels();
+  assert.equal(calls, 1);
+  // The hour passes with the next read still in flight (a machine asleep
+  // mid-probe): a rescan must wait for it, not start another.
+  let release!: () => void;
+  gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  h.clock.advance(MODEL_LIST_REFRESH_MS);
+  h.runner.rescanAccounts();
+  await tick();
+  assert.equal(calls, 2, 'the hour passing starts one read');
+  h.clock.advance(MODEL_LIST_REFRESH_MS);
+  h.runner.rescanAccounts();
+  await tick();
+  release();
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(calls, 2, 'the read in flight is not duplicated');
+});
+
 test('a CLI that dies mid-turn fails the turn with an error event', () => {
   const h = makeHarness();
   const { thread } = create(h);

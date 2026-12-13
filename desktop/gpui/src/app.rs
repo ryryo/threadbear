@@ -1022,12 +1022,14 @@ impl Threadbear {
                     return;
                 }
             }
-            self.show_requested(
-                &RequestedPanel::Section(requests::HIGHLIGHTS.to_owned()),
-                &RequestedPlace::Usual,
-                &thread,
-                cx,
-            );
+            if item.as_ref().is_none_or(|item| item.url.is_none()) {
+                self.show_requested(
+                    &RequestedPanel::Section(requests::HIGHLIGHTS.to_owned()),
+                    &RequestedPlace::Usual,
+                    &thread,
+                    cx,
+                );
+            }
             if let Some(item) = item {
                 if let Some(path) = item.path {
                     // Only the pane: an agent showing a file never starts its app.

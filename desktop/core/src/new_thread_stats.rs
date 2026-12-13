@@ -460,6 +460,8 @@ fn provider_name_for_account(account_id: &str, logins: &RunnerLogins) -> String 
         "Grok".to_owned()
     } else if account_id.starts_with("antigravity") {
         "Gemini".to_owned()
+    } else if account_id.starts_with("devin") {
+        "Devin".to_owned()
     } else {
         "Other".to_owned()
     }
@@ -1702,5 +1704,17 @@ mod tests {
         assert!(snap.categories.is_empty());
         assert_eq!(snap.calendar_weeks, 12);
         assert_eq!(snap.calendar.len(), 12 * 7);
+    }
+
+    #[test]
+    fn provider_name_falls_back_to_the_account_id_prefix() {
+        let l = logins();
+        assert_eq!(provider_name_for_account("claude-9", &l), "Claude");
+        assert_eq!(provider_name_for_account("codex-9", &l), "Codex");
+        assert_eq!(provider_name_for_account("opencode-9", &l), "OpenCode");
+        assert_eq!(provider_name_for_account("grok-9", &l), "Grok");
+        assert_eq!(provider_name_for_account("antigravity-9", &l), "Gemini");
+        assert_eq!(provider_name_for_account("devin-9", &l), "Devin");
+        assert_eq!(provider_name_for_account("cursor-9", &l), "Other");
     }
 }

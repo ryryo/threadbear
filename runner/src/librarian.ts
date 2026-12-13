@@ -2036,6 +2036,11 @@ export class Librarian {
   private async followChosenIcon(rec: ProjectRecord): Promise<void> {
     const from = rec.icon?.from;
     if (!rec.icon?.image || !from) return;
+    // A WebP choice is converted to PNG in the desktop app and the record's
+    // hash is the PNG's, which the WebP's own hash can never match; the
+    // runner keeps no WebP conversion of its own (checkIcon takes none), so
+    // there is nothing here to follow it with.
+    if (from.toLowerCase().endsWith('.webp')) return;
     const hash = await fileHash(from);
     if (!hash || (hash === rec.icon.hash && (await storedIconOk(rec.icon.image)))) return;
     let image: ImageRef;
