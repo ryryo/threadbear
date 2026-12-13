@@ -226,12 +226,13 @@ export function Worked({ ms, label, children }: { ms?: number; label?: string; c
 
 // The Mac's live working row: pawprint icon and "Bear with me" (or live status).
 export function WorkingLine({ text }: { text?: string }) {
+  const translate = useMessages();
   return (
     <div className="working">
       <span className="work-icon paw" aria-hidden="true">
         <Icon.PawPrint />
       </span>
-      <span>{text || 'Bear with me…'}</span>
+      <span>{text || translate(msg("Working…"))}</span>
     </div>
   );
 }
@@ -450,6 +451,7 @@ function fenceOf(node: unknown): { language?: string; code: string } | undefined
 
 // A fenced code block with the Desktop header bar (language + Copy button).
 function CodeBlock({ language, code, children }: { language?: string; code: string; children: ReactNode }) {
+  const translate = useMessages();
   const [status, setStatus] = useState<'Copied' | "Couldn't copy">();
   const [copying, setCopying] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -473,16 +475,16 @@ function CodeBlock({ language, code, children }: { language?: string; code: stri
   return (
     <div className="code-box">
       <div className="code-head">
-        <span>{language || 'text'}</span>
+        <span>{language || translate(msg("text"))}</span>
         <button
           type="button"
           className={status === 'Copied' ? 'code-copy copied' : status ? 'code-copy failed' : 'code-copy'}
           disabled={copying}
           onClick={() => void copy()}
-          title="Copy code"
+          title={translate(msg("Copy code"))}
         >
           <Icon.Copy />
-          {status ?? 'Copy'}
+          {status === 'Copied' ? translate(msg('Copied')) : status ? translate(msg("Couldn't copy")) : translate(msg('Copy'))}
         </button>
       </div>
       {children}

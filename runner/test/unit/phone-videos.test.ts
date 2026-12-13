@@ -7,7 +7,7 @@ import { call, claimAndFinish, load, memoryBackend, outcome, THREAD_BASICS } fro
 import { copyVideoInto, placeVideoPaths, sniffVideo } from '../../src/media.ts';
 import { pastedImagesInEvent } from '../../src/share-images.ts';
 import { titleFrom } from '../../src/runner/messages.ts';
-import { ConvexSync, PHONE_VIDEOS_API_VERSION, type CommandHost } from '../../src/sync.ts';
+import { ConvexSync, type CommandHost } from '../../src/sync.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { createLogger } from '../../src/log.ts';
 
@@ -16,6 +16,8 @@ const LAPTOP = 'laptop000001';
 const TOKEN = 'phone-token';
 const OTHER_TOKEN = 'other-phone';
 const DAY = 24 * 60 * 60_000;
+// The fixed backend API number that introduced phone videos (convex/version.ts).
+const PHONE_VIDEOS_API_VERSION = 114;
 
 const { sha256 } = load('lib') as { sha256: (s: string) => Promise<string> };
 const sync = load('sync');

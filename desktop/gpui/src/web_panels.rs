@@ -812,7 +812,7 @@ fn sweep(
         // inspector. Only a page that was not placed leaves.
         if stamp != frame && inspector_page == Some(WebPanels::inspector_page(&kept.page)) {
             inspector_left = true;
-       }
+        }
         // A menu opens down and to the right of where it was asked for, about
         // this wide: one reaching the page's column covers it.
         let menu_over = menu_at

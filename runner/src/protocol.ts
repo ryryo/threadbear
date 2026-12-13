@@ -35,7 +35,7 @@ export function isProvider(v: unknown): v is Provider {
 // reads and plans but changes nothing until Mike approves its plan
 // (docs/protocol/threads.md, "Plan first").
 export type PermissionMode = 'full' | 'ask' | 'auto' | 'plan';
-const PERMISSION_MODES: readonly PermissionMode[] = ['full', 'ask', 'auto', 'plan'];
+export const PERMISSION_MODES: readonly PermissionMode[] = ['full', 'ask', 'auto', 'plan'];
 
 // Every place a mode crosses from one process to another checks it with
 // this, so a mode added later can't be dropped by one hop's own list and

@@ -2,6 +2,7 @@
 // (App.tsx) and public shared threads (share.tsx) so both always match the
 // Mac app's look (desktop/gpui/src/rows.rs).
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { msg, useMessages } from 'gt-react';
 import { EditedDrafts, MessageText, Pictures, PlanCard, picturesByRow, ToolRun, Worked, type PageMessage, type Picture } from './messages';
 import { splitEdited } from './draft';
 import { foldedMessage } from './folded-message';
@@ -61,6 +62,7 @@ export function TranscriptRows({
   showTurnDurations = false,
   turnAnchors = false,
 }: TranscriptRowsProps) {
+  const translate = useMessages();
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
   const toggleOpen = (seq: number) =>
     setOpened((was) => {
@@ -137,7 +139,7 @@ export function TranscriptRows({
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
           <div id={anchorId} className="msg msg-card" data-seq={m.seq}>
             {foldBack ? (
-              <button type="button" className="msg-card-head fold-back" onClick={foldBack} title="Fold to one line">
+              <button type="button" className="msg-card-head fold-back" onClick={foldBack} title={translate(msg("Fold to one line"))}>
                 <Icon.Clock />
                 <span>{card.label}</span>
                 <Icon.ChevronDown />
@@ -186,7 +188,7 @@ export function TranscriptRows({
           {m.seq === reviewAt && review ? <ReviewRow review={review} threadPath={threadPath ?? ((id) => `/t/${id}`)} /> : null}
           <div id={anchorId} className="msg msg-card" data-seq={m.seq}>
             {foldBack ? (
-              <button type="button" className="msg-card-head fold-back" onClick={foldBack} title="Fold to one line">
+              <button type="button" className="msg-card-head fold-back" onClick={foldBack} title={translate(msg("Fold to one line"))}>
                 {from.kind === 'agent' ? <Icon.TurnDownRight /> : null}
                 {chip}
                 <Icon.ChevronDown />
@@ -210,7 +212,7 @@ export function TranscriptRows({
       const body = m.text.trim();
       return (
         <div key={m.seq} id={anchorId} className="runner-note" data-seq={m.seq}>
-          <div className="runner-note-head">From Threadbear</div>
+          <div className="runner-note-head">{translate(msg("From Threadbear"))}</div>
           {body ? (
             <div className="runner-note-body">
               <MessageText text={body} pictures={inText} seq={m.seq} rows={messages} threadPath={threadPath} />

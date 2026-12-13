@@ -23,7 +23,7 @@ export const ForkCapability = {
   botWebConversationStart: 'bot.webConversationStart',
 } as const satisfies Record<string, ForkCapability>;
 
-export const UPSTREAM_API_VERSION = 134;
+export const UPSTREAM_API_VERSION = 136;
 
 export type BackendAdvertisement = {
   apiVersion?: unknown;
