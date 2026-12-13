@@ -11,7 +11,7 @@ import { findIcon, imageSize, phonePicture, storeIcon, SYMBOLS } from '../../src
 import { magickCommand, pictureKind, winCommand } from '../../src/images.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
-import { nullLogger } from '../../src/log.ts';
+import { nullLogger, type Logger } from '../../src/log.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 import { skipOnWindows } from '../helpers/platform.ts';
 
@@ -103,7 +103,7 @@ test("finding an icon: the app icon over favicons and logos, never another thing
   assert.ok(SYMBOLS.includes('film') && new Set(SYMBOLS).size === SYMBOLS.length);
 });
 
-function setup(models?: (p: GenerateParams) => ModelResult<string>) {
+function setup(models?: (p: GenerateParams) => ModelResult<string>, log: Logger = nullLogger) {
   const root = tmpDir();
   const home = tmpDir();
   const clock = new FakeClock();
@@ -116,7 +116,7 @@ function setup(models?: (p: GenerateParams) => ModelResult<string>) {
     projects,
     models: models && { generate: async (p: GenerateParams) => (asked.push(p), models(p)) },
     clock,
-    log: nullLogger,
+    log,
     home,
     userHome: root,
   });
@@ -200,6 +200,32 @@ test('a converted PNG keeps the manually selected WebP as its original', async (
     assert.equal(icon?.image?.mediaType, 'image/png');
     assert.equal(icon?.image?.width, 64);
     assert.ok(icon?.image?.path && fs.existsSync(icon.image.path));
+  } finally {
+    s.librarian.stop();
+  }
+});
+
+test("a chosen WebP's converted copy isn't followed: the runner holds no WebP conversion of its own", async () => {
+  const warnings: string[] = [];
+  const log: Logger = { ...nullLogger, warn: (msg: string) => warnings.push(msg) };
+  const s = setup(() => ({ ok: true, value: 'hammer', model: 'haiku' }), log);
+  const project = s.projects.create({ title: 'Pictures', by: 'mike' });
+  const original = path.join(s.root, 'original.webp');
+  const converted = path.join(s.root, 'converted.png');
+  fs.writeFileSync(original, 'webp-one');
+  fs.writeFileSync(converted, png(64, 64));
+  try {
+    const setIcon = projectMethods(s.projects)['projects.setIcon'];
+    await setIcon({ projectId: project.id, path: converted, originalPath: original });
+    const copy = s.projects.list()[0].icon!.image!.path;
+    // The WebP changing can't be followed (its hash is never the PNG's), and
+    // must not warn every sweep either.
+    fs.writeFileSync(original, 'webp-two');
+    warnings.length = 0;
+    await s.settle(ICON_SWEEP_MS);
+    await s.settle(ICON_SWEEP_MS);
+    assert.equal(s.projects.list()[0].icon!.image!.path, copy, 'the converted copy stays');
+    assert.deepEqual(warnings.filter((w) => w.includes('chosen icon')), [], 'no warning on any sweep');
   } finally {
     s.librarian.stop();
   }
