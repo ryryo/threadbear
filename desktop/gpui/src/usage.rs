@@ -1777,11 +1777,7 @@ fn login_row(
             if let Some(spend) = login.spend.as_ref().filter(|spend| spend.has_paid()) {
                 let tip = match (spend.tip.is_empty(), headline_tip) {
                     (false, Some(verdict_tip)) if verdict_tip != spend.tip => {
-                        format!(
-                            "{}
-{}",
-                            spend.tip, verdict_tip
-                        )
+                        format!("{}\n{}", spend.tip, verdict_tip)
                     }
                     (true, Some(verdict_tip)) => verdict_tip.to_owned(),
                     _ => spend.tip.clone(),

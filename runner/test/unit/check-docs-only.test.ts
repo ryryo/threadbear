@@ -64,7 +64,10 @@ function checkout() {
   put('mock-runner/node_modules/.keep', '');
   put('site/scripts/build.mjs', `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(ranLog)}, 'site-build\\n');\n`);
   put('features/verify-pairing.mjs', `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(ranLog)}, 'feature-pairing\\n');\n`);
-  put('features/package.json', JSON.stringify({ scripts: { typecheck: 'true' } }));
+  put('features/check-steps.mjs', '');
+  put('features/package.json', JSON.stringify({
+    scripts: { check: 'node verify-pairing.mjs && node check-steps.mjs', typecheck: 'true' },
+  }));
   put('features/node_modules/.keep', '');
   put('scripts/build-bot-profile-panel.mjs', '');
   put('scripts/build-bot-create-panel.mjs', '');

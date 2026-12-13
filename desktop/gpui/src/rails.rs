@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use threadbear_core::juice;
 use threadbear_core::shortcuts::ShortcutCommand;
+use threadbear_core::tr;
 use threadbear_core::updates::NextVersion;
 
 /// The left bar's width: room for a name under each icon (set when the
@@ -607,6 +608,7 @@ impl Threadbear {
         let views = 2
             + usize::from(self.schedules_supported)
             + 2 * usize::from(self.projects_supported)
+            + usize::from(self.bots_on())
             + usize::from(self.live_pages.on);
         let foot = 3 + usize::from(self.setup_shows_icon());
         (views, foot)
@@ -638,10 +640,10 @@ impl Threadbear {
         let mut button = view_button(
             "rail-threads",
             "bubble.left.and.bubble.right",
-            "Threads",
+            tr!("Threads"),
             mode == SidebarMode::Inbox,
         );
-        button.tip = self.shortcut_tip("Threads", ShortcutCommand::ShowInbox);
+        button.tip = self.shortcut_tip(tr!("Threads"), ShortcutCommand::ShowInbox);
         button.hint = self.shortcut_display(ShortcutCommand::ShowInbox);
         button.badge = Some(inbox_count);
         views.push(rail_button(
@@ -660,10 +662,10 @@ impl Threadbear {
             let mut button = view_button(
                 "rail-scheduled",
                 "clock",
-                "Scheduled",
+                tr!("Scheduled"),
                 mode == SidebarMode::Scheduled,
             );
-            button.tip = self.shortcut_tip("Scheduled", ShortcutCommand::ShowScheduled);
+            button.tip = self.shortcut_tip(tr!("Scheduled"), ShortcutCommand::ShowScheduled);
             button.hint = self.shortcut_display(ShortcutCommand::ShowScheduled);
             button.badge = Some(self.scheduled.active_count());
             views.push(rail_button(
@@ -683,10 +685,10 @@ impl Threadbear {
             let mut button = view_button(
                 "rail-projects",
                 "square.stack.3d.up",
-                "Projects",
+                tr!("Projects"),
                 mode == SidebarMode::Projects,
             );
-            button.tip = self.shortcut_tip("Projects", ShortcutCommand::ShowProjects);
+            button.tip = self.shortcut_tip(tr!("Projects"), ShortcutCommand::ShowProjects);
             button.hint = self.shortcut_display(ShortcutCommand::ShowProjects);
             views.push(rail_button(
                 button,
@@ -704,7 +706,7 @@ impl Threadbear {
             let mut button = view_button(
                 "rail-librarian",
                 "books.vertical",
-                "Librarian",
+                tr!("Librarian"),
                 mode == SidebarMode::Librarian,
             );
             button.tip = if proposals > 0 {
@@ -717,7 +719,7 @@ impl Threadbear {
                     }
                 )
             } else {
-                self.shortcut_tip("Librarian", ShortcutCommand::ShowLibrarian)
+                self.shortcut_tip(tr!("Librarian"), ShortcutCommand::ShowLibrarian)
             };
             button.hint = self.shortcut_display(ShortcutCommand::ShowLibrarian);
             // The look under way and the ones waiting (`pendingCount`); the
@@ -739,9 +741,13 @@ impl Threadbear {
             ));
         }
         if self.bots_on() {
-            let mut button =
-                view_button("rail-bots", "person.2", "Bots", mode == SidebarMode::Bots);
-            button.tip = "Bots: assistants with their own settings and notes".into();
+            let mut button = view_button(
+                "rail-bots",
+                "person.2",
+                tr!("Bots"),
+                mode == SidebarMode::Bots,
+            );
+            button.tip = tr!("Bots: assistants with their own settings and notes").into();
             views.push(rail_button(button, |this, _, cx| this.open_bots(cx), cx));
         }
         // Recipes (recipes.rs): how many are on, plus a blue star when any
@@ -755,7 +761,7 @@ impl Threadbear {
             let mut button = view_button(
                 "rail-recipes",
                 "book",
-                "Recipes",
+                tr!("Recipes"),
                 mode == SidebarMode::Recipes,
             );
             button.tip = if attention > 0 {
@@ -768,7 +774,7 @@ impl Threadbear {
                     }
                 )
             } else {
-                self.shortcut_tip("Recipes", ShortcutCommand::ShowRecipes)
+                self.shortcut_tip(tr!("Recipes"), ShortcutCommand::ShowRecipes)
             };
             button.hint = self.shortcut_display(ShortcutCommand::ShowRecipes);
             button.badge = self
@@ -796,13 +802,10 @@ impl Threadbear {
             let mut button = view_button(
                 "rail-live-pages-page",
                 "macwindow",
-                threadbear_core::live_pages::TITLE,
+                tr!("Live pages"),
                 mode == SidebarMode::LivePages,
             );
-            button.tip = self.shortcut_tip(
-                threadbear_core::live_pages::TITLE,
-                ShortcutCommand::ShowLivePages,
-            );
+            button.tip = self.shortcut_tip(tr!("Live pages"), ShortcutCommand::ShowLivePages);
             button.hint = self.shortcut_display(ShortcutCommand::ShowLivePages);
             button.badge = Some(self.live_pages.pages.len()).filter(|n| *n > 0);
             views.push(rail_button(
@@ -838,10 +841,10 @@ impl Threadbear {
             let mut button = RailButton::new(
                 "rail-setup",
                 "checklist",
-                "Finish setting up",
+                tr!("Finish setting up"),
                 self.activity_panel_showing(shell::SETUP, cx),
             )
-            .named("Setup", names);
+            .named(tr!("Setup"), names);
             button.badge = Some(self.setup_checklist().left());
             foot.push(rail_button(
                 button,
@@ -855,7 +858,7 @@ impl Threadbear {
             self.updates_tooltip(),
             self.activity_panel_showing(shell::UPDATES, cx),
         )
-        .named("Updates", names);
+        .named(tr!("Updates"), names);
         button.dot = self.updates_dot();
         button.quiet_dot = self.updates_quiet_dot();
         button.face = updates_face(self.next_version(), cx);
@@ -874,10 +877,10 @@ impl Threadbear {
         let mut button = RailButton::new(
             "rail-usage",
             "gauge.with.dots.needle.33percent",
-            "Usage",
+            tr!("Usage"),
             usage_shown,
         )
-        .named("Usage", names);
+        .named(tr!("Usage"), names);
         button.face = Some(pot);
         button.tip = tip;
         // A login signed out, or whose sign-in ends within days, or with a
@@ -893,20 +896,11 @@ impl Threadbear {
         // signing in, says which under its name, and opens Settings there.
         let connectors_need =
             threadbear_core::connectors::needs_you_line(self.connectors_panel.status.as_ref());
-        let mut button = RailButton::new(
-            "rail-settings",
-            "gearshape",
-            threadbear_core::tr!("Settings"),
-            false,
-        )
-        .named(threadbear_core::tr!("Settings"), names);
-        button.tip = self.shortcut_tip(threadbear_core::tr!("Settings"), ShortcutCommand::Settings);
+        let mut button = RailButton::new("rail-settings", "gearshape", tr!("Settings"), false)
+            .named(tr!("Settings"), names);
+        button.tip = self.shortcut_tip(tr!("Settings"), ShortcutCommand::Settings);
         if let Some(line) = &connectors_need {
-            button.tip = format!(
-                "{}
-{line}",
-                button.tip
-            );
+            button.tip = format!("{}\n{line}", button.tip);
         }
         button.dot = connectors_need.is_some();
         button.hint = self.shortcut_display(ShortcutCommand::Settings);

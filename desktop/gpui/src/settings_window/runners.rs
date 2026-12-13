@@ -95,15 +95,9 @@ impl SettingsWindow {
                 .into_any_element()
         }));
         let about = format!(
-            "{}
-
-{}",
+            "{}\n\n{}",
             rules::runners_about(orderable),
-            rules::ABOUT.join(
-                "
-
-"
-            )
+            rules::ABOUT.join("\n\n")
         );
         sections.push(section(
             "settings-runners",

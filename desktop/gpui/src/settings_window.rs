@@ -523,10 +523,6 @@ impl SettingsWindow {
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "appearance colour pickers and window lifecycle subscriptions are wired here so their state and callbacks stay together"
-    )]
     fn new(
         app: WeakEntity<Threadbear>,
         client: std::sync::Arc<threadbear_client::runner::Client>,

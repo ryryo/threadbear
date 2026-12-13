@@ -1655,6 +1655,7 @@ mod tests {
             ],
             limits: Vec::new(),
             spend: Vec::new(),
+            untracked: Vec::new(),
         };
         let prefs = NewThreadStatsPrefs {
             open: true,

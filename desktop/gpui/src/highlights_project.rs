@@ -28,6 +28,7 @@ use threadbear_core::project_brief::{
 };
 use threadbear_core::project_tasks::{thread_live, ProjectTask, ThreadLive};
 use threadbear_core::sidebar as side;
+use threadbear_core::tr;
 
 /// Ephemeral per-thread expansion state for inline project briefs.
 #[derive(Default)]
@@ -1579,21 +1580,21 @@ impl SidePane {
     ) {
         let items = vec![
             MenuItem::action(
-                "Open",
+                tr!("Open"),
                 "arrow.up.forward",
                 MenuAction::OpenThread {
                     id: thread_id.to_owned(),
                 },
             ),
             MenuItem::action(
-                "Open in New Panel",
+                tr!("Open in New Panel"),
                 "rectangle.split.2x1",
                 MenuAction::OpenThreadInPanel {
                     id: thread_id.to_owned(),
                 },
             ),
             MenuItem::action(
-                "Open in New Tab",
+                tr!("Open in New Tab"),
                 "plus.square.on.square",
                 MenuAction::OpenThreadInTab {
                     id: thread_id.to_owned(),

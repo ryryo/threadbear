@@ -2803,14 +2803,14 @@ impl SidePane {
                                     },
                                 ),
                                 MenuItem::action(
-                                    "Open in New Panel",
+                                    tr!("Open in New Panel"),
                                     "rectangle.split.2x1",
                                     MenuAction::OpenThreadInPanel {
                                         id: menu_id.clone(),
                                     },
                                 ),
                                 MenuItem::action(
-                                    "Open in New Tab",
+                                    tr!("Open in New Tab"),
                                     "plus.square.on.square",
                                     MenuAction::OpenThreadInTab {
                                         id: menu_id.clone(),

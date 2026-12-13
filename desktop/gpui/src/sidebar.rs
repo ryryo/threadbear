@@ -1705,7 +1705,7 @@ impl Threadbear {
                     MenuAction::OpenInPanel,
                 ),
                 MenuRow::item(
-                    "Open in New Tab",
+                    tr!("Open in New Tab"),
                     "plus.square.on.square",
                     MenuAction::OpenInNewTab,
                 ),

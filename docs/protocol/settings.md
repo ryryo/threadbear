@@ -450,7 +450,7 @@ type UsageStats = {
   // `startMs` is the start of the UTC hour, so the app buckets today and
   // the last 7, 30 or 90 days in its own time zone, as it does for `tokens`.
   spend?: { accountId: string, hours: [number, string, string, number, number][] }[]
-  untracked?: string[] // login IDs outside the tally (Cursor and Grok)
+  untracked?: string[] // login IDs outside the tally (Cursor)
 }
 ```
 
