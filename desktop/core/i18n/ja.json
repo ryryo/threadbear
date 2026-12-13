@@ -1000,6 +1000,7 @@
   "Show the whole diff": "差分をすべて表示",
   "Show the whole plan": "計画をすべて表示する",
   "Show this Bot’s background tasks": "このBotのバックグラウンドタスクを表示",
+  "Show today by the hour, the last 7 or 30 days by the day, or 90 days by the week": "今日を時間ごと、過去7日間または30日間を日ごと、90日間を週ごとに表示",
   "Show window": "ウインドウを表示",
   "Show {lines}": "{lines}を表示",
   "Sign in": "サインイン",

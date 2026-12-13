@@ -836,15 +836,15 @@ fn tokens_chart(
     let hovered = hovered.filter(|h| chart.slots.iter().any(|(s, _)| s == h));
     // A menu rather than segments since 9 Dec, when 30 and 90 days came in
     // (Mike's pick, option C): four wouldn't fit the docked panel.
-    const RANGE_TIP: &str =
-        "Show today by the hour, the last 7 or 30 days by the day, or 90 days by the week";
+    let range_tip =
+        tr!("Show today by the hour, the last 7 or 30 days by the day, or 90 days by the week");
     let app = cx.entity().downgrade();
     let segments = div()
         .id("usage-range")
         .flex_none()
         .test_support()
         .a11y_role(Role::GenericContainer)
-        .aria_label(RANGE_TIP.to_owned())
+        .aria_label(range_tip.to_owned())
         .child(crate::popup_host::dropdown_button(
             "usage-range-menu",
             Button::new("usage-range-button")
@@ -852,7 +852,7 @@ fn tokens_chart(
                 .small()
                 .ghost()
                 .dropdown_caret(true)
-                .tooltip(RANGE_TIP),
+                .tooltip(range_tip),
             px(110.),
             move |mut menu: PopupMenu, _, _, cx| {
                 let on = app.upgrade().map(|a| a.read(cx).usage.range);

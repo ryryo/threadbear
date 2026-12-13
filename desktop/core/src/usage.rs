@@ -5510,7 +5510,7 @@ mod tests {
         let mut second_grok = grok;
         second_grok.id = "grok-backup".into();
         accounts.push(second_grok);
-        let mut with_untracked = s;
+        let mut with_untracked = s.clone();
         with_untracked.untracked = vec!["grok-main".into(), "grok-backup".into()];
         assert_eq!(
             chart(&with_untracked, &accounts, Range::Today, now, &z).uncounted,
