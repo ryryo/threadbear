@@ -368,6 +368,7 @@ fn capitalized(word: &str) -> String {
 /// ComposerChips.effortTitle.
 pub fn effort_title(level: &str) -> String {
     match level {
+        "persistent" => crate::tr!("Persistent").to_owned(),
         "xhigh" => "Extra high".to_owned(),
         "max" => "Max".to_owned(),
         "" => String::new(),

@@ -9,8 +9,8 @@
     {
       "name": "exact current advertisement",
       "input": {
-        "apiVersion": 137,
-        "upstreamApiVersion": 137,
+        "apiVersion": 138,
+        "upstreamApiVersion": 138,
         "forkCapabilities": [
           "phone.registerDevice.locale",
           "bot.scheduleTargets",
@@ -22,7 +22,7 @@
         ]
       },
       "expect": {
-        "upstreamApiVersion": 137,
+        "upstreamApiVersion": 138,
         "forkCapabilities": [
           "phone.registerDevice.locale",
           "bot.scheduleTargets",

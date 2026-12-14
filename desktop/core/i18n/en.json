@@ -412,6 +412,7 @@
   "Getting this thread's commands…": "Getting this thread's commands…",
   "Give every agent exactly the text shown here": "Give every agent exactly the text shown here",
   "Give up waiting": "Give up waiting",
+  "Gives the next turn far more time than Max, even hours, on one request. Uses more of the login's limits": "Gives the next turn far more time than Max, even hours, on one request. Uses more of the login's limits",
   "Go ahead": "Go ahead",
   "Go back": "Go back",
   "Go back to the automatic order for this pool (Claude, then Codex, then the rest)": "Go back to the automatic order for this pool (Claude, then Codex, then the rest)",
@@ -648,6 +649,7 @@
   "Older results": "Older results",
   "Older tasks": "Older tasks",
   "Oldest first": "Oldest first",
+  "On: the next turn keeps working on your request for as long as it needs, even hours. Turn it off to go back to an effort level": "On: the next turn keeps working on your request for as long as it needs, even hours. Turn it off to go back to an effort level",
   "Once": "Once",
   "One reviewer. If it's out of room, the next one down.": "One reviewer. If it's out of room, the next one down.",
   "Only a finished web page in a Browser tab can reset site data.": "Only a finished web page in a Browser tab can reset site data.",
@@ -745,6 +747,8 @@
   "Paused": "Paused",
   "Pending": "Pending",
   "Permission limit": "Permission limit",
+  "Persistent": "Persistent",
+  "Persistent mode": "Persistent mode",
   "Phone": "Phone",
   "Phone & browser": "Phone & browser",
   "Phone message origin": "Phone message origin",
@@ -1375,6 +1379,5 @@
   "{verb} {file}": "{verb} {file}",
   "{window} {percent}": "{window} {percent}",
   "~{rate} tok/s": "~{rate} tok/s",
-  "★ {label}": "★ {label}",
-  "✓ Something else": "✓ Something else"
+  "★ {label}": "★ {label}"
 }

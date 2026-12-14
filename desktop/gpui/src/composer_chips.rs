@@ -30,10 +30,6 @@ use threadbear_core::logins::{
     UNPOOLED_COLUMN,
 };
 
-/// The Persistent mode switch's words, and its row in the automation dump's
-/// model menu.
-const PERSISTENT_MODE: &str = "Persistent mode";
-
 /// What a chip row needs to know, read when it's drawn.
 pub(crate) struct ChipData {
     pub(crate) summary: Option<ThreadSummary>,
@@ -2836,9 +2832,9 @@ impl ModelPickerView {
     fn render_persistent_switch(&self, on: bool, off: Option<String>, cx: &App) -> AnyElement {
         let host = self.host.clone();
         let tip = if on {
-            "On: the next turn keeps working on your request for as long as it needs, even hours. Turn it off to go back to an effort level"
+            tr!("On: the next turn keeps working on your request for as long as it needs, even hours. Turn it off to go back to an effort level")
         } else {
-            "Gives the next turn far more time than Max, even hours, on one request. Uses more of the login's limits"
+            tr!("Gives the next turn far more time than Max, even hours, on one request. Uses more of the login's limits")
         };
         h_flex()
             .id("persistent-mode")
@@ -2856,7 +2852,7 @@ impl ModelPickerView {
                     } else {
                         cx.theme().muted_foreground
                     })
-                    .child(PERSISTENT_MODE),
+                    .child(tr!("Persistent mode")),
             )
             .child(
                 crate::mac_switch::MacSwitch::new("persistent-mode-switch", on).on_change(
@@ -4193,8 +4189,9 @@ fn picker_lines_with(
     if settings.offers_persistent() {
         let on = settings.persistent_on();
         lines.push(format!(
-            "{}{PERSISTENT_MODE}",
-            if on { "[x] " } else { "[ ] " }
+            "{}{}",
+            if on { "[x] " } else { "[ ] " },
+            tr!("Persistent mode")
         ));
     }
     if let Some((_, line, rows)) = login {
@@ -4402,7 +4399,7 @@ pub(crate) fn picker_click(
             }
         }
     }
-    if title == PERSISTENT_MODE && settings.offers_persistent() {
+    if title == tr!("Persistent mode") && settings.offers_persistent() {
         let level = if settings.persistent_on() {
             settings.persistent_off_effort()
         } else {

@@ -412,6 +412,7 @@
   "Getting this thread's commands…": "このスレッドのコマンドを取得中…",
   "Give every agent exactly the text shown here": "表示されている内容をそのまますべてのエージェントに渡す",
   "Give up waiting": "待機をやめる",
+  "Gives the next turn far more time than Max, even hours, on one request. Uses more of the login's limits": "次のターンはMaxよりもはるかに長く、必要なら数時間かけて1つの要求に取り組みます。ログインの利用枠を多く使います",
   "Go ahead": "実行を許可",
   "Go back": "前のページに戻る",
   "Go back to the automatic order for this pool (Claude, then Codex, then the rest)": "このプールの自動順序に戻す（Claude、Codex、その他の順）",
@@ -648,6 +649,7 @@
   "Older results": "過去の結果",
   "Older tasks": "以前のタスク",
   "Oldest first": "古い順",
+  "On: the next turn keeps working on your request for as long as it needs, even hours. Turn it off to go back to an effort level": "オン: 次のターンは必要なだけ、数時間かかっても要求に取り組み続けます。オフにすると実行レベルに戻ります",
   "Once": "一度だけ",
   "One reviewer. If it's out of room, the next one down.": "1人がレビューします。利用枠が足りない場合は次の担当に移ります。",
   "Only a finished web page in a Browser tab can reset site data.": "ブラウザタブの読み込みが完了したウェブページだけがサイトデータをリセットできます。",
@@ -745,6 +747,8 @@
   "Paused": "一時停止中",
   "Pending": "保留中",
   "Permission limit": "権限の上限",
+  "Persistent": "長時間実行",
+  "Persistent mode": "長時間実行モード",
   "Phone": "スマートフォン",
   "Phone & browser": "スマホとブラウザ",
   "Phone message origin": "スマホから送信",
@@ -1375,6 +1379,5 @@
   "{verb} {file}": "{verb}：{file}",
   "{window} {percent}": "{window} {percent}",
   "~{rate} tok/s": "約{rate} tok/s",
-  "★ {label}": "★ {label}",
-  "✓ Something else": "✓ 自分で回答"
+  "★ {label}": "★ {label}"
 }
