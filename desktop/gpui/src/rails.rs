@@ -22,17 +22,17 @@ use threadbear_core::shortcuts::ShortcutCommand;
 use threadbear_core::tr;
 use threadbear_core::updates::NextVersion;
 
-/// The left bar's width: room for a name under each icon (set when the
-/// longest was "Connectors", a button here until later on 11 Dec 2026). The
-/// same in a short window, where the names go, so the
-/// panels beside it don't jump sideways as the window is resized.
-pub(crate) const BAR_WIDTH: f32 = 68.;
+/// The left bar's width: room for a six-character Japanese name under each
+/// icon, kept within the 78-point traffic-light strip it shares the title bar
+/// with (`shell::dock_options`). The same in a short window, where the names
+/// go, so the panels beside it don't jump sideways as the window is resized.
+pub(crate) const BAR_WIDTH: f32 = 74.;
 /// The right rail's (`ActivityBar.width`): bare icons, as a patch's panel
 /// can be called anything.
 const RIGHT_RAIL_WIDTH: f32 = 44.;
 pub(crate) const BUTTON: f32 = 32.;
 /// A button with its name under it.
-const NAMED_WIDTH: f32 = 56.;
+const NAMED_WIDTH: f32 = 66.;
 const NAMED_HEIGHT: f32 = 44.;
 /// The icon's part of a named button, which its count, dot and star sit on.
 const NAMED_ICON_HEIGHT: f32 = 24.;
@@ -662,10 +662,13 @@ impl Threadbear {
             let mut button = view_button(
                 "rail-scheduled",
                 "clock",
-                tr!("Scheduled"),
+                tr!(context "sidebar view", "Scheduled"),
                 mode == SidebarMode::Scheduled,
             );
-            button.tip = self.shortcut_tip(tr!("Scheduled"), ShortcutCommand::ShowScheduled);
+            button.tip = self.shortcut_tip(
+                tr!(context "sidebar view", "Scheduled"),
+                ShortcutCommand::ShowScheduled,
+            );
             button.hint = self.shortcut_display(ShortcutCommand::ShowScheduled);
             button.badge = Some(self.scheduled.active_count());
             views.push(rail_button(
@@ -709,6 +712,9 @@ impl Threadbear {
                 tr!("Librarian"),
                 mode == SidebarMode::Librarian,
             );
+            button.label = button
+                .label
+                .map(|_| tr!(context "activity bar", "Librarian"));
             button.tip = if proposals > 0 {
                 format!(
                     "Librarian · {} waiting for your approval",
@@ -1214,10 +1220,20 @@ impl Threadbear {
 
 #[cfg(test)]
 mod corner_tests {
-    use super::{corner, names_fit, Corner};
+    use super::{corner, names_fit, Corner, BAR_WIDTH, NAMED_WIDTH};
 
     fn plain(size: f32) -> f32 {
         size
+    }
+
+    #[expect(
+        clippy::assertions_on_constants,
+        reason = "The layout constants are the invariant this guard test checks."
+    )]
+    #[test]
+    fn the_bar_stays_within_the_traffic_lights_and_holds_its_named_buttons() {
+        assert!(BAR_WIDTH <= 78.);
+        assert!(NAMED_WIDTH < BAR_WIDTH);
     }
 
     #[test]
