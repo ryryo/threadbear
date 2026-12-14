@@ -9,6 +9,7 @@ import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { RemoteThread, RemoteThreads } from '../../src/thread-index.ts';
+import { ForkCapability, backendCapabilitiesOf, type BackendCapabilities } from '../../src/backend-api.ts';
 import { patiently } from '../helpers/patience.ts';
 
 const T = 'thread-on-mac-mini';
@@ -94,7 +95,7 @@ test('a tail past what is held asks for the gap; one that overlaps just merges',
 });
 
 type Call = { kind: string; fn: string; args: Record<string, unknown> };
-type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; queueFails?: boolean; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; remoteBody?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string; isLocal?: (threadId: string) => boolean };
+type HarnessOpts = { usagePools?: unknown[]; paged?: boolean; online?: boolean; row?: () => RelayThreadRow & { share?: unknown }; apiVersion?: number; backend?: BackendCapabilities; queueFails?: boolean; uploadMs?: number; rows?: RelayRow[]; readMessages?: (args: Record<string, unknown>) => unknown; pictures?: (args: Record<string, unknown>) => unknown; remoteBody?: (args: Record<string, unknown>) => unknown; ownRunnerId?: string; isLocal?: (threadId: string) => boolean };
 function harness(opts: HarnessOpts = {}) {
   const calls: Call[] = [];
   const subs = new Map<string, { args: Record<string, unknown>; onUpdate: (v: unknown) => void; closed: boolean }[]>();
@@ -114,6 +115,7 @@ function harness(opts: HarnessOpts = {}) {
     source: () => ({
       key: 'owner',
       apiVersion: opts.apiVersion ?? 68,
+      ...(opts.backend ? { backend: opts.backend } : {}),
       upload: async (url, bytes, mediaType) => {
         if (opts.uploadMs) clock.advance(opts.uploadMs);
         uploads.push([url, Buffer.from(bytes).toString(), mediaType]);
@@ -738,6 +740,32 @@ test("a note from this runner's tools to another runner's thread goes as the run
   const old = harness({ apiVersion: 137 });
   await assert.rejects(old.relay.call(T, 'threads.send', { threadId: T, text: 'x', origin: 'runner' }), /backend is updated/);
   assert.equal(old.calls.length, 0);
+});
+
+test("a note from this runner's tools never carries page comments, though the owner's own message may", async () => {
+  const h = harness({
+    apiVersion: 138,
+    backend: backendCapabilitiesOf({ apiVersion: 138, upstreamApiVersion: 138, forkCapabilities: [ForkCapability.pageComments] }),
+  });
+  const text = 'Page comment on T\nhttps://example.test\nTarget\nComment';
+  const refs = [{
+    block: [0, text.length] as [number, number],
+    title: [16, 17] as [number, number],
+    url: [18, 38] as [number, number],
+    target: [39, 45] as [number, number],
+    comment: [46, 53] as [number, number],
+  }];
+  const tools = h.relay.call(T, 'threads.send', { threadId: T, text, origin: 'runner', wakeReason: 'Page check', pageComments: refs });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'taken' });
+  await tools;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text, by: 'runner', wakeReason: 'Page check' });
+
+  const own = h.relay.call(T, 'threads.send', { threadId: T, text, pageComments: refs });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'taken' });
+  await own;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text, pageComments: refs });
 });
 
 test("pictures that can't go say why, and nothing is queued or uploaded", async () => {

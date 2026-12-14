@@ -2067,7 +2067,7 @@ export class Relay {
             ? { by: 'runner', ...(typeof p.wakeReason === 'string' && p.wakeReason ? { wakeReason: p.wakeReason.slice(0, 200) } : {}), ...reach }
             : Array.isArray(p.answers) && p.answers.length ? { answers: p.answers } : {};
         const started = this.deps.clock.now();
-        const pageComments = backendHasForkCapability(this.src().backend ?? this.src().apiVersion ?? 0, ForkCapability.pageComments)
+        const pageComments = !agent && !tools && backendHasForkCapability(this.src().backend ?? this.src().apiVersion ?? 0, ForkCapability.pageComments)
           ? pageCommentsInText(p.pageComments, text, Array.isArray(p.images) ? p.images.length : 0) : undefined;
         // The runner it was checked against (rpc.ts mustReachShown), held
         // through the uploads: the watch may follow a move meanwhile, and
@@ -2075,7 +2075,7 @@ export class Relay {
         // that no longer has the thread).
         const to = w.runnerId;
         const r = await this.withPictures(to, p.images, started, (images) =>
-          this.command(to, threadId, 'send', { text, ...whose, ...(!agent && pageComments ? { pageComments } : {}), ...(images.length ? { images } : {}) }, images.length ? { settleBy: started + REPLY_BUDGET_MS } : {}),
+          this.command(to, threadId, 'send', { text, ...whose, ...(pageComments ? { pageComments } : {}), ...(images.length ? { images } : {}) }, images.length ? { settleBy: started + REPLY_BUDGET_MS } : {}),
         );
         // Not taken in TAKE_MS: it waits in the backend for that runner.
         return { turnId: '', ...(r.state === 'pending' ? { queued: true } : {}) };
