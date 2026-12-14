@@ -19,7 +19,7 @@ import { resetTime, usageLine } from './usage.ts';
 import { resetHintWords } from './reset-hint.ts';
 import { signInWords } from './sign-in-state.ts';
 import { findPool, poolLine } from './pools.ts';
-import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
+import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, PERSISTENT_EFFORT, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
 import type { Scheduler } from './schedules.ts';
 import { scheduleAuthority } from './schedule-authority.ts';
 import { MAX_CHECK_TIMEOUT_SECS } from './schedule-check.ts';
@@ -36,7 +36,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -199,8 +199,9 @@ export const NEVER_ASK_TOOLS = new Set(
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
 // Every level, Codex's ultra included; the runner drops one the thread's
-// model doesn't offer, with a note.
-const effortEnum = z.enum(EFFORT_LEVELS as unknown as [EffortLevel, ...EffortLevel[]]);
+// model doesn't offer, with a note. Not Persistent mode, which can run a turn
+// for hours: Mike turns that on himself, in the model picker.
+const effortEnum = z.enum(EFFORT_LEVELS.filter((e) => e !== PERSISTENT_EFFORT) as [EffortLevel, ...EffortLevel[]]);
 
 const ok = (text: string): Result => ({ content: [{ type: 'text', text }] });
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
@@ -610,7 +611,8 @@ export function buildThreadbearTools(
     if (!desk?.forThread(selfId)) return undefined;
     const reviews = needs === 'nothing' ? desk.reviewsToNote(selfId) : [];
     const gaps = desk.askProblems(selfId, needs === 'you' ? asks : [], needs === 'you', afterJobs);
-    if ((!reviews.length && !gaps.length) || (!codex && !(await replied()).landed)) return undefined;
+    if (!reviews.length && !gaps.length) return undefined;
+    if (!gaps.some((gap) => gap.includes(ANSWER_DESCRIPTION_REQUIRED)) && !codex && !(await replied()).landed) return undefined;
     if (gaps.length) return `Not ended: coordinator decisions belong on the Needs you card. ${gaps.join(' ')}`;
     if (!reviews.length) return undefined;
     desk.markReviewsNoted(selfId, reviews);
@@ -2067,6 +2069,13 @@ export function buildThreadbearTools(
     .optional()
     .describe('With nextPick "one": index into next of the direction you recommend.');
 
+  // A description belongs to each answer. Validate both tool forms before
+  // the once-per-turn nudges so retrying an incomplete card never accepts it.
+  const answerOptions = z.array(z.object({
+    label: z.string().trim().min(1).describe('Answer in 1 to 4 words.'),
+    does: z.string({ error: ANSWER_DESCRIPTION_REQUIRED }).trim().min(1, ANSWER_DESCRIPTION_REQUIRED).describe('What picking it does, up to 90 characters.'),
+  }, { error: ANSWER_DESCRIPTION_REQUIRED })).max(6).optional().describe('Give 2 to 4 answers per decision. The user can also write their own.');
+
   // end_turn with one reply (docs/protocol/needs-you.md, "One reply"): the card and
   // a headline; the reply is the message the agent writes next. Nothing to
   // check for a reply, as it comes after; only a second call, a sign-in no
@@ -2083,16 +2092,7 @@ export function buildThreadbearTools(
             z.object({
               ...(isCoordinator ? { taskId: z.string().max(100).optional().describe('The existing user-owned decision to put to the user.') } : {}),
               question: z.string().min(1).describe('One sentence, at most 160 characters: the question, or the step for them to take, naming the thing ("Deploy the billing-api fix to production?"). It shows right under your reply, so no background.'),
-              options: z
-                .array(
-                  z.object({
-                    label: z.string().min(1).describe('The answer, 1 to 4 words: "Deploy it".'),
-                    does: z.string().optional().describe('What happens if they pick it, at most 90 characters: "I deploy and watch the logs".'),
-                  }),
-                )
-                .max(6)
-                .optional()
-                .describe('For every decision or step: 2 to 4 answers. They can always write their own instead.'),
+              options: answerOptions,
               suggested: z.number().int().optional().describe('Index into options of the answer you would pick.'),
               links: z
                 .array(
@@ -2218,8 +2218,8 @@ export function buildThreadbearTools(
               ...(isCoordinator ? { taskId: z.string().max(100).optional().describe('The existing user-owned decision to put to the user.') } : {}),
               action: z.string().min(1).describe('The ask\'s first sentence: one concrete thing for the user to do, or the question, e.g. "Add your Claude login to the Claude pool in Settings › Pools." The card shows it with why as one paragraph; Highlights and notifications show it alone, so keep it to a sentence.'),
               reply: z.string().optional().describe('The exact words to send back when it is done, e.g. "done" or "key set". Leave it out when the reply is their own answer (a decision, a choice).'),
-              why: z.string().min(1).describe('The rest of the ask\'s paragraph, read straight after action: what this is about and what you want back, in a sentence or two, so it makes sense without your message: "Your Slack draft to Emily names the automation guy Hayden; he\'s Pete. Say if I should fix it and send it." Never just a place. When the ask is several questions, end it with them as a short markdown list, one per line; the card draws the list. Don\'t list the options here: they are the buttons, and suggested marks your pick.'),
-              options: z.array(z.string()).max(6).optional().describe('Likely answers to pick from, short: ["Merge", "Test locally first"]. Give them for every decision or yes/no question. They can always write their own instead.'),
+              why: z.string().min(1).describe('The rest of the ask\'s paragraph, read straight after action: what this is about and what you want back, in a sentence or two, so it makes sense without your message: "Your Slack draft to Emily names the automation guy Hayden; he\'s Pete. Say if I should fix it and send it." Never just a place. When the ask is several questions, end it with them as a short markdown list, one per line; the card draws the list. Don\'t list the options here: the card lists them and suggested marks your pick.'),
+              options: answerOptions,
               suggested: z.number().int().optional().describe('Index into options of the answer you would pick.'),
               links: z
                 .array(
@@ -2971,6 +2971,8 @@ export function buildThreadbearTools(
             ...(effort ? { effort } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(cleanWhy ? { why: cleanWhy } : {}),
+            // A thread of the user's own: not put away there once finished.
+            ...(nested === false ? { nested: false as const } : {}),
           });
           if (there !== undefined) return there;
           // That runner is this one: asked again for here, as the card said there.

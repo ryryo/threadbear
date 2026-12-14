@@ -104,7 +104,7 @@ function listOf(v: unknown, kind: 'object' | 'string' | 'number'): unknown[] | u
 export function normaliseRecord(rec: Record<string, unknown>, trackChanged = true): boolean {
   const before = trackChanged ? JSON.stringify(rec) : undefined;
   if (!rec.model || (rec.explicitModel !== 'pickerId' && rec.explicitModel !== 'modelId' && rec.explicitModel !== 'unresolved')) delete rec.explicitModel;
-  if (rec.modelFallback !== true || !rec.poolId) delete rec.modelFallback;
+  if (typeof rec.modelFallback !== 'boolean' || !rec.poolId) delete rec.modelFallback;
   for (const k of OBJECTS) if (rec[k] !== undefined && !isObject(rec[k])) delete rec[k];
   for (const [k, kind] of [...OBJECT_LISTS.map((k) => [k, 'object'] as const), ...STRING_LISTS.map((k) => [k, 'string'] as const), ...NUMBER_LISTS.map((k) => [k, 'number'] as const)]) {
     if (rec[k] === undefined) continue;
@@ -251,8 +251,9 @@ export type ThreadRecord = {
   // The requested model survived validation. Defaults and older records
   // that didn't save its origin keep the usual pool spillover.
   explicitModel?: 'pickerId' | 'modelId' | 'unresolved';
-  // The schedule accepts other models in its pool, including after a switch.
-  modelFallback?: true;
+  // Schedule opt-in (true: defer first prompt if pool is dry) or opt-out
+  // (false: wait for the exact model instead of falling back within the pool).
+  modelFallback?: boolean;
   // The most access it may have when its first message reaches its agent:
   // what the thread or schedule that started it had (new-threads.ts,
   // startCeiling). The name is from when only a schedule's had one.

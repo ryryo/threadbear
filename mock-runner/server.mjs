@@ -118,6 +118,8 @@ const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const codexModels = [
   { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Frontier model for complex work', effortLevels: CODEX_EFFORTS, defaultEffort: 'low' },
   { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: CODEX_EFFORTS.slice(0, 5), defaultEffort: 'medium' },
+  // Codex lists Persistent mode as a level of its own for the models that have it.
+  { id: 'gpt-6.3-astra', model: 'gpt-6.3-astra', title: 'GPT-6.3-Astra', description: 'Our most capable and intuitive model', effortLevels: [...CODEX_EFFORTS, 'persistent'], defaultEffort: 'medium' },
 ];
 // Usage as the runner reports it from Token Stats' limits.json and live
 // readings, relative to now so reset times stay in the future. `extra`

@@ -429,9 +429,9 @@ test('end_turn: the sign-in ask the sign-in note asked for is taken, with no try
   let r = await call({ needs: 'nothing' }, 'e1');
   assert.ok(r.text.startsWith(SIGN_IN_NUDGE));
   // An unrelated step on the same card still hears the try-first note.
-  r = await call({ needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: ['Signed in'] }, { action: 'Allow Desk Runner on removable volumes.', why: 'The test needs the SSD.', options: ['Done', 'Stuck'] }] }, 'e2');
+  r = await call({ needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: [{ label: 'Signed in', does: 'I retry the Gmail search' }] }, { action: 'Allow Desk Runner on removable volumes.', why: 'The test needs the SSD.', options: [{ label: 'Done', does: 'Run the test' }, { label: 'Stuck', does: 'Help with permissions' }] }] }, 'e2');
   assert.ok(r.text.startsWith(TRY_FIRST_NUDGE), r.text);
-  r = await call({ needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: ['Signed in'] }] }, 'e3');
+  r = await call({ needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: [{ label: 'Signed in', does: 'I retry the Gmail search' }] }] }, 'e3');
   assert.equal(r.error, false, r.text);
 
   // Naming the service isn't signing in: a step that only mentions Gmail still counts.
@@ -441,7 +441,7 @@ test('end_turn: the sign-in ask the sign-in note asked for is taken, with no try
   h3.adapter.last.out({ kind: 'event', event: { type: 'tool.call', itemId: 'g1', name: 'mcp__claude_ai_Gmail__search_threads', kind: 'mcp', title: 'Gmail', input: {} } });
   h3.adapter.last.out({ kind: 'event', event: { type: 'tool.result', itemId: 'g1', ok: false, text: 'MCP server "claude.ai Gmail" needs you to sign in again', truncated: false, images: [] } });
   const endTurn3 = buildThreadbearTools(h3.runner, t3.thread.id, Date.now, undefined, undefined, undefined, { plainCardNote: false, sleep: async () => {} }).find((x) => x.name === 'end_turn')!;
-  const both = { needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: ['Signed in'] }, { action: 'Allow Desk Runner on removable volumes.', why: 'The Gmail export is on the SSD.', options: ['Done'] }] };
+  const both = { needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: [{ label: 'Signed in', does: 'I retry the Gmail search' }] }, { action: 'Allow Desk Runner on removable volumes.', why: 'The Gmail export is on the SSD.', options: [{ label: 'Done', does: 'Read the export' }] }] };
   const r3 = (await endTurn3.handler(both as never, {})) as { content: { text: string }[]; isError?: boolean };
   assert.ok(r3.content[0].text.startsWith(TRY_FIRST_NUDGE), r3.content[0].text);
 
@@ -454,7 +454,7 @@ test('end_turn: the sign-in ask the sign-in note asked for is taken, with no try
   s2.out({ kind: 'event', event: { type: 'tool.call', itemId: 'g1', name: 'mcp__claude_ai_Gmail__search_threads', kind: 'mcp', title: 'Gmail', input: {} } });
   s2.out({ kind: 'event', event: { type: 'tool.result', itemId: 'g1', ok: false, text: 'MCP server "claude.ai Gmail" needs you to sign in again', truncated: false, images: [] } });
   s2.text('m1', 'Gmail needs signing in again.');
-  const args = { needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: ['Signed in'] }] };
+  const args = { needs: 'you', asks: [{ action: 'Sign in to Gmail again on claude.ai.', why: 'Then I can search it.', options: [{ label: 'Signed in', does: 'I retry the Gmail search' }] }] };
   s2.out({ kind: 'event', event: { type: 'tool.call', itemId: 'e1', name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input: args } });
   const r2 = (await endTurn2.handler(args as never, {})) as { content: { text: string }[]; isError?: boolean };
   assert.equal(r2.isError, undefined, r2.content[0].text);

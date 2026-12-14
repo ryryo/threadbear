@@ -1880,9 +1880,9 @@ function normaliseQuestions(raw: unknown): Question[] {
   });
 }
 
-// Codex's 'ultra' has no Claude equivalent. The runner drops it from Claude
-// threads with a note before it gets here; this keeps the SDK from seeing it
-// if one slips through.
-function claudeEffort(effort: EffortLevel | undefined): Exclude<EffortLevel, 'ultra'> | undefined {
-  return effort === 'ultra' ? undefined : effort;
+// Codex's 'ultra' and 'persistent' have no Claude equivalent. The runner
+// drops them from Claude threads with a note before they get here; this keeps
+// the SDK from seeing one if it slips through.
+function claudeEffort(effort: EffortLevel | undefined): Exclude<EffortLevel, 'ultra' | 'persistent'> | undefined {
+  return effort === 'ultra' || effort === 'persistent' ? undefined : effort;
 }

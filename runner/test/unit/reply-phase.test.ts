@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPLY_FIELDS, dropsStream, moveReply, replyFields, replyOf, replyTurn, type ReplyEvent, type ReplyFields } from '../../src/reply-phase.ts';
+import { REPLY_FIELDS, dropsStream, moveReply, replyFields, replyOf, replyTurn, turnNeeds, type ReplyEvent, type ReplyFields } from '../../src/reply-phase.ts';
 import {
   ALREADY_ENDED, ARCHIVE_ADDED, BULLETS_ONLY, ENDED, NARRATION_ONLY, SNOOZE_ADDED, endTurnAccepted, endTurnAddedArchive, endTurnAddedSnooze,
   endTurnAsksForMessage, endTurnIsOneReply, endTurnMessageStands, endTurnOwesReply, endTurnRefusedRepeat, endTurnRefusedUnread, endTurnRefusedUnreadNextPrompt, endTurnTaken,
@@ -353,6 +353,21 @@ test('an unchanged field keeps its object', () => {
   replyTurn(t as unknown as Turn, { kind: 'reasoning', itemId: 'r9' });
   assert.equal(t.finalTexts, finals);
   assert.equal(t.endTurn, input);
+});
+
+test('a rejected end_turn missing an answer description cannot become the fallback card', () => {
+  const t: T = {};
+  for (const option of ['Deploy', { label: 'Deploy' }, { label: 'Deploy', does: ' ' }]) {
+    const input = { asks: [{ question: 'Ready?', options: [option] }] };
+    viaModule(t, { kind: 'call', itemId: 'first', input, by: { mode: 'full' } });
+    viaModule(t, { kind: 'call', itemId: 'bad', input, by: { mode: 'full' } });
+    viaModule(t, { kind: 'result', itemId: 'first', ok: false, text: 'Invalid arguments' });
+    viaModule(t, { kind: 'result', itemId: 'bad', ok: false, text: 'Invalid arguments' });
+    assert.equal(turnNeeds(t), undefined);
+  }
+  viaModule(t, { kind: 'call', itemId: 'ok', input: CALLS.asks, by: { mode: 'full' } });
+  viaModule(t, { kind: 'result', itemId: 'ok', ...RESULTS.replyNextYou });
+  assert.equal(turnNeeds(t)?.asks?.[0]?.action, 'Deploy it?');
 });
 
 test('a second end_turn that adds archive or snooze keeps the card taken', () => {

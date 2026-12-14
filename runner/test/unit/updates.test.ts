@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import { ACP_CHECK_FRESH_MS, CliUpdates, type CliUpdatesHooks } from '../../src/updates/manager.ts';
 import { UpdateHistory, HISTORY_MAX_LINES, OUTPUT_MAX_BYTES } from '../../src/updates/history.ts';
 import { compareVersions, defaultExec, macPtyCommand, type Exec } from '../../src/updates/exec.ts';
+import { CODEX_PINS } from '../../src/updates/codex-pins.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import { AcpAdapter } from '../../src/adapters/acp/adapter.ts';
@@ -244,7 +245,7 @@ test('codex: managed checks select an approved pin and reject an explicit unpinn
   const t = setup({ productionPins: true, latest: { codex: '9.9.9' }, cfg: { cliUpdates: { claude: 'notify', codex: 'notify', checkMinutes: 60, keepCodexVersions: 2 } } });
   t.u.check('codex');
   await t.u.settled();
-  assert.equal(of(t.u.list(), 'codex').latestVersion, '0.172.0');
+  assert.equal(of(t.u.list(), 'codex').latestVersion, Object.keys(CODEX_PINS).sort(compareVersions).at(-1), 'the newest pin');
   assert.deepEqual(t.npm.installs(), []);
   t.u.update('codex', { version: '9.9.9' });
   await t.u.settled();

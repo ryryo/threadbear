@@ -22,7 +22,7 @@ import { antigravityMcpSchemaDir } from '../adapters/acp/agents.ts';
 import type { Runner, ThreadState } from '../runner.ts';
 import { cutOut } from '../store.ts';
 import { fromMike } from './messages.ts';
-import { CARRY_ON_BACK, CARRY_ON_HELPER_RESTART, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, UNREAD_SHELLS_WAKE } from './carry-on.ts';
+import { CARRY_ON_BACK, CARRY_ON_HELPER_RESTART, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, UNREAD_SHELLS_WAKE } from './carry-on.ts';
 
 // The most of a card's input the reviewer is shown. More than this and it
 // can't vouch for what it didn't see, so the card goes to Mike.
@@ -116,6 +116,9 @@ function runnerLifecycleWake(e: { text: string; origin?: string; wakeReason?: st
   }
   if (e.wakeReason === UNREAD_SHELLS_WAKE && (e.text.startsWith('A background shell') || e.text.startsWith('Background shells'))) {
     return 'A background shell finished, so the runner nudged the agent to read its output and carry on.';
+  }
+  if (e.wakeReason === SILENT_WAKE_REASON && e.text === SILENT_WAKE_MESSAGE) {
+    return 'A background job woke this thread and the turn ended with no reply, so the runner nudged the agent once to report where things stand.';
   }
   if ((e.wakeReason === 'A background job ran long' || e.wakeReason === 'Background jobs ran long') && e.text.startsWith("Threadbear's stuck-job check: ")) {
     return 'A background job ran long, so the runner nudged the agent to check on it.';

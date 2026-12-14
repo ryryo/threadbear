@@ -518,6 +518,37 @@ test("a rejected Fable window fails the turn without blocking the login's other 
   }
 });
 
+test('a Fable limit message without a rate_limit_event still fails as usageLimit, and UsageStore preserves persisted whole-login blocks on restart', () => {
+  const n = normalizer();
+  const msg = "You've hit your Fable limit · resets Dec 17 at 9am (America/Los_Angeles). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.";
+  const [res] = n.handle({ type: 'result', subtype: 'error_during_execution', is_error: true, result: msg, duration_ms: 5 });
+  assert.ok(res?.kind === 'result');
+  assert.equal(res.result.errorKind, 'usageLimit');
+
+  // A persisted whole-login block survives restart even when Weekly still reads
+  // positive and shares its reset timestamp with an exhausted Weekly Fable window.
+  const s = setup({ now: GENERATED + 1000 });
+  const resetAt = new Date(GENERATED + 86_400_000).toISOString();
+  const resetMs = Date.parse(resetAt);
+  fs.mkdirSync(s.dataDir, { recursive: true });
+  fs.writeFileSync(path.join(s.dataDir, 'usage.json'), JSON.stringify({
+    version: 1,
+    accounts: {
+      'claude-3': {
+        at: GENERATED,
+        windows: [
+          { kind: 'weekly', title: 'Weekly', remainingPercent: 40, resetsAt: resetAt, at: GENERATED },
+          { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 0, resetsAt: resetAt, at: GENERATED },
+        ],
+        blocked: true,
+        blockedUntil: resetMs,
+      },
+    },
+  }));
+  const store = s.make();
+  assert.equal(store.usageFor(s.accounts.three)?.blocked, true, 'persisted whole-login block is never cleared heuristically');
+});
+
 // What section B makes of Codex's account/rateLimits/read (the real 0.164.0
 // shape, Pro Lite: primary weekly, secondary null) plus a second, non-codex
 // bucket: the codex weekly window, and the other bucket as an extra window

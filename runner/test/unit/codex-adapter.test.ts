@@ -955,6 +955,25 @@ test('a line over the guard reaches the normaliser as an oversized item, and the
 
 // ---- Settings
 
+// Persistent mode is Codex's `persistent` effort (GPT-6.3-Astra's model/list
+// lists it): on, it goes as turn/start's effort; off, the next level replaces it.
+test('Persistent mode goes on the next turn/start as its effort, and off again', async () => {
+  const h = await open({ effort: 'persistent' });
+  await started(h);
+  h.session.send({ id: 'm1', text: 'a', images: [] });
+  let req = await turnStarts(h, 'u1');
+  assert.equal(req.params.effort, 'persistent');
+  await h.session.setEffort('high');
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  h.session.send({ id: 'm2', text: 'b', images: [] });
+  req = await turnStarts(h, 'u2');
+  assert.equal(req.params.effort, 'high');
+  complete(h, 'u2');
+  await waitFor(() => h.rec.results().length === 2);
+  await h.session.end();
+});
+
 test('folder, model, effort and mode changes go on the next turn/start', async () => {
   const h = await open({ effort: 'low' });
   await started(h);
@@ -1059,7 +1078,7 @@ test('models() asks a short-lived process for model/list without hidden models',
   assert.deepEqual(req.params, { includeHidden: false });
   conn.respond(req.id, {
     data: [
-      { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Best', hidden: false, isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'ultra', description: '' }, { reasoningEffort: 'minimal', description: '' }] },
+      { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Best', hidden: false, isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'ultra', description: '' }, { reasoningEffort: 'minimal', description: '' }, { reasoningEffort: 'persistent', description: 'Keep working on long-running tasks' }] },
     ],
     nextCursor: 'page2',
   });
@@ -1068,7 +1087,7 @@ test('models() asks a short-lived process for model/list without hidden models',
   conn.respond(req2.id, { data: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', displayName: 'GPT-6-Luna', description: 'Fast and affordable', hidden: false, isDefault: false, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'max', description: '' }] }], nextCursor: null });
   const models = await p;
   assert.deepEqual(models, [
-    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Best', effortLevels: ['low', 'ultra'], defaultEffort: 'low' },
+    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Best', effortLevels: ['low', 'ultra', 'persistent'], defaultEffort: 'low' },
     { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: ['max'], defaultEffort: 'medium' },
   ]);
   await conn.closed;

@@ -21,7 +21,7 @@ use crate::tips::Tip as _;
 use gpui_kit::component::WindowExt as _;
 use serde_json::json;
 use std::rc::Rc;
-use threadbear_core::composer::{effort_porridge, effort_title, ContextMeter};
+use threadbear_core::composer::{effort_porridge, effort_title, ContextMeter, PERSISTENT_EFFORT};
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::logins::{
     is_model_starred, outside_full_badge, outside_full_help, outside_lift_confirm_copy,
@@ -29,6 +29,10 @@ use threadbear_core::logins::{
     ChipSettings, PickerRow, PickerSection, RunnerLogins, StarredPickerRow, STARRED_PROVIDER,
     UNPOOLED_COLUMN,
 };
+
+/// The Persistent mode switch's words, and its row in the automation dump's
+/// model menu.
+const PERSISTENT_MODE: &str = "Persistent mode";
 
 /// What a chip row needs to know, read when it's drawn.
 pub(crate) struct ChipData {
@@ -2201,8 +2205,13 @@ impl Render for ModelPickerView {
         let Some(listing) = self.listed(&data, cx) else {
             return div().into_any_element();
         };
-        let levels = settings.effort_levels();
+        let levels = settings.effort_bar_levels();
         let chosen = settings.effective_effort();
+        // Persistent mode: a thread's (or the next new thread's), not a
+        // schedule's or a reviewer's, as it can run a turn for hours.
+        let persistent = (matches!(self.host, PickerHost::Composer(_))
+            && settings.offers_persistent())
+        .then(|| (settings.persistent_on(), settings.persistent_off_effort()));
         let width = if pools { 392. } else { 380. };
         let rail = self.render_provider_rail(
             &data,
@@ -2212,7 +2221,13 @@ impl Render for ModelPickerView {
             cx,
         );
         let list = self.render_model_list(&data, &listing, &query, cx);
-        let effort = (!levels.is_empty()).then(|| self.render_effort_bar(levels, chosen, cx));
+        let effort = (!levels.is_empty() || persistent.is_some()).then(|| {
+            v_flex()
+                .when(!levels.is_empty(), |s| {
+                    s.child(self.render_effort_bar(levels, chosen, cx))
+                })
+                .children(persistent.map(|(on, off)| self.render_persistent_switch(on, off, cx)))
+        });
         // With pools, flat inline login pills (Option C3) under the effort bar,
         // hidden when a single login is on Auto with no actionable resets.
         let login = if pools {
@@ -2812,6 +2827,51 @@ impl ModelPickerView {
                         host.set_effort(level2.clone(), cx);
                     })
             }))
+            .into_any_element()
+    }
+
+    /// Codex's Persistent mode, under the effort bar for a model that lists
+    /// it: on sends `persistent` as the thread's effort, off goes back to the
+    /// level the thread would run at with none picked.
+    fn render_persistent_switch(&self, on: bool, off: Option<String>, cx: &App) -> AnyElement {
+        let host = self.host.clone();
+        let tip = if on {
+            "On: the next turn keeps working on your request for as long as it needs, even hours. Turn it off to go back to an effort level"
+        } else {
+            "Gives the next turn far more time than Max, even hours, on one request. Uses more of the login's limits"
+        };
+        h_flex()
+            .id("persistent-mode")
+            .mx(px(12.))
+            .mb(px(9.))
+            .gap(px(8.))
+            .items_center()
+            .tip(tip)
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(if on {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(PERSISTENT_MODE),
+            )
+            .child(
+                crate::mac_switch::MacSwitch::new("persistent-mode-switch", on).on_change(
+                    move |next, _, cx| {
+                        let level = if next {
+                            Some(PERSISTENT_EFFORT.to_owned())
+                        } else {
+                            off.clone()
+                        };
+                        if let Some(level) = level {
+                            host.set_effort(level, cx);
+                        }
+                    },
+                ),
+            )
             .into_any_element()
     }
 
@@ -4115,7 +4175,7 @@ fn picker_lines_with(
     }
     lines.push("# Effort".to_owned());
     let chosen = settings.effective_effort();
-    for level in settings.effort_levels() {
+    for level in settings.effort_bar_levels() {
         let mut line = format!(
             "{}{}",
             if chosen.as_deref() == Some(level.as_str()) {
@@ -4129,6 +4189,13 @@ fn picker_lines_with(
             line.push_str(&format!(" - {porridge}"));
         }
         lines.push(line);
+    }
+    if settings.offers_persistent() {
+        let on = settings.persistent_on();
+        lines.push(format!(
+            "{}{PERSISTENT_MODE}",
+            if on { "[x] " } else { "[ ] " }
+        ));
     }
     if let Some((_, line, rows)) = login {
         lines.extend(threadbear_core::login_picker::pool_login_lines(
@@ -4335,8 +4402,19 @@ pub(crate) fn picker_click(
             }
         }
     }
+    if title == PERSISTENT_MODE && settings.offers_persistent() {
+        let level = if settings.persistent_on() {
+            settings.persistent_off_effort()
+        } else {
+            Some(PERSISTENT_EFFORT.to_owned())
+        };
+        if let Some(level) = level {
+            composer.update(cx, |c, cx| c.set_effort(level, cx));
+        }
+        return Ok(());
+    }
     if let Some(level) = settings
-        .effort_levels()
+        .effort_bar_levels()
         .into_iter()
         .find(|l| effort_title(l) == title)
     {

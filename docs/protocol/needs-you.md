@@ -41,7 +41,15 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   agent wants back ("done"). `where?` (the app, site, file or person) is
   no longer in the tool's schema, as the paragraph says it, but the
   runner still takes it from sessions that kept the old tool,
-  `options` up to six likely answers and `suggested` the index of the
+  `options` up to six likely answers, each `{ label, does }`. Both forms
+  require a nonblank label and a description of what picking it does.
+  Missing descriptions fail every call, including retries from a session
+  with a stale schema. A rejected call missing descriptions cannot become
+  the fallback card if the model stops there. The same check covers choices
+  a coordinator inherits from a saved question. The coordinator adds a
+  description to its own “Not now” answer. An ask without choices can
+  still omit options.
+  `suggested` is the index of the
   agent's own pick (dropped unless it points at an option). `links` (up
   to three) are where to go to do it or judge it, `{ title, url }`: a web
   page (`http(s)://`), a file or folder on Mike's Mac (`file://`, an
@@ -70,7 +78,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   1,507 real turns 70% of whys repeated a message that showed, and in
   38% of turns with bullets the agent's own words never arrived. With
   one reply, `end_turn` comes first and the reply after it: `{ headline?,
-  needs?, asks?: { question, options?: { label, does? }[], suggested?,
+  needs?, asks?: { question, options?: { label, does }[], suggested?,
   links? }[], next?, archive? }`, then the agent's message, which is the
   turn's reply. A message with no tool call after it is never narration,
   and models write their answer there anyway; in 32 eval sessions none
@@ -101,13 +109,13 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   (`owedReplyAfterCompact`). The app shows the final
   text as the turn's reply whatever else the turn wrote. An ask's
   `question` is its `action` (no why), and its answers' labels are
-  `options`, their `does` notes `optionNotes` in the same order ("" for
-  none); the card draws an ask with notes as rows, a circle, the label,
+  `options`, their `does` descriptions become `optionNotes` in the same order.
+  The card draws answers as rows, a circle, the label,
   a star and "Recommended" on the suggested one and the note under it, in a box. The
   notes go up with the thread's row too (backend API 64), so a Mac
   reading another runner's thread through the relay draws the same rows;
-  an older backend gets the asks without them, and the card falls back to
-  plain buttons. The
+  an older backend gets the asks without them. Older cards still show
+  the same rows, omitting only unavailable descriptions. The
   preview is `headline`, else the reply's first line. A reply that ends
   in a "What I need from you" section (a heading, bold or bare) or a
   "Nothing needed from you" line, under an `end_turn` with no asks or

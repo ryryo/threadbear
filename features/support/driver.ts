@@ -183,7 +183,7 @@ export type Dump = {
     slidOff: string | null;
     cardArrived: number | null;
     confetti?: { anchor: string; popped: boolean } | null;
-    /** The answer whose button last filled, as "ask:option" from 0. */
+    /** The answer whose tick last animated, as "ask:option" from 0. */
     answerFilled?: string | null;
     /** How many pictures have dropped into the box. */
     picturesDropped?: number | null;

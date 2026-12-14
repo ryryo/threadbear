@@ -8,7 +8,7 @@ type Obj = Record<string, any>;
 
 const TOOL_KINDS = ['command', 'read', 'edit', 'write', 'search', 'web', 'mcp', 'task', 'todo', 'image', 'other'];
 const STATUSES = ['idle', 'starting', 'running', 'waiting', 'error', 'stopped'];
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 const PROVIDERS = ['claude', 'codex'];
 const ERROR_KINDS = ['usageLimit', 'contextWindow', 'auth'];
 const WINDOW_KINDS = ['five_hour', 'weekly', 'weekly_model', 'daily', 'monthly', 'allowance', 'other'];

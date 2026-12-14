@@ -71,6 +71,10 @@ When('I send my picks', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'decide', send: true });
 });
 
+Then('the decision shows {string} with {string}', async function (this: ThreadbearWorld, label: string, note: string) {
+  await this.until(`the description under "${label}"`, (d) => decisions(d).some((line) => line.includes(`${label} (${note})`)));
+});
+
 Then('ask {int} on the card is answered {string}', async function (this: ThreadbearWorld, ask: number, answer: string) {
   await this.until(`ask ${ask} answered "${answer}"`, (d) => decisions(d).some((l) => l.includes(`${ask}. `) && l.endsWith(`-> ${answer}`)));
 });
@@ -283,7 +287,7 @@ Then('the transcript shows my message {string} with the chip {string}', async fu
   await this.until(`my message "${words}" with the chip "${chip}"`, (d) => d.transcript.rows.some((r) => r.kind === 'user' && r.text.startsWith(words) && (r.chips ?? []).includes(chip)));
 });
 
-// The answer's button on the card, as a click on it (both apps' `ask`).
+// The answer's row on the card, as a click on it (both apps' `ask`).
 When('I press answer {int} of ask {int} on the card', async function (this: ThreadbearWorld, choice: number, ask: number) {
   await this.app.do({ cmd: 'ask', row: await openCardRow(this), action: `pick:${ask - 1}:${choice - 1}` });
 });

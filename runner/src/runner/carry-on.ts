@@ -32,6 +32,21 @@ export function isUnreadShellsNudge(msg: { origin?: MessageOrigin; wakeReason?: 
   return msg.origin === 'runner' && msg.wakeReason === UNREAD_SHELLS_WAKE;
 }
 
+// When a background wake turn ended without writing any reply or calling
+// end_turn, and nothing else is still running (Runner.nudgeSilentWake).
+export const SILENT_WAKE_REASON = 'Its background wake ended without a reply';
+export const SILENT_WAKE_MAX = 3;
+export const SILENT_WAKE_MESSAGE =
+  "This thread woke after a background job finished, but that turn ended with no reply. Tell the user where things stand (or if nothing needs their attention, say so briefly) and finish with end_turn. Don't archive or snooze the thread unless the user already asked you to. Threadbear won't ask again for this wake.";
+export const SILENT_WAKE_GAVE_UP_NOTE = 'The background job finished, and the agent still did not reply after being asked.';
+export const SILENT_WAKE_CAP_NOTE = 'The background job finished, and the agent did not reply.';
+export function isSilentWakeNudge(msg: { origin?: MessageOrigin; wakeReason?: string }): boolean {
+  return msg.origin === 'runner' && msg.wakeReason === SILENT_WAKE_REASON;
+}
+export function isWakeNudge(msg: { origin?: MessageOrigin; wakeReason?: string }): boolean {
+  return isUnreadShellsNudge(msg) || isSilentWakeNudge(msg);
+}
+
 // When the CLI never started its own turn for a shell the last turn ended
 // waiting on (Runner.nudgeUnreadShells).
 export function unreadShellsMessage(count: number, what: string[], last: boolean): string {

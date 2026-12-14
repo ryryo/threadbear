@@ -190,6 +190,9 @@ type SyncConfig = {
 // API 136: a `create` command can say an agent's thread asked for it (`by:
 // "agent"`, `starter`). relay.ts AGENT_CREATE_API.
 // API 137: sync:artifactsList, every hosted page for the Live pages list.
+// API 138: a `create` can say its replies go back to its starter
+// (`passedBack`), and a `send` can be a note from the main Mac's own tools
+// (`by: "runner"`, `wakeReason`). relay.ts PASSED_BACK_API, RUNNER_SEND_API.
 export const BACKEND_API_VERSION = UPSTREAM_API_VERSION;
 export const ARTIFACT_LIST_API_VERSION = 137;
 const HELD_CREATE_API_VERSION = 135;
@@ -884,7 +887,7 @@ export type CommandHost = {
   // origin: absent for a message Mike sent from the main Mac (a command `from: "mac"`).
   // notOwner, ceiling, outside: an agent on the main Mac sent it (a `send`
   // command with `by: "agent"`), as rpc-gate.ts marks one sent on this runner.
-  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone'; answers?: AskAnswer[]; askViews?: AskViews; pageComments?: PageCommentRef[]; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
+  send(threadId: string, text: string, images: ImageRef[], opts: { origin?: 'phone' | 'runner'; wakeReason?: string; answers?: AskAnswer[]; askViews?: AskViews; pageComments?: PageCommentRef[]; videos?: PhoneVideoInput[]; notOwner?: true; ceiling?: PermissionMode; outside?: string }): unknown;
   confirmRequestStart?(threadId: string, approvalId: string, claim: string, release: boolean): unknown;
   respondApproval(p: { threadId: string; approvalId: string; decision: ApprovalDecision; message?: string; answers?: Record<string, string>; remote?: boolean }): unknown;
   answerSecret(p: { threadId: string; approvalId: string; secret?: string; decline?: boolean }): unknown;
@@ -1940,7 +1943,7 @@ export function toOwnedScheduleDoc(s: StoredSchedule, apiVersion: BackendCapabil
     if (!backendHasForkCapability(apiVersion, ForkCapability.botScheduleIntervals)) throw new Error('This backend cannot store elapsed Bot schedule timing.');
     out.botTiming = s.botTiming;
   }
-  if (s.modelFallback && backendHasUpstreamApi(apiVersion, SCHEDULE_MODEL_FALLBACK_API_VERSION)) out.modelFallback = true;
+  if (s.modelFallback !== undefined && backendHasUpstreamApi(apiVersion, SCHEDULE_MODEL_FALLBACK_API_VERSION)) out.modelFallback = s.modelFallback;
   if (s.lastRun) {
     out.lastRun = { at: s.lastRun.at, outcome: s.lastRun.outcome, ...(s.lastRun.threadId ? { threadId: s.lastRun.threadId } : {}), ...(s.lastRun.note ? { note: s.lastRun.note } : {}) };
   }
@@ -6210,8 +6213,8 @@ export class ConvexSync {
       },
       save: async (sc, expectedAuthority, opts) => {
         if (expectedAuthority !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_AUTHORITY_API_VERSION) throw new Error('The backend needs an update before restricted schedule edits are safe.');
-        if (sc.modelFallback && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          throw new Error('The backend needs an update before this schedule can fall back to another model.');
+        if (sc.modelFallback !== undefined && (this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
+          throw new Error('The backend needs an update before this schedule can set a model fallback policy.');
         }
         const safeSave = backendHasUpstreamApi(this.backendCaps, SCHEDULE_SAFE_SAVE_API_VERSION);
         await call('mutation', 'sync:saveSchedule', {
@@ -6233,9 +6236,9 @@ export class ConvexSync {
           if (held.length) return { held };
         }
         if ((this.backendApiVersion ?? 0) < SCHEDULE_MODEL_FALLBACK_API_VERSION) {
-          const held = rows.filter((row) => row.modelFallback).map((row) => ({
+          const held = rows.filter((row) => row.modelFallback !== undefined).map((row) => ({
             id: row.id,
-            why: 'The backend needs an update before this schedule can fall back to another model.',
+            why: 'The backend needs an update before this schedule can set a model fallback policy.',
           }));
           if (held.length) return { held };
         }
@@ -6786,15 +6789,21 @@ export class ConvexSync {
         // ceiling reaches (9 Dec 2026: these were dropped on the way, and
         // it arrived as his own words at this thread's full reach).
         const agent = a.by === 'agent';
+        // A note from the main Mac's own tools (its origin "runner", API
+        // 138): this runner's note, with why it woke the thread, not Mike's
+        // words (13 Dec 2026: it arrived as his).
+        // Only ever the main Mac's (the phone's never says so).
+        const tools = a.by === 'runner' && a.from === 'mac';
         // A ceiling this runner can't read (a newer main Mac's) is refused,
         // not sent at full reach.
-        if (agent && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
-        const answers = agent ? undefined : phoneAnswers(a.answers);
+        if ((agent || tools) && a.ceiling !== undefined && !isPermissionMode(a.ceiling)) throw new Error("This runner can't read how far that message may reach. It works once this runner has updated.");
+        const reach = { ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) };
+        const answers = agent || tools ? undefined : phoneAnswers(a.answers);
         const real = answers ? this.realAskAnswers(needThread(), answers) : undefined;
         await this.withPhoneMedia(a.images, a.videos, (images, videos) => {
-          const pageComments = !agent && a.from === 'mac' ? pageCommentsInText(a.pageComments, text, images.length) : undefined;
+          const pageComments = !agent && !tools && a.from === 'mac' ? pageCommentsInText(a.pageComments, text, images.length) : undefined;
           return host.send(needThread(), text, images, {
-            ...(agent ? { notOwner: true as const, ...(isPermissionMode(a.ceiling) ? { ceiling: a.ceiling } : {}), ...(typeof a.outside === 'string' && a.outside ? { outside: a.outside.slice(0, 40) } : {}) } : origin),
+            ...(agent ? { notOwner: true as const, ...reach } : tools ? { origin: 'runner' as const, ...(typeof a.wakeReason === 'string' && a.wakeReason ? { wakeReason: a.wakeReason.slice(0, 200) } : {}), ...reach } : origin),
             ...(real ? { answers: real.answers, ...(real.views.partial?.length || real.views.unclear?.length ? { askViews: real.views } : {}) } : {}),
             ...(pageComments ? { pageComments } : {}),
             ...(videos.length ? { videos } : {}),
@@ -6928,7 +6937,10 @@ export class ConvexSync {
           // pasting such a first line is still Mike. A row of its own
           // (detached), as nothing here says its result reaches its starter:
           // it isn't put away as a finished helper (quiet-inbox.ts).
-          ...(starter ? { startedBy: { kind: 'thread' as const, label: 'Agent', threadId: starter }, detached: true } : {}),
+          // Unless the main Mac passes its replies back (`passedBack`, API
+          // 138, far-reports.ts): then it's put away once finished, as a
+          // nested helper is (13 Dec 2026).
+          ...(starter ? { startedBy: { kind: 'thread' as const, label: 'Agent', threadId: starter, ...(a.passedBack === true ? { passedBack: true as const } : {}) }, detached: true } : {}),
           // The thread that asked is held back by outside content (API 135):
           // this one starts held back too, as one it started on its own
           // runner would (runner/outside.ts). Only ever holding back.

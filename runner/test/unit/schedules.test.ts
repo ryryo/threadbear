@@ -953,6 +953,8 @@ test('only a schedule with a named pool and model can opt in to model fallback',
   assert.equal(row.modelFallback, true);
   assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_MODEL_FALLBACK_API_VERSION)).modelFallback, true);
   assert.equal(toOwnedScheduleDoc(row, exactUpstream(SCHEDULE_MODEL_FALLBACK_API_VERSION - 1)).modelFallback, undefined);
+  assert.equal(toOwnedScheduleDoc({ ...row, modelFallback: false }, exactUpstream(SCHEDULE_MODEL_FALLBACK_API_VERSION)).modelFallback, false);
+  assert.equal(toOwnedScheduleDoc({ ...row, modelFallback: false }, exactUpstream(SCHEDULE_MODEL_FALLBACK_API_VERSION - 1)).modelFallback, undefined);
   await sched.update({ scheduleId: row.id, model: null });
   assert.equal(sched.find(row.id).modelFallback, undefined);
   await assert.rejects(sched.update({ scheduleId: row.id, modelFallback: true }), /needs a named pool and model/);

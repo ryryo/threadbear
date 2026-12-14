@@ -66,6 +66,15 @@ Feature: The open card in the composer
     And I press Return
     Then the transcript shows my message "1. Accept the new agreement in App Store Connect"
 
+  @card.answers
+  Scenario: A decision row keeps its description with the answer
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    Then the decision shows "Ship it" with "Use the new depth matte for the next build"
+    And the decision shows "Keep testing" with "Run one more benchmark clip first"
+    When I press answer 2 of ask 1 on the card
+    Then ask 1 on the card is answered "Keep testing"
+
   @card.collapse
   Scenario: Scrolling past the open card shows a sticky bar that jumps back to it
     When I open the thread "Morning brief"
@@ -198,7 +207,7 @@ Feature: The open card in the composer
     When I send my picks
     Then the transcript shows my message "2. Check who gets the beta" with the chip "picture: Picture 1"
 
-  # Through the answer's own button, which moves a paged card on to the
+  # Through the answer's own row, which moves a paged card on to the
   # next ask, so Return finds the one still open already in front.
   @card.returnflow
   Scenario: Return beeps when the ask still open is the one in front

@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS, WELCOME_PATCH } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
-import { ErrorCode, LIMITS, RpcError } from '../protocol.ts';
+import { ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
@@ -348,9 +348,11 @@ export const newThreadsPart = {
     let accountId = params.accountId;
     let model = params.model;
     let usesFallback = false;
-    const modelFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback && !accountId);
+    const strictModel = params.origin === 'schedule' && params.modelFallback === false;
+    const scheduleFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback === true && !accountId);
+    const allowFallback = Boolean(model && !accountId && !strictModel);
     if (accountId === undefined && (params.poolId !== undefined || !peekRunnerJson(this.cfg.home).defaults?.keepAccount)) {
-      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
+      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback: allowFallback, scheduleFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
       if (picked) {
         ({ poolId, accountId } = picked);
         usesFallback = picked.useDefaultModel === true;
@@ -392,7 +394,7 @@ export const newThreadsPart = {
       cwd,
       accountId,
       ...(poolId ? { poolId } : {}),
-      ...(poolId && modelFallback ? { modelFallback: true as const } : {}),
+      ...(poolId && scheduleFallback ? { modelFallback: true as const } : poolId && strictModel && params.model ? { modelFallback: false as const } : {}),
       ...startCeiling(params, permissionMode),
       provider: account.provider,
       // None named: runner.json's default (a new install's is auto), else full.
@@ -416,7 +418,8 @@ export const newThreadsPart = {
     const checked = this.checkSettings(account, selectedModel, effort);
     if (usesFallback && fallbackModel !== null) {
       const uses = checked.model ?? account.defaultModel;
-      checked.notes.unshift(`${params.model} is unavailable in the schedule's pool, so this run uses ${uses ? modelTitle(account, uses) : "the account's default model"}.`);
+      const where = params.origin === 'schedule' ? "the schedule's pool" : 'the pool';
+      checked.notes.unshift(`${params.model} is unavailable in ${where}, so this ${params.origin === 'schedule' ? 'run' : 'thread'} uses ${uses ? modelTitle(account, uses) : "the account's default model"}.`);
     }
     if (checked.model) {
       rec.model = checked.model;
@@ -474,11 +477,16 @@ export const newThreadsPart = {
       const row = modelRow(account, model ?? account.defaultModel);
       const noUltra = providerInfo(provider).effort === 'claude';
       const hasEffortList = Boolean(account.models?.some((m) => m.effortLevels?.length));
-      const offered = (e: EffortLevel) => !(noUltra && e === 'ultra') && (row?.effortLevels ? row.effortLevels.includes(e) : !(row && hasEffortList));
+      // Persistent mode only where the model's own list says so: it can
+      // run a turn for hours, so it's never assumed for a model whose list
+      // hasn't loaded or that lists no levels.
+      const offered = (e: EffortLevel) =>
+        e === PERSISTENT_EFFORT ? row?.effortLevels?.includes(e) === true : !(noUltra && e === 'ultra') && (row?.effortLevels ? row.effortLevels.includes(e) : !(row && hasEffortList));
       if (!offered(effort)) {
         const fallback = this.defaultEffortFor(provider);
         const next = fallback && fallback !== effort && offered(fallback) ? fallback : undefined;
-        const why = noUltra && effort === 'ultra' ? `${effortTitle(effort)} effort is Codex only` : `${row ? row.title : 'This model'} doesn't offer ${effortTitle(effort)} effort`;
+        const what = effort === PERSISTENT_EFFORT ? 'Persistent mode' : `${effortTitle(effort)} effort`;
+        const why = noUltra && effort === 'ultra' ? `${what} is Codex only` : `${row ? row.title : 'This model'} doesn't offer ${what}`;
         notes.push(`${why}, so this thread uses ${next ? `${effortTitle(next)} effort` : "the model's own level"}.`);
         effort = next;
       }

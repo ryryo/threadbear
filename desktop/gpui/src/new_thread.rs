@@ -177,13 +177,7 @@ impl Threadbear {
                     .last_models
                     .get(&provider)
                     .cloned(),
-                effort: self
-                    .new_thread
-                    .prefs
-                    .remembered
-                    .last_efforts
-                    .get(&provider)
-                    .cloned(),
+                effort: self.new_thread.prefs.remembered.effort_for(&provider),
                 permission_mode: d.permission(),
                 cwd: d.cwd(),
                 ..Default::default()
@@ -377,7 +371,8 @@ impl Threadbear {
         }
         // The folder and a picked login or pool were for this thread; the
         // next one starts from the defaults again. The model, effort and mode
-        // stick (Remembered).
+        // stick (Remembered), but not Persistent mode, which was for this one.
+        self.new_thread.prefs.remembered.persistent_for = None;
         let picks = &mut self.new_thread.picks;
         *picks = NewThreadPicks {
             runner: None,
@@ -1465,9 +1460,7 @@ fn new_thread_dump_line(app: &Entity<Threadbear>, cx: &App) -> String {
             .new_thread
             .prefs
             .remembered
-            .last_efforts
-            .get(&provider)
-            .cloned()
+            .effort_for(&provider)
             .unwrap_or_else(|| "default".to_owned());
         let ask = d.permission() == "ask";
         format!(

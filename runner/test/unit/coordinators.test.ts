@@ -2456,7 +2456,7 @@ test('a turn finishing on a draining runner’s spawned thread reaches the coord
   c.stop();
 });
 
-test("adding a Claude coordinator on agy whose Claude and GPT group is out says when that group is back", () => {
+test("adding a Claude coordinator on agy falls back to Gemini when Claude is out, and says when the earliest group is back when both are out", () => {
   const home = tmpDir();
   const projects = new Projects({ home, clock: new FakeClock(), log: nullLogger });
   const clock = new FakeClock();
@@ -2471,13 +2471,28 @@ test("adding a Claude coordinator on agy whose Claude and GPT group is out says 
       { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: at(2) },
     ] },
   };
-  const h = makeHarness(home, { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, { projects, accounts: new FakeAccounts([agy]), adapters: { antigravity: new FakeAdapter('antigravity') }, clock });
+  const fake = new FakeAccounts([agy]);
+  const h = makeHarness(home, { pools: [{ id: 'agy', title: 'Gemini', accountIds: ['antigravity-main'] }] }, { projects, accounts: fake, adapters: { antigravity: new FakeAdapter('antigravity') }, clock });
   const c = new Coordinators({ home, host: h.runner, projects, clock: h.clock, enabled: () => true, log: nullLogger });
   h.runner.coordinators = c;
   projects.start(h.runner);
   c.start();
   const project = projects.create({ title: 'Pantry', goals: 'Keep food fresh', by: 'mike' });
-  assert.throws(() => c.create({ projectId: project.id, poolId: 'agy', model: 'claude-sonnet-5-5' }), /has room until/);
+  const created = c.create({ projectId: project.id, poolId: 'agy', model: 'claude-sonnet-5-5' });
+  assert.equal(created.thread.model, undefined, 'falls back to agy default (Gemini 4 Neon) while Gemini has room');
+
+  // When both groups are out, adding a coordinator fails cleanly naming when the earliest group is back.
+  fake.base = [{
+    ...agy,
+    usage: { readAt: at(0), source: 'live', windows: [
+      { kind: 'weekly', title: 'Weekly', remainingPercent: 0, resetsAt: at(120) },
+      { kind: 'five_hour', title: '5-hour', remainingPercent: 0, resetsAt: at(4) },
+      { kind: 'weekly_model', title: 'Weekly Claude and GPT', remainingPercent: 100, resetsAt: at(144) },
+      { kind: 'other', title: '5-hour Claude and GPT', remainingPercent: 0, resetsAt: at(2) },
+    ] },
+  }];
+  const project2 = projects.create({ title: 'Garden', goals: 'Water plants', by: 'mike' });
+  assert.throws(() => c.create({ projectId: project2.id, poolId: 'agy', model: 'claude-sonnet-5-5' }), /has room until/);
   c.stop();
 });
 
@@ -3631,7 +3646,7 @@ test('a published decision has one id through the card, postponement, wake and a
   await tick();
   const taskId = c.addWorkTask(project.id, {
     title: 'Which room?', doneWhen: 'A room is chosen',
-    work: { kind: 'decision', owner: { kind: 'user' }, decision: { options: [{ label: 'Blue room', does: 'Seats 30' }, { label: 'Red room' }], recommendation: 'Blue room' } },
+    work: { kind: 'decision', owner: { kind: 'user' }, decision: { options: [{ label: 'Blue room', does: 'Seats 30' }, { label: 'Red room', does: 'Seats 20' }], recommendation: 'Blue room' } },
   }).taskId;
   const emitAsk = (itemId: string) => {
     const session = claude.sessions.findLast((candidate) => candidate.opts.threadId === coordinator.threadId)!;
@@ -3676,7 +3691,7 @@ test('an unattended coordinator turn carries an unchanged decision without askin
   const tool = buildThreadbearTools(h.runner, threadId, () => h.clock.now(), undefined, undefined, undefined, { coordinators: () => c, provider: 'codex' })
     .find(({ name }) => name === 'end_turn')!;
   const input = (why = 'Both rooms are free') => ({
-    needs: 'you', asks: [{ action: 'Which room?', options: ['Blue', 'Red'], suggested: 0, why }],
+    needs: 'you', asks: [{ action: 'Which room?', options: [{ label: 'Blue', does: 'Book the blue room' }, { label: 'Red', does: 'Book the red room' }], suggested: 0, why }],
   });
   const complete = async (itemId: string, card: ReturnType<typeof input>) => {
     const session = claude.sessions.at(-1)!;
@@ -3984,7 +3999,7 @@ test('end_turn nudges about a finished helper once per run and requires a real d
   const invalid = await call({ needs: 'you', asks: [{ action: 'Which room?', why: 'Both are available' }] });
   assert.equal(invalid.isError, true);
   assert.match(message(invalid), /concrete options.*recommendation/);
-  c.addBoardTask(project.id, { title: 'Which room?', doneWhen: 'Room chosen', kind: 'decision', decisionOptions: [{ label: 'Blue' }, { label: 'Red' }], recommendation: 'Blue' });
+  c.addBoardTask(project.id, { title: 'Which room?', doneWhen: 'Room chosen', kind: 'decision', decisionOptions: [{ label: 'Blue', does: 'Book the blue room' }, { label: 'Red', does: 'Book the red room' }], recommendation: 'Blue' });
   const unpublished = await call({ needs: 'nothing', summary: ['Room prices are in'] });
   assert.equal(unpublished.isError, true);
   assert.match(message(unpublished), /Put "Which room\?" to the user/);
@@ -4062,7 +4077,7 @@ test('unrelated turns keep old decisions answerable without making the coordinat
     { id: 'T', title: 'Town hall', path: source }, { id: 'L', title: 'Library', path: source },
   ] });
   const oldAsk = { action: 'Choose the venue', links: [{ title: 'Compare venues', url: `review:${review.id}` }] };
-  const newAsk = { action: 'Choose the time', options: ['Ten', 'Eleven'], suggested: 0 };
+  const newAsk = { action: 'Choose the time', options: [{ label: 'Ten', does: 'Start at ten' }, { label: 'Eleven', does: 'Start at eleven' }], suggested: 0 };
   const first = await emit({ needs: 'you', asks: [oldAsk] });
   const task = (title: string) => c.get(project.id).taskBoard.tasks.find((row) => row.title === title)!;
   const old = task(oldAsk.action);
@@ -4187,7 +4202,7 @@ test('a repeated subset in a background turn does not bring back the same decisi
 
   h.runner.send(threadId, 'Check the arrival time.', [], { origin: 'runner' });
   await tick();
-  assert.deepEqual(c.askProblems(threadId, [room]), []);
+  assert.deepEqual(c.askProblems(threadId, [{ ...room, optionNotes: ['Pick blue', 'Pick red'] }]), []);
   coordinatorMethods(c)['coordinators.answerDecision']({
     projectId: project.id, taskId: kept.asks![1]!.taskId!, asksSeq: kept.asksSeq, answer: 'Red',
   });
@@ -4235,10 +4250,15 @@ test('an omitted decision keeps its tick until a material task edit requires a n
   }).find(({ name }) => name === 'end_turn')!;
   const refused = await tool.handler({ needs: 'nothing' } as never, {});
   assert.ok(refused.isError && JSON.stringify(refused).includes(question));
-  await end({ needs: 'you', asks: [{ action: question, taskId }] });
+  const missing = await tool.handler({ needs: 'you', asks: [{ question, taskId }] } as never, {});
+  assert.ok(missing.isError && JSON.stringify(missing).includes('description'), JSON.stringify(missing));
+  assert.deepEqual(c.finishAsks(threadId, [{ action: question, taskId }], h.runner.get(threadId).lastSeq + 1).asks, [], 'a refusal before validation cannot publish the saved labels');
+  const options = [{ label: 'Red', does: 'Reserve the red room' }, { label: 'Green', does: 'Reserve the green room' }];
+  await end({ needs: 'you', asks: [{ action: question, taskId, options, suggested: 0 }] });
   const changed = h.runner.get(threadId);
   assert.equal(changed.needsYou, true);
   assert.deepEqual(changed.asks?.[0]?.options, ['Red', 'Green', 'Not now']);
+  assert.deepEqual(changed.asks?.[0]?.optionNotes, ['Reserve the red room', 'Reserve the green room', 'Close this decision without asking again.']);
   assert.equal(changed.asks?.[0]?.ticked, undefined);
 });
 

@@ -888,7 +888,7 @@ test("end_turn: a Done card in a project still going is told once of the project
   s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
   s.init();
   s.text('m3', 'Which of these should I build?');
-  r = await endTurn({ needs: 'you', asks: [{ question: 'Neon suggested three bigger changes. Which should I build?', options: [{ label: 'Download all' }, { label: 'None' }] }, { question: "Send the site to Peter's list now?", options: [{ label: 'Send it' }, { label: 'Wait' }] }] });
+  r = await endTurn({ needs: 'you', asks: [{ question: 'Neon suggested three bigger changes. Which should I build?', options: [{ label: 'Download all', does: 'Add a batch download' }, { label: 'None', does: 'Leave the site as is' }] }, { question: "Send the site to Peter's list now?", options: [{ label: 'Send it', does: 'Email the list' }, { label: 'Wait', does: 'Leave the draft unsent' }] }] });
   assert.equal(r.error, false, r.text);
   s.text('m4', 'Asked.');
   s.result('completed');

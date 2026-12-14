@@ -534,7 +534,10 @@ still `-32602`.)
   rather than claiming partial knowledge, and retries the probe; then no model
   on the account lists `effortLevels`, so effort support is unknown rather
   than disproved. `ultra` on a provider with `effort: "claude"` is always
-  dropped.
+  dropped. `persistent` (Codex's Persistent mode) stays only on a model whose
+  `effortLevels` list it, never on one whose list isn't known, and the note
+  calls it "Persistent mode". Agents' threadbear tools don't offer it: only
+  Mike turns it on.
 - An ACP agent's model counts only if that account's `models` lists it. A
   new thread checks the model lists before inferring a provider from the id
   (see Pools, "New threads"). Cursor has no

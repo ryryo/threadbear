@@ -764,28 +764,33 @@ thread to another login when the one it's on runs out of room.
   login isn't OK, or isn't in its pool any more, it moves first. A thread
   stays on one login as long as it can, since every move costs a cold
   prompt cache.
-- **Where it moves.** A thread whose request chose a specific model moves
-  automatically only to logins of the same provider that list that model.
-  This applies before a turn, after a limit or sign-out, and while waiting
-  for room. A native choice made before its list arrived matches picker
-  ids first, then resolved ids. A thread using the default model takes
-  the pool's pick of its provider (Which login), leaving out the one
-  it's on. If none has room,
-  it uses the first other provider in pool order with a login with room:
-  a cross-provider move, a handoff like any
-  provider change, onto that provider's default model
+- **Where it moves.** A pool thread whose request chose a specific model
+  prefers logins of the same provider that list that model and have room
+  for it (native choices made before a list arrived match picker ids
+  first, then resolved ids). When no login in the pool has room for that
+  model, the thread falls back to the next available model on a login in
+  the pool (first on the same provider — for example Opus when Claude's
+  Weekly Fable quota runs out — then the first other provider in pool
+  order with room, main providers before backups), unless a schedule
+  explicitly opted out with `modelFallback: false`. A cross-provider move
+  hands off like any provider change onto that provider's default model
   (`defaults.models[provider]`, else the account's own) and effort. A
   thread that spilled over stays there; it doesn't move back by itself. If
   nothing in the pool has room before a turn, the turn starts where it is.
 - **A turn that hits the limit.** A pool thread's turn that ends `failed`
   with `errorKind: "usageLimit"` marks its login blocked (until the window
-  at its limit resets, or 30 minutes if no reset is known), moves, and
-  sends a runner-origin message: "Your last login hit its usage limit
-  partway through that turn, so this thread has moved to another one.
-  Carry on from where you left off." If that carry-on turn hits the limit
-  too, it moves on again while another login has room (since 12 Nov 2026;
-  it used to wait after one move). It can't loop: each login that runs dry
-  stays blocked until its window resets.
+  at its limit resets, or 30 minutes if no reset is known) — unless only a
+  model-specific quota ran out (such as Claude's `Weekly Fable` window or
+  one of Antigravity's two quota groups) while the login still has room
+  for other models, in which case only that model window/group is marked
+  exhausted and the login stays usable for other models. It then moves (or
+  switches model on the same login) and sends a runner-origin message:
+  "Your last login hit its usage limit partway through that turn, so this
+  thread has moved to another one. Carry on from where you left off." If
+  that carry-on turn hits the limit too, it moves on again while another
+  login has room (since 12 Nov 2026; it used to wait after one move). It
+  can't loop: each login or model window that runs dry stays out until its
+  window resets.
 - **Signed out** (since 16 Nov 2026; Codex since 1 Dec 2026). From Claude Code 2.1.325 a Claude
   sign-in ends 28 days after it was made, and the CLI can't renew it: every
   turn fails with `errorKind: "auth"` until someone signs in again through
