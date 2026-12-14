@@ -57,6 +57,36 @@ fn japanese_catalog_resolves_context_and_unmarked_input_can_stay_english() {
 }
 
 #[test]
+fn japanese_activity_bar_labels_are_short_without_renaming_the_librarian() {
+    assert_eq!(
+        Locale::Japanese.message("sidebar view\u{4}Scheduled", "Scheduled"),
+        "スケジュール"
+    );
+    assert_eq!(
+        Locale::Japanese.message("activity bar\u{4}Librarian", "Librarian"),
+        "ライブラリ"
+    );
+    assert_eq!(
+        Locale::Japanese.message("Librarian", "Librarian"),
+        "ライブラリアン"
+    );
+    assert_eq!(Locale::Japanese.message("Updates", "Updates"), "更新");
+    assert_eq!(
+        Locale::English.message("sidebar view\u{4}Scheduled", "Scheduled"),
+        "Scheduled"
+    );
+    assert_eq!(
+        Locale::English.message("activity bar\u{4}Librarian", "Librarian"),
+        "Librarian"
+    );
+    assert_eq!(
+        Locale::English.message("Librarian", "Librarian"),
+        "Librarian"
+    );
+    assert_eq!(Locale::English.message("Updates", "Updates"), "Updates");
+}
+
+#[test]
 fn japanese_output_rate_copy_keeps_the_number_slot_and_explains_the_average() {
     let rate_key = "~{rate} tok/s";
     assert_eq!(
