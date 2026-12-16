@@ -1,6 +1,6 @@
 // Approved-main trust anchors, independently copied from OpenAI's GitHub
-// release asset digests, never from npm metadata. New versions require a
-// reviewed repository update. Sources: https://github.com/openai/codex/releases
+// release asset digests, never from npm metadata. New stable versions use
+// signed npm provenance (codex-provenance.ts). These pins also work offline. Sources: https://github.com/openai/codex/releases
 export const CODEX_PINS: Record<string, Record<string, string>> = {
   "0.177.3": {
     "launcher": "3bcbeb5c8384cd6bce9f1c1e77bab745622eea9aa089940e05cb371f3092618c",

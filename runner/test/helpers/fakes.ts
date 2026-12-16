@@ -116,7 +116,7 @@ export class FakeAdapter implements AgentAdapter {
   // Set by a test of an adapter whose model probe takes longer than usual.
   modelListTimeoutMs?: number;
   // Set by a test that wants the runner's model probe to find something.
-  models?: (account: Account, signal?: AbortSignal) => Promise<ModelList>;
+  models?: AgentAdapter['models'];
   // Set by a test of the composer's command picker.
   commands?: (account: Account, cwd: string, untrusted?: Record<string, unknown>) => Promise<import('../../src/slash-commands.ts').SlashCommand[]>;
   archived: { accountId: string; nativeSessionId: string }[] = [];

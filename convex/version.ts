@@ -642,4 +642,10 @@
 //    `wakeReason`, `ceiling` and `outside`: a note from the main Mac's own
 //    tools, which the runner takes as its own note, not Mike's words. A
 //    backend before it drops both.
-export const API_VERSION = 138;
+// 139: accounts and usageReadings take usage.spendLimitUntil, the time
+//    Claude can be tried again after an individual spend limit.
+// 140: sync:artifactPreview gives the owner's runner a single hosted page
+//    for the desktop viewer. Earlier backends still offer Open on web.
+// 141: Tasks workspace. A heartbeat opts in to capture from the phone and
+// browser. Tasks can have several projects, tags and an activity history.
+export const API_VERSION = 141;

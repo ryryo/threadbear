@@ -56,6 +56,7 @@ const SAVE_THROTTLE_MS: i64 = 300;
 pub(crate) enum SidebarMode {
     #[default]
     Inbox,
+    Tasks,
     Scheduled,
     Projects,
     Librarian,
@@ -63,7 +64,7 @@ pub(crate) enum SidebarMode {
     Recipes,
     Bots,
     /// The Live pages page (live_pages_list.rs), while the runner keeps the
-    /// list (experiment livePagesList).
+    /// list.
     LivePages,
 }
 
@@ -71,6 +72,7 @@ impl SidebarMode {
     pub(crate) fn name(self) -> &'static str {
         match self {
             SidebarMode::Inbox => "inbox",
+            SidebarMode::Tasks => "tasks",
             SidebarMode::Scheduled => "scheduled",
             SidebarMode::Projects => "projects",
             SidebarMode::Librarian => "librarian",
@@ -84,6 +86,7 @@ impl SidebarMode {
     /// Inbox for one this build doesn't know.
     pub(crate) fn from_name(name: &str) -> SidebarMode {
         match name {
+            "tasks" => SidebarMode::Tasks,
             "scheduled" => SidebarMode::Scheduled,
             "projects" => SidebarMode::Projects,
             "librarian" => SidebarMode::Librarian,
@@ -459,6 +462,7 @@ actions!(
     threadbear,
     [
         NewThread,
+        NewTask,
         NewTab,
         ArchiveThread,
         PickHibernateTime,
@@ -556,6 +560,7 @@ macro_rules! commands {
 
 commands!(
     (NewThread, NewThread, Some(ShortcutCommand::NewThread)),
+    (NewTask, NewTask, Some(ShortcutCommand::NewTask)),
     (NewTab, NewTab, Some(ShortcutCommand::NewTab)),
     (Archive, ArchiveThread, Some(ShortcutCommand::Archive)),
     (
@@ -788,6 +793,7 @@ impl Threadbear {
             SidebarMode::Projects => tr!("Projects").into(),
             SidebarMode::Librarian => tr!("Librarian").into(),
             SidebarMode::Recipes => tr!("Recipes").into(),
+            SidebarMode::Tasks => tr!("Tasks").into(),
             SidebarMode::Bots => tr!("Bots").into(),
             SidebarMode::LivePages => tr!("Live pages").into(),
             SidebarMode::Scheduled => tr!(context "sidebar view", "Scheduled").into(),
@@ -1301,6 +1307,7 @@ impl Threadbear {
     ) {
         match command {
             Command::NewThread => self.new_thread(cx),
+            Command::NewTask => self.open_task_capture(window, cx),
             Command::NewTab => self.new_tab(cx),
             // These act on the thread being typed in: one in a panel of its
             // own while its box has the focus, else the main panel's (23 Nov
@@ -1347,6 +1354,10 @@ impl Threadbear {
             Command::Forward => self.go_forward(window, cx),
             Command::NextInboxThread => self.next_inbox_thread(window, cx),
             Command::FocusMessageBox => {
+                if self.pane.is_none() {
+                    self.new_thread.reveal_caret = true;
+                    cx.notify();
+                }
                 if let Some(composer) = self.composer(cx) {
                     composer.update(cx, |c, cx| c.focus(window, cx));
                     crate::web_panels::keyboard_to_app(window);
@@ -1364,8 +1375,8 @@ impl Threadbear {
             | Command::ShowLivePages
             | Command::ShowHibernating
             | Command::ShowArchived => {
-                // Its key and menu item do nothing while the runner keeps
-                // no list (experiment livePagesList off).
+                // Its key and menu item do nothing when the runner keeps no
+                // list (for example a box runner or an older runner).
                 if matches!(command, Command::ShowLivePages) && !self.live_pages.on {
                     return;
                 }
@@ -1544,6 +1555,10 @@ impl Threadbear {
     /// The Scheduled, Projects and Librarian buttons open their page in the
     /// main panel too (`showSchedules`); picking a thread puts the thread back.
     pub(crate) fn set_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
+        if mode == SidebarMode::Scheduled {
+            self.scheduled.watch_thread = None;
+            self.scheduled.detail = None;
+        }
         let home = mode != SidebarMode::Inbox;
         // A page of the activity bar's takes a project's page's place
         // (`showProjects`); the Inbox leaves it where it is.
@@ -2066,6 +2081,9 @@ impl Threadbear {
             desired.insert(chord.to_owned(), command);
         }
         for command in Command::ALL {
+            if *command == Command::NewTask && !self.task_workspace_on() {
+                continue;
+            }
             if let Some(key) = command.shortcut().and_then(|c| self.shortcuts.key(c)) {
                 desired.insert(key.chord(macos), *command);
             }
@@ -2285,12 +2303,17 @@ impl Threadbear {
             ),
             TopMenu::new(
                 tr!(context "menu bar", "File"),
-                vec![
-                    item(tr!("New Thread"), Command::NewThread),
-                    item(tr!("New Tab"), Command::NewTab),
-                    Separator,
-                    item(tr!(context "closes a window", "Close"), Command::Close),
-                ],
+                std::iter::once(item(tr!("New Thread"), Command::NewThread))
+                    .chain(
+                        self.task_workspace_on()
+                            .then(|| item(tr!("New Task"), Command::NewTask)),
+                    )
+                    .chain([
+                        item(tr!("New Tab"), Command::NewTab),
+                        Separator,
+                        item(tr!(context "closes a window", "Close"), Command::Close),
+                    ])
+                    .collect(),
             ),
             // The text commands, as AppKit's standard Edit menu has them;
             // AppKit adds AutoFill, Start Dictation and Emoji & Symbols
@@ -2822,6 +2845,7 @@ impl Threadbear {
             SidebarMode::Scheduled => self.render_scheduled_list(cx),
             SidebarMode::Librarian => self.render_librarian_list(cx),
             SidebarMode::Recipes => self.render_recipes_list(cx),
+            SidebarMode::Tasks => self.render_task_filters(cx),
             SidebarMode::LivePages => self.render_live_pages_list(window, cx),
             SidebarMode::Projects => self.render_projects_list(cx),
             SidebarMode::Bots => self.render_bots_list(cx),
@@ -2901,6 +2925,7 @@ impl Threadbear {
                 (_, Some(SidebarMode::Scheduled)) => self.render_scheduled_home(cx),
                 (_, Some(SidebarMode::Librarian)) => self.render_librarian_home(cx),
                 (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
+                (_, Some(SidebarMode::Tasks)) => self.render_all_tasks(window, cx),
                 (_, Some(SidebarMode::Bots)) => self.render_bots_page(window, cx),
                 (_, Some(SidebarMode::LivePages)) => self.render_live_pages_home(window, cx),
                 (_, Some(_)) => self.render_projects_home(window, cx),

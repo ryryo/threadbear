@@ -412,6 +412,7 @@ test('a rejection with no window it can read still ends at the reset the event n
   const reset = Math.floor(GENERATED / 1000) + 600;
   for (const info of [
     { status: 'rejected', rateLimitType: 'overage', resetsAt: reset },
+    { status: 'rejected', rateLimitType: 'overage', overageResetsAt: reset },
     { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset },
   ]) {
     const [limits] = normalizer().handle({ type: 'rate_limit_event', rate_limit_info: info }) as Extract<AdapterOutput, { kind: 'limits' }>[];

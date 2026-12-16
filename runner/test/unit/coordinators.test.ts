@@ -2334,13 +2334,87 @@ test('idle coordinator compaction sends /compact on Claude/Codex and skips ACP p
   c.stop();
 });
 
+test('idle compaction keeps a quiet coordinator out of Inbox before and after reading it', async () => {
+  for (const scheduled of [true, false]) {
+    const { c, h, project, codex } = setup();
+    const { thread } = c.create({ projectId: project.id, accountId: 'codex-main' });
+    await tick();
+    if (scheduled) h.runner.schedulesFor = () => [{ id: 's1', title: 'Daily check', threadId: thread.id, nextRunAt: '2099-01-01T00:00:00Z' } as Schedule];
+    const next = ['Compare the results tomorrow'];
+    h.runner.mustGet(thread.id).rec.contextTokens = 190_000;
+    finishProjectTurn(codex.last, { needs: 'nothing', next });
+    const resting = scheduled ? 'scheduled' : 'hibernating';
+    assert.equal(h.runner.get(thread.id).waitState, resting);
+    h.clock.advance(0);
+    await tick();
+    assert.match(codex.last.sent.at(-1)!.text, /^\/compact /);
+    codex.last.result('completed');
+    await tick();
+    const before = h.runner.get(thread.id);
+    assert.equal(before.waitState, resting);
+    assert.equal(before.needsYou, false);
+    assert.deepEqual(h.runner.mustGet(thread.id).rec.needs?.next, next);
+    h.runner.markSeen(thread.id, before.lastSeq);
+    assert.equal(h.runner.get(thread.id).waitState, resting);
+    c.stop();
+  }
+});
+
+test('idle compaction waits while a decision is open and stays quiet after postponement', async () => {
+  for (const postpone of [false, true]) {
+    const { c, h, project, claude } = setup();
+    const { thread } = c.create({ projectId: project.id, accountId: 'claude-3' });
+    await tick();
+    h.runner.mustGet(thread.id).rec.contextTokens = 110_000;
+    const ask = { question: 'When should I run the next check?' };
+    finishProjectTurn(claude.last, { needs: 'you', asks: [ask] });
+    if (postpone) {
+      const card = h.runner.get(thread.id);
+      c.postponeFromCard(project.id, card.asks![0]!.taskId!, { type: 'at', at: new Date(h.clock.now() + 86_400_000).toISOString() }, card.asksSeq);
+    }
+    h.clock.advance(50 * 60_000);
+    await tick();
+    if (postpone) {
+      assert.match(claude.last.sent.at(-1)!.text, /^\/compact /);
+      claude.last.result('completed');
+      await tick();
+      assert.equal(h.runner.get(thread.id).waitState, 'hibernating');
+    } else {
+      assert.doesNotMatch(claude.last.sent.at(-1)!.text, /^\/compact /);
+      h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq);
+      assert.equal(h.runner.get(thread.id).waitState, 'needsYou');
+      assert.equal(h.runner.get(thread.id).asks?.[0]?.action, ask.question);
+    }
+    c.stop();
+  }
+});
+
+test('idle compaction preserves attention for a plain reply only until it is read', async () => {
+  for (const read of [true, false]) {
+    const { c, h, project, claude } = setup();
+    const { thread } = c.create({ projectId: project.id, accountId: 'claude-3' });
+    await tick();
+    h.runner.mustGet(thread.id).rec.contextTokens = 190_000;
+    claude.last.text('reply', 'The check finished.');
+    claude.last.result('completed');
+    if (read) h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq);
+    h.clock.advance(0);
+    await tick();
+    assert.match(claude.last.sent.at(-1)!.text, /^\/compact /);
+    claude.last.result('completed');
+    await tick();
+    assert.equal(h.runner.get(thread.id).waitState, read ? 'hibernating' : 'needsYou');
+    c.stop();
+  }
+});
+
 test('a coordinator does not repeat /compact when the CLI leaves context unchanged', async () => {
   const { c, h, project, claude } = setup();
   const { thread } = c.create({ projectId: project.id, accountId: 'claude-3' });
   await tick();
   const st = h.runner.mustGet(thread.id);
   st.rec.contextTokens = 190_000;
-  claude.sessions.at(-1)!.result('completed');
+  finishProjectTurn(claude.last, { needs: 'nothing' });
   h.clock.advance(0);
   await tick();
   const cli = claude.sessions.at(-1)!;
@@ -2354,6 +2428,7 @@ test('a coordinator does not repeat /compact when the CLI leaves context unchang
   await tick();
   assert.equal(attempts(), 1);
   assert.equal(st.rt.turn, undefined);
+  assert.equal(h.runner.get(thread.id).needsYou, true, 'the CLI refusal is still visible');
   c.stop();
 });
 
@@ -4706,9 +4781,11 @@ test('quiet coordinators can read and update their own project shared tasks (pro
 });
 
 test("a coordinator's board moves into the project's tasks once, and its board actions point at update_tasks (projectTasks)", async (t) => {
+  let guidance: string | undefined;
   let store: ProjectTaskStore | undefined;
   const { h, c, project, projects, home } = setup(tmpDir(), () => true, {
     tasksOn: () => true,
+    taskGuidance: () => guidance,
     projectTaskLines: (projectId) => taskLines(store!.list({ projectId }), 'Pantry'),
   });
   t.after(() => c.stop());
@@ -4743,6 +4820,8 @@ test("a coordinator's board moves into the project's tasks once, and its board a
   const brief = c.context(coordinator.threadId) ?? '';
   assert.match(brief, /list_tasks and update_tasks/);
   assert.match(brief, /Clear the top shelf/);
+  guidance = 'Skip routine steps';
+  assert.match(c.context(coordinator.threadId) ?? '', /Skip routine steps/);
   assert.doesNotMatch(brief, /Tasks board:/);
   const tools = buildThreadbearTools(h.runner, coordinator.threadId, () => h.clock.now(), undefined, projectControl(projects), undefined, {
     coordinators: () => c,

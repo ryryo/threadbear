@@ -571,8 +571,8 @@ impl Threadbear {
         self.shortcuts.key(command).map(|k| k.display())
     }
 
-    /// The Inbox's thread count, for the Threads button's badge.
-    fn inbox_count(&self, cx: &App) -> usize {
+    /// The Inbox's thread count, for the Threads badge and pinned Inbox heading.
+    pub(crate) fn inbox_count(&self, cx: &App) -> usize {
         if let Some(count) = self.inbox_count_cache.get() {
             return count;
         }
@@ -609,9 +609,23 @@ impl Threadbear {
             + usize::from(self.schedules_supported)
             + 2 * usize::from(self.projects_supported)
             + usize::from(self.bots_on())
+            + usize::from(self.task_workspace_on())
             + usize::from(self.live_pages.on);
         let foot = 3 + usize::from(self.setup_shows_icon());
         (views, foot)
+    }
+
+    /// Give the sidebar focus so Escape goes back to the inbox.
+    fn show_activity_page(
+        &mut self,
+        mode: SidebarMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unfold_threads(cx);
+        self.set_mode(mode, cx);
+        window.focus(&self.sidebar.focus, cx);
+        crate::web_panels::keyboard_to_app(window);
     }
 
     /// The views at the top of the bar, the one on show lit.
@@ -622,6 +636,7 @@ impl Threadbear {
         // The view on show; its button's square slides to it from the last.
         let lit_id: SharedString = match mode {
             SidebarMode::Inbox => "rail-threads",
+            SidebarMode::Tasks => "rail-tasks",
             SidebarMode::Scheduled => "rail-scheduled",
             SidebarMode::Projects => "rail-projects",
             SidebarMode::Librarian => "rail-librarian",
@@ -658,6 +673,23 @@ impl Threadbear {
             },
             cx,
         ));
+        if self.task_workspace_on() {
+            let mut button = view_button(
+                "rail-tasks",
+                "checklist",
+                "Tasks",
+                mode == SidebarMode::Tasks,
+            );
+            button.dot = self.has_unread_tasks();
+            views.push(rail_button(
+                button,
+                |this, window, cx| {
+                    this.reveal_ready_tasks();
+                    this.show_activity_page(SidebarMode::Tasks, window, cx)
+                },
+                cx,
+            ));
+        }
         if self.schedules_supported {
             let mut button = view_button(
                 "rail-scheduled",
@@ -673,14 +705,7 @@ impl Threadbear {
             button.badge = Some(self.scheduled.active_count());
             views.push(rail_button(
                 button,
-                |this, window, cx| {
-                    this.unfold_threads(cx);
-                    this.set_mode(SidebarMode::Scheduled, cx);
-                    // Its page takes the thread's place, and the list the
-                    // keyboard, so Esc there goes back to the Inbox.
-                    window.focus(&this.sidebar.focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                },
+                |this, window, cx| this.show_activity_page(SidebarMode::Scheduled, window, cx),
                 cx,
             ));
         }
@@ -695,14 +720,7 @@ impl Threadbear {
             button.hint = self.shortcut_display(ShortcutCommand::ShowProjects);
             views.push(rail_button(
                 button,
-                |this, window, cx| {
-                    this.unfold_threads(cx);
-                    this.set_mode(SidebarMode::Projects, cx);
-                    // Its page takes the thread's place, and the list the
-                    // keyboard, so Esc there goes back to the Inbox.
-                    window.focus(&this.sidebar.focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                },
+                |this, window, cx| this.show_activity_page(SidebarMode::Projects, window, cx),
                 cx,
             ));
             let proposals = self.memory_vault.proposal_count();
@@ -802,8 +820,7 @@ impl Threadbear {
                 cx,
             ));
         }
-        // Live pages (live_pages_list.rs), while the runner keeps the list
-        // (experiment livePagesList): how many pages are on it.
+        // Live pages (live_pages_list.rs): how many pages are on the list.
         if self.live_pages.on {
             let mut button = view_button(
                 "rail-live-pages-page",
@@ -1152,6 +1169,9 @@ impl Threadbear {
         let mut activity = vec![
             json!({ "title": "Threads", "badge": self.inbox_count(cx), "active": mode == SidebarMode::Inbox }),
         ];
+        if self.task_workspace_on() {
+            activity.push(json!({"title":"Tasks","active":mode==SidebarMode::Tasks,"dot":self.has_unread_tasks()}));
+        }
         if self.schedules_supported {
             activity.push(json!({ "title": "Scheduled", "badge": self.scheduled.active_count(), "active": mode == SidebarMode::Scheduled }));
         }

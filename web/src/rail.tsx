@@ -73,6 +73,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
         <span className="word"><T>Threads</T></span>
         {waiting ? <b>{waiting}</b> : null}
       </a>
+      {runners?.some((r) => r.taskWorkspace) ? view('tasks', m(msg('Tasks')), <Icon.CircleCheck />) : null}
       {view('scheduled', m(msg('Scheduled')), <Icon.Clock />, active)}
       {view('projects', m(msg('Projects')), <Icon.Stack />)}
       {botsAvailable ? <a className="rail-btn" href="/bots" title={m(msg('Bots'))} aria-label={m(msg('Bots'))}

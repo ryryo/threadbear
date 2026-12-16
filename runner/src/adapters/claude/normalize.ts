@@ -604,6 +604,55 @@ function usageWindow(type: string, utilization: unknown, resetsAt: unknown): Usa
   return w;
 }
 
+// get_usage sends percentages, unlike a turn's fractions. Some releases
+// expose precise figures only on the server rows, others only the named
+// windows. Merge by title so a partial list cannot hide the plan's week.
+export function parseClaudeUsage(reply: AnyMsg | null, email?: string): Extract<AdapterOutput, { kind: 'limits' }> | null {
+  const limits = reply?.rate_limits;
+  if (reply?.rate_limits_available !== true || !limits) return null;
+  const byTitle = new Map<string, UsageWindow>();
+  function addWindow(shape: Pick<UsageWindow, 'title' | 'kind'>, row: AnyMsg | null | undefined) {
+    if (!row) return;
+    const used = [row.percent_precise, row.utilization_precise, row.percent, row.utilization].find(Number.isFinite);
+    if (used === undefined) return;
+    const window: UsageWindow = { ...shape, remainingPercent: Math.max(0, Math.min(100, Math.round((100 - used) * 100) / 100)) };
+    if (typeof row.resets_at === 'string' && Number.isFinite(Date.parse(row.resets_at))) window.resetsAt = new Date(row.resets_at).toISOString();
+    byTitle.set(shape.title, window);
+  }
+  function addModel(name: unknown, row: AnyMsg) {
+    if (typeof name === 'string' && name.trim()) addWindow({ kind: 'weekly_model', title: 'Weekly ' + name.trim() }, row);
+  }
+  for (const [field, shape] of Object.entries(RATE_LIMIT_WINDOWS)) addWindow(shape, limits[field]);
+  if (Array.isArray(limits.model_scoped)) {
+    for (const row of limits.model_scoped) addModel(row?.display_name, row);
+  }
+  if (Array.isArray(limits.limits)) {
+    for (const row of limits.limits) {
+      if (row?.kind === 'session') addWindow(RATE_LIMIT_WINDOWS.five_hour!, row);
+      if (row?.kind === 'weekly_all') addWindow(RATE_LIMIT_WINDOWS.seven_day!, row);
+      if (row?.kind === 'weekly_scoped') addModel(row.scope?.model?.display_name ?? row.scope?.surface?.display_name, row);
+    }
+  }
+  const windows = [...byTitle.values()];
+  const planWindows = windows.filter((w) => w.kind !== 'weekly_model');
+  if (!planWindows.length) return null;
+  const blocked = planWindows.some((w) => w.remainingPercent < 1) && !canUseExtraUsage(limits.extra_usage);
+  const aside = windows.filter((w) => w.kind === 'weekly_model').map((w) => w.title);
+  const result: Extract<AdapterOutput, { kind: 'limits' }> = { kind: 'limits', windows, blocked };
+  if (aside.length) result.aside = aside;
+  if (email?.includes('@')) result.email = email;
+  const plan = reply.subscription_type;
+  if (typeof plan === 'string' && plan.trim()) result.plan = plan.charAt(0).toUpperCase() + plan.slice(1);
+  return result;
+}
+
+function canUseExtraUsage(extra: AnyMsg | null | undefined): boolean {
+  if (extra?.is_enabled !== true || extra.spend_limit_reached || extra.user_disabled || extra.credits_can_pay === 'no') return false;
+  if (extra.utilization >= 100) return false;
+  const { monthly_limit: limit, used_credits: spent } = extra;
+  return !(Number.isFinite(limit) && limit >= 0 && Number.isFinite(spent) && spent >= limit);
+}
+
 // Past the plan's limit but carrying on with billed extra usage: the CLI
 // still marks the plan window "rejected", with isUsingOverage true (or
 // overageStatus "allowed" / "allowed_warning" on older CLIs that omit
@@ -652,9 +701,9 @@ export function rateLimitReading(info: AnyMsg | undefined): { windows: UsageWind
   if (!windows.length && typeof info.status !== 'string') return undefined;
   // Rejected with no window at its limit to say when it ends (a
   // rateLimitType not listed above, like "overage", or no utilization):
-  // the event's own reset does, or the block would never end, as a Claude
-  // login is never rechecked (UsageStore.record).
-  const resetsAt = info.resetsAt;
+  // the event's own reset does, so it ends even when the CLI
+  // cannot read the plan (UsageStore.record).
+  const resetsAt = info.resetsAt ?? (info.rateLimitType === 'overage' ? info.overageResetsAt : undefined);
   const unexplained = blocked && !windows.some((w) => w.remainingPercent < 1 && w.resetsAt);
   if (unexplained && typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0) return { windows, blocked, blockedUntil: resetsAt * 1000 };
   return { windows, blocked };

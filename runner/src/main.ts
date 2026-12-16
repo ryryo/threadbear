@@ -10,6 +10,7 @@ import './trusted-fs.ts';
 import { onYearToken } from './year-token.ts';
 import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,14 +40,15 @@ import { bringInSetting, spareWeekOn } from './settings.ts';
 import { SpareWeek, looksByItself, spareWeekBinding } from './spare-week.ts';
 import { MailWatch, mailWatchSettings, mailWatchStatus, migrateMailWatchSetting, setMailWatchEnabled } from './mail-watch.ts';
 import { handoverResumes, Restarter, restartMethods } from './restart.ts';
-import { AppRestarts } from './app-restarts.ts';
+import { AppRestarts, type AppBuild } from './app-restarts.ts';
+import { findTour, type ReleaseTour } from './whats-new-tour.ts';
 import { Scheduler, scheduleMethods } from './schedules.ts';
 import { StuckJobs } from './stuck-jobs.ts';
 import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { ASK_EXPERIMENT, askMethods, ThreadAsk } from './thread-ask.ts';
+import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
@@ -55,10 +57,11 @@ import { ruleProposalHost } from './rule-cards.ts';
 import { Reinstaller } from './reinstall.ts';
 import { MacScreen } from './mac-screen.ts';
 import { Projects, drainProjectMethods, projectMethods } from './projects.ts';
-import { ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
+import { TASK_GUIDANCE, ProjectTaskStore, drainTaskMethods, taskMethods, type TasksSource } from './project-tasks-store.ts';
 import { LivePagesStore, livePageMethods, wireLivePages, type HostedPage } from './live-pages-store.ts';
 import { Coordinators, coordinatorMethods } from './coordinators.ts';
 import { Librarian, librarianMethods } from './librarian.ts';
+import { SharedConnectors } from './shared-connectors.ts';
 import { ConnectorsMonitor, connectorsMethods } from './connectors.ts';
 import { DEFAULT_RECIPES_FOLDER, Recipes, recipeMethods } from './recipes.ts';
 import { createLogger } from './log.ts';
@@ -351,7 +354,8 @@ async function main(): Promise<void> {
   // What each login shows over time, and its tokens by the hour, for the
   // Usage panel's charts (docs/protocol/settings.md, "Usage history").
   const usageHistory = new UsageHistory({ dataDir: cfg.home, clock: realClock, log });
-  const usage = new UsageStore({ limitsFile: cfg.tokenStatsLimitsFile, dataDir: cfg.home, clock: realClock, log, history: usageHistory });
+  const sharedScope = cfg.sync.enabled && cfg.sync.url ? crypto.createHash('sha256').update(cfg.sync.url).digest('hex') : undefined;
+  const usage = new UsageStore({ limitsFile: cfg.tokenStatsLimitsFile, dataDir: cfg.home, clock: realClock, log, history: usageHistory, sharedScope });
   usage.start();
   const accounts = new AccountRegistry(cfg, usage);
   // Which Claude logins are signed out or ending soon, from the CLI's own
@@ -513,7 +517,37 @@ async function main(): Promise<void> {
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
   });
   agentPlugins.syncSkills();
-  const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string }): Record<string, RunnerMcpServer> => {
+  const shared = new SharedConnectors({
+    home: cfg.home,
+    canUse: (id) => {
+      if (privateAgent(id)) return false;
+      const st = runner?.threads.get(id);
+      return !copyOfReal && !box && Boolean((st && !st.rt.deleted && !st.rec.archivedAt && !st.rec.coordinatorHelperFor) || runner?.spare?.id === id);
+    },
+    open: (url) => {
+      if (process.platform === 'darwin') return runner.openUrl(url);
+      return new Promise<void>((resolve, reject) => {
+        const command = process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+        const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
+        execFile(command, args, { timeout: 15_000 }, (err) => (err ? reject(new Error('Could not open the browser.')) : resolve()));
+      });
+    },
+    ask: async (id, record, signal) => {
+      const st = runner.threads.get(id);
+      if (!st?.rt.turn) return 'expired';
+      const answer = await runner.requestApproval(st, st.rt.generation, {
+        name: 'mcp__threadbear_shared__' + record.tool,
+        title: record.tool.endsWith('__send_message') ? 'Send this message once?' : 'Allow ' + record.tool + ' once?',
+        input: JSON.parse(record.argsJson),
+        signal,
+        canAlwaysAllow: false,
+        noReview: true,
+        reason: 'Shared connection · ' + record.upstream + ' · ' + record.upstreamTool,
+      });
+      return answer.decision === 'allow' ? 'allow' : answer.decision === 'expired' ? 'expired' : 'deny';
+    },
+  });
+  const sessionMcpServers = (opts?: { coordinator?: boolean; threadId?: string; provider?: string; login?: string }): Record<string, RunnerMcpServer> => {
     if (opts?.threadId && privateAgent(opts.threadId)) return {};
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) && !botsBridge.hasPrivateBots() ? archiveMcpServer() : undefined;
@@ -521,6 +555,7 @@ async function main(): Promise<void> {
     if (opts?.coordinator) {
       agentPlugins.checkSkills();
     } else {
+      if (opts?.threadId && opts.provider) Object.assign(out, shared.servers(opts.threadId, opts.provider, opts.login));
       for (const [name, server] of Object.entries(agentPlugins.mcpServers())) {
         if (!(name in out)) out[name] = server;
       }
@@ -568,7 +603,7 @@ async function main(): Promise<void> {
         () => privateAgent(threadId) ? undefined : vaultTools(), () => privateAgent(threadId) ? undefined : taskControl,
         botsBridge.mcpTools(threadId), browserControl(threadId)),
       ...Object.fromEntries(
-        Object.entries(sessionMcpServers({ ...opts, threadId })).map(([name, server]) => [
+        Object.entries(sessionMcpServers({ ...opts, threadId, provider: 'claude' })).map(([name, server]) => [
           name,
           server.kind === 'stdio'
             ? { type: 'stdio' as const, ...wrapStdioWithCwd(server) }
@@ -609,6 +644,7 @@ async function main(): Promise<void> {
     log,
     toolsFor: codexStyleTools,
     mcpServers: sessionMcpServers,
+    sharedConnectors: shared,
     // An extra Codex login gets ~/.codex's instructions, hooks, skills and
     // config.toml, linked, and the trust its hooks have there.
     codexMainDir: cfg.codexMainDir,
@@ -655,7 +691,9 @@ async function main(): Promise<void> {
     home: cfg.home,
     clock: realClock,
     log,
-    on: () => !box && experimentOn(cfg.home, 'projectTasks'),
+    on: () => !box && (experimentOn(cfg.home, 'projectTasks') || experimentOn(cfg.home, 'taskWorkspace')),
+    workspace: () => experimentOn(cfg.home, 'taskWorkspace'),
+    readyOn: () => experimentOn(cfg.home, 'taskReady'),
     publish: (n) => runner.publish(n),
     source: () => tasksSource(),
     projectExists: (id) => Boolean(projects.find(id)),
@@ -663,7 +701,7 @@ async function main(): Promise<void> {
   // The Live pages list (live-pages-store.ts): this Mac's record of the HTML
   // pages it has shown or opened, with their web copies once sync is made.
   let hostedPages: () => Promise<HostedPage[] | undefined> = () => Promise.resolve(undefined);
-  const livePagesOn = () => !box && experimentOn(cfg.home, 'livePagesList');
+  const livePagesOn = () => !box;
   const livePages = new LivePagesStore({
     file: path.join(cfg.home, 'live-pages.json'),
     clock: realClock,
@@ -780,7 +818,8 @@ async function main(): Promise<void> {
         }),
     }),
     projects,
-    crossThreadOn: () => !box && experimentOn(cfg.home, 'crossThreadSharing'),
+    taskNews: (threadId) => taskStore.workspace() ? taskStore.threadBrief(threadId) : undefined,
+    crossThreadOn: () => !box,
     atMac: () => atMac,
     config: cfg,
     store,
@@ -791,6 +830,7 @@ async function main(): Promise<void> {
     usage: {
       record: (accountId, reading) => (draining ? runner.publish({ method: 'drain.usage', params: { accountId, reading } }) : usage.record(accountId, reading)),
       blockedUntil: (accountId) => usage.blockedUntil(accountId),
+      sharedSpendRetryAt: (accountId) => usage.sharedSpendRetryAt(accountId),
       spendLimitHeld: (accountId) => usage.spendLimitHeld(accountId),
       onChange: (fn) => usage.onChange(fn),
     },
@@ -889,6 +929,7 @@ async function main(): Promise<void> {
   projects.start(runner);
   const coordinators = new Coordinators({ home: cfg.home, host: runner, projects, clock: realClock, log, enabled: () => !box && experimentOn(cfg.home, 'coordinators'), elsewhere: (id) => peers.find(id),
     tasksOn: () => taskStore.on(),
+    taskGuidance: () => taskStore.workspace() ? TASK_GUIDANCE : undefined,
     projectTaskLines: (projectId) => taskLines(taskStore.list({ projectId }), projects.find(projectId)?.title ?? projectId) });
   runner.coordinators = coordinators;
   botsBridge.recoverBeforeStart(log);
@@ -1012,7 +1053,7 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
     home: cfg.home,
-    crossThread: { on: () => !box && experimentOn(cfg.home, 'crossThreadSharing') },
+    crossThread: { on: () => !box },
     vault: {
       on: () => vaultOn(),
       read: (rel) => memoryVault.read(rel),
@@ -1049,6 +1090,7 @@ async function main(): Promise<void> {
     : undefined;
   // The Connectors gateway's /health, for the app's Settings > Connectors
   // (docs/protocol/panels.md, "Connectors"). Off when there's no gateway.
+  if (!copyOfReal && !box) await shared.start();
   const connectors = new ConnectorsMonitor({
     url: cfg.connectorsUrl,
     ...(cfg.connectorsRefused ? { offReason: cfg.connectorsRefused } : {}),
@@ -1394,7 +1436,7 @@ async function main(): Promise<void> {
             saving: () => saveHold?.saving ?? false,
           },
         }
-      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, screen: () => screen.info() }),
+      : { sample: machineSampler(cfg.home), schedules: scheduler, pools: sharedPools, memory: memorySync, sharedUsage: usage, taskWorkspace: () => taskStore.workspace(), screen: () => screen.info() }),
     // The sidebar's list carries what the relay has changed that the
     // backend's rows don't show yet (relay.ts overlay); made below.
     publish: (n) => {
@@ -1661,6 +1703,7 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
     host: {
+      matchWatchEmail: (email, text) => runner.matchWatchEmail(email, text),
       mailThreads: () => runner.mailThreads(),
       wakeForMail: (id, text) => runner.wakeForMail(id, text),
       holdMail: (id, text, line) => runner.holdMail(id, text, line),
@@ -1694,7 +1737,6 @@ async function main(): Promise<void> {
   });
   // Asking the Open Anything box for a thread by what it's about (thread-ask.ts).
   const threadAsk = new ThreadAsk({
-    on: () => experimentOn(cfg.home, ASK_EXPERIMENT),
     threads: () =>
       [...runner.threads.values()].flatMap((t) => {
         const status = runner.threadStatus(t.rec.id);
@@ -1781,6 +1823,7 @@ async function main(): Promise<void> {
     onChange: () => publishUpdates(),
     onChecked: (status) => {
       void bringIn.consider(status);
+      refreshTour();
       // A fetch may have brought in releases with their changes.
       void swiftChanges.scan();
     },
@@ -1789,6 +1832,45 @@ async function main(): Promise<void> {
       const res = await models.generate({ feature: 'release-notes', cwd: thisRelease?.checkout, system: RELEASE_NOTES_SYSTEM, prompt: commits, maxTokens: 800, strong: true });
       return res.ok ? res.value : undefined;
     },
+  });
+  // Only an installed desktop says which build it is. A reconnect on a
+  // different build invalidates an earlier read, even mid-download.
+  let tourBuild: AppBuild | undefined;
+  let tour: ReleaseTour | undefined;
+  let tourRevision = 0;
+  function refreshTour(build?: AppBuild): void {
+    if (draining) return;
+    const revision = ++tourRevision;
+    if (build) {
+      if (tour && (tourBuild?.commit !== build.commit || tourBuild?.tree !== build.tree)) {
+        // The new hello omits the old tour. The next result must still
+        // reach it even if it turns out to be the very same tour.
+        tour = undefined;
+        publishUpdates();
+      }
+      tourBuild = build;
+    }
+    if (!tourBuild || !thisRelease || !experimentOn(cfg.home, 'whatsNewTour')) {
+      if (tour) {
+        tour = undefined;
+        publishUpdates();
+      }
+      return;
+    }
+    void findTour({ runner: thisRelease, desktop: tourBuild, upstream, publisher: Boolean(cfg.releases?.publish) })
+      .then((result) => {
+        if (revision !== tourRevision) return;
+        tour = result;
+        publishUpdates();
+      })
+      .catch(() => {
+        if (revision !== tourRevision || !tour) return;
+        tour = undefined;
+        publishUpdates();
+      });
+  }
+  runner.onNotification((n) => {
+    if (n.method === 'settings.updated') refreshTour();
   });
   // A fork's own changes to the old Swift app, for rebuilding in the GPUI
   // one (swift-changes.ts): a thread the first time the GPUI app connects,
@@ -1827,6 +1909,7 @@ async function main(): Promise<void> {
     if (behind.length) out.behindRunners = behind;
     const up = upstream.status();
     if (up.state !== 'off' || up.published) out.upstream = up;
+    if (tour) out.tour = tour;
     const swift = swiftChanges.status();
     if (swift.changes.length) out.swiftChanges = swift;
     return out;
@@ -1947,6 +2030,12 @@ async function main(): Promise<void> {
       fs.closeSync(fd);
     }
   };
+  methods['connectors.shared'] = () => copyOfReal || box ? { state: 'unavailable', offered: false } : shared.status();
+  methods['connectors.configure'] = (params) => {
+    if (copyOfReal || box) throw new Error('Shared connections are unavailable on this runner.');
+    if (params.action === 'enable' || params.action === 'disable') runner.dropSpare('shared connections changed');
+    return shared.configure(params);
+  };
   // The Data view of a page with tables (API 123): its tables with their row
   // counts, a page of one table's rows, or removing one row. The app only;
   // agents are refused in rpc-gate.ts, as for artifacts.manage.
@@ -2036,6 +2125,10 @@ async function main(): Promise<void> {
     const r = await result;
     if (livePagesOn()) livePages.managed(source, { ...(file !== undefined ? { path: file } : {}), result: r });
     return r;
+  };
+  methods['artifacts.preview'] = (p) => {
+    if (!livePagesOn() || typeof p.url !== 'string') throw new RpcError(ErrorCode.badParams, 'Choose a live page.');
+    return sync.fetchArtifactPreview(p.url);
   };
   methods['artifacts.manage'] = (p) => {
     // A web copy whose file isn't on this Mac (a row of the Live pages list
@@ -2633,7 +2726,10 @@ async function main(): Promise<void> {
     callerOf: (sock) => threadOfSocket(sock, { registry, known: (id) => runner.has(id) || peers.owns(id), legacyDraining: (id) => !runner.has(id) && peers.legacyThread(id), log, own, keyOf: (id) => makeThreadKey(token, id), includeOwnerPids: true }),
     isDrainingPid: (pid) => peers.status().some((p) => p.pid === pid) || listDrainInfos(cfg.home).some((p) => p.pid === pid),
     updates: () => (draining ? undefined : runnerUpdates()),
-    appHello: (build, app) => appRestarts.appHello(build, app),
+    appHello: (build, app) => {
+      appRestarts.appHello(build, app);
+      if (app === 'desktop') refreshTour(build);
+    },
     appSeen: () => appSeen.mark(),
     desktopHello: () => void swiftChanges.desktopHello().catch((e) => log.warn('swift changes: first look failed', { error: String(e) })),
     helloNotices: () => {
@@ -2856,6 +2952,7 @@ async function main(): Promise<void> {
     macScreen?.stop();
     keepAwake.stop();
     connectors.stop();
+    void shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
     projects.stop();
     // Not after an uncaught error, which may have been a helper's doing
     // (coordinators.ts, start()).
@@ -2962,6 +3059,7 @@ async function main(): Promise<void> {
       macScreen?.stop();
     keepAwake.stop();
       connectors.stop();
+      void shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
       projects.freeze();
       taskStore.freeze();
       livePages.stop();

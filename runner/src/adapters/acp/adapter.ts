@@ -13,7 +13,7 @@ import path from 'node:path';
 import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question } from '../../protocol.ts';
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
-import { descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
+import { cliBinaryKey, descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
 import { IS_WINDOWS, isLocalPath } from '../../platform.ts';
 import { acpPromptUsage, addAcpPromptUsage } from './prompt-usage.ts';
 import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
@@ -26,13 +26,14 @@ import { firstLineSafely } from '../../safe-cut.ts';
 import type { SlashCommand } from '../../slash-commands.ts';
 import { cliEnv } from '../claude/adapter.ts';
 import { commandRule, ruleMayCover, shellWords } from '../codex/approvals.ts';
+import { targetsBound } from '../../command-targets.ts';
 import { toolGuidance, type ToolDefinition } from '../codex/tools.ts';
 import { fileContext, truncateResultText, type NormalizerContext } from '../context.ts';
 import { formContent, formQuestions, type FormSchema } from '../elicitation.ts';
 import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionTool, threadbearToolName } from '../../coordinator-policy.ts';
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, ModelList, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
-import { SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
+import { MODEL_LIST_REFRESH_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
 import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
@@ -159,7 +160,7 @@ export type AcpAdapterDeps = {
   dataDir?: string;
   // Extra MCP servers for every session, for an agent that takes them
   // (AcpAgent.takesMcpServers): Agent Archive and trusted Agent Plugins.
-  mcpServers?: (opts?: { coordinator?: boolean; threadId?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
+  mcpServers?: (opts?: { coordinator?: boolean; threadId?: string; provider?: string }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
   // Test overrides for background liveness polling and unsolicited turn settle windows.
   shellPidAlive?: (pid: number) => boolean;
   probeSubagents?: (ids: string[]) => OpencodeSubagentProbe;
@@ -342,6 +343,9 @@ export class AcpAdapter implements AgentAdapter {
   private readonly modelsDeadlineMs: number;
   private deps: AcpAdapterDeps;
   private lastPlan?: string;
+  // Retry only unfinished checks. A changed list or the next hourly
+  // sweep starts a fresh pass even if one model never answers.
+  private effortRetries = new Map<string, { since: number; ids: Set<string> }>();
 
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
@@ -378,13 +382,7 @@ export class AcpAdapter implements AgentAdapter {
   // The install and the file's identity: `agy` updates itself in place.
   binaryKey(): string | undefined {
     const bin = this.deps.binary();
-    if (!bin) return undefined;
-    try {
-      const st = fs.statSync(bin);
-      return `${bin}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
-    } catch {
-      return bin;
-    }
+    return bin ? cliBinaryKey(bin) : undefined;
   }
 
   private binary(): string {
@@ -407,7 +405,7 @@ export class AcpAdapter implements AgentAdapter {
   // folder of temp means it's in nobody's way, and it's closed where the
   // agent can. For an agent that only reports thought_level for the active
   // model (OpenCode 2 and Devin), switches through each model to read its effortLevels.
-  async models(account: Account, signal?: AbortSignal): Promise<ModelList> {
+  async models(account: Account, signal?: AbortSignal, onChoices?: (choices: ModelChoice[], pendingEfforts: ReadonlySet<string>) => void): Promise<ModelList> {
     const started = Date.now();
     return this.shortLived(
       account,
@@ -426,62 +424,120 @@ export class AcpAdapter implements AgentAdapter {
         if (!hasThought && !this.deps.agent.probesModelEfforts) return choices;
         const active = typeof modelOpt.currentValue === 'string' ? modelOpt.currentValue : undefined;
         const probed = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
-        const unconfirmed = new Set(choices.map((c) => c.id));
+
+        if (this.provider === 'devin') {
+          const unconfirmed = new Set(choices.map((c) => c.id));
+          const note = (id: string, opts: ConfigOption[] | null | undefined) => {
+            unconfirmed.delete(id);
+            const tl = thoughtLevelInfo(opts);
+            if (tl?.levels.length) probed.set(id, { levels: tl.levels, ...(tl.defaultEffort ? { defaultEffort: tl.defaultEffort } : {}) });
+          };
+          if (active) note(active, r.configOptions);
+          let incomplete = false;
+          for (const c of choices) {
+            if (c.id === active) continue;
+            // The outer deadline kills the process whether the catalog is ready
+            // or not. Leave enough room for the last per-model request to answer
+            // inside it, so a slow effort pass degrades to unknown effort rather
+            // than losing the model ids.
+            const remainingMs = started + this.modelsDeadlineMs - Date.now() - MODEL_PROBE_RESERVE_MS;
+            if (remainingMs <= 0) {
+              incomplete = true;
+              break;
+            }
+            try {
+              const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, Math.max(1, Math.min(MODEL_PROBE_MS, Math.floor(remainingMs))));
+              const answered = next?.configOptions?.find((o) => o.category === 'model')?.currentValue;
+              if (answered !== c.id) {
+                // Once Devin answers as another model, later effort answers can't
+                // be attributed safely either. The catalog is still good; the
+                // effort pass is not.
+                incomplete = true;
+                break;
+              }
+              note(c.id, next?.configOptions);
+            } catch (e) {
+              incomplete = true;
+              if (e instanceof AcpExitedError || (e instanceof AcpRpcError && e.code === -32601)) break;
+              // A refusal or timeout is only this model's effort: keep going while
+              // the session is alive and there is time. The row is left unconfirmed.
+            }
+          }
+          if (incomplete || unconfirmed.size) {
+            // effortLevels is a positive claim, and a mixed list makes an
+            // unprobed row look like a model that takes no effort. Until every
+            // row has answered, return the usable catalog with no effort claims.
+            const models = choices.map((c) => {
+              const copy = { ...c };
+              delete copy.effortLevels;
+              delete copy.defaultEffort;
+              return copy;
+            });
+            return { models, effortComplete: false as const };
+          }
+          if (!probed.size) return choices;
+          return choices.map((c) => {
+            const e = probed.get(c.id);
+            return e ? { ...c, effortLevels: e.levels, ...(e.defaultEffort ? { defaultEffort: e.defaultEffort } : {}) } : c;
+          });
+        }
+
+        // Keep known levels until a successful read replaces them. A new
+        // list can rename or remove models, so take only efforts by id.
+        if (this.provider === 'opencode') {
+          for (const c of account.models ?? []) {
+            if (c.effortLevels?.length) probed.set(c.id, { levels: c.effortLevels, defaultEffort: c.defaultEffort });
+          }
+        }
+        const retry = this.effortRetries.get(account.id);
+        const resume = retry && Date.now() - retry.since < MODEL_LIST_REFRESH_MS &&
+          choices.length === account.models?.length && choices.every((c, i) => c.id === account.models?.[i].id);
+        const unchecked = new Set(resume ? retry.ids : choices.map((c) => c.id));
         const note = (id: string, opts: ConfigOption[] | null | undefined) => {
-          unconfirmed.delete(id);
+          if (!Array.isArray(opts)) return;
+          unchecked.delete(id);
           const tl = thoughtLevelInfo(opts);
-          if (tl?.levels.length) probed.set(id, { levels: tl.levels, ...(tl.defaultEffort ? { defaultEffort: tl.defaultEffort } : {}) });
+          if (tl?.levels.length) probed.set(id, tl);
+          else probed.delete(id);
         };
+        const withEfforts = () => choices.map((c) => {
+          const e = probed.get(c.id);
+          return e ? { ...c, effortLevels: e.levels, ...(e.defaultEffort ? { defaultEffort: e.defaultEffort } : {}) } : c;
+        });
         if (active) note(active, r.configOptions);
-        let incomplete = false;
-        for (const c of choices) {
-          if (c.id === active) continue;
+        if (this.provider === 'opencode') onChoices?.(withEfforts(), new Set(unchecked));
+        const remaining = [...unchecked];
+        for (const id of remaining) {
           // The outer deadline kills the process whether the catalog is ready
           // or not. Leave enough room for the last per-model request to answer
           // inside it, so a slow effort pass degrades to unknown effort rather
           // than losing the model ids.
           const remainingMs = started + this.modelsDeadlineMs - Date.now() - MODEL_PROBE_RESERVE_MS;
-          if (remainingMs <= 0) {
-            incomplete = true;
-            break;
-          }
+          if (remainingMs <= 0) break;
           try {
-            const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: c.id }, Math.max(1, Math.min(MODEL_PROBE_MS, Math.floor(remainingMs))));
-            const answered = next?.configOptions?.find((o) => o.category === 'model')?.currentValue;
-            if (this.provider === 'devin' && answered !== c.id) {
-              // Once Devin answers as another model, later effort answers can't
-              // be attributed safely either. The catalog is still good; the
-              // effort pass is not.
-              incomplete = true;
+            const next = await p.request<SessionResult>('session/set_config_option', { sessionId: r.sessionId, configId: modelOpt.id, value: id }, Math.max(1, Math.min(MODEL_PROBE_MS, Math.floor(remainingMs))));
+            note(id, next?.configOptions);
+          } catch (e) {
+            if (e instanceof AcpExitedError) {
+              // If even the first model causes an exit, try it last next time.
+              if (id === remaining[0]) {
+                unchecked.delete(id);
+                unchecked.add(id);
+              }
               break;
             }
-            note(c.id, next?.configOptions);
-          } catch (e) {
-            incomplete = true;
-            if (e instanceof AcpExitedError || (e instanceof AcpRpcError && e.code === -32601)) break;
-            // A refusal or timeout is only this model's effort: keep going while
-            // the session is alive and there is time. The row is left unconfirmed.
+            if (e instanceof AcpRpcError && e.code === -32601) break;
           }
         }
-        if ((incomplete || unconfirmed.size) && (this.provider === 'opencode' || this.provider === 'devin')) {
-          // effortLevels is a positive claim, and a mixed list makes an
-          // unprobed row look like a model that takes no effort. Until every
-          // row has answered, return the usable catalog with no effort claims.
-          // Other ACP agents keep their older partial-probe fallback: their
-          // rows never drive Devin/OpenCode's dense per-model picker.
-          const models = choices.map((c) => {
-            const copy = { ...c };
-            delete copy.effortLevels;
-            delete copy.defaultEffort;
-            return copy;
-          });
-          return { models, effortComplete: false as const };
+        if (this.provider === 'opencode' && !signal?.aborted) {
+          if (unchecked.size) this.effortRetries.set(account.id, { since: resume ? retry.since : Date.now(), ids: unchecked });
+          else this.effortRetries.delete(account.id);
         }
-        if (!probed.size) return choices;
-        return choices.map((c) => {
-          const e = probed.get(c.id);
-          return e ? { ...c, effortLevels: e.levels, ...(e.defaultEffort ? { defaultEffort: e.defaultEffort } : {}) } : c;
-        });
+        // Closing the temporary session can take seconds. Publish what
+        // we learned before cleanup, even when the CLI exited mid-list.
+        const result = withEfforts();
+        if (this.provider === 'opencode') onChoices?.(result, unchecked);
+        return result;
       },
       {
         deadlineMs: this.modelsDeadlineMs,
@@ -1039,9 +1095,9 @@ export class AcpSession implements AgentSession {
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
       this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear', scan));
     }
-    if (deps.agent.takesMcpServers) {
-      const coordinator = opts.coordinator?.role === 'coordinator';
-      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator, threadId: opts.threadId }) ?? {})) {
+    if (deps.agent.takesMcpServers || deps.agent.provider === 'cursor') {
+      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator, threadId: opts.threadId, provider: deps.agent.provider }) ?? {})) {
+        if (!deps.agent.takesMcpServers && (name !== 'threadbear_shared' || !('url' in s) || s.kind !== 'http')) continue;
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
         // The same check as threadbear's: escapes read, and one it can't
@@ -2344,7 +2400,16 @@ export class AcpSession implements AgentSession {
     // and its card shows the lot (Gemini's tenth review, 20 Nov 2026). A tool
     // name doesn't change what a command runs.
     const saysMore = checkPaths.length > 0;
-    const rule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
+    // And only while each of its words names what it reads as, links and
+    // all (targetsBound, Daybreak 252): checked each time, so a pull that
+    // puts a link on the way to one makes it ask again.
+    const textRule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
+    const bound = textRule ? targetsBound(argv!, where) : 'unknown';
+    const rule = textRule && bound === 'bound' ? textRule : null;
+    // A saved rule with its words whose files have moved under it: the card
+    // that follows is Mike's alone, never Auto's reviewer, which sees only
+    // the same words.
+    const ruleHeld = Boolean(textRule && bound === 'link' && this.mode !== 'plan' && this.rules.has(textRule));
 
     const reqContent = Array.isArray(p.toolCall?.content) ? p.toolCall.content : [];
     const dedup = <T,>(items: T[]): T[] => {
@@ -2414,6 +2479,7 @@ export class AcpSession implements AgentSession {
     // A saved rule doesn't stand in for a file that runs as code, nor apply
     // in Plan first, where every change waits on Mike (Daybreak 232).
     if (!code && rule && this.mode !== 'plan' && this.rules.has(rule)) return this.answer(id, options, true, callId);
+    if (ruleHeld) this.sink.output({ kind: 'event', event: { type: 'system.note', text: `An Always allow rule covers "${firstLineSafely(command, 80, '…')}", but a file or folder it names is now a link (or has a second name), so it asks again.` } });
 
     const title = command
       ? firstLineSafely(command, 200, '…')
@@ -2530,6 +2596,7 @@ export class AcpSession implements AgentSession {
         return (this.inFolder(abs) && !hasExtraLinks(fileId(abs))) || isExplicitDiskPath(s);
       });
     const opaque =
+      ruleHeld ||
       relative ||
       ((reachesOut || readSearchReachesOut) && !readOnlyExplicitOutside) ||
       !consistent ||
@@ -2617,6 +2684,12 @@ export class AcpSession implements AgentSession {
     // isn't where it would run now (Codex's second look, 10 Nov).
     if (allow && !fullAllow && !external && kind === 'execute' && (named.length ? JSON.stringify(resolve()) !== JSON.stringify(places) : realFolder(this.opts.cwd) !== baseReal)) {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `The folder for "${firstLineSafely(command, 80, '…')}" changed while it waited for an answer, so it wasn't run. The agent can ask again.` } });
+      return this.answer(id, options, false, callId);
+    }
+    // A word that named a plain file when the card showed it and is a link
+    // now: what was allowed isn't what would run (Daybreak 252).
+    if (allow && !fullAllow && rule && targetsBound(argv!, where) !== 'bound') {
+      this.sink.output({ kind: 'event', event: { type: 'system.note', text: `A file or folder "${firstLineSafely(command, 80, '…')}" names changed while it waited for an answer, so it wasn't run. The agent can ask again.` } });
       return this.answer(id, options, false, callId);
     }
     if (a.decision === 'allowAlways' && !code && this.mode !== 'plan') {

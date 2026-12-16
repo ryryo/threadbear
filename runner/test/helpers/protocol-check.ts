@@ -364,7 +364,8 @@ function checkUsage(u: Obj): string[] {
     }
   }
   if (!isIso(u.readAt)) problems.push('usage.readAt');
-  if (u.source !== 'tokenStats' && u.source !== 'live') problems.push('usage.source');
+  if (u.source !== 'tokenStats' && u.source !== 'live' && u.source !== 'shared') problems.push('usage.source');
+  if (u.spendLimitUntil !== undefined && !isIso(u.spendLimitUntil)) problems.push('usage.spendLimitUntil');
   for (const k of ['stale', 'blocked']) if (u[k] !== undefined && typeof u[k] !== 'boolean') problems.push(`usage.${k}`);
   if (u.notice !== undefined && !isStr(u.notice)) problems.push('usage.notice');
   return problems;

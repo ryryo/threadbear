@@ -1137,6 +1137,10 @@ export class ThreadRouter implements ThreadControl {
     return this.runner.threadMessages(threadId);
   }
 
+  eventWatchesEnabled(): boolean { return this.runner.eventWatchesEnabled(); }
+  hasStagedWatch(threadId: string): boolean { return this.runner.hasStagedWatch(threadId); }
+  stageEventWatch(threadId: string, input: unknown): string { return this.runner.stageEventWatch(threadId, input); }
+
   cardReopened(threadId: string): boolean {
     return this.runner.cardReopened(threadId);
   }
@@ -1256,6 +1260,11 @@ export class ThreadRouter implements ThreadControl {
     if (this.privateActor() !== botId || this.runner.threads.get(threadId)?.rec !== target || target.privateBotId || target.title !== destination) {
       throw new RpcError(ErrorCode.notAllowed, 'The destination or private Bot changed while waiting for approval.');
     }
+  }
+
+  async getReview(threadId: string, reviewId: string): Promise<ReturnType<Runner['getReview']>> {
+    const e = this.away(threadId);
+    return e ? e.call('reviews.get', {threadId, reviewId}) : this.runner.getReview(threadId, reviewId);
   }
 
   async createReview(threadId: string, input: Parameters<Runner['createReview']>[1]): Promise<ReturnType<Runner['createReview']>> {
@@ -1540,6 +1549,8 @@ export function taskRouter(local: ProjectTaskStore, link: () => Link | undefined
   };
   return {
     on: () => local.on(),
+    workspace: () => local.workspace(),
+    activity: (query) => local.activity(query),
     list: (o) => via('list', [o ?? {}]),
     // No such task comes back as null.
     find: async (ref, projectId) => (await via('find', projectId === undefined ? [ref] : [ref, projectId])) ?? undefined,

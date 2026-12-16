@@ -112,7 +112,7 @@ const configOptions = () =>
         { id: 'reasoning_effort', name: 'Reasoning Effort', category: 'thought_level', type: 'select', currentValue: effort, options: [{ value: 'xhigh' }, { value: 'high' }, { value: 'medium' }, { value: 'low' }] },
       ]
     : [
-        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'fake/one', name: 'Fake One' }, { value: 'fake/two', name: 'Fake Two' }] },
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: 'fake/one', name: 'Fake One' }, { value: 'fake/two', name: 'Fake Two' }, ...(env.FAKE_ACP_EXIT_ON_TWO ? [{ value: 'fake/three', name: 'Fake Three' }] : [])] },
         ...opencodeEffortOption(),
         { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'build', name: 'build' }, { value: 'plan', name: 'plan' }, { value: 'ask', name: 'ask' }, { value: 'agent', name: 'agent' }] },
       ];
@@ -1051,6 +1051,7 @@ const handlers = {
       if (DEVIN_EFFORTS && env.FAKE_ACP_REPORT_MODEL_ON_SET) devinReportModel = env.FAKE_ACP_REPORT_MODEL_ON_SET;
       if (DEVIN_EFFORTS && env.FAKE_ACP_EXIT_ON_MODEL === p.value) process.exit(1);
       log({ asked: { model: p.value } });
+      if (env.FAKE_ACP_EXIT_ON_TWO && p.value === 'fake/two') process.exit(1);
       // OpenCode refuses a model it doesn't know, the empty one included.
       if (!p.value) throw new Error('Invalid params: model not found: ');
       if (!(DEVIN_EFFORTS && env.FAKE_ACP_DEVIN_MODEL_STUCK)) {

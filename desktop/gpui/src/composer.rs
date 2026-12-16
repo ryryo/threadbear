@@ -188,6 +188,14 @@ pub(crate) struct BrowserCommentSendState {
     edited_drafts: String,
 }
 
+pub(crate) struct OutgoingMessage {
+    pub text: String,
+    pub images: Vec<ImageRef>,
+    pub answers: Value,
+    pub page_comments: Vec<threadbear_core::page_comments::PageCommentRef>,
+    pub send_once: Option<crate::composer_send::SendOnce>,
+}
+
 /// What a refused send gives back: the words and pictures, and the picks that
 /// went with them (AppModel.restoreDraft and the `failed` closure in `send`).
 #[derive(Clone)]
@@ -325,14 +333,34 @@ impl Composer {
                             if !page_comments_changed {
                                 app.drafts_changed(cx);
                             }
+                            // Typing can resume with the box still focused after
+                            // scrolling down to the activity chart.
+                            if this.thread_id.is_none() {
+                                app.new_thread.reveal_caret = true;
+                                cx.notify();
+                            }
                             // A new thread's CLI, started again if the box's
                             // settings changed since the page opened (warm start).
                             if new_thread {
                                 app.warm_new_thread(cx);
+                            } else if this.thread_id.is_none()
+                                && !app.new_thread.creating
+                                && app.new_thread.task.take().is_some()
+                            {
+                                // An empty draft no longer belongs to the task it was staged from.
+                                cx.notify();
                             }
                         });
                     }
                     cx.notify();
+                }
+                InputEvent::Focus if this.thread_id.is_none() => {
+                    if let Some(app) = this.app.upgrade() {
+                        app.update(cx, |app, cx| {
+                            app.new_thread.reveal_caret = true;
+                            cx.notify();
+                        });
+                    }
                 }
                 // Leaving the box marks the word it was in, as NSTextView does.
                 InputEvent::Blur => this.refresh_spelling_marks(false, false, cx),
@@ -910,7 +938,7 @@ impl Composer {
     }
 
     /// Whether there's anything to send (ComposerView.canSend).
-    fn can_send(&self, cx: &App) -> bool {
+    pub(crate) fn can_send(&self, cx: &App) -> bool {
         !self.loading_pictures(cx)
             && self.has_send_content(cx)
             && self.paused_coordinator(cx).is_none()
@@ -1037,6 +1065,15 @@ impl Composer {
     /// at the end of the transcript until the runner has it; it comes back
     /// if the runner doesn't take it.
     pub(crate) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_with_option(None, window, cx);
+    }
+
+    pub(crate) fn send_with_option(
+        &mut self,
+        send_once: Option<crate::composer_send::SendOnce>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.loading_pictures(cx) || self.refuse_dead_chip(cx) {
             return;
         }
@@ -1055,7 +1092,7 @@ impl Composer {
             return;
         }
         if self.thread_id.is_none() {
-            return self.send_new_thread(window, cx);
+            return self.send_new_thread(send_once, window, cx);
         }
         if self.editing.is_some() {
             return self.send_edit(cx);
@@ -1142,11 +1179,12 @@ impl Composer {
         let is_command = text.trim_start().starts_with('/');
         pane.update(cx, |p, cx| {
             p.send_message(
-                text,
-                images_to_send,
-                crate::thread::MessageContext {
+                OutgoingMessage {
+                    text,
+                    images: images_to_send,
                     answers,
                     page_comments,
+                    send_once,
                 },
                 Some(restore),
                 composer,
@@ -1238,7 +1276,12 @@ impl Composer {
 
     /// `AppModel.send(threadId: nil)`: the new-thread page's box. The words
     /// stay (greyed, locked) until the thread exists; a failure leaves them.
-    fn send_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_new_thread(
+        &mut self,
+        send_once: Option<crate::composer_send::SendOnce>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (draft_text, images) = self.draft(cx);
         let text = composer::sent_text(&draft_text, 1).trim().to_string();
         if text.is_empty() && images.is_empty() {
@@ -1247,7 +1290,7 @@ impl Composer {
         let stored = self.input.read(cx).value().to_string();
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, cx| {
-                app.send_new_thread(text, images, stored, window, cx)
+                app.send_new_thread(text, images, stored, send_once, window, cx)
             });
         }
     }
@@ -2625,6 +2668,8 @@ impl Composer {
             tr!("Resume this coordinator before sending work")
         } else if running {
             tr!("Send (into this turn)")
+        } else if self.schedules_from_send(cx) || !self.send_choices(cx).is_empty() {
+            tr!("Send (Return). Right-click for more options")
         } else {
             tr!("Send (Return)")
         };
@@ -2986,7 +3031,9 @@ impl Render for Composer {
         let locked = creating || moving.is_some();
         let send_button = self.render_send_button(running, creating, cx);
         // Right-click it to send the message later (composer_send.rs).
-        let send_button = self.with_send_menu(send_button, cx);
+        let show_corner =
+            !creating && !self.loading_pictures(cx) && (!running || self.can_send(cx));
+        let send_button = self.with_send_menu(send_button, show_corner, cx);
         // The box: the limit box, paused coordinator banner and open card, each
         // over a line, then the message.
         let paused_banner = self.render_paused_coordinator_box(cx);

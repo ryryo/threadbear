@@ -18,10 +18,18 @@ import { type Row } from './sidebar';
 import * as Icon from './icons';
 
 export function ProjectTasks({ token, runnerId, projectId, threads }: { token: string; runnerId: string; projectId: string; threads: Row[] }) {
-  const translate = useMessages();
   const me = useQuery(api.phone.me, { token });
   const backend = useBackendCapabilities(me);
   const live = useLiveQuery(api.phone.projectTasks, canReadTasks(backend) ? { token, runnerId, projectId } : 'skip');
+  return <TaskList token={token} runnerId={runnerId} projectId={projectId} threads={threads} live={live} />;
+}
+
+type Workspace = { selected?: string; select: (id: string) => void; labels: (task: ProjectTask) => string };
+
+export function TaskList({ token, runnerId, projectId, threads, live, workspace }: { token: string; runnerId: string; projectId: string; threads: Row[]; live?: ProjectTask[]; workspace?: Workspace }) {
+  const translate = useMessages();
+  const me = useQuery(api.phone.me, { token });
+  const backend = useBackendCapabilities(me);
   const setState = useMutation(api.phone.setTaskState);
   const createTask = useMutation(api.phone.createTask);
   const [draft, setDraft] = useState('');
@@ -31,7 +39,7 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const [closedOpen, setClosedOpen] = useState(false);
   const [problem, setProblem] = useState<string>();
-  const canAdd = canAddTasks(backend);
+  const canAdd = !workspace && canAddTasks(backend);
   // Still loading, or nothing yet on a backend too old to add one (or the
   // experiment off there): no section at all.
   if (!live || (!live.length && !canAdd && !adding.length)) return null;
@@ -40,7 +48,7 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
   const groups = grouped(tasks, (id) => {
     const t = byId.get(id);
     return t ? threadLive(t) : undefined;
-  });
+  }, !!workspace);
   const open = tasks.filter((t) => !isClosed(t.state)).length;
 
   const tick = (t: ProjectTask) => {
@@ -95,9 +103,9 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
 
   return (
     <section className="block tasks">
-      <h2>
+      {workspace ? null : <h2>
         <T>Tasks</T>{open ? <span className="tasks-count">{translate(msg('{count} open'), { count: open })}</span> : null}
-      </h2>
+      </h2>}
       {problem ? (
         <div className="tasks-problem" role="alert">
           {problem}
@@ -160,12 +168,12 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
                     <>
                       <span className="task-n">{pending ? '' : `#${t.number}`}</span>
                       <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
-                      {thread ? <span className="task-thread">{thread.title || 'Untitled'}</span> : null}
+                      {workspace ? <span className="task-labels">{workspace.labels(t)}</span> : thread ? <span className="task-thread">{thread.title || 'Untitled'}</span> : null}
                       {owner ? <span className="task-owner">{owner}</span> : null}
                     </>
                   );
                   return (
-                    <li key={t.id} className={`task-row ${pending ? 'pending' : ''}`} style={{ paddingLeft: 6 + 18 * depth }}>
+                    <li key={t.id} className={`task-row ${workspace?.selected === t.id ? 'chosen' : ''} ${pending ? 'pending' : ''}`} style={{ paddingLeft: 6 + 18 * depth }}>
                       <button
                         className="task-tick"
                         disabled={busy}
@@ -175,7 +183,9 @@ export function ProjectTasks({ token, runnerId, projectId, threads }: { token: s
                       >
                         {busy ? <span className="spinner" /> : <Mark status={s} question={t.type === 'question'} />}
                       </button>
-                      {threadId ? (
+                      {workspace ? (
+                        <button className="task-body" onClick={() => workspace.select(t.id)} title={t.title + ' · ' + workspace.labels(t)}>{body}</button>
+                      ) : threadId ? (
                         <a
                           className="task-body"
                           href={threadPath(threadId)}

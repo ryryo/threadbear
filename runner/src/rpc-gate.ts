@@ -178,7 +178,7 @@ export class CallerGate {
     if (method === 'artifacts.manage') throw new RpcError(ErrorCode.notAllowed, 'Use Publish in the HTML preview in Threadbear.');
     if (method === 'artifacts.data' || method === 'artifacts.watchData') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
     if (method === 'artifacts.accessRequests' || method === 'artifacts.resolveAccessRequest') throw new RpcError(ErrorCode.notAllowed, 'Page access requests are answered in Threadbear.');
-    if (method === 'artifacts.list' || method === 'artifacts.recordOpen' || method === 'artifacts.forget') throw new RpcError(ErrorCode.notAllowed, 'The Live pages list is kept in Threadbear.');
+    if (method === 'artifacts.list' || method === 'artifacts.preview' || method === 'artifacts.recordOpen' || method === 'artifacts.forget') throw new RpcError(ErrorCode.notAllowed, 'The Live pages list is kept in Threadbear.');
 
     if (method.startsWith('bots.') || method.startsWith('drain.bots.')) throw new RpcError(ErrorCode.notAllowed, 'Only the owner can use the Bot controls.');
     const target = str(p, 'threadId');
@@ -229,6 +229,8 @@ export class CallerGate {
     // runner or another (runner/reviews.ts, byOwner). Never a thread's,
     // Full access or not (Codex's review, 9 Dec 2026).
     if (method === 'reviews.respond') throw new RpcError(ErrorCode.notAllowed, "Answering a design review is the user's to do, in the review beside the thread.");
+    if ((method === 'threads.create' || method === 'threads.send') && p.fastOnce !== undefined) throw new RpcError(ErrorCode.notAllowed, 'Only the user can choose Send fast once.');
+    if ((method === 'threads.create' || method === 'threads.send') && p.persistentOnce !== undefined) throw new RpcError(ErrorCode.notAllowed, 'Only the user can choose Persistent mode.');
     if (method === 'threads.create' && p.warmId !== undefined) {
       const { warmId: _w, ...rest } = p;
       p = rest;
@@ -257,6 +259,7 @@ export class CallerGate {
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {
       throw new RpcError(ErrorCode.notAllowed, "Approving or dismissing Memory Vault rule proposals is the user's to do from the Memory panel in the app.");
     }
+    if (method === 'connectors.configure' || method === 'connectors.shared') throw new RpcError(ErrorCode.notAllowed, 'Manage shared connections from Settings › Connectors.');
     // Adding, trusting, enabling, reloading or removing Agent Plugins runs
     // MCP servers and links skills across harnesses: strictly the user's click
     // in Settings > Plugins, Full access or not.

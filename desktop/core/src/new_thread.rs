@@ -867,6 +867,8 @@ pub fn by_provider(accounts: &[Account]) -> Vec<&Account> {
 pub struct NewThreadPicks {
     pub cwd: Option<String>,
     pub account: Option<String>,
+    /// Display only. A pinned login can appear in more than one pool.
+    pub pin_source: Option<String>,
     pub pool: Option<String>,
     pub provider: Option<String>,
     pub permission: Option<String>,
@@ -901,12 +903,6 @@ pub struct Remembered {
     /// Or the virtual runner they start on, when that has the star
     /// (`default_runner` is None then).
     pub default_service: Option<String>,
-    /// The provider whose next new thread starts in Persistent mode. For that
-    /// one thread, like Plan first: a turn that can run for hours shouldn't
-    /// become every new thread's default, so it's never saved or synced, and
-    /// `last_efforts` keeps the level from before.
-    #[serde(skip)]
-    pub persistent_for: Option<String>,
 }
 
 impl Remembered {
@@ -935,9 +931,6 @@ impl Remembered {
 
     /// AppModel.remember(model:provider:); empty clears it.
     pub fn set_model(&mut self, provider: &str, model: Option<&str>) {
-        if self.persistent_for.as_deref() == Some(provider) {
-            self.persistent_for = None;
-        }
         match model.filter(|m| !m.is_empty()) {
             Some(m) => self.last_models.insert(provider.to_owned(), m.to_owned()),
             None => self.last_models.remove(provider),
@@ -953,11 +946,8 @@ impl Remembered {
 
     pub fn set_effort(&mut self, provider: &str, effort: Option<&str>) {
         if effort == Some(crate::composer::PERSISTENT_EFFORT) {
-            self.persistent_for = Some(provider.to_owned());
+            // Persistent is an option on a single send, never a draft preference.
             return;
-        }
-        if self.persistent_for.as_deref() == Some(provider) {
-            self.persistent_for = None;
         }
         match effort.filter(|e| !e.is_empty()) {
             Some(e) => self.last_efforts.insert(provider.to_owned(), e.to_owned()),
@@ -965,12 +955,7 @@ impl Remembered {
         };
     }
 
-    /// The effort a new thread on `provider` starts at, Persistent mode
-    /// included.
     pub fn effort_for(&self, provider: &str) -> Option<String> {
-        if self.persistent_for.as_deref() == Some(provider) {
-            return Some(crate::composer::PERSISTENT_EFFORT.to_owned());
-        }
         self.last_efforts.get(provider).cloned()
     }
 }
@@ -1004,6 +989,27 @@ pub struct PoolRoomGroup {
     pub title: String,
     pub active: bool,
     pub cards: Vec<RoomCard>,
+}
+
+impl PoolRoomGroup {
+    /// Leave one line of cards, reserving space for +N only when needed.
+    /// A login pinned from the menu replaces the last visible card.
+    pub fn take_overflow(&mut self, width: f32) -> Vec<RoomCard> {
+        const STEP: f32 = 86.; // 80 for a card and 6 for the gap
+        if self.cards.len() as f32 * STEP <= width + 6. {
+            return Vec::new();
+        }
+        let count = ((width - 40.).max(0.) / STEP) as usize;
+        if count == 0 {
+            return std::mem::take(&mut self.cards);
+        }
+        if let Some(index) = self.cards.iter().position(|c| c.selected) {
+            if index >= count {
+                self.cards[count - 1..=index].rotate_right(1);
+            }
+        }
+        self.cards.split_off(count)
+    }
 }
 
 /// The bar's colour (AccountRoomCard.fill): grey with room, orange under a
@@ -1736,6 +1742,30 @@ mod tests {
     }
 
     #[test]
+    fn narrow_pool_rows_keep_the_pin_visible_and_account_for_every_login() {
+        let l = no_pools();
+        let picks = NewThreadPicks {
+            account: Some("codex-main".into()),
+            ..Default::default()
+        };
+        let now = FixedOffset::east_opt(0)
+            .unwrap()
+            .timestamp_millis_opt(0)
+            .unwrap();
+        let mut group = draft(&l, &picks, &Remembered::default())
+            .pool_room_groups(&now)
+            .remove(0);
+        assert!(group.take_overflow(636.).is_empty());
+        let hidden = group.take_overflow(220.);
+        assert_eq!(group.cards.len(), 2);
+        assert!(group.cards.iter().any(|c| c.selected));
+        assert_eq!(hidden.len(), 2);
+        assert!(hidden.iter().all(|c| !c.selected));
+        assert_eq!(group.take_overflow(52.).len(), 2);
+        assert!(group.cards.is_empty());
+    }
+
+    #[test]
     fn one_account_has_nothing_to_compare() {
         let l = RunnerLogins::from_hello(&json!({
             "accounts": [{ "id": "claude-main", "provider": "claude", "email": "alex@home.example", "usage": usage(52.0, 67.0) }],
@@ -1995,7 +2025,7 @@ mod tests {
     }
 
     #[test]
-    fn persistent_mode_is_for_the_next_new_thread_only() {
+    fn persistent_mode_never_changes_the_new_thread_effort() {
         let l = with_pools();
         let mut mem = Remembered::default();
         mem.set_effort("codex", Some("xhigh"));
@@ -2005,27 +2035,9 @@ mod tests {
             ..Default::default()
         };
         let params = draft(&l, &picks, &mem).create_params("hello", vec![], false);
-        assert_eq!(params["effort"], "persistent");
-        // Never saved or synced: the level from before is what's kept.
-        assert_eq!(
-            mem.last_efforts.get("codex").map(String::as_str),
-            Some("xhigh")
-        );
-        let saved: Remembered =
-            serde_json::from_value(serde_json::to_value(&mem).unwrap()).unwrap();
-        assert_eq!(saved.effort_for("codex").as_deref(), Some("xhigh"));
-        // Sent (the page clears it), or another level or model picked, it's off.
-        mem.persistent_for = None;
+        assert_eq!(params["effort"], "xhigh");
+        assert!(params.get("persistentOnce").is_none());
         assert_eq!(mem.effort_for("codex").as_deref(), Some("xhigh"));
-        mem.set_effort("codex", Some("persistent"));
-        mem.set_model("codex", Some("gpt-6.1-sol"));
-        assert_eq!(mem.effort_for("codex").as_deref(), Some("xhigh"));
-        mem.set_effort("codex", Some("persistent"));
-        mem.set_effort("codex", Some("high"));
-        assert_eq!(mem.effort_for("codex").as_deref(), Some("high"));
-        // Claude's draft is untouched by Codex's switch.
-        mem.set_effort("codex", Some("persistent"));
-        assert_eq!(mem.effort_for("claude"), None);
     }
 
     #[test]

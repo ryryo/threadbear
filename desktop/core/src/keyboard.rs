@@ -63,9 +63,8 @@ pub fn search_prompt() -> &'static str {
 pub fn group(command: ShortcutCommand) -> Group {
     use ShortcutCommand::*;
     match command {
-        NewThread | NewTab | Archive | Hibernate | Stop | CopyTranscript | AttachFiles => {
-            Group::Threads
-        }
+        NewThread | NewTask | NewTab | Archive | Hibernate | Stop | CopyTranscript
+        | AttachFiles => Group::Threads,
         FindInThread => Group::Edit,
         Back | Forward | NextInboxThread | OpenAnything | OpenAnythingAlso
         | OpenAnythingPalette | FocusMessageBox | ShowInbox | ShowScheduled | ShowProjects
@@ -542,6 +541,7 @@ mod tests {
             titles(Group::Threads),
             [
                 "New Thread",
+                "New Task",
                 "New Tab",
                 "Archive",
                 "Hibernate",
