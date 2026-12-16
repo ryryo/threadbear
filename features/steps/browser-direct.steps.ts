@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
-import { browserAct, type BrowserCommand, type BrowserResult } from '../../runner/src/browser-direct.ts';
+import type { BrowserCommand, BrowserResult } from '../../runner/src/browser-direct-types.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { okValue, sleep, type Dump } from '../support/driver.ts';
 import { sites } from '../support/web-runtime.ts';
@@ -28,15 +28,6 @@ type FileProbeResult = {
   sameDocument?: boolean;
 };
 type Snapshot = { elements: { ref: string; label: string; role?: string; enabled?: boolean; scrollable?: boolean; type?: string; multiple?: boolean }[] } & BrowserResult;
-type LegacyKeyboardCommand = {
-  action: 'native_keyboard';
-  tab: string;
-  ref: string;
-  text?: string;
-  key?: string;
-  modifiers?: string[];
-};
-
 type NamedProfile = { id: string; label: string };
 type PdfCaptureResult = {
   status: BrowserResult['status'];
@@ -1612,17 +1603,8 @@ When('the agent inserts committed text into a ref in hidden tab A while focus mo
   assert.equal(foreign.status, 'not_executed');
 
   // The old native_keyboard action is absent from the typed schema, so every
-  // key or text request through it fails before any page dispatch.
-  const legacy: LegacyKeyboardCommand[] = [
-    { action: 'native_keyboard', tab, ref: refs.input, text: 'x' },
-    { action: 'native_keyboard', tab, ref: refs.input, key: 'Enter' },
-    { action: 'native_keyboard', tab, ref: refs.input, key: 'Tab' },
-    { action: 'native_keyboard', tab, ref: refs.input, key: 'Escape' },
-    { action: 'native_keyboard', tab, ref: refs.input, key: 'Enter', modifiers: ['shift'] },
-  ];
-  for (const command of legacy) {
-    assert.equal(browserAct.safeParse(command).success, false, JSON.stringify(command));
-  }
+  // key or text request through it fails before any page dispatch (pinned in
+  // the runner's browser-direct unit tests).
   assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-input-key")'), false);
   assert.equal(await contents(this, tab, 'document.body.hasAttribute("data-other-key")'), false);
 });

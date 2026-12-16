@@ -7,7 +7,19 @@ import { GpuiDriver } from '../support/gpui.ts';
 import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { BOT_CHIEF_FIXTURE_REPLY, BOT_CHIEF_FIXTURE_REQUEST, BOT_CHIEF_GROUP_ACTIONS, BOT_CHIEF_GROUP_POST, BOT_CHIEF_GROUP_TODO, BOT_FIXTURE_REPLY, BOT_GROUP_FIXTURE_NOTE, BOT_GROUP_FIXTURE_UPDATE, BOT_GROUP_TASK_FIXTURE_BRIEF, BOT_GROUP_TASK_FIXTURE_TITLE } from '../../runner/test/helpers/managed-runner.ts';
-import type { Team } from '../../runner/src/bots/team-state.ts';
+// The teams come back over the wire; the spec pins the fields it reads
+// rather than sharing the runner's own types (its state types need zod,
+// which the features typecheck doesn't resolve).
+type WireTeamGrant = {
+  updateOtherBot?: { botIds: string[]; fields: string[] };
+  stopOtherBot?: { botIds: string[] };
+  createGroup?: { memberBotIds: string[]; maxCreated: number; sameRequestTemplateIds?: string[] };
+  updateGroup?: { groupIds: string[] };
+};
+type WireTeam = {
+  id: string; title: string; revision: number; memberIds: string[]; chiefIds: string[];
+  grantByChief: Record<string, WireTeamGrant>;
+};
 import type { PersistedEvent } from '../../runner/src/protocol.ts';
 import { tempFolder } from '../support/temp.ts';
 
@@ -169,7 +181,7 @@ When("I save the Chief's two allowed templates from Teams", async function (this
   await click(this, 'Save');
   const deadline = Date.now() + 10_000;
   do {
-    const { teams } = await app.withManagedRunner(client => client.call<{ teams: Team[] }>('bots.teams.list', {}));
+    const { teams } = await app.withManagedRunner(client => client.call<{ teams: WireTeam[] }>('bots.teams.list', {}));
     if (teams[0]?.grantByChief[chief.id]?.createGroup?.sameRequestTemplateIds?.join(',') === 'writer,coder') return;
     await new Promise(resolve => setTimeout(resolve, 100));
   } while (Date.now() < deadline);
@@ -204,8 +216,8 @@ Given('Chief has an owner grant for Draft Desk', async function (this: ChiefGrou
     const add = async (name: string) => (await client.call<{ bot: { id: string } }>('bots.create', { name })).bot.id;
     const chiefId = await add('Chief');
     const writerId = await add('Writer');
-    const { team } = await client.call<{ team: Team }>('bots.teams.create', { title: 'Editorial', memberIds: [chiefId, writerId] });
-    const { team: assigned } = await client.call<{ team: Team }>('bots.teams.setChief', {
+    const { team } = await client.call<{ team: WireTeam }>('bots.teams.create', { title: 'Editorial', memberIds: [chiefId, writerId] });
+    const { team: assigned } = await client.call<{ team: WireTeam }>('bots.teams.setChief', {
       teamId: team.id, expectedRevision: team.revision, botId: chiefId, main: true,
     });
     const { group } = await client.call<{ group: { id: string } }>('bots.groups.create', {
@@ -2175,7 +2187,7 @@ When('I allow the Chief to edit the role of {string} and manage {string}', async
 Then('the Runner has saved only the selected Chief grants', async function (this: ChiefGrantWorld) {
   assert.ok(this.app instanceof GpuiDriver);
   await this.app.withManagedRunner(async client => {
-    const { teams } = await client.call<{ teams: Team[] }>('bots.teams.list', {});
+    const { teams } = await client.call<{ teams: WireTeam[] }>('bots.teams.list', {});
     const { bots } = await client.call<{ bots: { id: string; name: string }[] }>('bots.list', {});
     const { groups } = await client.call<{ groups: { id: string; title: string }[] }>('bots.groups.list', {});
     const chief = bots.find(row => row.name === this.editedChief);

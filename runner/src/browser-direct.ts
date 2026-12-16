@@ -3,6 +3,24 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MAX_BROWSER_IMAGE_EDGE, type BrowserCapturedImage } from './browser-image-artifacts.ts';
+import type {
+  BrowserActCommand, BrowserCapturedPdf, BrowserCommand, BrowserDownloadMediaType, BrowserDownloadSave,
+  BrowserImageSave, BrowserPdfSave, BrowserReadCommand, BrowserResult,
+} from './browser-direct-types.ts';
+
+// The wire shapes live in browser-direct-types.ts, written out by hand with no
+// package imports so the features typecheck needn't resolve zod; the schemas
+// below validate them at runtime, and the checks at the end of the schema
+// block pin the two together. Re-exported here so runner files import one place.
+export type {
+  BrowserActCommand, BrowserCapturedPdf, BrowserCommand, BrowserDownloadMediaType, BrowserDownloadSave,
+  BrowserImageSave, BrowserPdfSave, BrowserReadCommand, BrowserResult, BrowserSaved,
+} from './browser-direct-types.ts';
+export type {
+  BrowserCaptureClip, BrowserCaptureFormat, BrowserCapturedImageData, BrowserElementInspection,
+  BrowserEnvironmentSetting, BrowserHistoryOperation, BrowserPointerKind, BrowserPointerModifiers,
+  BrowserWaitCondition,
+} from './browser-direct-types.ts';
 
 const REQUEST_MS = 12_000;
 const OPEN_REQUEST_MS = 70_000;
@@ -50,7 +68,6 @@ export const browserDownloadMediaType = z.enum([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.apple.pages', 'application/vnd.apple.numbers', 'application/vnd.apple.keynote',
 ]);
-export type BrowserDownloadMediaType = z.infer<typeof browserDownloadMediaType>;
 const browserMediaType = z.string().max(128).regex(/^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/i);
 const dialogId = z.string().regex(/^dialog-[0-9]+-[0-9]+-[0-9]+$/).max(80);
 const devServerId = z.string().regex(/^srv_[a-f0-9]{24}$/);
@@ -192,7 +209,15 @@ export const browserAct = z.discriminatedUnion('action', [
     .refine(command => command.text === undefined || command.accepted, 'A dismissed dialog cannot take text.'),
   z.strictObject({ action: z.literal('handoff'), tab }),
 ]);
-export type BrowserCommand = z.infer<typeof browserRead> | z.infer<typeof browserAct>;
+// The schemas above are the runtime validators of the hand-written wire
+// types in browser-direct-types.ts. These compile-time checks fail the
+// typecheck if a schema and its hand-written shape ever drift apart.
+type MutuallyAssignable<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const readMatchesSchema: MutuallyAssignable<z.infer<typeof browserRead>, BrowserReadCommand> = true;
+const actMatchesSchema: MutuallyAssignable<z.infer<typeof browserAct>, BrowserActCommand> = true;
+void readMatchesSchema;
+void actMatchesSchema;
+
 type WithoutSave<C> = C extends BrowserCommand ? Omit<C, 'save'> : never;
 export type BrowserRequest = WithoutSave<BrowserCommand> & { id: string; thread: string; deadline: number };
 const imageMimeType = z.enum(['image/png', 'image/jpeg']);
@@ -211,50 +236,15 @@ const capturedPdf = z.strictObject({
   bytes: z.number().int().min(1).max(MAX_BROWSER_PDF_BYTES),
   pages: z.number().int().min(1).max(MAX_BROWSER_PDF_PAGES),
 });
-export type BrowserCapturedPdf = z.infer<typeof capturedPdf>;
-export type BrowserImageSave =
-  | { status: 'saved'; artifact: {
-      id: string;
-      mediaType: 'image/png' | 'image/jpeg';
-      width: number;
-      height: number;
-      bytes: number;
-    } }
-  | { status: 'not_saved'; reason: string };
 
-export type BrowserPdfSave =
-  | { status: 'saved'; artifact: {
-      id: string;
-      mediaType: 'application/pdf';
-      bytes: number;
-      pages: number;
-    } }
-  | { status: 'not_saved'; reason: string };
 
-export type BrowserDownloadSave =
-  | { status: 'saved'; artifact: {
-      id: string;
-      mediaType: BrowserDownloadMediaType;
-      bytes: number;
-      name: string;
-    } }
-  | { status: 'not_saved'; reason: string };
 
 export type BrowserDownloadRetention = (
   download: { data: string; mediaType: BrowserDownloadMediaType; bytes: number },
   context: BrowserImageRetentionContext,
 ) => BrowserDownloadSave;
 
-export type BrowserSaved = BrowserImageSave | BrowserPdfSave;
 
-export type BrowserResult = {
-  status: 'done' | 'not_executed' | 'outcome_unknown';
-  reason?: string;
-  png?: string;
-  image?: z.infer<typeof captureImage>;
-  pdf?: BrowserCapturedPdf;
-  saved?: BrowserSaved;
-} & Record<string, unknown>;
 
 export type BrowserImageRetentionContext = {
   id: string;

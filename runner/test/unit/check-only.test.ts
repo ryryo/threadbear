@@ -73,7 +73,7 @@ const step = (out: string, name: string): string | undefined => out.split('\n').
 test('local Mac Cargo checks use the compact profile by default and honor explicit overrides', () => {
   const c = checkout();
   try {
-    c.put('features/node_modules/.keep', '');
+    c.put('features/node_modules/.package-lock.json', '{}');
     c.put('bin/uname', '#!/bin/bash\nif [ "$1" = -s ]; then echo Darwin; else exec /usr/bin/uname "$@"; fi\n', 0o755);
     c.put('desktop/scripts/shared-cargo/cargo', '#!/bin/bash\nexec "$THREADBEAR_SHARED_CARGO_REAL" "$@"\n', 0o755);
     const record = path.join(c.root, 'cargo-args');
