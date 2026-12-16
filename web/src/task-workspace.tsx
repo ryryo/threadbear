@@ -1,6 +1,7 @@
 // A runner opts in on its heartbeat. Everything here talks to Convex, even
 // while the runner is asleep. Saving a thought never queues an agent turn.
 import { useState } from 'react';
+import { msg, T, useMessages } from 'gt-react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
@@ -20,21 +21,22 @@ function memberships(task: ProjectTask): string[] {
   return task.projectIds ?? (task.projectId && task.projectId !== 'unfiled' ? [task.projectId] : []);
 }
 
-function labels(task: ProjectTask, projects: Projects): string {
-  const names = memberships(task).map((id) => projects.get(id) ?? 'Archived project');
-  return [...(names.length ? names : ['No project']), ...(task.tags ?? [])].join(' · ');
+function labels(task: ProjectTask, projects: Projects, translate: ReturnType<typeof useMessages>): string {
+  const names = memberships(task).map((id) => projects.get(id) ?? translate(msg('Archived project')));
+  return [...(names.length ? names : [translate(msg('No project'))]), ...(task.tags ?? [])].join(' · ');
 }
 
 export function TaskWorkspace({ token }: { token: string }) {
+  const translate = useMessages();
   const enabled = useLiveQuery(api.phone.runners, { token })?.filter((r) => r.taskWorkspace);
   const [chosen, choose] = useState('');
-  if (!enabled) return <div className="muted pad">Loading…</div>;
+  if (!enabled) return <div className="muted pad"><T>Loading…</T></div>;
   const runner = enabled.find((r) => r.runnerId === chosen) ?? enabled.find((r) => r.main) ?? enabled[0];
-  if (!runner) return <div className="muted pad">Turn on the Tasks experiment on your Mac to use this page.</div>;
+  if (!runner) return <div className="muted pad"><T>Turn on the Tasks experiment on your Mac to use this page.</T></div>;
   return (
     <main className="workspace">
       {enabled.length > 1 ? (
-        <select title="Whose tasks to show" aria-label="Runner" value={runner.runnerId} onChange={(e) => choose(e.target.value)}>
+        <select title={translate(msg('Whose tasks to show'))} aria-label={translate(msg('Runner'))} value={runner.runnerId} onChange={(e) => choose(e.target.value)}>
           {enabled.map((r) => <option key={r.runnerId} value={r.runnerId}>{r.name}</option>)}
         </select>
       ) : null}
@@ -44,19 +46,20 @@ export function TaskWorkspace({ token }: { token: string }) {
 }
 
 function RunnerTasks({ token, runnerId }: Runner) {
+  const translate = useMessages();
   const live = useLiveQuery(api.phone.allTasks, { token, runnerId });
   const projects = useLiveQuery(api.phone.projects, { token });
   const threads = (useInbox() ?? []).filter((t) => t.runnerId === runnerId);
   const [selected, select] = useState<string>();
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
-  if (!live || !projects) return <div className="muted pad">Loading…</div>;
+  if (!live || !projects) return <div className="muted pad"><T>Loading…</T></div>;
   const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
   const tags = [...new Set(live.flatMap((t) => t.tags ?? []))].sort();
   const task = live.find((t) => t.id === selected);
   const query = search.trim().toLowerCase();
   const shown = live.filter((t) => {
-    if (query && ![t.title, t.details, labels(t, names), '#' + t.number].join(' ').toLowerCase().includes(query)) return false;
+    if (query && ![t.title, t.details, labels(t, names, translate), '#' + t.number].join(' ').toLowerCase().includes(query)) return false;
     if (!filter) return true;
     if (filter === 'unfiled') return !memberships(t).length;
     if (filter.startsWith('tag:')) return t.tags?.includes(filter.slice(4));
@@ -67,20 +70,20 @@ function RunnerTasks({ token, runnerId }: Runner) {
     <div className={'workspace-panes' + (task ? ' has-detail' : '')}>
       <section className="workspace-list">
         <header>
-          <h1>Tasks</h1>
-          <span className="muted">{open} open</span>
-          <select title="Filter by project or tag" aria-label="Filter tasks" value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">All tasks</option>
-            <option value="unfiled">No project</option>
-            <optgroup label="Projects">{[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</optgroup>
-            <optgroup label="Tags">{tags.map((tag) => <option key={tag} value={'tag:' + tag}>{tag}</option>)}</optgroup>
+          <h1><T>Tasks</T></h1>
+          <span className="muted">{translate(msg('{count} open'), { count: open })}</span>
+          <select title={translate(msg('Filter by project or tag'))} aria-label={translate(msg('Filter tasks'))} value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">{translate(msg('All tasks'))}</option>
+            <option value="unfiled">{translate(msg('No project'))}</option>
+            <optgroup label={translate(msg('Projects'))}>{[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</optgroup>
+            <optgroup label={translate(msg('Tags'))}>{tags.map((tag) => <option key={tag} value={'tag:' + tag}>{tag}</option>)}</optgroup>
           </select>
-          <input type="search" title="Search by title, number, details, project or tag" aria-label="Search tasks" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search tasks" />
+          <input type="search" title={translate(msg('Search by title, number, details, project or tag'))} aria-label={translate(msg('Search tasks'))} value={search} onChange={(e) => setSearch(e.target.value)} placeholder={translate(msg('Search tasks'))} />
         </header>
         <Capture token={token} runnerId={runnerId} projects={names} saved={(id) => { setFilter(''); setSearch(''); select(id); }} />
         {shown.length ? (
-          <TaskList token={token} runnerId={runnerId} projectId="unfiled" threads={threads} live={shown} workspace={{ selected, select, labels: (t) => labels(t, names) }} />
-        ) : <p className="muted">{live.length ? 'No matching tasks.' : 'Add a task to come back to later.'}</p>}
+          <TaskList token={token} runnerId={runnerId} projectId="unfiled" threads={threads} live={shown} workspace={{ selected, select, labels: (t) => labels(t, names, translate) }} />
+        ) : <p className="muted">{live.length ? translate(msg('No matching tasks.')) : translate(msg('Add a task to come back to later.'))}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
     </div>
@@ -88,6 +91,7 @@ function RunnerTasks({ token, runnerId }: Runner) {
 }
 
 function Capture({ token, runnerId, projects, saved }: Runner & { projects: Projects; saved: (id: string) => void }) {
+  const translate = useMessages();
   const create = useMutation(api.phone.createTask);
   const [draft, setDraft] = useState('');
   const [projectIds, setProjects] = useState<string[]>([]);
@@ -116,17 +120,17 @@ function Capture({ token, runnerId, projects, saved }: Runner & { projects: Proj
     <form className="capture-task" onSubmit={(e) => { e.preventDefault(); void add(); }}>
       <div>
         <Icon.Plus />
-        <input title="Save to Backlog without starting a thread" aria-label="New task" placeholder="Add a task for later…" disabled={busy} value={draft} maxLength={TASK_TITLE_MAX} onChange={(e) => setDraft(e.target.value)} />
-        <button className="save-task" title="Add to Backlog" disabled={!title || busy}>{busy ? <span className="spinner" /> : 'Save'}</button>
+        <input title={translate(msg('Save to Backlog without starting a thread'))} aria-label={translate(msg('New task'))} placeholder={translate(msg('Add a task for later…'))} disabled={busy} value={draft} maxLength={TASK_TITLE_MAX} onChange={(e) => setDraft(e.target.value)} />
+        <button className="save-task" title={translate(msg('Add to Backlog'))} disabled={!title || busy}>{busy ? <span className="spinner" /> : translate(msg('Save'))}</button>
       </div>
       {draft || rawTags || projectIds.length ? (
         <div>
-          <select title="Add up to 12 projects" aria-label="Add a project" value="" disabled={busy || projectIds.length >= 12} onChange={(e) => setProjects([...projectIds, e.target.value])}>
-            <option value="" disabled>{projectIds.length ? 'Add project' : 'No project'}</option>
+          <select title={translate(msg('Add up to 12 projects'))} aria-label={translate(msg('Add a project'))} value="" disabled={busy || projectIds.length >= 12} onChange={(e) => setProjects([...projectIds, e.target.value])}>
+            <option value="" disabled>{projectIds.length ? translate(msg('Add project')) : translate(msg('No project'))}</option>
             {[...projects].filter(([id]) => !projectIds.includes(id)).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
-          {projectIds.map((id) => <button key={id} type="button" disabled={busy} title={'Remove ' + projects.get(id)} onClick={() => setProjects(projectIds.filter((p) => p !== id))}>{projects.get(id)} ×</button>)}
-          <input title="Separate tags with commas" aria-label="Tags" placeholder="Tags, separated by commas" disabled={busy} value={rawTags} onChange={(e) => setTags(e.target.value)} />
+          {projectIds.map((id) => <button key={id} type="button" disabled={busy} title={translate(msg('Remove {name}'), { name: projects.get(id) ?? '' })} onClick={() => setProjects(projectIds.filter((p) => p !== id))}>{projects.get(id)} ×</button>)}
+          <input title={translate(msg('Separate tags with commas'))} aria-label={translate(msg('Tags'))} placeholder={translate(msg('Tags, separated by commas'))} disabled={busy} value={rawTags} onChange={(e) => setTags(e.target.value)} />
         </div>
       ) : null}
       {problem ? <p className="tasks-problem" role="alert">{problem}</p> : null}
@@ -135,6 +139,7 @@ function Capture({ token, runnerId, projects, saved }: Runner & { projects: Proj
 }
 
 function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task: ProjectTask; projects: Projects; close: () => void }) {
+  const translate = useMessages();
   const args = { token, runnerId, taskId: task.id };
   const latest = useLiveQuery(api.phone.taskActivity, args);
   const convex = useConvex();
@@ -178,30 +183,30 @@ function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task
   return (
     <aside className="task-history">
       <header>
-        <span className="muted">#{task.number} · {labels(task, projects)}</span>
-        <button title="Close task" aria-label="Close task" onClick={close}><Icon.Close /></button>
+        <span className="muted">#{task.number} · {labels(task, projects, translate)}</span>
+        <button title={translate(msg('Close task'))} aria-label={translate(msg('Close task'))} onClick={close}><Icon.Close /></button>
       </header>
       <h2>{task.title}</h2>
       {task.details ? <p>{task.details}</p> : null}
       {task.answer ? <p>{task.answer}</p> : null}
-      {task.threadIds.map((id, i) => <a key={id} title="Open linked thread" href={threadPath(id)}>Thread {i + 1} ↗ </a>)}
+      {task.threadIds.map((id, i) => <a key={id} title={translate(msg('Open linked thread'))} href={threadPath(id)}>{translate(msg('Thread {number}'), { number: i + 1 })} ↗ </a>)}
       <header className="history-filter">
-        <button title="Show comments and changes" aria-pressed={!comments} onClick={() => showComments(false)}>Activity</button>
-        <button title="Only show comments" aria-pressed={comments} onClick={() => showComments(true)}>Comments</button>
+        <button title={translate(msg('Show comments and changes'))} aria-pressed={!comments} onClick={() => showComments(false)}><T>Activity</T></button>
+        <button title={translate(msg('Only show comments'))} aria-pressed={comments} onClick={() => showComments(true)}><T>Comments</T></button>
       </header>
-      {before ? <button title="Load older activity" disabled={!!busy} onClick={() => void load()}>{busy === 'loading' ? <span className="spinner" /> : 'Show older'}</button> : null}
+      {before ? <button title={translate(msg('Load older activity'))} disabled={!!busy} onClick={() => void load()}>{busy === 'loading' ? <span className="spinner" /> : translate(msg('Show older'))}</button> : null}
       {!latest ? <span className="spinner" /> : null}
       {items.filter((item) => !comments || item.kind === 'comment').map((item) => (
         <article key={item.id} className={item.kind}>
-          <strong>{item.by === 'you' ? 'You' : item.by === 'agent' ? 'Agent' : 'Librarian'}</strong>
+          <strong>{item.by === 'you' ? translate(msg('You')) : item.by === 'agent' ? translate(msg('Agent')) : translate(msg('Librarian'))}</strong>
           <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
-          {item.threadId ? <a href={threadPath(item.threadId)} title="Open the source thread"> ↗</a> : null}
+          {item.threadId ? <a href={threadPath(item.threadId)} title={translate(msg('Open the source thread'))}> ↗</a> : null}
           <p>{item.body}</p>
         </article>
       ))}
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <textarea rows={3} maxLength={2000} disabled={busy === 'saving'} title="Leave a comment without starting a thread" aria-label="Comment" placeholder="Write a comment…" value={body} onChange={(e) => setBody(e.target.value)} />
-        <button className="save-task" disabled={!body.trim() || !!busy} title="Add comment">{busy === 'saving' ? <span className="spinner" /> : 'Comment'}</button>
+        <textarea rows={3} maxLength={2000} disabled={busy === 'saving'} title={translate(msg('Leave a comment without starting a thread'))} aria-label={translate(msg('Comment'))} placeholder={translate(msg('Write a comment…'))} value={body} onChange={(e) => setBody(e.target.value)} />
+        <button className="save-task" disabled={!body.trim() || !!busy} title={translate(msg('Add comment'))}>{busy === 'saving' ? <span className="spinner" /> : translate(msg('Comment'))}</button>
       </form>
       {problem ? <p role="alert" className="tasks-problem">{problem}</p> : null}
     </aside>

@@ -549,11 +549,12 @@ impl Threadbear {
             {
                 pane.update(cx, |pane, cx| {
                     pane.send_message(
-                        text,
-                        Vec::new(),
-                        crate::thread::MessageContext {
+                        crate::composer::OutgoingMessage {
+                            text,
+                            images: Vec::new(),
                             answers: Value::Null,
                             page_comments: Vec::new(),
+                            send_once: None,
                         },
                         Some(restore),
                         composer.downgrade(),

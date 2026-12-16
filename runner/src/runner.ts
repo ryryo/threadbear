@@ -38,7 +38,6 @@ import type {
   Ask,
   AskAnswer,
   MessageOrigin,
-  ModelChoice,
   ShareAccess,
   PermissionMode,
   PersistedEvent,

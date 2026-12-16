@@ -3437,14 +3437,20 @@ test('opening the picker refreshes Claude and Codex in the background and shares
   await tick();
   assert.equal(reads, 1);
   assert.equal(h.runner.hello().accounts.find((a) => a.provider === 'codex')?.models?.[0].id, 'new');
-  h.clock.advance(MIN - 1);
-  h.runner.refreshPickerModels();
+  // Codex's first list is read again within a rescan or two, as a brief
+  // fallback answer is only believed once it repeats (probeModel). The
+  // picker's minute is then counted from that read, not the first one.
+  h.clock.advance(30_000);
   await tick();
-  assert.equal(reads, 1);
-  h.clock.advance(1);
+  assert.equal(reads, 2);
   h.runner.refreshPickerModels();
   await tick();
   assert.equal(reads, 2);
+  assert.equal(claude.length, 2);
+  h.clock.advance(MIN);
+  h.runner.refreshPickerModels();
+  await tick();
+  assert.equal(reads, 3);
   assert.deepEqual(claude, ['claude-main', 'claude-3', 'claude-main', 'claude-3']);
   assert.equal(h.runner.hello().accounts.find((a) => a.id === 'claude-3')?.models?.[0].id, 'opus');
 });

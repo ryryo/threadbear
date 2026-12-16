@@ -673,11 +673,24 @@ impl Threadbear {
             },
             cx,
         ));
+        self.extra_activity_views(&mut views, mode, &view_button, cx);
+        views
+    }
+
+    /// The views below Threads, each gated on its own feature: Tasks,
+    /// Scheduled, Projects and the Librarian, Bots, Recipes and Live pages.
+    fn extra_activity_views(
+        &mut self,
+        views: &mut Vec<AnyElement>,
+        mode: SidebarMode,
+        view_button: &impl Fn(&'static str, &'static str, &'static str, bool) -> RailButton,
+        cx: &mut Context<Self>,
+    ) {
         if self.task_workspace_on() {
             let mut button = view_button(
                 "rail-tasks",
                 "checklist",
-                "Tasks",
+                tr!("Tasks"),
                 mode == SidebarMode::Tasks,
             );
             button.dot = self.has_unread_tasks();
@@ -842,7 +855,6 @@ impl Threadbear {
                 cx,
             ));
         }
-        views
     }
 
     /// Updates at the foot (activity_panels.rs), with its dot: the accent

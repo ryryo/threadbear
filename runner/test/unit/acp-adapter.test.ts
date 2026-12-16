@@ -2598,13 +2598,13 @@ test('Antigravity: models list per-model effort levels and defaultEffort, and tu
 test('OpenCode: models after an interrupted effort read get a turn on the next refresh', async () => {
   const r = rig({ env: { FAKE_ACP_OPENCODE_EFFORTS: '1', FAKE_ACP_EXIT_ON_TWO: '1' } });
   r.account.models = [{ id: 'fake/two', model: 'fake/two', title: 'Fake Two', effortLevels: ['low'] }];
-  const first = await r.adapter.models(r.account);
+  const first = modelListRows(await r.adapter.models(r.account));
   assert.deepEqual(first[1].effortLevels, ['low']);
   assert.equal(first[2].effortLevels, undefined);
-  const second = await r.adapter.models({ ...r.account, models: first });
+  const second = modelListRows(await r.adapter.models({ ...r.account, models: first }));
   assert.deepEqual(second[2].effortLevels, ['low', 'high']);
   const reads: string[][] = [];
-  const third = await r.adapter.models({ ...r.account, models: second }, undefined, (_, pending) => reads.push([...pending]));
+  const third = modelListRows(await r.adapter.models({ ...r.account, models: second }, undefined, (_, pending) => reads.push([...pending])));
   assert.deepEqual(third[2].effortLevels, ['low', 'high']);
   assert.deepEqual(reads, [['fake/two'], ['fake/two']]);
 });

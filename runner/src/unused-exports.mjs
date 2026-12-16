@@ -75,6 +75,7 @@ const ALLOW_FILE = 'scripts/unused-exports-allow.txt';
 // tools. shared/ has no modules, and scripts/, site/ and mock-runner/ are
 // scripts with next to no exports: they only count as users.
 const CHECKED = ['runner/src/', 'runner/evals/', 'relay/', 'convex/', 'web/src/', 'features/'];
+const VENDORED_EXPORTS = ['runner/src/bots/ported/', 'runner/src/bots/profile-panel/'];
 const MODULE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.d.ts'];
 // Never read: packages, build output, generated code, and any dot folder but
@@ -89,8 +90,9 @@ const CONVEX_BUILDER = /^(query|mutation|action|httpAction)$|(Query|Mutation|Act
 const CONVEX_DEFAULTS = /^(schema|http|crons|convex\.config|auth\.config)\.[cm]?[jt]s$/;
 const TOOL_DEFAULTS = /\.config\.[cm]?[jt]s$|^cucumber\.[cm]?js$/;
 
-const isChecked = (file) => CHECKED.some((dir) => file.startsWith(dir)) && MODULE.test(file) && !file.endsWith('.d.ts');
+const isChecked = (file) => CHECKED.some((dir) => file.startsWith(dir)) && MODULE.test(file) && !/\.d\.[cm]?ts$/.test(file);
 const isConvexFile = (file) => /(^|\/)convex\//.test(file);
+const vendoredExports = (file) => VENDORED_EXPORTS.some((dir) => file.startsWith(dir));
 
 /** oxc-parser is one of runner/'s packages, not the root's. */
 function getParser() {
@@ -476,7 +478,7 @@ export function scanExports(root, tracked) {
         if (name !== null) own.push({ name, local: e.localName.kind === 'Name' ? e.localName.name : null, start: e.start });
       }
     }
-    if (isChecked(file) && own.length) exported.set(file, { own, src, convex: isConvexFile(file) ? new Set(listConvexFunctions(parsed.program)) : null });
+    if (isChecked(file) && own.length && !vendoredExports(file)) exported.set(file, { own, src, convex: isConvexFile(file) ? new Set(listConvexFunctions(parsed.program)) : null });
   }
 
   const unused = [];

@@ -4,7 +4,7 @@ export { isMadeTmp, tmpDir } from './tmp.ts';
 import { tmpDir } from './tmp.ts';
 export { testConfig } from './test-config.ts';
 import { testConfig } from './test-config.ts';
-import type { AgentAdapter, AgentSession, ModelList, SessionSink, StartSessionOptions, UserInput, AdapterOutput, TurnResult, RewindRequest, RewindResult } from '../../src/adapters/types.ts';
+import type { AgentAdapter, AgentSession, SessionSink, StartSessionOptions, UserInput, AdapterOutput, TurnResult, RewindRequest, RewindResult } from '../../src/adapters/types.ts';
 import type { Account, EffortLevel, ModelChoice, PermissionMode, Provider } from '../../src/protocol.ts';
 import type { Config } from '../../src/config.ts';
 import { ensureHome } from '../../src/config.ts';
