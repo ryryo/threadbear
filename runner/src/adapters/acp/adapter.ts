@@ -1460,7 +1460,8 @@ export class AcpSession implements AgentSession {
     }
     const outputs = this.normalizer.handle(update);
     const updateKind = isPlainObject(update) && typeof update.sessionUpdate === 'string' ? update.sessionUpdate : undefined;
-    if (updateKind === 'agent_thought_chunk' || updateKind === 'tool_call' || updateKind === 'tool_call_update' || updateKind === 'plan') this.assistantStream = undefined;
+    const thoughtText = updateKind === 'agent_thought_chunk' && isPlainObject(update) ? (isPlainObject(update.content) && typeof update.content.text === 'string' ? update.content.text : typeof update.text === 'string' ? update.text : '') : '';
+    const endsAssistantStream = updateKind === 'tool_call' || updateKind === 'tool_call_update' || updateKind === 'plan' || Boolean(thoughtText);
     if (!this.turn && this.state === 'ready' && this.deps.agent.wakesAfterTasks && updateKind && TURN_UPDATES.has(updateKind) && outputs.length > 0) {
       this.openUnsolicitedTurn();
     }
@@ -1506,6 +1507,9 @@ export class AcpSession implements AgentSession {
     if (this.turn?.streamError && this.deps.agent.provider === 'antigravity' && this.streamErrorProgress(this.turn, update, updateKind, outputs)) {
       this.clearStreamError(this.turn);
     }
+    // A frame that cannot be recovery does not end the message carrying the
+    // error; its remaining lines can still arrive after it.
+    if (endsAssistantStream && !this.turn?.streamError) this.assistantStream = undefined;
     if (this.turn && this.deps.agent.provider === 'antigravity' && this.antigravityUpdate(this.turn, update, outputs)) {
       this.chunkBuffer = '';
       this.watch.send({ kind: 'changed' });
@@ -1865,22 +1869,22 @@ export class AcpSession implements AgentSession {
   // only the generic internal error is the upstream network failure alone.
   private failStreamErrorPrompt(turn: Turn, e: unknown): void {
     const detail = turn.streamError ?? 'The agent stopped with an error.';
-    if (e instanceof AcpRpcError && e.code === AUTH_REQUIRED) return this.failFatal(e.message, 'fatal', 'auth');
+    if (e instanceof AcpRpcError && e.code === AUTH_REQUIRED) return this.failFatal(e.message, 'fatal', 'auth', { error: e.message, errorKind: 'auth' });
     const fail = this.failureFor(turn, e);
-    if (fail.errorKind) return this.failFatal(fail.error ?? detail, 'fatal', fail.errorKind);
+    if (fail.errorKind) return this.failFatal(fail.error ?? detail, 'fatal', fail.errorKind, fail);
     if (genericInternalError(e)) return this.failFatal(detail, 'fatal', 'network');
-    this.failFatal(fail.error ?? detail, 'fatal');
+    this.failFatal(fail.error ?? detail, 'fatal', undefined, fail);
   }
 
   // A fatal harness crash, agent execution termination, or unresponsive stall
   // leaves the agent's process hanging without answering session/prompt.
   // Terminate the session so the turn ends in error rather than hanging forever.
-  private failFatal(detail: string, reason: 'fatal' | 'quota' | 'stall' = 'fatal', forcedKind?: TurnErrorKind): void {
+  private failFatal(detail: string, reason: 'fatal' | 'quota' | 'stall' = 'fatal', forcedKind?: TurnErrorKind, failure?: Pick<TurnResult, 'error' | 'errorKind'>): void {
     if (this.state === 'closed' || this.state === 'closing') return;
     this.state = 'closing';
     this.stopShellPoll();
     // What's held stays for exited(), which says it was never sent.
-    const fail = this.turn ? this.failureFor(this.turn, new Error(detail)) : { error: detail };
+    const fail = failure ?? (this.turn ? this.failureFor(this.turn, new Error(detail)) : { error: detail });
     const errorKind = fail.errorKind ?? forcedKind;
     const errorText = fail.error ?? detail;
     const err = exitErrorFor({ error: errorText, ...(errorKind ? { errorKind } : {}) }, detail);

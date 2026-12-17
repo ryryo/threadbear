@@ -3029,7 +3029,7 @@ test('Antigravity: real progress after a 502 stream error clears it and leaves t
   assert.equal((s as unknown as { proc: { alive: boolean } }).proc.alive, true);
 });
 
-for (const scenario of ['stream_error_usage_gap', 'stream_error_failed_tool', 'stream_error_existing_tool_completes', 'stream_error_after_text'] as const) {
+for (const scenario of ['stream_error_usage_gap', 'stream_error_thought_gap', 'stream_error_tool_gap', 'stream_error_failed_tool', 'stream_error_existing_tool_completes', 'stream_error_after_text'] as const) {
   test(`Antigravity: ${scenario} still recycles the wedged session`, { timeout: 5000 }, async () => {
     const r = agy({ mode: 'full' });
     r.start().send({ id: scenario, text: scenario, images: [] });
@@ -3067,7 +3067,7 @@ test('Antigravity: a 502 stream error in the end_turn nudge recycles the session
 
 for (const [scenario, errorClass, message] of [
   ['stream_error_prompt_auth', SessionAuthError, 'Authentication required'],
-  ['stream_error_prompt_quota', SessionUsageLimitError, 'usage balance exhausted'],
+  ['stream_error_prompt_quota', SessionUsageLimitError, 'opencode-main is out of Gemini usage, so Gemini stopped before doing anything (API error (status 402 Payment Required): usage balance exhausted).'],
 ] as const) {
   test(`Antigravity: ${scenario} keeps its specific failure kind while recycling`, { timeout: 5000 }, async () => {
     const r = agy({ mode: 'full' });
@@ -3075,10 +3075,19 @@ for (const [scenario, errorClass, message] of [
     await r.exited();
     const error = r.exitError();
     assert.ok(error instanceof errorClass);
-    assert.match(error.message, new RegExp(message, 'i'));
+    assert.equal(error.message, message);
     assert.equal(results(r.outputs).length, 0, 'the turn is not also answered');
   });
 }
+
+test('Antigravity: an auth failure after a 502 stream error is not overwritten by an earlier turn failure', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  r.start().send({ id: 'stream-error-prompt-auth-after-failure', text: 'stream_error_prompt_auth_after_failure', images: [] });
+  await r.exited();
+  const error = r.exitError();
+  assert.ok(error instanceof SessionAuthError);
+  assert.equal(error.message, 'Authentication required');
+});
 
 test('a non-matching stream error, or the matching text outside Antigravity, keeps the turn unchanged', { timeout: 5000 }, async () => {
   const r = agy({ mode: 'full' });

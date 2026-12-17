@@ -802,10 +802,19 @@ async function agyPrompt(id, p, s, word, rest) {
       emitError('m2');
       return send({ id, result: { stopReason: 'end_turn' } });
     }
-    if (word === 'stream_error_usage_gap') {
+    if (word === 'stream_error_usage_gap' || word === 'stream_error_thought_gap') {
       const firstLine = text.split('\r\n', 1)[0];
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: firstLine } });
-      update(p.sessionId, { sessionUpdate: 'usage_update', used: 42 });
+      if (word === 'stream_error_usage_gap') update(p.sessionId, { sessionUpdate: 'usage_update', used: 42 });
+      else update(p.sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' } });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: text.slice(firstLine.length) } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_tool_gap') {
+      const firstLine = text.split('\r\n', 1)[0];
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'run', kind: 'execute', status: 'in_progress', rawInput: {} });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: firstLine } });
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'failed' });
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: text.slice(firstLine.length) } });
       return send({ id, result: { stopReason: 'end_turn' } });
     }
@@ -836,6 +845,10 @@ async function agyPrompt(id, p, s, word, rest) {
       return send({ id, result: { stopReason: 'end_turn' } });
     }
     if (word === 'stream_error_prompt_error') return send({ id, error: { code: -32603, message: 'Internal error' } });
+    if (word === 'stream_error_prompt_auth_after_failure') {
+      update(p.sessionId, { sessionUpdate: 'retry_state', type: 'failed', error_type: 'api', message: 'fetch failed' });
+      return send({ id, error: { code: -32000, message: 'Authentication required' } });
+    }
     if (word === 'stream_error_prompt_auth') return send({ id, error: { code: -32000, message: 'Authentication required' } });
     if (word === 'stream_error_prompt_quota') return send({ id, error: { code: -32603, message: 'Internal error', data: { message: 'API error (status 402 Payment Required): usage balance exhausted', http_status: 402 } } });
     return send({ id, result: { stopReason: 'end_turn' } });
