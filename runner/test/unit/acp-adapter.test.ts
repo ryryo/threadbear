@@ -22,7 +22,7 @@ import { remoteCardShowsAll } from '../../src/tools.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { FakeAccounts, makeHarness } from '../helpers/fakes.ts';
 import type { AdapterOutput, QuestionAnswer, QuestionRequest, SessionSink, StartSessionOptions, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
-import { modelListRows, SessionNetworkError, SessionUsageLimitError } from '../../src/adapters/types.ts';
+import { modelListRows, SessionAuthError, SessionNetworkError, SessionUsageLimitError } from '../../src/adapters/types.ts';
 import type { Account, PermissionMode } from '../../src/protocol.ts';
 import { nullLogger } from '../../src/log.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
@@ -3027,6 +3027,66 @@ test('Antigravity: real progress after a 502 stream error clears it and leaves t
   assert.equal(results(r.outputs)[0]?.outcome, 'completed');
   assert.equal(r.exitError(), null);
   assert.equal((s as unknown as { proc: { alive: boolean } }).proc.alive, true);
+});
+
+for (const scenario of ['stream_error_usage_gap', 'stream_error_thought_gap', 'stream_error_tool_gap', 'stream_error_failed_tool', 'stream_error_existing_tool_completes', 'stream_error_after_text'] as const) {
+  test(`Antigravity: ${scenario} still recycles the wedged session`, { timeout: 5000 }, async () => {
+    const r = agy({ mode: 'full' });
+    r.start().send({ id: scenario, text: scenario, images: [] });
+    await r.exited();
+    const error = r.exitError();
+    assert.ok(error instanceof SessionNetworkError);
+    assert.equal(error.message, 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway');
+  });
+}
+
+test('Antigravity: split text-only recovery after a 502 stream error clears it', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  const s = r.start();
+  await turn(r, s, 'stream_error_text_recovers_split');
+  assert.equal(results(r.outputs)[0]?.outcome, 'completed');
+  assert.equal(r.exitError(), null);
+  assert.equal((s as unknown as { proc: { alive: boolean } }).proc.alive, true);
+});
+
+test('Antigravity: a 502 stream error in the end_turn nudge recycles the session', { timeout: 5000 }, async () => {
+  const endTurnTool: ToolDefinition = {
+    name: 'end_turn',
+    description: 'end_turn',
+    inputSchema: {},
+    handler: async () => ({ content: [{ type: 'text', text: 'Noted.' }] }),
+  };
+  const r = agy({ mode: 'full', toolsFor: () => [endTurnTool] });
+  r.start().send({ id: 'stream-error-nudge', text: 'stream_error_nudge', images: [] });
+  await r.exited();
+  const error = r.exitError();
+  assert.ok(error instanceof SessionNetworkError);
+  assert.equal(error.message, 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway');
+  assert.equal(r.log().filter((l) => 'prompt' in l).length, 2, 'the first prompt and its end_turn nudge');
+});
+
+for (const [scenario, errorClass, message] of [
+  ['stream_error_prompt_auth', SessionAuthError, 'Authentication required'],
+  ['stream_error_prompt_quota', SessionUsageLimitError, 'opencode-main is out of Gemini usage, so Gemini stopped before doing anything (API error (status 402 Payment Required): usage balance exhausted).'],
+] as const) {
+  test(`Antigravity: ${scenario} keeps its specific failure kind while recycling`, { timeout: 5000 }, async () => {
+    const r = agy({ mode: 'full' });
+    r.start().send({ id: scenario, text: scenario, images: [] });
+    await r.exited();
+    const error = r.exitError();
+    assert.ok(error instanceof errorClass);
+    assert.equal(error.message, message);
+    assert.equal(results(r.outputs).length, 0, 'the turn is not also answered');
+  });
+}
+
+test('Antigravity: an auth failure after a 502 stream error is not overwritten by an earlier turn failure', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  r.start().send({ id: 'stream-error-prompt-auth-after-failure', text: 'stream_error_prompt_auth_after_failure', images: [] });
+  await r.exited();
+  const error = r.exitError();
+  assert.ok(error instanceof SessionAuthError);
+  assert.equal(error.message, 'Authentication required');
 });
 
 test('a non-matching stream error, or the matching text outside Antigravity, keeps the turn unchanged', { timeout: 5000 }, async () => {

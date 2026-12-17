@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { makeHarness, tick } from '../helpers/fakes.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
 import { CARRY_ON_NETWORK } from '../../src/runner.ts';
-import { SessionNetworkError } from '../../src/adapters/types.ts';
+import { SessionAuthError, SessionNetworkError } from '../../src/adapters/types.ts';
 import type { Provider } from '../../src/protocol.ts';
 
 const DOWN = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
@@ -215,6 +215,22 @@ test('a CLI exiting with SessionNetworkError enters waitingForNetwork and carrie
   assert.equal(h.adapter.last.opts.resume, true);
   assert.equal(h.adapter.last.sent[0]?.text, CARRY_ON_NETWORK);
   assert.equal(h.store.load(thread.id)!.waitingForNetwork, undefined);
+});
+
+test('a CLI exiting with SessionAuthError fails as auth without joining the network wait', async () => {
+  const h = netHarness();
+  const { thread } = h.runner.create({ text: 'build the thing' });
+  const s = h.adapter.last;
+  s.init();
+  s.sink.exited(new SessionAuthError('Authentication required'));
+  await tick();
+  const completed = h.events(thread.id).findLast((e) => e.type === 'turn.completed');
+  assert.equal(completed?.outcome, 'failed');
+  assert.equal(completed?.errorKind, 'auth');
+  assert.equal(h.store.load(thread.id)!.waitingForNetwork, undefined);
+  h.clock.advance(60_000);
+  await tick();
+  assert.equal(h.net.probes.length, 0);
 });
 
 test('a CLI exiting with SessionNetworkError and an unread message does not queue a stuck carry-on behind it', async () => {

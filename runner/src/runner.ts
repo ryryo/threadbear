@@ -71,7 +71,7 @@ import type {
   ToolApprovalAnswer,
   TurnResult,
 } from './adapters/types.ts';
-import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, modelListRows, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
+import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, modelListRows, SessionAuthError, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
 import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
@@ -6287,7 +6287,7 @@ export class Runner {
       if (rt.turn.botKickoff && err && 'errorKind' in err && err.errorKind === 'auth') {
         this.completeTurn(st, { outcome: 'failed', error, errorKind: 'auth', durationMs: this.clock.now() - rt.turn.startedAt });
       } else {
-        const exitKind = err instanceof SessionUsageLimitError ? 'usageLimit' : err instanceof SessionNetworkError ? 'network' : undefined;
+        const exitKind = err instanceof SessionUsageLimitError ? 'usageLimit' : err instanceof SessionAuthError ? 'auth' : err instanceof SessionNetworkError ? 'network' : undefined;
         this.failTurn(st, error, exitKind);
       }
     } else {

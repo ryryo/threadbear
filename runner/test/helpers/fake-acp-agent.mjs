@@ -682,6 +682,11 @@ async function agyPrompt(id, p, s, word, rest) {
     update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: env.FAKE_ACP_USAGE ?? AGY_USAGE } });
     return send({ id, result: { stopReason: 'end_turn' } });
   }
+  if (s.streamErrorNudge && word === 'This') {
+    s.streamErrorNudge = false;
+    update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'nudge-error', content: { type: 'text', text: 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   const tool = async (kind, title, rawInput, extra, run) => {
     const toolCallId = `call-${Math.random().toString(36).slice(2)}`;
     update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title, kind, status: 'pending', rawInput });
@@ -788,8 +793,50 @@ async function agyPrompt(id, p, s, word, rest) {
     const prefix = word === 'stream_error_long' ? 'context summarization: checkpoint step 489 failed: error executing cascade step: CORTEX_STEP_TYPE_CHECKPOINT: ' : '';
     const text = `Agent execution error: ${prefix}iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 17 Dec 2026 00:00:00 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20`;
     const chunks = word === 'stream_error_split' ? [text.slice(0, 45), text.slice(45, 80), text.slice(80, 120), text.slice(120)] : [text];
-    for (const chunk of chunks) update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
-    if (word === 'stream_error_split') update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: text.slice(-90) } });
+    const emitError = (messageId) => {
+      for (const chunk of chunks) update(p.sessionId, { sessionUpdate: 'agent_message_chunk', ...(messageId ? { messageId } : {}), content: { type: 'text', text: chunk } });
+      if (word === 'stream_error_split') update(p.sessionId, { sessionUpdate: 'agent_message_chunk', ...(messageId ? { messageId } : {}), content: { type: 'text', text: text.slice(-90) } });
+    };
+    if (word === 'stream_error_after_text') {
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'Checking...' } });
+      emitError('m2');
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_usage_gap' || word === 'stream_error_thought_gap') {
+      const firstLine = text.split('\r\n', 1)[0];
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: firstLine } });
+      if (word === 'stream_error_usage_gap') update(p.sessionId, { sessionUpdate: 'usage_update', used: 42 });
+      else update(p.sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' } });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: text.slice(firstLine.length) } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_tool_gap') {
+      const firstLine = text.split('\r\n', 1)[0];
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'run', kind: 'execute', status: 'in_progress', rawInput: {} });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: firstLine } });
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'failed' });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'e1', content: { type: 'text', text: text.slice(firstLine.length) } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_failed_tool' || word === 'stream_error_existing_tool_completes') {
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'run', kind: 'execute', status: 'in_progress', rawInput: {} });
+      emitError('e1');
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: word === 'stream_error_failed_tool' ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text: 'done' } }] });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_text_recovers_split') {
+      emitError('e1');
+      update(p.sessionId, { sessionUpdate: 'usage_update', used: 42 });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'A' } });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm2', content: { type: 'text', text: 'll done.' } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_nudge') {
+      s.streamErrorNudge = true;
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'done' } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    emitError();
     if (word === 'stream_error_recovers') {
       const toolCallId = `call-${Math.random().toString(36).slice(2)}`;
       update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'run', kind: 'execute', status: 'in_progress', rawInput: {} });
@@ -798,6 +845,12 @@ async function agyPrompt(id, p, s, word, rest) {
       return send({ id, result: { stopReason: 'end_turn' } });
     }
     if (word === 'stream_error_prompt_error') return send({ id, error: { code: -32603, message: 'Internal error' } });
+    if (word === 'stream_error_prompt_auth_after_failure') {
+      update(p.sessionId, { sessionUpdate: 'retry_state', type: 'failed', error_type: 'api', message: 'fetch failed' });
+      return send({ id, error: { code: -32000, message: 'Authentication required' } });
+    }
+    if (word === 'stream_error_prompt_auth') return send({ id, error: { code: -32000, message: 'Authentication required' } });
+    if (word === 'stream_error_prompt_quota') return send({ id, error: { code: -32603, message: 'Internal error', data: { message: 'API error (status 402 Payment Required): usage balance exhausted', http_status: 402 } } });
     return send({ id, result: { stopReason: 'end_turn' } });
   }
   else if (word === 'crash_harness') {
