@@ -163,7 +163,7 @@ export const ERROR_CLASSES: ReadonlySet<string> = new Set([
   'AcpExitedError', 'AcpRpcError', 'AmbiguousPeer', 'BoxBootRefused', 'BoxFolderBroken', 'Cancelled', 'CheckRefused', 'CodexExitedError', 'CodexRpcError',
   'ConvexAdminError', 'CronError', 'ForeignPeer', 'GaveUp', 'HeldLocal', 'KeysBusy', 'ModelListsPending', 'NoSwitches', 'Refused', 'RewindRefusedError',
   'ProfileCreationUnconfirmed',
-  'RpcClientError', 'RpcError', 'RunnerJsonError', 'RunnerNotProvedError', 'SessionNetworkError', 'SessionNotFoundError', 'SessionUsageLimitError',
+  'RpcClientError', 'RpcError', 'RunnerJsonError', 'RunnerNotProvedError', 'SessionAuthError', 'SessionNetworkError', 'SessionNotFoundError', 'SessionUsageLimitError',
   'SetupError', 'SpawnRefused', 'SpecialFile', 'StaleProcess', 'TooBig', 'Unknown', 'UnresolvedPeer', 'Waiting',
   'ApprovalTooLargeError', 'ArgError', 'BlockedRequestError', 'GoogleApiError', 'GoogleTokenError', 'NeedsSetupError', 'NeedsSignInError', 'UploadError',
 ]);
