@@ -301,6 +301,12 @@ export class SessionUsageLimitError extends Error {
   override name = 'SessionUsageLimitError';
 }
 
+// A CLI that exits before returning a TurnResult can still report that its
+// login refused the turn.
+export class SessionAuthError extends Error {
+  override name = 'SessionAuthError';
+}
+
 // A CLI that exits before returning a TurnResult (or is stopped after a
 // network- or sleep-caused stall) can still report a lost connection.
 export class SessionNetworkError extends Error {

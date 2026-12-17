@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question } from '../../protocol.ts';
+import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question, type TurnErrorKind } from '../../protocol.ts';
 import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import { cliBinaryKey, descendantStartedSince, followUpKillDue, hasExited, killGroup, type ProcessRegistry } from '../../proc.ts';
@@ -33,7 +33,7 @@ import { formContent, formQuestions, type FormSchema } from '../elicitation.ts';
 import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionTool, threadbearToolName } from '../../coordinator-policy.ts';
 import type { Reachable } from '../../net-probe.ts';
 import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, ModelList, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
-import { MODEL_LIST_REFRESH_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
+import { MODEL_LIST_REFRESH_MS, SessionAuthError, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
 import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
 import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, isTransientStreamError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
@@ -321,6 +321,7 @@ function exitErrorFor(fail: Pick<TurnResult, 'error' | 'errorKind'>, fallback: s
   const message = fail.error ?? fallback;
   const opts = cause !== undefined ? { cause } : undefined;
   if (fail.errorKind === 'usageLimit') return new SessionUsageLimitError(message, opts);
+  if (fail.errorKind === 'auth') return new SessionAuthError(message, opts);
   if (fail.errorKind === 'network') return new SessionNetworkError(message, opts);
   return new Error(message, opts);
 }
@@ -766,7 +767,7 @@ function streamErrorLine(text: string): string {
 
 function partialStreamErrorLead(text: string): boolean {
   const start = text.trimStart();
-  return Boolean(start) && start.length < STREAM_ERROR_LEAD.length && STREAM_ERROR_LEAD.startsWith(start);
+  return Boolean(start) && start.length <= STREAM_ERROR_LEAD.length && STREAM_ERROR_LEAD.startsWith(start);
 }
 
 const EXECUTOR_BANNER = /^Agent execution terminated due to error/i;
@@ -786,11 +787,21 @@ function emptyData(data: unknown): boolean {
   if (Array.isArray(data)) return data.length === 0;
   return typeof data === 'object' && Object.keys(data).length === 0;
 }
+
+function genericInternalError(e: unknown): boolean {
+  return e instanceof AcpRpcError && e.code === INTERNAL_ERROR && e.httpStatus === undefined && genericRpcMessage(e.message) && emptyData(e.data);
+}
+
 // ACP cannot attach a queued message to a prompt already running: the first
 // refusal tells the agent to end this response so the queued input becomes the
 // next prompt. Two refusals per held input is the backstop matching Claude and
 // Codex so a repeated end_turn cannot loop forever.
 const UNREAD_REFUSALS = 2;
+type AssistantMessageStream = {
+  messageId?: string;
+  text: string;
+};
+
 // failure: what the agent said went wrong in the turn outside the prompt's
 // answer (Grok's retry_state and turn_completed notes), with any HTTP status.
 type Turn = {
@@ -805,6 +816,8 @@ type Turn = {
   // Antigravity's transient upstream stream error, kept until the turn either
   // shows real progress after it or its prompt answers with no such progress.
   streamError?: string;
+  streamErrorMessage?: AssistantMessageStream;
+  streamErrorTools?: ReadonlySet<string>;
   // Opened for an agent-initiated turn (OpenCode waking for a background shell)
   // that has no session/prompt request in flight.
   unsolicited?: boolean;
@@ -940,6 +953,7 @@ export class AcpSession implements AgentSession {
   // The empty folder the agent's session opens in (AcpAgent.ownSessionFolder).
   private ownFolder?: string;
   private chunkBuffer = '';
+  private assistantStream?: AssistantMessageStream;
   // When our HTTP MCP server serves end_turn, it is the authoritative source
   // of mcp__threadbear__end_turn events: OpenCode 2's Code Mode calls it from
   // inside `execute` without emitting a direct ACP tool_call for it, and direct
@@ -1446,6 +1460,7 @@ export class AcpSession implements AgentSession {
     }
     const outputs = this.normalizer.handle(update);
     const updateKind = isPlainObject(update) && typeof update.sessionUpdate === 'string' ? update.sessionUpdate : undefined;
+    if (updateKind === 'agent_thought_chunk' || updateKind === 'tool_call' || updateKind === 'tool_call_update' || updateKind === 'plan') this.assistantStream = undefined;
     if (!this.turn && this.state === 'ready' && this.deps.agent.wakesAfterTasks && updateKind && TURN_UPDATES.has(updateKind) && outputs.length > 0) {
       this.openUnsolicitedTurn();
     }
@@ -1488,14 +1503,8 @@ export class AcpSession implements AgentSession {
         this.turn.lastActivity = 'other';
       }
     }
-    if (this.turn?.streamError && this.deps.agent.provider === 'antigravity') {
-      const progress =
-        updateKind === 'tool_call' ||
-        updateKind === 'tool_call_update' ||
-        updateKind === 'agent_thought_chunk' ||
-        updateKind === 'plan' ||
-        outputs.some((o) => o.kind === 'event' && (o.event.type === 'tool.call' || o.event.type === 'tool.result' || o.event.type === 'edit.diff' || o.event.type === 'plan.updated'));
-      if (progress) this.turn.streamError = undefined;
+    if (this.turn?.streamError && this.deps.agent.provider === 'antigravity' && this.streamErrorProgress(this.turn, update, updateKind, outputs)) {
+      this.clearStreamError(this.turn);
     }
     if (this.turn && this.deps.agent.provider === 'antigravity' && this.antigravityUpdate(this.turn, update, outputs)) {
       this.chunkBuffer = '';
@@ -1506,19 +1515,12 @@ export class AcpSession implements AgentSession {
       const u = params.update;
       if (u.sessionUpdate === 'agent_message_chunk') {
         const chunkText = isPlainObject(u.content) && typeof u.content.text === 'string' ? u.content.text : typeof u.text === 'string' ? u.text : '';
-        const freshMessage = this.chunkBuffer.length === 0;
+        if (chunkText && this.turn && this.deps.agent.provider === 'antigravity') this.noteStreamErrorText(this.turn, u, chunkText);
         if (chunkText && this.chunkBuffer.length < 600) {
           this.chunkBuffer += chunkText;
           if (isFatalExecutionError(this.chunkBuffer)) {
             this.failFatalDiagnostic(this.chunkBuffer, true);
             return;
-          }
-          if (this.turn && this.deps.agent.provider === 'antigravity') {
-            if (isTransientStreamError(this.chunkBuffer)) {
-              this.turn.streamError = streamErrorLine(this.chunkBuffer);
-            } else if (this.turn.streamError && freshMessage && !partialStreamErrorLead(this.chunkBuffer)) {
-              this.turn.streamError = undefined;
-            }
           }
         }
       } else if (u.sessionUpdate === 'tool_call_update' && u.status === 'failed') {
@@ -1533,6 +1535,48 @@ export class AcpSession implements AgentSession {
       }
     }
     if (updateKind && TURN_UPDATES.has(updateKind)) this.watch.send({ kind: 'progress' });
+  }
+
+  private clearStreamError(turn: Turn): void {
+    turn.streamError = undefined;
+    turn.streamErrorMessage = undefined;
+    turn.streamErrorTools = undefined;
+  }
+
+  // Antigravity's stream error belongs to one assistant message. Track that
+  // message as the normalizer does: a changed messageId or a non-text frame
+  // ends it, while metadata such as usage_update does not. A later message
+  // clears the error only once its accumulated text is real recovery text,
+  // never on an empty continuation or a still-possible error prefix.
+  private noteStreamErrorText(turn: Turn, u: Record<string, unknown>, chunkText: string): void {
+    const messageId = typeof u.messageId === 'string' ? u.messageId : undefined;
+    let message = this.assistantStream;
+    if (!message || (messageId && message.messageId && messageId !== message.messageId)) {
+      message = { ...(messageId ? { messageId } : {}), text: '' };
+      this.assistantStream = message;
+    }
+    if (message.text.length < 600) message.text += chunkText;
+    const text = message.text;
+    if (isTransientStreamError(text)) {
+      if (!turn.streamError) turn.streamErrorTools = new Set(this.callFrames.keys());
+      turn.streamError = streamErrorLine(text);
+      turn.streamErrorMessage = message;
+      return;
+    }
+    if (!turn.streamError || turn.streamErrorMessage === message) return;
+    if (!text.trim() || partialStreamErrorLead(text)) return;
+    this.clearStreamError(turn);
+  }
+
+  // Work that was already in flight can end as the cascade is torn down, so
+  // only new tool work, a plan, or a thought after the error is recovery.
+  private streamErrorProgress(turn: Turn, update: unknown, updateKind: string | undefined, outputs: AdapterOutput[]): boolean {
+    if (updateKind === 'plan') return true;
+    if (updateKind === 'agent_thought_chunk' && isPlainObject(update) && ((isPlainObject(update.content) && typeof update.content.text === 'string' && update.content.text.trim()) || (typeof update.text === 'string' && update.text.trim()))) return true;
+    const toolId = isPlainObject(update) && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') && typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
+    if (!toolId || !this.normalizer.isNewToolWork(toolId, turn.streamErrorTools ?? new Set())) return false;
+    if (outputs.some((o) => o.kind === 'event' && o.event.type === 'edit.diff')) return true;
+    return isPlainObject(update) && (update.status === 'in_progress' || outputs.some((o) => o.kind === 'event' && o.event.type === 'tool.result' && o.event.ok));
   }
 
   // Antigravity can send the error text and the failed status in separate
@@ -1816,10 +1860,22 @@ export class AcpSession implements AgentSession {
     }
   }
 
+  // A prompt that ends after Antigravity's upstream stream error recycles
+  // the wedged harness. A more specific prompt failure keeps its own kind;
+  // only the generic internal error is the upstream network failure alone.
+  private failStreamErrorPrompt(turn: Turn, e: unknown): void {
+    const detail = turn.streamError ?? 'The agent stopped with an error.';
+    if (e instanceof AcpRpcError && e.code === AUTH_REQUIRED) return this.failFatal(e.message, 'fatal', 'auth');
+    const fail = this.failureFor(turn, e);
+    if (fail.errorKind) return this.failFatal(fail.error ?? detail, 'fatal', fail.errorKind);
+    if (genericInternalError(e)) return this.failFatal(detail, 'fatal', 'network');
+    this.failFatal(fail.error ?? detail, 'fatal');
+  }
+
   // A fatal harness crash, agent execution termination, or unresponsive stall
   // leaves the agent's process hanging without answering session/prompt.
   // Terminate the session so the turn ends in error rather than hanging forever.
-  private failFatal(detail: string, reason: 'fatal' | 'quota' | 'stall' = 'fatal', forcedKind?: 'network'): void {
+  private failFatal(detail: string, reason: 'fatal' | 'quota' | 'stall' = 'fatal', forcedKind?: TurnErrorKind): void {
     if (this.state === 'closed' || this.state === 'closing') return;
     this.state = 'closing';
     this.stopShellPoll();
@@ -2889,6 +2945,7 @@ export class AcpSession implements AgentSession {
     const turn: Turn = { id: input.id, startedAt: this.now(), interrupted: false, dropped: [] };
     this.turn = turn;
     this.chunkBuffer = '';
+    this.assistantStream = undefined;
     this.state = 'turn';
     this.watch.send({ kind: 'prepare' });
     let result: TurnResult;
@@ -2945,12 +3002,22 @@ export class AcpSession implements AgentSession {
         this.guardSeen = false;
         this.sink.output({ kind: 'endTurnNudge' });
         this.watch.send({ kind: 'dispatch' });
+        this.chunkBuffer = '';
+        this.assistantStream = undefined;
         try {
           r = await this.proc.request<PromptResult>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: ACP_END_TURN_NUDGE }] }, null);
           usage = addAcpPromptUsage(usage, acpPromptUsage(this.deps.agent.provider, r?.usage));
         } catch (e) {
           if (e instanceof AcpExitedError || turn.interrupted) throw e;
+          if (turn.streamError) {
+            this.failStreamErrorPrompt(turn, e);
+            return;
+          }
           this.deps.log.warn('acp end_turn follow-up failed; keeping first prompt result', { threadId: this.opts.threadId, error: String(e) });
+        }
+        if (turn.streamError && !turn.interrupted) {
+          this.failFatal(turn.streamError, 'fatal', 'network');
+          return;
         }
       }
       this.closeOpenMcpCalls('Stopped');
@@ -2966,7 +3033,7 @@ export class AcpSession implements AgentSession {
         return;
       }
       if (turn.streamError && !turn.interrupted) {
-        this.failFatal(turn.streamError, 'fatal', 'network');
+        this.failStreamErrorPrompt(turn, e);
         return;
       }
       if (this.finishedBeforeError(turn, e)) {
@@ -3036,8 +3103,7 @@ export class AcpSession implements AgentSession {
   // it. What it can't tell is whether the answer was cut short, as ACP
   // marks no end to it but the prompt's own reply: the card is kept anyway.
   private finishedBeforeError(turn: Turn, e: unknown): boolean {
-    if (!(e instanceof AcpRpcError) || e.code !== INTERNAL_ERROR || e.httpStatus !== undefined) return false;
-    if (!genericRpcMessage(e.message) || !emptyData(e.data)) return false;
+    if (!genericInternalError(e)) return false;
     if (turn.interrupted || !turn.dispatched || !turn.endTurnTaken || turn.afterEndTurn !== 'done') return false;
     if (turn.failure || turn.quota || turn.streamError) return false;
     return this.openMcpCalls.size === 0 && !this.hasMainPending() && !this.normalizer.hasRunningTools();
