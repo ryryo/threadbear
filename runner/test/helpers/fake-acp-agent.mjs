@@ -343,6 +343,10 @@ async function prompt(id, p) {
   if (word === 'netdrop') return send({ id, error: { code: -32603, message: 'RetriableError: [unavailable] getaddrinfo ENOTFOUND agentn.global.api5.cursor.sh' } });
   if (GROK) return grokPrompt(id, p, s, word, rest);
   if (AGY) return agyPrompt(id, p, s, word, rest);
+  if (word === 'stream_error') {
+    update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
   if (word === 'write') await runTool(p.sessionId, s.cwd, 'edit', { filePath: rest[0], content: rest.slice(1).join(' ') }, [{ path: rest[0] }], () => fs.writeFileSync(rest[0], rest.slice(1).join(' ')));
   else if (word === 'images') {
     for (let i = 0; i < Math.min(65, Number(rest[0])); i++) {
@@ -775,6 +779,26 @@ async function agyPrompt(id, p, s, word, rest) {
       }
       update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text } }], rawOutput: text });
     }
+  }
+  else if (word === 'stream_error_nonmatching') {
+    update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 500 Internal Server Error' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
+  }
+  else if (word.startsWith('stream_error')) {
+    const prefix = word === 'stream_error_long' ? 'context summarization: checkpoint step 489 failed: error executing cascade step: CORTEX_STEP_TYPE_CHECKPOINT: ' : '';
+    const text = `Agent execution error: ${prefix}iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 17 Dec 2026 00:00:00 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20`;
+    const chunks = word === 'stream_error_split' ? [text.slice(0, 45), text.slice(45, 80), text.slice(80, 120), text.slice(120)] : [text];
+    for (const chunk of chunks) update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
+    if (word === 'stream_error_split') update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: text.slice(-90) } });
+    if (word === 'stream_error_recovers') {
+      const toolCallId = `call-${Math.random().toString(36).slice(2)}`;
+      update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'run', kind: 'execute', status: 'in_progress', rawInput: {} });
+      update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'done' } }] });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'done' } });
+      return send({ id, result: { stopReason: 'end_turn' } });
+    }
+    if (word === 'stream_error_prompt_error') return send({ id, error: { code: -32603, message: 'Internal error' } });
+    return send({ id, result: { stopReason: 'end_turn' } });
   }
   else if (word === 'crash_harness') {
     update(p.sessionId, {
