@@ -36,7 +36,7 @@ import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, ModelLi
 import { MODEL_LIST_REFRESH_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
 import { antigravityMcpSchemaDir, newConfigScan, readScannedConfig, type AcpAgent, type ConfigScan } from './agents.ts';
 import { agyPlan, isAgyAuthError } from './agy-usage.ts';
-import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
+import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, isTransientStreamError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
 import { AcpNormalizer, absolutePath, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
 import { antigravityMcpCall } from './agy-mcp-call.ts';
@@ -758,6 +758,16 @@ const LOCAL_FAST_TOOL_NAMES = new Set(['read', 'edit', 'write', 'delete', 'move'
 const SUBAGENT_WRAPPER_TOOL_NAME = /^(?:task|subagent|agent)$/i;
 const NON_LOCAL_TOOL_NAME = /^(?:mcp__|threadbear[_:.\-\s]|call_mcp_tool$|use_tool$|task$|subagent$|agent$|delegate$|invoke_subagent$|execute$|bash$|shell$|terminal$|run_command$)/i;
 const TURN_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
+const STREAM_ERROR_LEAD = 'Agent execution error:';
+
+function streamErrorLine(text: string): string {
+  return text.split(/\r?\n/, 1)[0]!.trim();
+}
+
+function partialStreamErrorLead(text: string): boolean {
+  const start = text.trimStart();
+  return Boolean(start) && start.length < STREAM_ERROR_LEAD.length && STREAM_ERROR_LEAD.startsWith(start);
+}
 
 const EXECUTOR_BANNER = /^Agent execution terminated due to error/i;
 const ANTIGRAVITY_EXECUTOR_429 = /^Agent execution terminated due to error\. \("agent executor error: Error 429\b/i;
@@ -792,6 +802,9 @@ type Turn = {
   dispatched?: boolean;
   // Antigravity's quota note; its deadline is the watch's (turn-watch.ts).
   quota?: { message: string; earlierTools: ReadonlySet<string> };
+  // Antigravity's transient upstream stream error, kept until the turn either
+  // shows real progress after it or its prompt answers with no such progress.
+  streamError?: string;
   // Opened for an agent-initiated turn (OpenCode waking for a background shell)
   // that has no session/prompt request in flight.
   unsolicited?: boolean;
@@ -1475,6 +1488,15 @@ export class AcpSession implements AgentSession {
         this.turn.lastActivity = 'other';
       }
     }
+    if (this.turn?.streamError && this.deps.agent.provider === 'antigravity') {
+      const progress =
+        updateKind === 'tool_call' ||
+        updateKind === 'tool_call_update' ||
+        updateKind === 'agent_thought_chunk' ||
+        updateKind === 'plan' ||
+        outputs.some((o) => o.kind === 'event' && (o.event.type === 'tool.call' || o.event.type === 'tool.result' || o.event.type === 'edit.diff' || o.event.type === 'plan.updated'));
+      if (progress) this.turn.streamError = undefined;
+    }
     if (this.turn && this.deps.agent.provider === 'antigravity' && this.antigravityUpdate(this.turn, update, outputs)) {
       this.chunkBuffer = '';
       this.watch.send({ kind: 'changed' });
@@ -1484,11 +1506,19 @@ export class AcpSession implements AgentSession {
       const u = params.update;
       if (u.sessionUpdate === 'agent_message_chunk') {
         const chunkText = isPlainObject(u.content) && typeof u.content.text === 'string' ? u.content.text : typeof u.text === 'string' ? u.text : '';
-        if (chunkText && this.chunkBuffer.length < 300) {
+        const freshMessage = this.chunkBuffer.length === 0;
+        if (chunkText && this.chunkBuffer.length < 600) {
           this.chunkBuffer += chunkText;
           if (isFatalExecutionError(this.chunkBuffer)) {
             this.failFatalDiagnostic(this.chunkBuffer, true);
             return;
+          }
+          if (this.turn && this.deps.agent.provider === 'antigravity') {
+            if (isTransientStreamError(this.chunkBuffer)) {
+              this.turn.streamError = streamErrorLine(this.chunkBuffer);
+            } else if (this.turn.streamError && freshMessage && !partialStreamErrorLead(this.chunkBuffer)) {
+              this.turn.streamError = undefined;
+            }
           }
         }
       } else if (u.sessionUpdate === 'tool_call_update' && u.status === 'failed') {
@@ -2896,6 +2926,10 @@ export class AcpSession implements AgentSession {
         }
         throw e;
       });
+      if (turn.streamError && !turn.interrupted) {
+        this.failFatal(turn.streamError, 'fatal', 'network');
+        return;
+      }
       usage = acpPromptUsage(this.deps.agent.provider, r?.usage);
       // A turn that finished without end_turn leaves the runner reading the
       // card from the prose, which drops follow-ups and the task list; on
@@ -2929,6 +2963,10 @@ export class AcpSession implements AgentSession {
         // The exit handler reports it, unless the agent is still running with
         // its input closed: then nothing would end the turn (Codex's review).
         if (this.proc.alive && this.turn === turn && this.state === 'turn') this.failFatal(`${providerName(this.deps.agent.provider)} stopped taking input, so the session was stopped. Send a message to continue.`);
+        return;
+      }
+      if (turn.streamError && !turn.interrupted) {
+        this.failFatal(turn.streamError, 'fatal', 'network');
         return;
       }
       if (this.finishedBeforeError(turn, e)) {
@@ -2981,7 +3019,7 @@ export class AcpSession implements AgentSession {
   // while OpenCode background shells or sub-agents are running or waking.
   private owesEndTurn(turn: Turn, stop: string | undefined): boolean {
     if (turn.interrupted || turn.endTurnTaken || turn.unreadYield || turn.backgroundWork) return false;
-    if (turn.failure || turn.quota || this.mode === 'plan') return false;
+    if (turn.failure || turn.quota || turn.streamError || this.mode === 'plan') return false;
     if (stop !== undefined && stop !== 'end_turn') return false;
     if (this.opts.coordinator?.role === 'helper') return false;
     if (this.held.length > 0 || this.backgroundShells.size > 0 || this.backgroundSubagents.size > 0) return false;
@@ -3001,7 +3039,7 @@ export class AcpSession implements AgentSession {
     if (!(e instanceof AcpRpcError) || e.code !== INTERNAL_ERROR || e.httpStatus !== undefined) return false;
     if (!genericRpcMessage(e.message) || !emptyData(e.data)) return false;
     if (turn.interrupted || !turn.dispatched || !turn.endTurnTaken || turn.afterEndTurn !== 'done') return false;
-    if (turn.failure || turn.quota) return false;
+    if (turn.failure || turn.quota || turn.streamError) return false;
     return this.openMcpCalls.size === 0 && !this.hasMainPending() && !this.normalizer.hasRunningTools();
   }
 

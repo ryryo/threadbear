@@ -2984,6 +2984,65 @@ test('Antigravity: a fatal harness error followed by a separate failed status en
   assert.match(r.exitError()?.message ?? '', /Harness process exited unexpectedly/);
 });
 
+for (const [scenario, expected] of [
+  ['stream_error', 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway'],
+  ['stream_error_long', 'Agent execution error: context summarization: checkpoint step 489 failed: error executing cascade step: CORTEX_STEP_TYPE_CHECKPOINT: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway'],
+  ['stream_error_split', 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway'],
+] as const) {
+  test(`Antigravity: ${scenario} ending its prompt recycles the wedged session as a network failure`, { timeout: 5000 }, async () => {
+    const endTurnTool: ToolDefinition = {
+      name: 'end_turn',
+      description: 'end_turn',
+      inputSchema: {},
+      handler: async () => ({ content: [{ type: 'text', text: 'Noted.' }] }),
+    };
+    const r = agy({ mode: 'full', toolsFor: () => [endTurnTool] });
+    const s = r.start();
+    s.send({ id: scenario, text: scenario, images: [] });
+    await r.exited();
+    const error = r.exitError();
+    assert.ok(error instanceof SessionNetworkError);
+    assert.equal(error.message, expected);
+    assert.equal(results(r.outputs).length, 0, 'the turn is not also answered');
+    const proc = (s as unknown as { proc: { alive: boolean } }).proc;
+    await until(() => !proc.alive);
+    const prompts = r.log().filter((l) => 'prompt' in l);
+    assert.equal(prompts.length, 1, 'no end_turn nudge goes into the wedged session');
+  });
+}
+
+test('Antigravity: a generic prompt error after a 502 stream error still recycles the session', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  r.start().send({ id: 'stream-error-prompt-error', text: 'stream_error_prompt_error', images: [] });
+  await r.exited();
+  const error = r.exitError();
+  assert.ok(error instanceof SessionNetworkError);
+  assert.equal(error.message, 'Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway');
+});
+
+test('Antigravity: real progress after a 502 stream error clears it and leaves the session open', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  const s = r.start();
+  await turn(r, s, 'stream_error_recovers');
+  assert.equal(results(r.outputs)[0]?.outcome, 'completed');
+  assert.equal(r.exitError(), null);
+  assert.equal((s as unknown as { proc: { alive: boolean } }).proc.alive, true);
+});
+
+test('a non-matching stream error, or the matching text outside Antigravity, keeps the turn unchanged', { timeout: 5000 }, async () => {
+  const r = agy({ mode: 'full' });
+  const s = r.start();
+  await turn(r, s, 'stream_error_nonmatching');
+  assert.equal(results(r.outputs)[0]?.outcome, 'completed');
+  assert.equal((s as unknown as { proc: { alive: boolean } }).proc.alive, true);
+
+  const plain = rig({ mode: 'full' });
+  const plainSession = plain.start();
+  await turn(plain, plainSession, 'stream_error');
+  assert.equal(results(plain.outputs)[0]?.outcome, 'completed');
+  assert.equal(plain.exitError(), null);
+});
+
 test('Antigravity: coordinator refusals preserve quota diagnostics and restore the idle deadline', { timeout: 15_000 }, async (t) => {
   const r = agy({ mode: 'full', opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } } });
   const s = r.start();

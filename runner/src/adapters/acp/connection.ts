@@ -162,6 +162,15 @@ export function isFatalExecutionError(text: string): boolean {
   return FATAL_EXECUTION_ERROR.test(text.trim());
 }
 
+// Antigravity's upstream stream can end in a bad-gateway answer written as
+// ordinary assistant text. It is transient: the harness sometimes continues
+// the same turn after it, so it is watched per turn rather than fatal at once.
+const ANTIGRAVITY_STREAM_ERROR = /^Agent execution error:.*iterateResponseStream:\s*invalid stream chunk:\s*HTTP\/1\.[01]\s+50[234]\b/i;
+
+export function isTransientStreamError(text: string): boolean {
+  return ANTIGRAVITY_STREAM_ERROR.test(text.trim());
+}
+
 // Extracts readable text from an ACP update object (message/thought chunk,
 // tool call update, or error object).
 export function textFromUpdate(u: Record<string, unknown>): string {
