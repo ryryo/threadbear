@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
 // @ts-expect-error: the deploy manifest is a built-ins-only JavaScript module.
@@ -17,8 +16,6 @@ import { backendRepo } from '../helpers/backend-repo.ts';
 const test = testSkippedOnWindows("deploy-backend.mjs deploys Mike's own Convex backend from a Mac (its PATH is /usr/bin:/bin), and isn't ported to Windows");
 
 const checkout = path.resolve(import.meta.dirname, '../../..');
-// The paths each deploy's tree is made of, as the deploy has them.
-const { FUNCTION_PATHS, SITE_PATHS } = (await import(pathToFileURL(path.resolve(import.meta.dirname, '../../scripts/backend-snapshot.mjs')).href)) as { FUNCTION_PATHS: string[]; SITE_PATHS: string[] };
 const repo = backendRepo();
 
 function deploy(home: string, ...args: string[]) {
