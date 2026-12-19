@@ -215,6 +215,26 @@ Every call runs on the official `claude` CLI on one of the Claude logins
 in the pool `models.pool` names: the same CLI and logins as threads, so
 it needs no key and costs nothing beyond the login's usage.
 
+### Auto model routing
+
+`runner.json`'s `autoModel` configures the reserved thread model `"auto"`
+for Claude, Codex and Gemini (Antigravity). Its defaults are
+`mode: "per_turn"`, `apiTier: "free"` and `preset: "balanced"`;
+`first_turn_only` asks once and keeps that route. `routes` can override any
+provider's `lite`, `standard`, `heavy` or `max` tier with a model and effort
+of your own.
+
+The Gemini key is read from `<data dir>/secrets/gemini-api-key` first, then
+`GEMINI_API_KEY`. The key is only the runner's: the `agy` subprocess has the
+environment variable stripped from it, so it can't change or replace the
+Google sign-in Antigravity uses.
+
+A thread in `models.privateFolders`, or anywhere under one, is never sent to
+the Decisions API; it takes the safe local route instead. Calls that do go
+out add only metadata to `models/usage.ndjson`
+(`feature: "auto-model"`, the model, result, time, token counts and error):
+never the prompt's text.
+
 There used to be OpenRouter as well, with a key, a daily budget and a
 spend to show. It went on 29 Oct 2026: every feature is Haiku or Opus,
 which the pool runs anyway, and a key was one more thing to set up. An

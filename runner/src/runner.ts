@@ -52,7 +52,8 @@ import type {
   ThreadSummary,
   TurnOutcome,
 } from './protocol.ts';
-import { agentsStillWorking, ErrorCode, LIMITS, MISSING_LOGIN_PREFIX, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
+import { agentsStillWorking, ErrorCode, isAutoModel, LIMITS, MISSING_LOGIN_PREFIX, PROTOCOL_VERSION, RpcError, sentByAgent } from './protocol.ts';
+import { routeTurn, type AutoRouteResult } from './auto-model/index.ts';
 import { cliName, providerName, providersForHello } from './providers.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
 import { ceilingMode, leavesPlan, lowerMode, PLAN_EXIT_REFUSED, raises } from './access.ts';
@@ -657,6 +658,8 @@ export type Runtime = {
   // a reading it gives is that login's, not the record's new one.
   sessionAccountId?: string;
   sessionBotModel?: { model: string; effort?: EffortLevel; reported?: string };
+  // The model and effort Auto model routing last applied to the live CLI.
+  sessionAutoRoute?: { model?: string; effort?: EffortLevel };
   sessionModel?: string; // reported by this CLI, even if its account has no known default
   // The thread's model as its latest turn's prompt went to the CLI (deliver),
   // after any move beforeTurn made: a change after that applies from the
@@ -924,6 +927,8 @@ export type RunnerDeps = {
   // Which account a thread made without one starts on; usage.ts's
   // pickAccount (the most room) unless a test swaps it.
   pickAccount?: AccountPicker;
+  // Fetch implementation for Auto model routing (Gemini Decision 2); tests pass a fake.
+  autoModelFetch?: typeof fetch;
   clock: Clock;
   log: Logger;
   // Coalesces summary saves and thread.updated; tests pass a synchronous one.
@@ -1146,6 +1151,7 @@ export class Runner {
   // set a fake.
   ciShell?: CiShell;
   pickAccount: AccountPicker;
+  private autoModelFetch?: typeof fetch;
   clis?: CliControl;
   clock: Clock;
   log: Logger;
@@ -1390,6 +1396,7 @@ export class Runner {
     this.signIn = deps.signIn;
     this.tokenMaker = deps.tokenMaker;
     this.pickAccount = deps.pickAccount ?? pickByRoom;
+    this.autoModelFetch = deps.autoModelFetch;
     this.clock = deps.clock;
     this.folderCache = new FolderCache(FOLDER_CACHE_MS, () => this.clock.now());
     this.log = deps.log;
@@ -4282,6 +4289,46 @@ export class Runner {
       while (rt.closing) await rt.closing;
       if (gone()) return;
     }
+    let routed: AutoRouteResult | undefined;
+    if (isAutoModel(rec.model) && !command && !rec.botCreation) {
+      const routeAccount = this.accounts.get(rec.accountId);
+      if (routeAccount) {
+        const recentEvents = rec.lastSeq > 0 ? this.store.log(rec.id).read(Math.max(1, rec.lastSeq - 60), rec.lastSeq) : [];
+        const priorUserMsgs = recentEvents.filter((e) => e.type === 'user.message' && e.turnId !== msg.turnId).length;
+        const turnIndex = Math.max(priorUserMsgs, rec.autoState ? 1 : 0);
+        const lastAssistant = [...recentEvents].reverse().find((e) => e.type === 'assistant.text' && typeof e.text === 'string' && e.text.trim());
+        const prevAssistantTail = lastAssistant && lastAssistant.type === 'assistant.text' ? lastAssistant.text : undefined;
+        const wasPrivate = Boolean(
+          rec.wasPrivate
+          || isFolderPrivate(rec.handoff?.fromCwd, (c) => Boolean(this.models?.isPrivateFolder?.(c)))
+          || isFolderPrivate(rec.moved?.fromCwd, (c) => Boolean(this.models?.isPrivateFolder?.(c))),
+        );
+        const decision = await routeTurn({
+          home: this.cfg.home,
+          account: routeAccount,
+          text: msg.text,
+          cwd: rec.cwd,
+          turnIndex,
+          ...(prevAssistantTail ? { prevAssistantTail } : {}),
+          ...(rec.autoState?.tier ? { prevTier: rec.autoState.tier } : {}),
+          ...(rec.autoState?.model ? { prevModel: rec.autoState.model } : {}),
+          ...(rec.autoState?.effort ? { prevEffort: rec.autoState.effort } : {}),
+          ...(images?.length ? { images } : {}),
+          privateFolders: wasPrivate ? [rec.cwd, ...this.cfg.models.privateFolders] : this.cfg.models.privateFolders,
+          config: this.cfg.autoModel,
+          now: this.clock.now(),
+          ...(this.autoModelFetch ? { fetchImpl: this.autoModelFetch } : {}),
+        });
+        if (gone()) return;
+        if (decision && isAutoModel(rec.model) && rec.accountId === routeAccount.id) {
+          routed = decision;
+          rec.autoState = { tier: decision.tier, model: decision.model, ...(decision.effort ? { effort: decision.effort } : {}) };
+          this.markDirty(st);
+          if (decision.note) this.emit(st, { type: 'system.note', text: decision.note }, msg.turnId);
+        }
+      }
+    }
+    const wasLive = Boolean(rt.session);
     if (!rt.session) {
       if (msg.botInput?.kickoff && !this.botKickoffReady(st, undefined, true)) {
         throw new Error('The Bot greeting is waiting for an available model and login.');
@@ -4319,7 +4366,7 @@ export class Runner {
         this.emit(st, { type: 'system.note', text: 'Resumed session' }, msg.turnId);
       }
       this.makeRoomForCli(st);
-      this.startSession(st, account, forStart);
+      this.startSession(st, account, forStart, routed ? { model: routed.model, effort: routed.effort } : undefined);
     }
     // Projects the session hasn't been told about: one it was put in while
     // live, or since it last ran. A fresh session got them as instructions.
@@ -4333,6 +4380,21 @@ export class Runner {
       // released one resumes in the new folder (startSession passes it).
       this.emit(st, { type: 'system.note', text: `Moved to ${rec.cwd}. The session carries on there.` }, msg.turnId);
       delete rec.moved;
+    }
+    if (wasLive && routed && isAutoModel(rec.model) && rt.session) {
+      const session = rt.session;
+      const prevModel = rt.sessionAutoRoute?.model ?? rec.modelInUse;
+      const prevEffort = rt.sessionAutoRoute?.effort ?? rec.effortInUse;
+      if (prevModel !== routed.model) {
+        await session.setModel(routed.model);
+        if (gone()) return;
+      }
+      if (prevEffort !== routed.effort) {
+        await session.setEffort(routed.effort);
+        if (gone()) return;
+      }
+      if (rt.session !== session) return;
+      rt.sessionAutoRoute = { model: routed.model, ...(routed.effort ? { effort: routed.effort } : {}) };
     }
     // Kept for the next message when this one is a command, as the news is.
     if (rec.botCreation) {
@@ -4362,7 +4424,7 @@ export class Runner {
       this.emit(st, { type: 'bot.kickoff', stage: 'dispatch' }, msg.turnId);
     }
     if (rt.turn) rt.turn.dispatched = true;
-    rt.ranWith = { model: rec.model };
+    rt.ranWith = { model: routed?.model ?? (isAutoModel(rec.model) ? rec.autoState?.model : rec.model) };
     const send = () => {
       // Mike's words reached the agent (Gemini's sixth review): not before.
       if (rt.turn?.freshWork) rt.turn.clearsCarry = true;
@@ -4371,7 +4433,7 @@ export class Runner {
       if (msg.fastOnce) {
         const login = this.accounts.get(rec.accountId);
         if (login?.provider === msg.fastOnce && rec.provider === msg.fastOnce &&
-            modelRow(login, rec.model ?? login.defaultModel)?.supportsFastMode) {
+            modelRow(login, routed?.model ?? (isAutoModel(rec.model) ? rec.autoState?.model : rec.model) ?? login.defaultModel)?.supportsFastMode) {
           input.fastOnce = true;
         } else {
           this.emit(st, { type: 'system.note', text: 'Fast is unavailable here. Sending at the usual speed.' }, msg.turnId);
@@ -4456,10 +4518,19 @@ export class Runner {
   // What a thread's CLI starts with, for startSession and for a CLI started
   // ahead of a new thread (runner/warm-start.ts), which only fits it while
   // these come out the same.
-  sessionOptions(st: ThreadState, account: Account, looks: ClaudeLook[] | undefined, resume: boolean): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; claudeHeld: boolean; heldGrants: boolean } {
+  sessionOptions(
+    st: ThreadState,
+    account: Account,
+    looks: ClaudeLook[] | undefined,
+    resume: boolean,
+    autoOverride?: { model?: string; effort?: EffortLevel },
+  ): { opts: StartSessionOptions; claude?: ClaudeVerdict; claudeSkipped?: string; claudeHeld: boolean; heldGrants: boolean } {
     const { rec } = st;
     const botModel = rec.botCreation ? this.initialBotSettings(rec) : undefined;
     if (rec.botCreation && !botModel) throw new Error('Choose a model for this Bot before sending.');
+    const autoModel = isAutoModel(rec.model)
+      ? (autoOverride ?? (rec.autoState?.model ? { model: rec.autoState.model, effort: rec.autoState.effort } : {}))
+      : undefined;
     // Read now, not from the patch list's cache: a pull just before this
     // message may have brought hooks.
     // One the old sandbox experiment shut in, or in a folder it named.
@@ -4478,8 +4549,8 @@ export class Runner {
       threadId: rec.id,
       cwd: rec.cwd,
       account,
-      model: botModel ? botModel.model : rec.model,
-      effort: botModel ? botModel.effort : rec.effort,
+      model: botModel ? botModel.model : autoModel ? autoModel.model : rec.model,
+      effort: botModel ? botModel.effort : autoModel ? autoModel.effort : rec.effort,
       ...(resume && rec.provider === 'codex' && rec.effortInUse ? { previousEffort: rec.effortInUse } : {}),
       permissionMode: this.modeOf(rec),
       ...(rec.outside ? { outside: true } : {}),
@@ -4523,7 +4594,12 @@ export class Runner {
 
   // `looks`: deliver's look at the folder's Claude Code settings, taken with
   // no wait since; without one, it looks here.
-  startSession(st: ThreadState, account: Account, looks?: ClaudeLook[]): void {
+  startSession(
+    st: ThreadState,
+    account: Account,
+    looks?: ClaudeLook[],
+    autoOverride?: { model?: string; effort?: EffortLevel },
+  ): void {
     const { rec, rt } = st;
     const adapter = this.adapters[rec.provider];
     if (!adapter) throw new Error(`This runner can't run ${providerName(rec.provider)} threads.`);
@@ -4564,7 +4640,7 @@ export class Runner {
     rt.sessionAccountId = account.id;
     rt.sessionModel = undefined;
     rt.startVersion = this.cliList()?.find((c) => c.provider === rec.provider)?.installedVersion;
-    const { opts, claude, claudeSkipped, claudeHeld, heldGrants } = this.sessionOptions(st, account, looks, resume);
+    const { opts, claude, claudeSkipped, claudeHeld, heldGrants } = this.sessionOptions(st, account, looks, resume, autoOverride);
     if (rec.botLink && this.bindChiefCreation) {
       opts.bindChiefCreation = (tool, input) => {
         if (rt.generation !== gen || rt.closing || rt.deleted) throw new Error('This Chief session is no longer active.');
@@ -4572,6 +4648,7 @@ export class Runner {
       };
     }
     rt.sessionBotModel = rec.botCreation && opts.model ? { model: opts.model, effort: opts.effort } : undefined;
+    rt.sessionAutoRoute = isAutoModel(rec.model) && opts.model ? { model: opts.model, ...(opts.effort ? { effort: opts.effort } : {}) } : undefined;
     rt.claudeSkipped = claudeSkipped;
     rt.claudeHeld = claudeHeld;
     rt.claudeLive = Boolean(opts.projectCommandsLive);
@@ -6486,6 +6563,10 @@ export class Runner {
       else delete rec.explicitModel;
     }
     if (rec.botInitialLocalModel && (accountChanged || model !== rec.model)) delete rec.botInitialLocalModel;
+    if (providerChanged || (model !== rec.model && !isAutoModel(model))) {
+      delete rec.autoState;
+      rt.sessionAutoRoute = undefined;
+    }
     if (model !== rec.model) {
       if (model) rec.model = model;
       else {
@@ -6495,18 +6576,23 @@ export class Runner {
         if (rec.provider === 'codex') delete rec.modelInUse;
       }
       if (rt.session && !release) {
-        const gen = rt.generation;
-        rt.session.setModel(model).catch(() => {
-          this.cli(st, { kind: 'leave', gen });
-        });
-        if (rt.sessionBotModel) rt.sessionBotModel = model ? { ...rt.sessionBotModel, model, reported: undefined } : undefined;
-        if (sayNextTurn()) nextTurn.push(model ? (account ? modelTitle(account, model) : model) : 'The default model');
+        if (isAutoModel(model)) {
+          rt.sessionAutoRoute = undefined;
+          if (sayNextTurn()) nextTurn.push('Auto');
+        } else {
+          const gen = rt.generation;
+          rt.session.setModel(model).catch(() => {
+            this.cli(st, { kind: 'leave', gen });
+          });
+          if (rt.sessionBotModel) rt.sessionBotModel = model ? { ...rt.sessionBotModel, model, reported: undefined } : undefined;
+          if (sayNextTurn()) nextTurn.push(model ? (account ? modelTitle(account, model) : model) : 'The default model');
+        }
       }
     }
     if (effort !== rec.effort) {
       if (effort) rec.effort = effort;
       else delete rec.effort;
-      if (rt.session && !release) {
+      if (rt.session && !release && !isAutoModel(rec.model)) {
         const gen = rt.generation;
         rt.session.setEffort(effort).catch(() => {
           this.cli(st, { kind: 'leave', gen });

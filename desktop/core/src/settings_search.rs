@@ -24,6 +24,7 @@ pub enum SettingsSection {
     CodeReview,
     PullRequests,
     SmallJobs,
+    AutoModel,
     PrivateFolders,
     Pools,
     Plugins,
@@ -40,7 +41,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::NewThreads,
         Self::Usage,
         Self::Sleep,
@@ -57,6 +58,7 @@ impl SettingsSection {
         Self::CodeReview,
         Self::PullRequests,
         Self::SmallJobs,
+        Self::AutoModel,
         Self::PrivateFolders,
         Self::Pools,
         Self::Plugins,
@@ -86,7 +88,7 @@ impl SettingsSection {
             Self::Keyboard => "keyboard",
             Self::Instructions => "instructions",
             Self::CodeReview | Self::PullRequests => "code-review",
-            Self::SmallJobs | Self::PrivateFolders => "models",
+            Self::SmallJobs | Self::AutoModel | Self::PrivateFolders => "models",
             Self::Pools => "pools",
             Self::Plugins => "plugins",
             Self::Connectors => "connectors",
@@ -114,6 +116,7 @@ impl SettingsSection {
             Self::CodeReview => "Code review",
             Self::PullRequests => "Pull requests",
             Self::SmallJobs => "Small jobs",
+            Self::AutoModel => "Auto model routing",
             Self::PrivateFolders => "Private folders",
             Self::Pools => "Pools",
             Self::Plugins => "Plugins",
@@ -171,6 +174,9 @@ impl SettingsSection {
             }
             Self::SmallJobs => {
                 "models small jobs run on titles librarian haiku pool provider order"
+            }
+            Self::AutoModel => {
+                "models auto model routing gemini decision api key ai studio free paid tier preset effort save"
             }
             Self::PrivateFolders => {
                 "models private folders exclude privacy confidential small jobs"
@@ -304,5 +310,14 @@ mod tests {
     fn plugins_hidden_when_experiment_is_off() {
         assert!(matched("mcp", false).is_empty());
         assert_eq!(matched("mcp", true), vec![SettingsSection::Plugins]);
+    }
+
+    #[test]
+    fn finds_auto_model_section() {
+        assert_eq!(matched("decision", false), vec![SettingsSection::AutoModel]);
+        assert_eq!(
+            matched("auto model", false),
+            vec![SettingsSection::AutoModel]
+        );
     }
 }

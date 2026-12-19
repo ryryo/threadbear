@@ -18,6 +18,7 @@ export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
     rewind: true,
     smallJobs: true,
     usageReadings: true,
+    autoModel: true,
   },
   codex: {
     id: 'codex',
@@ -32,6 +33,7 @@ export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
     // (models/codex-oneshot.ts).
     smallJobs: true,
     usageReadings: true,
+    autoModel: true,
   },
   // Over ACP (adapters/acp/): Auto behaves like Ask, and rewind doesn't
   // exist for them; only Grok says how much room a login has.
@@ -103,6 +105,7 @@ export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
     rewind: false,
     smallJobs: false,
     usageReadings: false,
+    autoModel: true,
   },
 };
 
@@ -119,6 +122,11 @@ function unknownProvider(id: string): ProviderInfo {
 export function providerInfo(provider: string | undefined): ProviderInfo {
   const id = provider || 'claude';
   return Object.hasOwn(PROVIDER_INFO, id) ? PROVIDER_INFO[id as Provider] : unknownProvider(id);
+}
+
+// Whether a provider supports the reserved "auto" model id.
+export function supportsAutoModel(provider: string | undefined): boolean {
+  return providerInfo(provider).autoModel === true;
 }
 
 // A provider's name in notes.

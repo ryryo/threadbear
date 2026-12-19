@@ -1198,6 +1198,7 @@ async function main(): Promise<void> {
   // Sentry's events lose them too (sentry.ts scrubForSentry).
   useSentryMask((text) => scrubber.known.mask(text));
   runner.secrets.onWritten = (value) => scrubber.known.add(value);
+  settings.onSecretWritten = (value) => { if (value) scrubber.known.add(value); };
   if (box) {
     scrubber.known.add(box.secrets.boxKey);
     scrubber.known.add(box.secrets.threadKey);

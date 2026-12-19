@@ -443,7 +443,9 @@ is done, so a client that waits for it can send big frames straight after.
 | `pools.list` | `{}` | `{ pools: Pool[] }` (see Pools) |
 | `pools.save` | `{ pools: Pool[] }` | `{ pools: Pool[] }`. Replaces the whole list in `runner.json` (`builtIn` is dropped; an empty list goes back to the built-in ones). `-32602` for a duplicate id, a blank id or title, an empty `accountIds`, or an account id the runner doesn't know. A blank or non-string `icon` is dropped. Every client gets `pools.updated` |
 | `settings.get` | `{}` | `{ settings: Settings }` |
-| `settings.update` | `{ defaultCwd?, idleMinutes?, maxLiveCLIs?, followMain?, bulletReplies?, oneReply?, labReview?, labReviewers?, labPanel?, keepAwake?, bringIn?, spareWeek?, quietInbox?, prAutoFix?, prAutoFixAlso?, prAutoFixNever?, outsideHold?, fullSync?, models?: { pool?: string \| null, privateFolders?, providers?: Provider[] \| null }, experiments?: { [id]: boolean } }` | `{ settings: Settings }`. Saves what's given to `runner.json` and applies it straight away, except `followMain` and `fullSync` (next restart). `experiments` sets those switches under runner.json's `experiments`, keeping the rest; `Settings.experiments` lists every one as `{ id, name, does, on }`, oldest first. `defaultCwd` must be an existing folder, `idleMinutes` at least 1, `maxLiveCLIs` 1 to 20, `pool` a pool id or `null`, each `experiments` key an experiment's id (the id of one taken out with its feature, `coordinators`, is taken and dropped, so an app from before can still send it), `prAutoFixAlso` and `prAutoFixNever` each a list of up to 100 owners (`acme`), repos (`acme/api`) or `*`, `labReviewers` and `labPanel` each a list of `{ provider, model?, effort? }` with known providers and efforts (the same provider on the same model listed twice in one list counts once; an older app's `panel: true` entries in `labReviewers`, sent without `labPanel`, become the panel and stay in the list); otherwise `-32602` saying which. Every client gets `settings.updated` |
+| `settings.update` | `{ defaultCwd?, idleMinutes?, maxLiveCLIs?, followMain?, bulletReplies?, oneReply?, labReview?, labReviewers?, labPanel?, keepAwake?, bringIn?, spareWeek?, quietInbox?, prAutoFix?, prAutoFixAlso?, prAutoFixNever?, outsideHold?, fullSync?, models?: { pool?: string \| null, privateFolders?, providers?: Provider[] \| null }, autoModel?: { mode?, apiTier?, preset?, routes? }, experiments?: { [id]: boolean } }` | `{ settings: Settings }`. Saves what's given to `runner.json` and applies it straight away, except `followMain` and `fullSync` (next restart). `experiments` sets those switches under runner.json's `experiments`, keeping the rest; `Settings.experiments` lists every one as `{ id, name, does, on }`, oldest first. `defaultCwd` must be an existing folder, `idleMinutes` at least 1, `maxLiveCLIs` 1 to 20, `pool` a pool id or `null`, each `experiments` key an experiment's id (the id of one taken out with its feature, `coordinators`, is taken and dropped, so an app from before can still send it), `prAutoFixAlso` and `prAutoFixNever` each a list of up to 100 owners (`acme`), repos (`acme/api`) or `*`, `labReviewers` and `labPanel` each a list of `{ provider, model?, effort? }` with known providers and efforts (the same provider on the same model listed twice in one list counts once; an older app's `panel: true` entries in `labReviewers`, sent without `labPanel`, become the panel and stay in the list); otherwise `-32602` saying which. Every client gets `settings.updated` |
+| `settings.setGeminiKey` | `{ key: string \| null }` | `{ settings: Settings }`. Saves the Gemini API key for Auto model routing in `<data dir>/secrets/gemini-api-key`, mode `0600`, or removes it with `null`; the raw key is never in the answer. Owner connection only: a thread key or a call relayed from another runner is refused |
+| `settings.testGeminiKey` | `{ key?: string }` | `{ ok: boolean, ms: number, message?: string }`. Checks the key passed, or the saved one when absent, with the smallest one-question `POST https://generativelanguage.googleapis.com/v1beta/decisions` request. Owner connection only: a thread key or a call relayed from another runner is refused |
 | `instructions.get` | `{}` | `{ instructions: StandingInstructions }` (see Standing instructions). `-32601` from an older runner: the app then shows no box |
 | `instructions.set` | `{ text: string }` | `{ instructions: StandingInstructions }`. Saves and signs the text, trimmed; an empty one clears them and removes both files. `-32602` for a `text` that isn't a string or is over 20,000 characters, `-32601` as for `instructions.get`. Every client gets `instructions.updated` |
 | `devices.list` | `{}` | `{ devices: Device[], site?: string, reason?: string }` (see Devices). `site` is the website's root while sync is on; `reason` says why nothing can pair when it's off |
@@ -519,6 +521,19 @@ The runner checks `model` and `effort` in `threads.create` and
 answering `-32602`, because an older app always sends a model and can't
 recover from an error. (An `effort` that isn't an `EffortLevel` at all is
 still `-32602`.)
+
+The reserved model id `"auto"` is available on providers whose
+`ProviderInfo.autoModel` is true (`claude`, `codex` and `antigravity`). The
+thread keeps `model: "auto"`; its own `effort` is cleared because Auto model
+routing chooses both. On each turn (or only the first, as
+`Settings.autoModel.mode` says) Gemini Decision 2 picks a tier, the runner
+resolves it to one of that login's advertised models, and the live session
+moves to it through the provider's usual `setModel`/`setEffort` path without
+restarting or handing off. `threads.warm` is skipped for `"auto"`: there is
+no fixed model to warm. With no API key, an API error or timeout, or a thread
+in `models.privateFolders` (which is never sent to Gemini), the runner uses
+the safe standard route or the account's default model instead, so the turn
+still goes ahead.
 
 - When a login's model list is known, the runner uses its picker ids and
   resolved model ids. Before the list is known, Claude can try its native

@@ -4,13 +4,21 @@ import { DEFAULT_LAB_REVIEWERS, labReviewerProblem, parseLabReviewers, ticked, t
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from './config.ts';
-import { expandHome, parseSmallJobProviders, peekRunnerJson, readRunnerJson, smallJobProviderProblem, writeRunnerJson } from './config.ts';
+import { expandHome, parseAutoModelUpdate, parseSmallJobProviders, peekRunnerJson, readRunnerJson, smallJobProviderProblem, writeRunnerJson } from './config.ts';
 import { ErrorCode, RpcError, type Provider } from './protocol.ts';
 import type { Notification } from './runner.ts';
 import type { Models } from './models/index.ts';
 import type { BringInSetting } from './bring-in.ts';
 import { DEFAULT_BRING_IN_DAYS, parseBringIn } from './bring-in.ts';
 import { EXPERIMENTS, REMOVED_EXPERIMENTS, experimentOn, type Experiment } from './experiments.ts';
+import {
+  DEFAULT_AUTO_MODEL_CONFIG,
+  geminiApiKey,
+  geminiKeyHint,
+  testGeminiDecisionKey,
+  writeGeminiApiKey,
+  type AutoModelConfig,
+} from './auto-model/index.ts';
 
 // One experiment as Settings > General lists it, with its switch.
 type ExperimentSetting = {
@@ -71,6 +79,15 @@ export type Settings = {
     privateFolders: string[];
     providers: Provider[] | null;
   };
+  autoModel: {
+    hasKey: boolean;
+    keySource?: 'file' | 'env';
+    keyHint?: string;
+    mode: AutoModelConfig['mode'];
+    apiTier: AutoModelConfig['apiTier'];
+    preset: AutoModelConfig['preset'];
+    routes?: AutoModelConfig['routes'];
+  };
   // Every experiment there is, oldest first, and whether it's on here.
   experiments: ExperimentSetting[];
 };
@@ -95,6 +112,7 @@ export type SettingsUpdate = {
   prAutoFixNever?: string[];
   fullSync?: boolean;
   models?: { pool?: string | null; privateFolders?: string[]; providers?: Provider[] | null };
+  autoModel?: Partial<AutoModelConfig> & { clearRoutes?: true };
   // Experiment id to on or off, saved under runner.json `experiments`.
   experiments?: Record<string, boolean>;
 };
@@ -105,15 +123,26 @@ export class SettingsService {
   // The pools there are, so models.pool can be checked; unchecked without.
   private poolIds?: () => string[];
   private experimentList: readonly Experiment[];
+  private testGeminiKeyFn: typeof testGeminiDecisionKey;
+  onSecretWritten?: (value: string | null) => void;
 
-  constructor(opts: { config: Config; publish: (n: Notification) => void; poolIds?: () => string[]; experiments?: readonly Experiment[] }) {
+  constructor(opts: {
+    config: Config;
+    publish: (n: Notification) => void;
+    poolIds?: () => string[];
+    experiments?: readonly Experiment[];
+    testGeminiKeyFn?: typeof testGeminiDecisionKey;
+  }) {
     this.cfg = opts.config;
     this.experimentList = opts.experiments ?? EXPERIMENTS;
     this.poolIds = opts.poolIds;
     this.publish = opts.publish;
+    this.testGeminiKeyFn = opts.testGeminiKeyFn ?? testGeminiDecisionKey;
   }
 
   get(): Settings {
+    const auto = this.cfg.autoModel ?? DEFAULT_AUTO_MODEL_CONFIG;
+    const keyInfo = geminiKeyHint(this.cfg.home);
     return {
       defaultCwd: this.cfg.defaults.cwd,
       idleMinutes: Math.round((this.cfg.idleMs / 60_000) * 100) / 100,
@@ -139,6 +168,15 @@ export class SettingsService {
         pool: this.cfg.models.pool,
         privateFolders: [...this.cfg.models.privateFolders],
         providers: this.cfg.models.providers ? [...this.cfg.models.providers] : null,
+      },
+      autoModel: {
+        hasKey: keyInfo.hasKey,
+        ...(keyInfo.source ? { keySource: keyInfo.source } : {}),
+        ...(keyInfo.hint ? { keyHint: keyInfo.hint } : {}),
+        mode: auto.mode,
+        apiTier: auto.apiTier,
+        preset: auto.preset,
+        ...(auto.routes ? { routes: auto.routes } : {}),
       },
       experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: experimentOn(this.cfg.home, x.id, this.experimentList) })),
     };
@@ -239,8 +277,44 @@ export class SettingsService {
     }
     // Read at each use (experimentOn), so this takes effect at once.
     if (Object.keys(experiments).length) json.experiments = { ...json.experiments, ...experiments };
+    if (u.autoModel) {
+      const current = this.cfg.autoModel ?? { ...DEFAULT_AUTO_MODEL_CONFIG };
+      const next: AutoModelConfig = {
+        mode: u.autoModel.mode ?? current.mode,
+        apiTier: u.autoModel.apiTier ?? current.apiTier,
+        preset: u.autoModel.preset ?? current.preset,
+        ...(!u.autoModel.clearRoutes && (u.autoModel.routes ?? current.routes)
+          ? { routes: u.autoModel.routes ?? current.routes }
+          : {}),
+      };
+      this.cfg.autoModel = next;
+      json.autoModel = next;
+    }
     writeRunnerJson(this.cfg.home, json);
     return this.changed();
+  }
+
+  setGeminiKey(key: string | null): Settings {
+    if (key !== null) {
+      const trimmed = key.trim();
+      if (!trimmed) throw bad('key must be a non-empty string or null');
+      if (trimmed.length > 512) throw bad('key is too long');
+      writeGeminiApiKey(this.cfg.home, trimmed);
+      this.onSecretWritten?.(trimmed);
+    } else {
+      writeGeminiApiKey(this.cfg.home, null);
+      this.onSecretWritten?.(null);
+    }
+    return this.changed();
+  }
+
+  async testGeminiKey(key?: string): Promise<{ ok: boolean; ms: number; message?: string }> {
+    const candidate = key !== undefined ? key.trim() : geminiApiKey(this.cfg.home);
+    if (!candidate) return { ok: false, ms: 0, message: 'No Gemini API key is set.' };
+    const res = await this.testGeminiKeyFn({ apiKey: candidate });
+    if (res.ok) return { ok: true, ms: Math.round(res.ms) };
+    const message = res.error || (res.status !== undefined ? `HTTP ${res.status}` : res.reason);
+    return { ok: false, ms: Math.round(res.ms), message };
   }
 
   private changed(): Settings {
@@ -359,7 +433,21 @@ export function settingsMethods(s: SettingsService): Record<string, (p: Record<s
         }
         u.experiments = x as Record<string, boolean>;
       }
+      if (p.autoModel !== undefined) {
+        const parsed = parseAutoModelUpdate(p.autoModel);
+        if ('error' in parsed) throw bad(parsed.error);
+        u.autoModel = parsed.update;
+      }
       return { settings: s.update(u) };
+    },
+    'settings.setGeminiKey': (p) => {
+      if (p.key === null) return { settings: s.setGeminiKey(null) };
+      if (typeof p.key !== 'string') throw bad('key must be a string or null');
+      return { settings: s.setGeminiKey(p.key) };
+    },
+    'settings.testGeminiKey': async (p) => {
+      if (p.key !== undefined && typeof p.key !== 'string') throw bad('key must be a string');
+      return s.testGeminiKey(p.key);
     },
   };
 }

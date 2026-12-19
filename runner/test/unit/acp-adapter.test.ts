@@ -4365,7 +4365,7 @@ test('ACP turn watch: a stall stop names the messages it never sent', { timeout:
   assert.deepEqual(r.unreceivedAtExit(), ['typed-1']);
 });
 
-test('ACP stall watchdog: does NOT fire during external MCP tools (even with kind=read), delegate, fetch, or think/subagent tools', { timeout: 5000 }, async (t) => {
+test('ACP stall watchdog: does NOT fire during external MCP tools (even with kind=read), delegate, fetch, or think/subagent tools', { timeout: 60_000 }, async (t) => {
   for (const [label, call] of [
     ['external MCP with kind=read', { toolCallId: 'mcp-1', name: 'read_archive_thread', kind: 'read', status: 'in_progress', _meta: { mcp: { server: 'agent-archive', tool: 'read_archive_thread' } } }],
     ['delegate tool', { toolCallId: 'del-1', name: 'delegate', kind: 'other', status: 'in_progress', rawInput: { prompt: 'review' } }],

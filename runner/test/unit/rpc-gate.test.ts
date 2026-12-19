@@ -955,3 +955,11 @@ test('settings.update: no thread key, Full included, switches the email hold eit
     }
   assert.deepEqual(gate.check(ME.full, 'settings.update', { quietInbox: true }), { quietInbox: true }, 'a Full thread changes others as before');
 });
+
+test('settings.setGeminiKey and settings.testGeminiKey: refused to every thread key, including Full access', () => {
+  const { gate } = world();
+  for (const id of [ME.full, ME.auto, ME.ask, ME.plan, HELD]) {
+    refused(() => gate.check(id, 'settings.setGeminiKey', { key: 'AIza-secret' }), /Settings/, `${id} setGeminiKey`);
+    refused(() => gate.check(id, 'settings.testGeminiKey', {}), /Settings/, `${id} testGeminiKey`);
+  }
+});

@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import { SAMPLE_THREADS, WELCOME_PATCH } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
-import { ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
+import { ErrorCode, isAutoModel, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
@@ -20,7 +20,7 @@ import { checkImages, checkVideos, oneLine, titleFrom, userMessage } from './mes
 import type { PhoneVideoInput } from '../media.ts';
 import { effortTitle, explicitModelKind, modelRow, modelTitle, ModelListsPending, nativeModelProvider } from './models.ts';
 import { newRuntime } from './runtime.ts';
-import { providerInfo, providerName } from '../providers.ts';
+import { providerInfo, providerName, supportsAutoModel } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
 import type { Spare } from './warm-start.ts';
 import { heldMode } from './outside.ts';
@@ -378,7 +378,7 @@ export const newThreadsPart = {
     const fallbackModel = usesFallback ? this.scheduleFallbackModel(account, this.clock.now()) : undefined;
     if (usesFallback) model = fallbackModel ?? undefined;
     this.checkProvider(account);
-    if (model && account.models === undefined && account.provider !== 'claude' && account.provider !== 'codex') throw new ModelListsPending([account]);
+    if (model && !(isAutoModel(model) && supportsAutoModel(account.provider)) && account.models === undefined && account.provider !== 'claude' && account.provider !== 'codex') throw new ModelListsPending([account]);
     if (!isDirectory(cwd)) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
     // A folder the old sandbox experiment shut threads in (config.ts).
     const retired = this.retiredSandbox(cwd);
@@ -464,6 +464,10 @@ export const newThreadsPart = {
   checkSettings(this: Runner, account: Account, model: string | undefined, effort: EffortLevel | undefined): { model?: string; effort?: EffortLevel; notes: string[] } {
     const notes: string[] = [];
     const provider = account.provider;
+    if (model && isAutoModel(model) && supportsAutoModel(provider)) {
+      // Auto picks both model and effort per turn, so manual effort is cleared.
+      return { model, notes };
+    }
     if (model && !this.modelFits(account, model)) {
       const replacement = this.defaultModelFor(provider);
       const fallback = replacement && this.modelFits(account, replacement) ? replacement : undefined;
@@ -500,6 +504,7 @@ export const newThreadsPart = {
   // A loaded list is authoritative. A native id can be tried while its
   // list loads unless another provider already lists that id.
   modelFits(this: Runner, account: Account, model: string): boolean {
+    if (isAutoModel(model)) return supportsAutoModel(account.provider);
     if (modelRow(account, model)) return true;
     if (account.models !== undefined) return false;
     return nativeModelProvider(model) === account.provider

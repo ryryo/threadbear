@@ -5,15 +5,20 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PATIENCE_MS } from '../helpers/patience.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 
 const SCRIPT = path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'limit-step.mjs');
 // Skip /usr/bin/sample in unit tests: CoreSymbolication can stall under load,
 // and none of these assertions inspect sample frames.
 const TEST_ENV = { ...process.env, THREADBEAR_LIMIT_STEP_SAMPLE: 'off' };
+// Under background-priority load (taskpolicy -b), starting node + bash + ps
+// can take tens of seconds; give spawnSync and the dummy sleeps plenty of
+// headroom so the silence/total limit, not spawnSync, decides the exit code.
+const SPAWN_TIMEOUT_MS = 180_000;
 
-function run(script: string, limits = ['--silence', '1', '--total', '60']) {
-  return spawnSync(process.execPath, [SCRIPT, ...limits, '--', 'bash', '-c', script], { encoding: 'utf8', timeout: 60_000, env: TEST_ENV });
+function run(script: string, limits = ['--silence', '1', '--total', '300']) {
+  return spawnSync(process.execPath, [SCRIPT, ...limits, '--', 'bash', '-c', script], { encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, env: TEST_ENV });
 }
 
 function alive(pid: number) {
@@ -22,13 +27,14 @@ function alive(pid: number) {
 
 async function assertGone(pid: number, message: string) {
   // A delivered signal can precede reaping, especially at background priority.
-  const until = Date.now() + 10_000;
+  const until = Date.now() + PATIENCE_MS;
   while (alive(pid) && Date.now() < until) await new Promise((done) => setTimeout(done, 50));
   assert.equal(alive(pid), false, message);
 }
 
 test('a step that finishes keeps its output and exit code', () => {
   const ok = run('echo out; echo err >&2');
+  assert.ifError(ok.error);
   assert.equal(ok.status, 0);
   assert.equal(ok.stdout, 'out\n');
   assert.equal(ok.stderr, 'err\n');
@@ -37,22 +43,25 @@ test('a step that finishes keeps its output and exit code', () => {
 
 test('a step that stays quiet past the limit is killed, naming the test that was running', () => {
   const started = Date.now();
-  const r = run(`echo "Test Case '-[A b]' started."; echo "Test Case '-[A b]' passed (0.1 seconds)."; echo "Test Case '-[A frozen]' started."; exec sleep 60`);
+  const r = run(`echo "Test Case '-[A b]' started."; echo "Test Case '-[A b]' passed (0.1 seconds)."; echo "Test Case '-[A frozen]' started."; exec sleep 300`);
+  assert.ifError(r.error);
   assert.equal(r.status, 124);
-  assert.ok(Date.now() - started < 30_000, 'not left to run to the end');
+  assert.ok(Date.now() - started < SPAWN_TIMEOUT_MS, 'not left to run to the end');
   assert.match(r.stdout, /limit-step: error: no output for 1 s/);
   assert.match(r.stdout, /still running: -\[A frozen\]$/m);
   assert.doesNotMatch(r.stdout, /still running:.*-\[A b\]/);
 });
 
 test('Swift Testing tests count too, whatever their symbol', () => {
-  const r = run(`printf '\\e[1m◇\\e[0m Test first() started.\\n✔ Test first() passed after 0.1 seconds.\\n􀟈 Test second() started.\\n'; exec sleep 60`);
+  const r = run(`printf '\\e[1m◇\\e[0m Test first() started.\\n✔ Test first() passed after 0.1 seconds.\\n􀟈 Test second() started.\\n'; exec sleep 300`);
+  assert.ifError(r.error);
   assert.equal(r.status, 124);
   assert.match(r.stdout, /still running: second\(\)$/m);
 });
 
 test('a step that keeps printing still stops at the total limit', () => {
-  const r = run('while :; do echo tick; sleep 0.2; done', ['--silence', '30', '--total', '1']);
+  const r = run('while :; do echo tick; sleep 0.2; done', ['--silence', '300', '--total', '1']);
+  assert.ifError(r.error);
   assert.equal(r.status, 124);
   assert.match(r.stdout, /error: still going after 1 s/);
   assert.match(r.stdout, /no test was running\. Last line: tick/);
@@ -62,7 +71,8 @@ test('what a step started goes too, even in a process group of its own', async (
   // As swift test starts xctest: `set -m` gives each background job its own group.
   const dir = tmpDir('limit-step-');
   const pidFile = path.join(dir, 'pid');
-  const r = run(`set -m; sleep 60 & echo $! >"${pidFile}"; wait`);
+  const r = run(`set -m; sleep 300 & echo $! >"${pidFile}"; wait`);
+  assert.ifError(r.error);
   assert.equal(r.status, 124);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   assert.ok(pid > 0);
@@ -73,7 +83,8 @@ test('a process that ignores SIGTERM goes too, even when the step itself stops a
   const dir = tmpDir('limit-step-');
   const pidFile = path.join(dir, 'pid');
   // The ignored signal carries through exec; the bash above it dies on SIGTERM.
-  const r = run(`(trap '' TERM; exec sleep 60) & echo $! >"${pidFile}"; wait`);
+  const r = run(`(trap '' TERM; exec sleep 300) & echo $! >"${pidFile}"; wait`);
+  assert.ifError(r.error);
   assert.equal(r.status, 124);
   const pid = Number(fs.readFileSync(pidFile, 'utf8'));
   assert.ok(pid > 0);
@@ -96,8 +107,8 @@ test('a late stop check still sends SIGKILL before its final deadline', async (t
       if (pid > 0) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
     }
   });
-  const r = spawnSync(process.execPath, ['--import', clock, SCRIPT, '--silence', '1', '--total', '60', '--', 'bash', '-c', `(trap '' TERM; exec sleep 60) & echo $! >"${pidFile}"; wait`], {
-    encoding: 'utf8', timeout: 60_000, env: { ...TEST_ENV, PATH: `${dir}:${process.env.PATH}` },
+  const r = spawnSync(process.execPath, ['--import', clock, SCRIPT, '--silence', '1', '--total', '300', '--', 'bash', '-c', `(trap '' TERM; exec sleep 300) & echo $! >"${pidFile}"; wait`], {
+    encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, env: { ...TEST_ENV, PATH: `${dir}:${process.env.PATH}` },
   });
   assert.ifError(r.error);
   assert.equal(r.status, 124);
@@ -107,11 +118,22 @@ test('a late stop check still sends SIGKILL before its final deadline', async (t
   await assertGone(pid, 'a delayed timer must not skip SIGKILL');
 });
 
-test('a process holding the output open after the step exits does not hold up the check', () => {
+test('a process holding the output open after the step exits does not hold up the check', (t) => {
+  const dir = tmpDir('limit-step-');
+  const pidFile = path.join(dir, 'pid');
   const started = Date.now();
-  const r = run('sleep 30 & exit 0', ['--silence', '60', '--total', '60']);
+  t.after(() => {
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      if (pid > 0) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+    }
+  });
+  const r = run(`sleep 300 & echo $! >"${pidFile}"; exit 0`, ['--silence', '300', '--total', '300']);
+  assert.ifError(r.error);
   assert.equal(r.status, 0);
-  assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  assert.ok(pid > 0);
+  assert.equal(alive(pid), true, `returned after sleeper ended (${Date.now() - started} ms)`);
 });
 
 test('a command that cannot start says so', () => {

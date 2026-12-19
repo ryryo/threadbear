@@ -77,7 +77,7 @@ function cleanPresses(raw: unknown): PressNote[] | undefined {
 const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
 const STRING_LISTS = ['reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
 const NUMBER_LISTS = ['interruptedMessages', 'withheldSeqs'];
-const OBJECTS = ['wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
+const OBJECTS = ['wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks', 'autoState'];
 const NESTED: [string, string, 'object' | 'string' | 'number'][] = [
   ['needs', 'asks', 'object'],
   ['needs', 'ticked', 'number'],
@@ -217,6 +217,16 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   // thread is held to less until Mike writes, never let off by a bad file.
   if (rec.outside !== undefined && !(isObject(rec.outside) && typeof rec.outside.source === 'string' && rec.outside.source.trim() && typeof rec.outside.since === 'string')) rec.outside = { source: 'outside', since: '' };
   if (rec.outsideAt !== undefined && typeof rec.outsideAt !== 'string') rec.outsideAt = '';
+  if (rec.autoState !== undefined) {
+    const a = rec.autoState as Record<string, unknown>;
+    const tierOk = a.tier === 'lite' || a.tier === 'standard' || a.tier === 'heavy' || a.tier === 'max';
+    if (!tierOk) {
+      delete rec.autoState;
+    } else {
+      if (a.model !== undefined && typeof a.model !== 'string') delete a.model;
+      if (a.effort !== undefined && typeof a.effort !== 'string') delete a.effort;
+    }
+  }
   return before !== undefined && JSON.stringify(rec) !== before;
 }
 
@@ -233,6 +243,7 @@ export type ThreadRecord = {
   title: string;
   cwd: string;
   accountId: string;
+  autoState?: { tier: 'lite' | 'standard' | 'heavy' | 'max'; model?: string; effort?: EffortLevel };
   // The pool that picks the login (pools.ts). Absent: pinned to accountId,
   // never moved; every thread from before pools.
   poolId?: string;

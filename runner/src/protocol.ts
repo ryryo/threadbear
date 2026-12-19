@@ -26,7 +26,15 @@ export type ProviderInfo = {
   rewind: boolean;
   smallJobs: boolean;
   usageReadings: boolean;
+  // Supports the reserved model id "auto" (per-turn Gemini Decision 2 routing).
+  autoModel?: boolean;
 };
+
+export const AUTO_MODEL_ID = 'auto';
+
+export function isAutoModel(model: string | undefined | null): model is typeof AUTO_MODEL_ID {
+  return model === AUTO_MODEL_ID;
+}
 
 export function isProvider(v: unknown): v is Provider {
   return typeof v === 'string' && (PROVIDERS as readonly string[]).includes(v);

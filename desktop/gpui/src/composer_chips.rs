@@ -2031,7 +2031,21 @@ impl Render for ModelPickerView {
             cx,
         );
         let list = self.render_model_list(&data, &listing, &query, cx);
-        let effort = (!levels.is_empty()).then(|| self.render_effort_bar(levels, chosen, cx));
+        let effort = if settings.is_auto_model() {
+            Some(
+                h_flex()
+                    .mx(px(12.))
+                    .my(px(8.))
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Model and effort chosen automatically")
+                    .into_any_element(),
+            )
+        } else {
+            (!levels.is_empty()).then(|| self.render_effort_bar(levels, chosen, cx))
+        };
         // With pools, flat inline login pills (Option C3) under the effort bar,
         // hidden when a single login is on Auto with no actionable resets.
         let login = if pools {
@@ -3458,10 +3472,20 @@ fn pick_change(
 
 /// Just the model, on the login and pool it's on.
 fn model_change(model: Option<String>) -> PickChange {
+    let is_auto = model.as_deref() == Some(threadbear_core::logins::AUTO_MODEL_ID);
     let local = model.clone();
     PickChange {
-        guess: Box::new(move |t| t.model = local),
-        params: json!({ "model": model }),
+        guess: Box::new(move |t| {
+            t.model = local;
+            if is_auto {
+                t.effort = None;
+            }
+        }),
+        params: if is_auto {
+            json!({ "model": model, "effort": serde_json::Value::Null })
+        } else {
+            json!({ "model": model })
+        },
     }
 }
 

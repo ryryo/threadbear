@@ -1015,18 +1015,21 @@ test("a build that the machine's health doesn't explain is failed as before", as
   h.u.stop();
 });
 
-// A failure is keyed by runner/ and, in a repo that has them, check.sh and
-// scripts/, as the self-update's checks run through those (Codex, 9 Nov).
-test('buildTreeAt changes with check.sh or scripts/, not with other files', async () => {
+// A failure is keyed by runner/ and, in a repo that has them, check.sh,
+// scripts/ and docs/, as the self-update's checks run through those and
+// validate docs/ (e.g. protocol-split.test.ts).
+test('buildTreeAt changes with check.sh, scripts/ or docs/, not with other files', async () => {
   const dir = tmpDir();
   const g = (...a: string[]) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
   g('init', '-q');
   g('config', 'user.email', 't@t'); g('config', 'user.name', 't');
   fs.mkdirSync(path.join(dir, 'runner', 'src'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.mkdirSync(path.join(dir, 'docs'));
   fs.writeFileSync(path.join(dir, 'runner', 'src', 'a.ts'), '1');
   fs.writeFileSync(path.join(dir, 'check.sh'), '1');
   fs.writeFileSync(path.join(dir, 'scripts', 'check-remote.sh'), '1');
+  fs.writeFileSync(path.join(dir, 'docs', 'protocol.md'), '1');
   fs.writeFileSync(path.join(dir, 'README.md'), '1');
   const commit = () => (g('add', '-A'), g('commit', '-qm', 'x'));
   commit();
@@ -1040,7 +1043,11 @@ test('buildTreeAt changes with check.sh or scripts/, not with other files', asyn
   assert.notEqual(second, first);
   fs.writeFileSync(path.join(dir, 'scripts', 'check-remote.sh'), '2');
   commit();
-  assert.notEqual(await buildTreeAt(dir, 'runner/'), second);
+  const third = await buildTreeAt(dir, 'runner/');
+  assert.notEqual(third, second);
+  fs.writeFileSync(path.join(dir, 'docs', 'protocol.md'), '2');
+  commit();
+  assert.notEqual(await buildTreeAt(dir, 'runner/'), third);
   // A runner that is the repo itself (no prefix): just its tree.
   assert.equal(await buildTreeAt(dir, ''), g('rev-parse', 'HEAD:').stdout.trim());
 });

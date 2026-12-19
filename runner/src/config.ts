@@ -12,8 +12,18 @@ import type { ArchiveSettings } from './agent-archive.ts';
 import { credentialUrlProblem, websiteUrl } from './secure-url.ts';
 import { reviewerLists, type LabReviewer } from './lab-reviewers.ts';
 import { dataDirFor, exeName, logFileFor, onPath } from './platform.ts';
-import { PROVIDER_INFO } from './providers.ts';
+import { PROVIDER_INFO, supportsAutoModel } from './providers.ts';
 import { CLI_POLICIES, isEffortLevel, isProvider, type CliPolicy, type EffortLevel, type PermissionMode, type Provider } from './protocol.ts';
+import {
+  DEFAULT_AUTO_MODEL_CONFIG,
+  type AutoModelApiTier,
+  type AutoModelConfig,
+  type AutoModelMode,
+  type AutoModelPreset,
+  type AutoModelProviderRoutes,
+  type AutoModelRouteOverride,
+  type AutoTier,
+} from './auto-model/score.ts';
 
 // <package version>+<release id>, or +source when run from a checkout.
 export const RUNNER_VERSION = RELEASE.version;
@@ -178,6 +188,9 @@ export type Config = {
   // that pool (unset: Claude, then Codex, then the rest in pool order), and
   // folders whose threads are never sent.
   models: { pool: string | null; privateFolders: string[]; providers?: Provider[] };
+  // Auto model routing (src/auto-model/): Gemini Decision 2 routing for the
+  // reserved model id "auto".
+  autoModel?: AutoModelConfig;
   // The Convex mirror (src/sync.ts): the project's URL, whether it's on,
   // the name the phone shows for this runner and its id (made once).
   // THREADBEAR_SYNC=off turns it off for tests and dev runners.
@@ -283,6 +296,7 @@ export type RunnerJson = {
   // checkup: false stops that thread offering Mike a check-up (checkup.ts).
   releases?: { publish?: boolean; signingKey?: string; signingProvider?: string; delegate?: boolean; bringIn?: number | 'important' | 'off'; checkup?: boolean };
   models?: { pool?: string | null; privateFolders?: string[]; providers?: unknown };
+  autoModel?: Partial<AutoModelConfig>;
   // icon: an SF Symbol for this runner in lists (machine.ts works one out).
   // An rpcUrl left from the direct link between Macs (gone 13 Nov 2026) is ignored.
   // full: true sends tool output to your Convex deployment as well, scrubbed first
@@ -575,6 +589,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { readOnl
     keepAwake: json.keepAwake !== false,
     ...(json.releases?.publish === true ? { releases: { publish: true, ...(typeof json.releases.signingKey === 'string' ? { signingKey: expand(json.releases.signingKey) } : {}), ...(typeof json.releases.signingProvider === 'string' ? { signingProvider: expand(json.releases.signingProvider) } : {}), ...(json.releases.delegate === true ? { delegate: true } : {}) } } : {}),
     models: modelSettingsFrom(json),
+    autoModel: parseAutoModelConfig(json.autoModel),
     ...(codexPath ? { codexPath: expand(codexPath) } : {}),
     ...(nonEmpty(json.cursorPath) ? { cursorPath: expand(nonEmpty(json.cursorPath)!) } : {}),
     ...(nonEmpty(json.opencodePath) ? { opencodePath: expand(nonEmpty(json.opencodePath)!) } : {}),
@@ -737,6 +752,123 @@ function modelSettingsFrom(json: RunnerJson): Config['models'] {
     privateFolders: Array.isArray(folders) ? folders.filter((f): f is string => typeof f === 'string' && f.trim() !== '') : [],
     ...(providers !== undefined ? { providers } : {}),
   };
+}
+
+const AUTO_MODES: readonly AutoModelMode[] = ['per_turn', 'first_turn_only'];
+const AUTO_API_TIERS: readonly AutoModelApiTier[] = ['free', 'paid'];
+const AUTO_PRESETS: readonly AutoModelPreset[] = ['balanced', 'save_quota', 'quality_first'];
+const AUTO_TIERS: readonly AutoTier[] = ['lite', 'standard', 'heavy', 'max'];
+
+function isAutoMode(v: unknown): v is AutoModelMode {
+  return typeof v === 'string' && (AUTO_MODES as readonly string[]).includes(v);
+}
+
+function isAutoApiTier(v: unknown): v is AutoModelApiTier {
+  return typeof v === 'string' && (AUTO_API_TIERS as readonly string[]).includes(v);
+}
+
+function isAutoPreset(v: unknown): v is AutoModelPreset {
+  return typeof v === 'string' && (AUTO_PRESETS as readonly string[]).includes(v);
+}
+
+function isAutoTier(v: unknown): v is AutoTier {
+  return typeof v === 'string' && (AUTO_TIERS as readonly string[]).includes(v);
+}
+
+function parseAutoRoutes(raw: unknown, strict: boolean): { routes?: Partial<Record<Provider, AutoModelProviderRoutes>>; error?: string } {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return strict ? { error: 'autoModel.routes must be an object' } : {};
+  }
+  const out: Partial<Record<Provider, AutoModelProviderRoutes>> = {};
+  for (const [provider, tiers] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isProvider(provider) || !supportsAutoModel(provider)) {
+      if (strict) return { error: `autoModel.routes provider "${provider}" does not support Auto model routing` };
+      continue;
+    }
+    if (!tiers || typeof tiers !== 'object' || Array.isArray(tiers)) {
+      if (strict) return { error: `autoModel.routes.${provider} must be an object` };
+      continue;
+    }
+    const perProvider: AutoModelProviderRoutes = {};
+    for (const [tier, spec] of Object.entries(tiers as Record<string, unknown>)) {
+      if (!isAutoTier(tier)) {
+        if (strict) return { error: `autoModel.routes.${provider}.${tier} must be one of ${AUTO_TIERS.join(', ')}` };
+        continue;
+      }
+      if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+        if (strict) return { error: `autoModel.routes.${provider}.${tier} must be an object` };
+        continue;
+      }
+      const s = spec as Record<string, unknown>;
+      const entry: AutoModelRouteOverride = {};
+      if (s.model !== undefined) {
+        if (typeof s.model !== 'string' || !s.model.trim()) {
+          if (strict) return { error: `autoModel.routes.${provider}.${tier}.model must be a non-empty string` };
+        } else {
+          entry.model = s.model.trim();
+        }
+      }
+      if (s.effort !== undefined) {
+        if (s.effort === null) {
+          entry.effort = null;
+        } else if (isEffortLevel(s.effort)) {
+          entry.effort = s.effort;
+        } else if (strict) {
+          return { error: `autoModel.routes.${provider}.${tier}.effort must be an effort level or null` };
+        }
+      }
+      if (entry.model !== undefined || entry.effort !== undefined) perProvider[tier] = entry;
+    }
+    if (Object.keys(perProvider).length) out[provider] = perProvider;
+  }
+  return Object.keys(out).length ? { routes: out } : {};
+}
+
+// Lenient parser for runner.json `autoModel`: invalid fields fall back to
+// defaults rather than preventing startup.
+function parseAutoModelConfig(raw: unknown): AutoModelConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_AUTO_MODEL_CONFIG };
+  const r = raw as Record<string, unknown>;
+  const { routes } = parseAutoRoutes(r.routes, false);
+  return {
+    mode: isAutoMode(r.mode) ? r.mode : DEFAULT_AUTO_MODEL_CONFIG.mode,
+    apiTier: isAutoApiTier(r.apiTier) ? r.apiTier : DEFAULT_AUTO_MODEL_CONFIG.apiTier,
+    preset: isAutoPreset(r.preset) ? r.preset : DEFAULT_AUTO_MODEL_CONFIG.preset,
+    ...(routes ? { routes } : {}),
+  };
+}
+
+// Strict parser for `settings.update` `autoModel` patches.
+export function parseAutoModelUpdate(
+  raw: unknown,
+): { update: Partial<AutoModelConfig> & { clearRoutes?: true } } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'autoModel must be an object' };
+  const r = raw as Record<string, unknown>;
+  const update: Partial<AutoModelConfig> & { clearRoutes?: true } = {};
+  if (r.mode !== undefined) {
+    if (!isAutoMode(r.mode)) return { error: `autoModel.mode must be one of ${AUTO_MODES.join(', ')}` };
+    update.mode = r.mode;
+  }
+  if (r.apiTier !== undefined) {
+    if (!isAutoApiTier(r.apiTier)) return { error: `autoModel.apiTier must be one of ${AUTO_API_TIERS.join(', ')}` };
+    update.apiTier = r.apiTier;
+  }
+  if (r.preset !== undefined) {
+    if (!isAutoPreset(r.preset)) return { error: `autoModel.preset must be one of ${AUTO_PRESETS.join(', ')}` };
+    update.preset = r.preset;
+  }
+  if (r.routes !== undefined) {
+    if (r.routes === null) {
+      update.clearRoutes = true;
+    } else {
+      const parsed = parseAutoRoutes(r.routes, true);
+      if (parsed.error) return { error: parsed.error };
+      if (parsed.routes) update.routes = parsed.routes;
+      else update.clearRoutes = true;
+    }
+  }
+  return { update };
 }
 
 // Where a client (tb) finds the runner. THREADBEAR_PORT=0 tells a runner to

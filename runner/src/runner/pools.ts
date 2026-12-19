@@ -5,7 +5,7 @@
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { Account, ImageRef, Pool, Provider, UsageWindow } from '../protocol.ts';
-import { ErrorCode, RpcError } from '../protocol.ts';
+import { ErrorCode, isAutoModel, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
@@ -16,7 +16,7 @@ import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
 import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT } from './carry-on.ts';
 import { antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityRunsBothGroups, exhaustedModelWindow, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow, viewForModel, type AntigravityModelGroup } from './models.ts';
-import { providerName } from '../providers.ts';
+import { providerName, supportsAutoModel } from '../providers.ts';
 import { refusalHoldMs } from '../sign-in-state.ts';
 
 // A Claude 5-hour rejection ("You've hit your 5-hour limit") should wait on
@@ -272,7 +272,30 @@ export const poolsPart = {
     let preferredWithoutRoom: string | undefined;
     let matchedKnownModel = false;
     let modelProvider: Provider | undefined;
-    if (p.model) {
+    if (p.model && isAutoModel(p.model)) {
+      const wantProvider = p.provider;
+      const here = (x: Pool) => !x.folders?.length || poolForFolder([x], p.cwd) !== undefined;
+      const search = pool ? [pool, ...pools.filter((x) => !named && x !== pool && here(x))] : [];
+      const pooledIds = new Set(search.flatMap((x) => x.accountIds));
+      const kept = new Set(pools.filter((x) => !here(x)).flatMap((x) => x.accountIds));
+      const canPin = (a: Account) => !named && !a.signedOut && !a.planEnded && !a.note && !kept.has(a.id);
+      const members = accounts.filter((a) => supportsAutoModel(a.provider) && (!wantProvider || a.provider === wantProvider) && (pooledIds.has(a.id) || canPin(a)));
+      for (const candidate of search) {
+        const inCand = poolAccounts(candidate, members);
+        if (!inCand.length) continue;
+        const provs = poolProviders(candidate, inCand);
+        const mainProvs = poolProviders(candidate, inCand.filter((a) => !isBackup(candidate, a)));
+        const chosenProvider = wantProvider && provs.includes(wantProvider) ? wantProvider : mainProvs[0] ?? provs[0];
+        const accountId = pickInPool(candidate, inCand, { provider: chosenProvider, prefer, now });
+        if (accountId) return { poolId: candidate.id, accountId };
+        const next = nextLogin(candidate, inCand, { accountId: '', provider: chosenProvider }, now);
+        if (!('waitUntil' in next)) return { poolId: candidate.id, accountId: next.accountId };
+        const first = inCand.find((a) => a.provider === chosenProvider) ?? inCand[0];
+        if (first) return { poolId: candidate.id, accountId: first.id };
+      }
+      const pinned = members.find((a) => !a.signedOut && !a.planEnded) ?? members[0];
+      if (pinned) return { accountId: pickLogin(members, { provider: pinned.provider, prefer, now }) ?? pinned.id };
+    } else if (p.model) {
       const model = p.model;
       // Pools kept for other folders, and logins only they hold, aren't
       // this folder's fallback.
@@ -424,6 +447,7 @@ export const poolsPart = {
     const { model, explicitModel } = rec;
     if (!model || !explicitModel) return accounts;
     const peers = poolAccounts(pool, accounts).filter((a) => a.provider === rec.provider);
+    if (isAutoModel(model)) return peers.filter((a) => supportsAutoModel(a.provider));
     const current = peers.find((a) => a.id === rec.accountId && a.models === undefined);
     const matches = explicitModel === 'unresolved'
       ? modelAccounts(peers, model)
