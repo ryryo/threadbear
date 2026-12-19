@@ -2,16 +2,20 @@ import type { Folded } from './folded-message';
 import { go, threadPath } from './route';
 import { msg, useMessages } from 'gt-react';
 import * as Icon from './icons';
+import { noteTime, scheduleTitle } from './note-card';
+import { SchedulePill } from './note-pill';
 
-// A schedule's or another thread's message as one line (folded-message.ts):
-// its clock or arrow, the schedule's name or the sending thread, the gist and
-// a chevron. A click shows the whole card; the sending thread's chip opens
-// that thread when it's one of Mike's here. fullId: the whole id for an
-// id's start, if it's known.
-export function FoldedLine({ folded, onOpen, fullId }: { folded: Folded; onOpen: () => void; fullId: (id: string) => string | undefined }) {
+// A schedule's or another thread's message as one line (folded-message.ts).
+// A schedule's is a pill on a line, as Threadbear's notes are: its calendar,
+// title, the gist and the time. Another thread's is its arrow, the sending
+// thread's chip (opening that thread when it's one of Mike's here), the gist
+// and a chevron. A click shows the whole card. fullId: the whole id for an
+// id's start, if it's known; at: when it came.
+export function FoldedLine({ folded, onOpen, fullId, at }: { folded: Folded; onOpen: () => void; fullId: (id: string) => string | undefined; at?: string }) {
   const translate = useMessages();
-  const id = folded.kind === 'agent' ? fullId(folded.threadId) : undefined;
-  const name = folded.title || (folded.kind === 'agent' ? folded.threadId : '');
+  if (folded.kind === 'schedule') return <SchedulePill title={scheduleTitle(folded.title)} gist={folded.gist} time={noteTime(at)} onOpen={onOpen} />;
+  const id = fullId(folded.threadId);
+  const name = folded.title || folded.threadId;
   return (
     <div
       className="folded-msg"
@@ -25,10 +29,10 @@ export function FoldedLine({ folded, onOpen, fullId }: { folded: Folded; onOpen:
         onOpen();
       }}
     >
-      <span className="folded-msg-icon">{folded.kind === 'schedule' ? <Icon.Clock /> : <Icon.TurnDownRight />}</span>
-      {folded.kind === 'schedule' ? (
-        name ? <span className="folded-msg-name">{name}</span> : null
-      ) : id ? (
+      <span className="folded-msg-icon">
+        <Icon.TurnDownRight />
+      </span>
+      {id ? (
         <a
           className="folded-msg-name thread-chip"
           href={threadPath(id)}

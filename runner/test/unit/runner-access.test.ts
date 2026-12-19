@@ -134,7 +134,7 @@ const KEYLESS = ['exchange'];
 
 test('every Runner endpoint declares its access and calls the gate under the documented name', () => {
   const aliases: Record<string, Record<string, string>> = {};
-  const files = ['sync.ts', 'relay.ts', 'moves.ts', 'boxes.ts', 'boxService.ts', ...Object.keys(aliases)];
+  const files = ['sync.ts', 'relay.ts', 'moves.ts', 'boxes.ts', 'boxService.ts', 'archive.ts', ...Object.keys(aliases)];
   const exported = [];
   for (const file of files) {
     const src = fs.readFileSync(path.join(import.meta.dirname, '../../../convex', file), 'utf8');

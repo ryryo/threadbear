@@ -40,6 +40,7 @@ export const FAMILIES: Record<string, string> = {
 };
 
 const NOT_YET = { no: 'Not drawn yet.' };
+const RULE_AS_WORDS = { no: "Not drawn yet: the ask's own words say the same change, whole, as one sentence." };
 const CURRENT_ASK_CARD = { no: 'These clients show the current mirrored card. The Mac uses this field to keep the card in place on a background wake.' };
 const LOCAL_BOT_REPAIR = { no: 'Initial Bot greeting repair uses the local owner connection.' };
 const LOCAL_CHIEF_CREATION = { no: "Chief's creation results open from the local Bots workspace." };
@@ -59,7 +60,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'row.review': { what: 'Design review card', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'DesignReviewsView', android: 'DesignReviewsDialog', web: 'ReviewBoard' } },
   'row.plan': { what: 'Plan checklist (plan.updated)', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'row.footer': { what: 'Turn footer ("Worked for 3m")', ios: NOT_YET, android: NOT_YET, web: 'yes', sign: { web: 'meta' } },
-  'row.note': { what: 'System note', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'LoginNoteView', android: 'LoginNoteView', web: 'isNote' } },
+  'row.note': { what: 'System note', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'NoteRow', android: 'LoginNoteView', web: 'isNote' } },
   'row.botCreationResult': { what: 'A Bot or Group created by Chief', ios: LOCAL_CHIEF_CREATION, android: LOCAL_CHIEF_CREATION, web: LOCAL_CHIEF_CREATION },
   'row.error': { what: "A failed turn's error", ios: 'yes', android: 'yes', web: 'yes' },
   'row.secret': { what: 'Secret request card', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'SecretCard', android: 'SecretCard' } },
@@ -87,9 +88,10 @@ export const DRAWN: Record<string, DrawRow> = {
   'message.final': { what: "One reply's reply", ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'message.part': { what: 'Queued CLI part boundary on a reply', ios: NOT_YET, android: NOT_YET, web: NOT_YET },
   'ask.action': { what: 'The ask itself', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'paragraph', android: 'paragraph' } },
-  'ask.taskId': { what: 'The decision task for an open coordinator ask', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },
+  'ask.taskId': { what: 'The task an ask was for, in a transcript from before project coordinators were removed', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },
   'ask.options': { what: 'Answers to pick from', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'choices' } },
   'ask.optionNotes': { what: 'What each answer does', ios: 'yes', android: 'yes', web: 'yes' },
+  'ask.rule': { what: "A rule card's change in a block of its own (the old rule struck through, the new one under it)", ios: RULE_AS_WORDS, android: RULE_AS_WORDS, web: RULE_AS_WORDS },
   'ask.suggested': { what: 'The suggested answer', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'suggestedIndex' } },
   'ask.where': { what: 'Where to do it', ios: { no: 'The runner leaves where out of what the backend sends, as the ask\'s paragraph already says it.' }, android: { no: 'The runner leaves where out of what the backend sends, as the ask\'s paragraph already says it.' }, web: { no: 'The runner leaves where out of what the backend sends, as the ask\'s paragraph already says it.' } },
   'ask.reply': { what: 'The reply it wants back', ios: 'yes', android: 'yes', web: 'yes' },
@@ -105,7 +107,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'turn.botKickoffBlocked': { what: 'Retry a rejected initial Bot greeting', ios: LOCAL_BOT_REPAIR, android: LOCAL_BOT_REPAIR, web: LOCAL_BOT_REPAIR },
   'turn.needs': { what: 'Needs you or done', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'waitingOnMike' } },
   'turn.asks': { what: 'Needs-you card', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'asksSeq' } },
-  'turn.carriedAsks': { what: 'Keep an unchanged coordinator card open across a background wake', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },
+  'turn.carriedAsks': { what: 'A card kept open across a background wake, in a transcript from before project coordinators were removed', ios: CURRENT_ASK_CARD, android: CURRENT_ASK_CARD, web: CURRENT_ASK_CARD },
   'turn.next': { what: "Done card's follow-ups", ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'nextPicks', android: 'sendFollowUps', web: 'followUpMessage' } },
   'turn.nextPick': { what: "Done card's pick-one follow-up mode", ios: 'yes', android: 'yes', web: 'yes' },
   'turn.nextSuggested': { what: "Done card's recommended follow-up", ios: 'yes', android: 'yes', web: 'yes' },

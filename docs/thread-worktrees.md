@@ -184,12 +184,11 @@ keep their usual ten-minute limit.
 
 ### Landing from below Full access
 
-Threads below Full access (Claude's Ask, Auto and Plan modes run shells
-inside an OS sandbox; Codex's run in a read-only sandbox) cannot run a
-repo's landing check inside the sandbox (macOS Seatbelt forbids nested
-`sandbox-exec`, blocks `ps` and breaks `ditto --hfsCompression`), and must
-not silently trigger unsandboxed checks in the runner without the user's
-say-so. When `tb land` runs from such a thread in its own worktree, it runs
+Threads below Full access must not move main, or run a repo's landing
+check in the runner, without the user's say-so, and a shell in a sandbox
+(Codex's read-only one, or one the user turned on in Claude's own settings)
+cannot run the check anyway (macOS Seatbelt forbids nested `sandbox-exec`,
+blocks `ps` and breaks `ditto --hfsCompression`). When `tb land` runs from such a thread in its own worktree, it runs
 a read-only preflight locally (clean tree, trailers, read-only conflict
 preview with `git merge-tree`, no `.threadbear/` patch changes), then calls
 `threads.land` with the exact commit SHA. Run `tb land` in the foreground
@@ -202,12 +201,12 @@ patch files are refused with a prompt to review and click Land or switch to
 Full access. Once the user allows it, the runner re-verifies that `HEAD`
 still equals that commit with a clean tree (and `refs/heads/main` has not
 moved) and runs `tb land --expect-commit <sha> --expect-base <mainSha>`
-outside the sandbox (alone, without stacking other queued landings,
+as the runner (alone, without stacking other queued landings,
 rebasing and running the check on the branch's tree inside a fresh
 fsck-verified standalone clone under `<home>/runner/land-check/` that the
-agent's sandbox cannot write and that is removed when the run ends). If a thread just switched to
-Full access mid-turn (whose Claude sandbox only opens on the next turn) or
-runs `tb land` inside a macOS sandbox without a runner, `tb land` fails
+agent's edit tools cannot write and that is removed when the run ends). If a
+Codex thread just switched to Full access mid-turn (whose sandbox only opens
+on the next turn) or `tb land` runs inside a macOS sandbox without a runner, `tb land` fails
 fast instead of wasting time on sandbox-only test failures. In an agent tool with its own shorter
 command limit, run `tb land` in the background with a 2-hour timeout (7200000
 ms) and collect its result. On 28 Nov 2026 Gemini on OpenCode gave it 30
@@ -231,6 +230,11 @@ and everything under it, doesn't reach it. On 18 Nov a landing waited
 1 h 55 min, took the lock and started the group check for nine branches,
 and a few minutes in the agent's two-hour limit killed it, losing the
 check for all nine.
+
+That only holds once the landing has the lock: a thread waiting on its own
+`tb land` ends its turn without snooze (snoozing or archiving stops the
+`tb land`, and one still in the line leaves it), and gets a turn when it
+ends.
 
 - Stopped (SIGTERM, SIGINT, SIGHUP) before the landing holds the lock,
   the `tb land` passes the signal on, and the landing leaves the line and

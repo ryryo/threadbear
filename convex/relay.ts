@@ -20,7 +20,7 @@ import { docBytes, isThreadId, mayTouch, ownThreadOnly } from './runnerAccess';
 import { queued, request as requestMachine } from './machines';
 import { requestStateFrom } from './requestStates';
 import { steppingFor } from './stepping';
-import { messageButton, usagePool } from './schema';
+import { messageButton, noteCard, usagePool } from './schema';
 import { deleteIfUnused, MAX_COMMAND_FILES, MAX_RUNNER_UPLOAD_BYTES, storageInUse } from './sync';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 
@@ -56,11 +56,14 @@ const relayRow = v.object({
   // Why the runner sent its own message (API 98), so another Mac heads its
   // note as that runner's own Mac does.
   wakeReason: v.optional(v.string()),
+  // What a note's pill shows (API 149). The desktop reads it from the
+  // words itself; passed on whole for any other reader.
+  noteCard: v.optional(noteCard),
   at: v.string(),
 });
 
 type Button = { id: string; title: string; kind: 'start' | 'send'; target?: string; pressedThreadId?: string; failed?: string };
-type Row = { seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: boolean; plan?: boolean; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: { kind: string; description: string }[]; buttons?: Button[]; pictures?: number; answers?: { action: string; answer: string }[]; pageComments?: ReturnType<typeof pageCommentsInText>; wakeReason?: string; at: string };
+type Row = { seq: number; role: 'user' | 'assistant' | 'tool' | 'note'; text: string; origin?: string; toolKind?: string; summary?: boolean; plan?: boolean; planDecision?: 'go' | 'revise'; turn?: string; wokeBy?: { kind: string; description: string }[]; buttons?: Button[]; pictures?: number; answers?: { action: string; answer: string }[]; pageComments?: ReturnType<typeof pageCommentsInText>; wakeReason?: string; noteCard?: Doc<'messages'>['noteCard']; at: string };
 function toRow(m: Row): Row {
   return {
     seq: m.seq,
@@ -81,6 +84,7 @@ function toRow(m: Row): Row {
     ...(m.role === 'user' && m.answers?.length ? { answers: m.answers } : {}),
     ...(m.role === 'user' && m.pageComments?.length ? { pageComments: m.pageComments } : {}),
     ...(m.role === 'user' && m.origin === 'runner' && m.wakeReason ? { wakeReason: m.wakeReason } : {}),
+    ...(m.role === 'note' && m.noteCard ? { noteCard: m.noteCard } : {}),
     at: m.at,
   };
 }

@@ -260,9 +260,6 @@ pub struct ThreadSummary {
     pub woke: Option<Value>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub starred_at: Option<String>,
-    /// A coordinator can arrive from another runner without its local registry.
-    #[serde(default, deserialize_with = "crate::wire::field")]
-    pub coordinator_project_id: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub archived_at: Option<String>,
     /// The quiet inbox archived it (protocol "Inbox guess"): only while
@@ -392,6 +389,19 @@ pub struct OpenAsk {
     pub reply: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::optional_list")]
     pub links: Option<Vec<Value>>,
+    /// A rule card's change in parts; a one-line preview says its short
+    /// question in place of `action`, which holds the whole rule with
+    /// Markdown's characters escaped.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub rule: Option<OpenAskRule>,
+}
+
+/// The part of an ask's `rule` a preview needs.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OpenAskRule {
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub title: String,
 }
 
 /// Puts back the row a failed optimistic change replaced (`before`), but
@@ -446,6 +456,15 @@ pub fn keep_local_marks(new: &mut ThreadSummary, old: Option<&ThreadSummary>) {
 }
 
 impl OpenAsk {
+    /// Its words for a one-line preview: a rule card's short question.
+    pub fn preview_words(&self) -> &str {
+        self.rule
+            .as_ref()
+            .map(|rule| rule.title.as_str())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(&self.action)
+    }
+
     /// Where it's to be done, in plain words (`plainWhere`).
     pub fn where_text(&self) -> Option<String> {
         self.place
@@ -485,7 +504,7 @@ impl ThreadSummary {
     }
 
     pub fn hides_done_archive(&self) -> bool {
-        self.is_coordinator() || self.find_local_watch().is_some_and(|w| !w.stopped)
+        self.find_local_watch().is_some_and(|w| !w.stopped)
     }
 
     /// While it's on its way to another machine, what its box says in place
@@ -776,11 +795,6 @@ impl ThreadSummary {
     pub fn is_archived(&self) -> bool {
         self.archived_at.is_some()
     }
-    pub fn is_coordinator(&self) -> bool {
-        self.coordinator_project_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-    }
     pub fn is_starred(&self) -> bool {
         self.starred_at.is_some()
     }
@@ -842,21 +856,30 @@ pub struct BackgroundTask {
 }
 
 /// How the Inbox section is ordered, from the sort menu on its heading
-/// (Swift `InboxOrder`). Newest and oldest ignore urgency.
+/// (Swift `InboxOrder`). Newest and oldest ignore urgency. Priority goes by
+/// each thread's linked task (inbox_priority.rs), and is only offered with
+/// the Tasks page on: without tasks it's Needs you first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InboxOrder {
     #[default]
     NeedsYou,
+    Priority,
     Newest,
     Oldest,
 }
 
 impl InboxOrder {
-    pub const ALL: [InboxOrder; 3] = [InboxOrder::NeedsYou, InboxOrder::Newest, InboxOrder::Oldest];
+    pub const ALL: [InboxOrder; 4] = [
+        InboxOrder::NeedsYou,
+        InboxOrder::Priority,
+        InboxOrder::Newest,
+        InboxOrder::Oldest,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             InboxOrder::NeedsYou => crate::tr!("Needs you first"),
+            InboxOrder::Priority => crate::tr!("Priority first"),
             InboxOrder::Newest => crate::tr!("Newest first"),
             InboxOrder::Oldest => crate::tr!("Oldest first"),
         }
@@ -866,6 +889,7 @@ impl InboxOrder {
     pub fn name(self) -> &'static str {
         match self {
             InboxOrder::NeedsYou => "needsYou",
+            InboxOrder::Priority => "priority",
             InboxOrder::Newest => "newest",
             InboxOrder::Oldest => "oldest",
         }
@@ -879,6 +903,7 @@ impl InboxOrder {
     pub fn symbol(self) -> &'static str {
         match self {
             InboxOrder::NeedsYou => "hand.raised",
+            InboxOrder::Priority => "flag",
             InboxOrder::Newest => "arrow.down",
             InboxOrder::Oldest => "arrow.up",
         }
@@ -1128,7 +1153,7 @@ pub fn notification_words(t: &ThreadSummary) -> (String, String) {
         .asks
         .as_ref()
         .and_then(|asks| asks.iter().find(|a| a.ticked != Some(true)))
-        .map(|a| crate::sidebar::preview_plain(&a.action))
+        .map(|a| crate::sidebar::preview_plain(a.preview_words()))
     {
         action
     } else if t.preview.is_empty() {
@@ -1178,7 +1203,15 @@ pub fn sections_ordered<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     order: InboxOrder,
     wakes: &HashMap<String, Wake>,
 ) -> Vec<Section<T>> {
-    sections_with(threads, now_ms, order, wakes, None, BotList::Actionable)
+    sections_with(
+        threads,
+        now_ms,
+        order,
+        wakes,
+        None,
+        BotList::Actionable,
+        &HashMap::new(),
+    )
 }
 
 /// `sections_ordered` for an explicit search or direct lookup, where a quiet
@@ -1189,7 +1222,15 @@ pub fn sections_ordered_reachable<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     order: InboxOrder,
     wakes: &HashMap<String, Wake>,
 ) -> Vec<Section<T>> {
-    sections_with(threads, now_ms, order, wakes, None, BotList::Reachable)
+    sections_with(
+        threads,
+        now_ms,
+        order,
+        wakes,
+        None,
+        BotList::Reachable,
+        &HashMap::new(),
+    )
 }
 
 /// `sections_ordered` with nested threads (the nestedThreads experiment,
@@ -1209,6 +1250,7 @@ pub fn sections_nested<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
         wakes,
         Some(nesting),
         BotList::Actionable,
+        &HashMap::new(),
     )
 }
 
@@ -1228,6 +1270,50 @@ pub fn sections_nested_reachable<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
         wakes,
         Some(nesting),
         BotList::Reachable,
+        &HashMap::new(),
+    )
+}
+
+/// `sections_ordered` or `sections_nested` with each thread's task tier
+/// (`inbox_priority::tiers`), which Priority first sorts by. A nested group
+/// goes by its most pressing thread's.
+pub fn sections_prioritized<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
+    threads: impl IntoIterator<Item = &'a T>,
+    now_ms: i64,
+    order: InboxOrder,
+    wakes: &HashMap<String, Wake>,
+    nesting: Option<&crate::nested::Nesting>,
+    tiers: &HashMap<String, u8>,
+) -> Vec<Section<T>> {
+    sections_with(
+        threads,
+        now_ms,
+        order,
+        wakes,
+        nesting,
+        BotList::Actionable,
+        tiers,
+    )
+}
+
+/// `sections_prioritized` for an explicit search or direct lookup, keeping
+/// quiet Bot rows reachable.
+pub fn sections_prioritized_reachable<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
+    threads: impl IntoIterator<Item = &'a T>,
+    now_ms: i64,
+    order: InboxOrder,
+    wakes: &HashMap<String, Wake>,
+    nesting: Option<&crate::nested::Nesting>,
+    tiers: &HashMap<String, u8>,
+) -> Vec<Section<T>> {
+    sections_with(
+        threads,
+        now_ms,
+        order,
+        wakes,
+        nesting,
+        BotList::Reachable,
+        tiers,
     )
 }
 
@@ -1245,6 +1331,7 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     wakes: &HashMap<String, Wake>,
     nesting: Option<&crate::nested::Nesting>,
     include_hidden_bots: BotList,
+    tiers: &HashMap<String, u8>,
 ) -> Vec<Section<T>> {
     let (mut starred, mut inbox, mut running, mut hibernating, mut archived) =
         (vec![], vec![], vec![], vec![], vec![]);
@@ -1284,17 +1371,31 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
         };
         section.push(row.clone());
     }
+    let tier_of = |id: &str| {
+        tiers
+            .get(id)
+            .copied()
+            .unwrap_or(crate::inbox_priority::UNRANKED)
+    };
     // A group's row sorts by its most urgent and newest member.
     let keys = |t: &ThreadSummary| match nesting.and_then(|n| n.group(&t.id)) {
         Some(g) => SortKeys {
             urgency: g.urgency,
             activity_ms: g.activity_ms,
             card: g.card,
+            tier: g
+                .children
+                .iter()
+                .map(|id| tier_of(id))
+                .chain([tier_of(&t.id)])
+                .min()
+                .unwrap_or(crate::inbox_priority::UNRANKED),
         },
         None => SortKeys {
             urgency: t.urgency(),
             activity_ms: t.activity_ms(),
             card: t.on_card(),
+            tier: tier_of(&t.id),
         },
     };
     sort_sections(
@@ -1431,6 +1532,8 @@ struct SortKeys {
     urgency: u8,
     activity_ms: i64,
     card: bool,
+    /// Its linked task's tier (inbox_priority.rs), for Priority first.
+    tier: u8,
 }
 
 #[expect(
@@ -1468,6 +1571,17 @@ fn sort_sections<T: Borrow<ThreadSummary>>(
         InboxOrder::NeedsYou => {
             inbox.sort_by_cached_key(|t| (keys(summary(t)).urgency, newest_first(summary(t))))
         }
+        // Pressing tasks first; the rest, low and untasked alike, as Needs
+        // you first has them.
+        InboxOrder::Priority => inbox.sort_by_cached_key(|t| {
+            let k = keys(summary(t));
+            (
+                card_first(summary(t)),
+                k.tier,
+                k.urgency,
+                newest_first(summary(t)),
+            )
+        }),
         InboxOrder::Newest => {
             inbox.sort_by_cached_key(|t| (card_first(summary(t)), newest_first(summary(t))))
         }
@@ -1824,58 +1938,15 @@ mod tests {
         );
     }
 
+    // An older runner may still mark a thread as a project's coordinator
+    // (retired 16 Dec 2026): the field is ignored and the row is ordinary.
     #[test]
-    fn coordinator_hints_decode_leniently_and_sort_through_ordinary_sections() {
-        for value in [Value::Null, json!(3), json!({}), json!(""), json!("  ")] {
+    fn a_retired_coordinator_field_is_ignored() {
+        for value in [Value::Null, json!(3), json!({}), json!("p_a")] {
             let row = thread(1, json!({"coordinatorProjectId": value}));
-            assert!(!row.is_coordinator());
             assert_eq!(section_of(&row, now(), &HashMap::new()), "inbox");
+            assert!(!row.hides_done_archive());
         }
-        let asking = thread(
-            1,
-            json!({"coordinatorProjectId":"p_a", "waitState":"card", "needs":"you", "lastSeenSeq":10}),
-        );
-        assert!(asking.is_coordinator());
-        assert_eq!(section_of(&asking, now(), &HashMap::new()), "inbox");
-        assert_eq!(needs_you_count([&asking], now()), 1);
-        let sleeping = thread(
-            2,
-            json!({"coordinatorProjectId":"p_b", "waitState":"hibernating"}),
-        );
-        let gone = thread(
-            3,
-            json!({"coordinatorProjectId":"p_c", "archivedAt":"2026-11-06T09:00:00Z"}),
-        );
-        let starred_coord = thread(
-            4,
-            json!({"coordinatorProjectId":"p_s", "waitState":"hibernating", "starredAt":"2026-11-06T09:30:00Z"}),
-        );
-        let rows = [sleeping, gone, asking, starred_coord];
-        let sections = sections(rows.iter(), now());
-        assert_eq!(
-            sections.iter().map(|s| s.key).collect::<Vec<_>>(),
-            ["starred", "inbox", "hibernating", "archived"]
-        );
-        assert_eq!(ids(&sections, "starred"), ["t4"]);
-        assert_eq!(ids(&sections, "inbox"), ["t1"]);
-        assert_eq!(ids(&sections, "hibernating"), ["t2"]);
-        assert_eq!(ids(&sections, "archived"), ["t3"]);
-        let scheduled = thread(
-            5,
-            json!({"coordinatorProjectId":"p_d", "waitState":"scheduled"}),
-        );
-        assert_eq!(
-            section_of(&scheduled, now(), &HashMap::new()),
-            "hibernating"
-        );
-        let legacy_sleeping = thread(
-            6,
-            json!({"coordinatorProjectId":"p_e", "snoozedUntil":"9999-12-31T00:00:00Z"}),
-        );
-        assert_eq!(
-            section_of(&legacy_sleeping, now(), &HashMap::new()),
-            "hibernating"
-        );
     }
 
     #[test]

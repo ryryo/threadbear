@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { tmpDir } from '../helpers/tmp.ts';
 // @ts-expect-error: the deploy manifest is a built-ins-only JavaScript module.
 import { FUNCTION_PATHS, SITE_PATHS } from '../../scripts/backend-snapshot.mjs';
@@ -16,8 +17,10 @@ import { skipOnWindows } from '../helpers/platform.ts';
 
 const script = path.join(import.meta.dirname, '../../scripts/deploy-backend.mjs');
 const repo = backendRepo();
+// The paths each deploy's tree is made of, as the deploy has them.
+const { FUNCTION_PATHS, SITE_PATHS } = (await import(pathToFileURL(path.join(import.meta.dirname, '../../scripts/backend-snapshot.mjs')).href)) as { FUNCTION_PATHS: string[]; SITE_PATHS: string[] };
 
-// The same hashes the script compares (its treeOf).
+// The same hashes the script compares (its treeOf), from its own lists.
 function joinHashes(out: string): string {
   return out.split('\n').filter(Boolean).map((l) => l.split(/\s+/)[2]).join('+');
 }

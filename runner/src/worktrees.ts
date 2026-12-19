@@ -782,14 +782,14 @@ export type LandOptions = {
   // Approved `refs/heads/main` SHA (`--expect-base <sha>`): refuses if main
   // moved between showing the approval card and running the landing.
   expectBase?: string;
-  // Parent directory under the runner's home (write-denied by Claude's
-  // Seatbelt sandbox) where each `expectCommit` landing creates a fresh
+  // Parent directory under the runner's home (no thread below Full access
+  // may write there) where each `expectCommit` landing creates a fresh
   // throwaway clone and deletes it in `finally`. Defaults to `os.tmpdir()`.
   sealedRoot?: string;
   // Main checkout's trusted worktree setup command, run inside the fresh
   // sealed clone after `prepare()` and before `runCheck()`.
   setup?: string;
-  // Runner home dir (`cfg.home`): when set, successful unsandboxed landings
+  // Runner home dir (`cfg.home`): when set, successful landings the runner runs
   // stamp `<home>/runner/landed-main.json` so `RunnerUpdater` knows `main`
   // moved via `tb land` rather than a restricted thread (`main-vouch.ts`).
   home?: string;
@@ -841,7 +841,7 @@ export async function previewFormatChanges(
 
 // Read-only preflight for `tb land` below Full access (no lock file created,
 // no rebase writing working-tree files). Works inside Codex's read-only
-// sandbox and macOS Seatbelt even when main changed `.threadbear/`.
+// sandbox (or any macOS Seatbelt one) even when main changed `.threadbear/`.
 export async function preflightLand(t: LandTarget, opts: Pick<LandOptions, 'out' | 'err' | 'allowFormat'> = {}): Promise<PrepareLandResult> {
   const out = opts.out ?? ((l: string) => process.stdout.write(l + '\n'));
   const err = opts.err ?? ((l: string) => process.stderr.write(l + '\n'));

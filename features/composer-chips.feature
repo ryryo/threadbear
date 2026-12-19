@@ -189,7 +189,7 @@ Feature: The chips under the message box
     And I click "SWE-2.1" in the model picker
     Then the model chip says "Devin · SWE-2.1 · High"
 
-  @composer.modelpicker @composer.schedulefromsend @composer.sendfastonce
+  @composer.modelpicker @composer.schedulefromsend
   Scenario: Send once in Persistent mode leaves the next Return at normal effort
     When I type "Keep checking the build" in the composer
     Then right-clicking Send doesn't offer "Send once in Persistent mode"
@@ -289,7 +289,7 @@ Feature: The chips under the message box
     When I right-click Send and choose "Schedule…"
     Then the schedule editor is open on a new schedule that sends "Check the backups tonight"
 
-  @composer.schedulefromsend @composer.sendfastonce
+  @composer.schedulefromsend
   Scenario: One fast reply from the Send menu leaves Return alone
     When I type "Which file is it?" in the composer
     Then right-clicking Send doesn't offer "Send fast once"
