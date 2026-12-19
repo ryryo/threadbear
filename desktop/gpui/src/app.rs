@@ -972,7 +972,7 @@ impl Threadbear {
     pub(crate) fn serve_panel_request(&mut self, cx: &mut Context<Self>) {
         use threadbear_core::panel_requests::{self as requests, RequestedPanel, RequestedPlace};
         self.main_context_maybe_changed(cx);
-        if self.shows_home && self.projects.open.is_none() {
+        if self.shows_home || self.projects.open.is_some() {
             return;
         }
         let Some(thread) = self.pane_thread() else {
