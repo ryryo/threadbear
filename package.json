@@ -17,8 +17,8 @@
     "web:test": "node scripts/i18n-check-web-android.ts && node --test web/src/*.test.ts",
     "web:deploy": "static-hosting deploy --dist web/dist --build-command 'npm run web:build'",
     "web:sign-in": "swift web/scripts/sign-in.swift",
-    "lint": "eslint . --max-warnings 0 --pass-on-unpruned-suppressions",
-    "lint:files": "eslint --max-warnings 0 --no-warn-ignored --pass-on-unpruned-suppressions",
+    "lint": "node scripts/lint-split.mjs .",
+    "lint:files": "node scripts/lint-split.mjs",
     "lint:mock-runner": "eslint --no-config-lookup --rule no-duplicate-case:error --rule no-dupe-keys:error mock-runner/*.mjs",
     "web:i18n:generate": "gt generate --config web/gt.config.json --omit-config-ids"
   },
