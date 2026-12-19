@@ -423,15 +423,16 @@ export async function syncClone(checkout: string, prefix: string, dir: string, r
   return { commit, short, subject, tree, buildTree };
 }
 
-// What a failed build is keyed by: the whole of runner/, plus check.sh and
-// scripts/ when the runner sits in a repo that has them, as deploy.mjs's
-// checks run through those on a check host (deploy-steps.mjs, remoteChecks),
-// so a commit that only fixes one of them is built again (Codex, 9 Nov).
+// What a failed build is keyed by: the whole of runner/, plus check.sh,
+// scripts/ and docs/ when the runner sits in a repo that has them, as
+// deploy.mjs's checks run through those and unit tests validate docs/ (e.g.
+// protocol-split.test.ts), so a commit that only fixes one of them is built
+// again (Codex, 9 Nov).
 export async function buildTreeAt(dir: string, prefix: string): Promise<string> {
   const runner = await gitAsync(dir, ['rev-parse', `HEAD:${prefix.replace(/\/$/, '')}`]);
   if (!prefix) return runner;
   const extra: string[] = [];
-  for (const p of ['check.sh', 'scripts']) {
+  for (const p of ['check.sh', 'scripts', 'docs']) {
     try {
       extra.push(await gitAsync(dir, ['rev-parse', `HEAD:${p}`]));
     } catch {
