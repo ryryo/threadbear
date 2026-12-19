@@ -5,6 +5,7 @@
 // details and this thread on its created activity). No message is sent.
 // web/done-card-fixture.html shows it with no backend.
 import { useEffect, useRef, useState } from 'react';
+import { msg, T, useMessages } from 'gt-react';
 import { useMutation, useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useLiveQuery } from './live';
@@ -23,8 +24,9 @@ const DETAILS_MAX = 2000;
 export const savedLine = (s: Saved) => `Saved as #${s.number}${s.project ? ` in ${s.project}` : ''}`;
 
 export function SaveTaskButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  const translate = useMessages();
   return (
-    <button type="button" className="save-follow-up" title="Save as task" aria-label="Save as task" disabled={disabled} onClick={onClick}>
+    <button type="button" className="save-follow-up" title={translate(msg('Save as task'))} aria-label={translate(msg('Save as task'))} disabled={disabled} onClick={onClick}>
       <Icon.Checklist />
     </button>
   );
@@ -57,6 +59,7 @@ export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved
   onClose: () => void;
   onSaved: (s: Saved) => void;
 }) {
+  const translate = useMessages();
   const [title, setTitle] = useState(() => followUpTitle(text));
   const [details, setDetails] = useState(() => linkWords(text).trim().slice(0, DETAILS_MAX));
   const [projectId, setProject] = useState(() => (projects.some((p) => p.id === project) ? project : undefined));
@@ -103,9 +106,9 @@ export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved
           void go();
         }}
       >
-        <h2 id="save-task-title">Save as task</h2>
-        <label className="save-task-field" title="The task's title, up to 80 characters">
-          <small>Title</small>
+        <h2 id="save-task-title"><T>Save as task</T></h2>
+        <label className="save-task-field" title={translate(msg("The task's title, up to 80 characters"))}>
+          <small><T>Title</T></small>
           {/* Wraps like the iPhone's, but one line: Return saves. */}
           <textarea
             ref={first}
@@ -123,14 +126,14 @@ export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved
             }}
           />
         </label>
-        <label className="save-task-field" title="The whole follow-up, kept with the task">
-          <small>Details</small>
+        <label className="save-task-field" title={translate(msg('The whole follow-up, kept with the task'))}>
+          <small><T>Details</T></small>
           <textarea value={details} rows={3} maxLength={DETAILS_MAX} disabled={busy} onChange={(e) => setDetails(e.target.value)} />
         </label>
-        <label className="save-task-field save-task-project" title="Which project's Backlog it goes to">
-          <span>Project</span>
+        <label className="save-task-field save-task-project" title={translate(msg("Which project's Backlog it goes to"))}>
+          <span><T>Project</T></span>
           <select value={projectId ?? ''} disabled={busy} onChange={(e) => setProject(e.target.value || undefined)}>
-            <option value="">No project</option>
+            <option value="">{translate(msg('No project'))}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.title}
@@ -138,18 +141,18 @@ export function SaveTaskDialog({ text, projects, project, save, onClose, onSaved
             ))}
           </select>
         </label>
-        <p className="muted save-task-note">Goes to Backlog. Links back to this thread.</p>
+        <p className="muted save-task-note"><T>Goes to Backlog. Links back to this thread.</T></p>
         {problem ? (
           <p className="tasks-problem" role="alert">
             {problem}
           </p>
         ) : null}
         <div className="confirm-buttons">
-          <button type="button" className="btn" title="Close without saving" disabled={busy} onClick={onClose}>
-            Cancel
+          <button type="button" className="btn" title={translate(msg('Close without saving'))} disabled={busy} onClick={onClose}>
+            <T>Cancel</T>
           </button>
-          <button className="btn primary" title="Add it to Backlog" disabled={!clean || busy} aria-label={busy ? 'Saving' : 'Save'}>
-            {busy ? <span className="spinner" /> : 'Save'}
+          <button className="btn primary" title={translate(msg('Add it to Backlog'))} disabled={!clean || busy} aria-label={busy ? translate(msg('Saving')) : translate(msg('Save'))}>
+            {busy ? <span className="spinner" /> : translate(msg('Save'))}
           </button>
         </div>
       </form>

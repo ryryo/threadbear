@@ -5,6 +5,8 @@
 // to open Save as task on the first row, ?saved=1 for that row saved, and
 // ?refuse=1 for the save to be refused. Dev only.
 import { StrictMode, useState } from 'react';
+import { T } from 'gt-react';
+import { I18nProvider } from './i18n/I18nProvider';
 import { createRoot } from 'react-dom/client';
 import { doneTaskRows, type DoneTasks, type TaskTick } from './done-tasks';
 import { DoneTasksStrip } from './done-tasks-view';
@@ -39,14 +41,14 @@ function Card() {
   return (
     <section className="card" style={{ margin: 16 }}>
       <h2>
-        Done
+        <T>Done</T>
         <button className="btn plain" style={{ marginLeft: 'auto' }}>
-          Archive
+          <T>Archive</T>
         </button>
       </h2>
       <DoneTasksStrip closes={closes} busy={false} onClose={(c) => setPending({ key: c.key, on: !c.on })} />
       <div className="choices">
-        <div className="loose-label">Or carry on</div>
+        <div className="loose-label"><T>Or carry on</T></div>
         {next.map((row, i) => (
           <div key={row} className="choice-row">
             <button className="choice">
@@ -83,8 +85,10 @@ function Card() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <main className="thread" style={{ maxWidth: 760 }}>
-      <Card />
-    </main>
+    <I18nProvider>
+      <main className="thread" style={{ maxWidth: 760 }}>
+        <Card />
+      </main>
+    </I18nProvider>
   </StrictMode>,
 );

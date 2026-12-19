@@ -93,9 +93,9 @@ export function TasksPage({ token, runnerId, live, names, threads }: Runner & { 
         <header>
           <h1><T>Tasks</T></h1>
           <span className="muted task-counts">
-            <span title="Tasks here that aren't done or dropped">{translate(msg('{count} open'), { count: c.open })}</span>
-            {c.needsYou ? <span title="Open tasks here waiting on you">{c.needsYou} {c.needsYou === 1 ? 'needs' : 'need'} you</span> : null}
-            {c.addedThisWeek ? <span title="Tasks here added in the last 7 days">{c.addedThisWeek} added this week</span> : null}
+            <span title={translate(msg("Tasks here that aren't done or dropped"))}>{translate(msg('{count} open'), { count: c.open })}</span>
+            {c.needsYou ? <span title={translate(msg('Open tasks here waiting on you'))}>{translate(c.needsYou === 1 ? msg('{count} needs you') : msg('{count} need you'), { count: c.needsYou })}</span> : null}
+            {c.addedThisWeek ? <span title={translate(msg('Tasks here added in the last 7 days'))}>{translate(msg('{count} added this week'), { count: c.addedThisWeek })}</span> : null}
           </span>
           <select title={translate(msg('Filter by project or tag'))} aria-label={translate(msg('Filter tasks'))} value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option value="">{translate(msg('All tasks'))}</option>
@@ -127,10 +127,11 @@ const SWITCHES: { key: keyof Show; label: string }[] = [
 // The three small menus beside the add box, as on the Mac: which tasks show,
 // their order, and their headings. Each is blue while it's off its default.
 function ViewMenus({ view, setView }: { view: View; setView: (v: View) => void }) {
+  const translate = useMessages();
   const showing = SWITCHES.some(({ key }) => view.show[key] !== VIEW_DEFAULT.show[key]);
   return (
     <div className="task-tools">
-      <Pop title="Choose which tasks show" icon={<Icon.Filter />} lit={showing}>
+      <Pop title={translate(msg('Choose which tasks show'))} icon={<Icon.Filter />} lit={showing}>
         {() =>
           SWITCHES.map(({ key, label }) => (
             <MenuChoice key={key} toggle icon={<Icon.Check />} label={label} on={view.show[key]} pick={() => setView({ ...view, show: { ...view.show, [key]: !view.show[key] } })} />
@@ -227,7 +228,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
             <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
             <span className="task-labels">{secondary.filter(Boolean).join(' · ')}</span>
           </span>
-          {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{line.subtasks[0]} of {line.subtasks[1]}</span> : null}
+          {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{translate(msg('{done} of {total}'), { done: line.subtasks[0], total: line.subtasks[1] })}</span> : null}
           {t.threadIds.length ? <span className="task-chip" title={`${t.threadIds.length} linked ${t.threadIds.length === 1 ? 'thread' : 'threads'}`}><Icon.Bubbles />{t.threadIds.length}</span> : null}
           <span className="task-when">{when(t, view.sort, now)}</span>
         </button>
@@ -240,7 +241,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
       {problem ? (
         <div className="tasks-problem" role="alert">
           {problem}
-          <button className="clear" title="Dismiss this note" aria-label="Dismiss this note" onClick={() => setProblem(undefined)}>
+          <button className="clear" title={translate(msg('Dismiss this note'))} aria-label={translate(msg('Dismiss this note'))} onClick={() => setProblem(undefined)}>
             <Icon.Close />
           </button>
         </div>
@@ -270,7 +271,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
                         onClick={() => setUnfolded(flip(unfolded, quietKey(row.parent.id)))}
                       >
                         <Icon.Chevron className={row.open ? 'open' : ''} />
-                        {row.count} quiet for over two weeks
+                        {translate(msg('{count} quiet for over two weeks'), { count: row.count })}
                       </button>
                     </li>
                   ),
@@ -281,8 +282,8 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
         );
       })}
       {hidden ? (
-        <button className="task-more" title="Show done and dropped tasks" onClick={() => setView({ ...view, show: { ...view.show, closed: true } })}>
-          {hidden} done or dropped
+        <button className="task-more" title={translate(msg('Show done and dropped tasks'))} onClick={() => setView({ ...view, show: { ...view.show, closed: true } })}>
+          {translate(msg('{count} done or dropped'), { count: hidden })}
         </button>
       ) : null}
     </div>

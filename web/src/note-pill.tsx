@@ -7,6 +7,7 @@
 // warning); with reduced motion it just opens. What a note says comes from
 // note-card.ts; the look and motion are in styles.css under "Notes".
 import { useId, useState, type ReactNode } from 'react';
+import { msg, useMessages } from 'gt-react';
 import type { NoteKind, NoteView } from './note-card';
 import * as Icon from './icons';
 
@@ -103,12 +104,13 @@ export function NoteRow({ view, time }: { view: NoteView; time?: string }) {
 // words and the time. It has no box of its own: a click opens the whole
 // message in its place.
 export function SchedulePill({ title, gist, time, onOpen }: { title: string; gist: string; time?: string; onOpen: () => void }) {
+  const translate = useMessages();
   const view = { kind: 'schedule', warning: false, headline: title, detail: gist || undefined } as const;
   return (
     <div className={rowClass(view)}>
       <div className="note-seam">
         <div className="note-lg">
-          <button type="button" className="note-pill" aria-label={`${spoken(view, time)}. Show the whole message`} title="Show the whole message" onClick={onOpen}>
+          <button type="button" className="note-pill" aria-label={`${spoken(view, time)}. Show the whole message`} title={translate(msg('Show the whole message'))} onClick={onOpen}>
             <PillWords view={view} time={time} chevron />
           </button>
         </div>
