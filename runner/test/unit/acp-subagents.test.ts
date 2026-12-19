@@ -23,6 +23,7 @@ import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { sectionOf } from '../../src/wait-state.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { FakeAccounts, makeHarness } from '../helpers/fakes.ts';
+import { PATIENCE_MS } from '../helpers/patience.ts';
 
 const FAKE = path.join(import.meta.dirname, '..', 'helpers', 'fake-acp-agent.mjs');
 
@@ -46,7 +47,7 @@ afterEach(async () => {
   for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-async function until(cond: () => boolean, ms = 4000): Promise<void> {
+async function until(cond: () => boolean, ms = PATIENCE_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting');
