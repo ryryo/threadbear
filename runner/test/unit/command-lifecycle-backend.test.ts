@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
-import { CLOUD_KEY, COMMAND_ATTEMPT as ATTEMPT, MINI, MINI_KEY, OWNER_KEY as OWNER, PHONE_TOKEN as TOKEN, setupCommandBackend as setup, sync, phone } from '../helpers/command-backend.ts';
+import { CLOUD, CLOUD_KEY, COMMAND_ATTEMPT as ATTEMPT, MINI, MINI_KEY, OWNER_KEY as OWNER, PHONE_TOKEN as TOKEN, setupCommandBackend as setup, sync, phone } from '../helpers/command-backend.ts';
 
 const relay = load('relay');
 const machinesModule = load('machines');

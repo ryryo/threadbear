@@ -624,18 +624,6 @@ test('Devin and OpenCode model probes get a longer outer deadline than other ACP
   assert.equal(grok.modelListTimeoutMs, undefined);
 });
 
-test('Devin keeps a Full access coordinator in Ask mode', async () => {
-  const r = rig({
-    agent: ACP_AGENTS.devin,
-    env: { FAKE_ACP_NAME: 'Devin' },
-    mode: 'full',
-    opts: { coordinator: { role: 'coordinator', checkTool: () => undefined } },
-  });
-  r.start();
-  await until(() => r.outputs.some((o) => o.kind === 'session'));
-  assert.deepEqual(r.log().flatMap((entry) => entry.set ? [entry.set] : []), [{ mode: 'ask' }]);
-});
-
 test('Devin does not start an Ask thread if it cannot switch off Code mode', async () => {
   const r = rig({ agent: ACP_AGENTS.devin, env: { FAKE_ACP_NAME: 'Devin', FAKE_ACP_NO_SET_MODE: '1' } });
   r.start();

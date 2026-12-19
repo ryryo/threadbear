@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Runner } from '../runner.ts';
-import type { ThreadRecord } from '../store.ts';
+import { retiredHelper, type ThreadRecord } from '../store.ts';
 import type { PersonalMemory, MemoryNote } from './ported/personal-memory.js';
 import type { Bot, BotCreationSettings, BotRepository, Conversation, InitialModelReceipt, InitialModelRequest, InitialModelTarget, ReservedBotCreation } from './repository.ts';
 import { ScopedMemory } from './scoped-memory.ts';
@@ -236,7 +236,7 @@ export class BotConversations {
     const { repo, runner } = this;
     runner.checkAccepting();
     const state = runner.threads.get(threadId);
-    if (!state || state.rt.deleted || state.rec.copied || state.rec.coordinatorHelperFor ||
+    if (!state || state.rt.deleted || state.rec.copied || retiredHelper(state.rec) ||
         this.canModify?.() === false || this.mayAttach?.(threadId) === false) {
       throw new Error('Only an owned local Thread can be attached.');
     }

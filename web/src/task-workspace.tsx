@@ -171,6 +171,7 @@ type ListProps = Runner & {
 // otherwise. A row with subtasks folds them, with a count, and opens them in
 // place; agent subtasks nobody has touched for two weeks sink into one dim line.
 function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView, projects, selected, select }: ListProps) {
+  const translate = useMessages();
   const { ticks, sending, problem, setProblem, tick } = useTicks(token, runnerId);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -197,7 +198,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
       secondary.push(workspaceGroup(t, line.status));
       if (note) secondary.push(t.by && t.by !== 'you' ? `Why: ${note.replace(/^Why:\s*/, '')}` : note);
     } else {
-      secondary.push(labels(t, projects));
+      secondary.push(labels(t, projects, translate));
       if (!byStatus) secondary.push(workspaceGroup(t, line.status));
       const parent = parentOf(t);
       if (parent) secondary.push(`Subtask of ${parent.title}`);
