@@ -198,7 +198,12 @@ pub struct ProviderInfo {
     pub auto_mode: Option<String>,
     #[serde(deserialize_with = "crate::wire::field")]
     pub rewind: Option<bool>,
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub auto_model: Option<bool>,
 }
+
+/// Reserved model id meaning per-turn automatic model & effort selection.
+pub const AUTO_MODEL_ID: &str = "auto";
 
 /// A runner's logins (RunnerLogins), filled from its `hello`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -276,6 +281,13 @@ impl RunnerLogins {
         self.provider(id)
             .and_then(|p| p.rewind)
             .unwrap_or_else(|| crate::composer::can_rewind(id))
+    }
+
+    /// Whether the runner advertises the reserved "auto" model id for this provider.
+    pub fn supports_auto_model(&self, id: &str) -> bool {
+        self.provider(id)
+            .and_then(|p| p.auto_model)
+            .unwrap_or(false)
     }
 
     pub fn effort_levels(
@@ -566,6 +578,7 @@ pub fn resolved_model<'a>(ids: &[Option<&'a str>]) -> Option<&'a str> {
 pub fn model_title_with(id: Option<&str>, choices: &[ModelChoice]) -> String {
     match id.filter(|s| !s.is_empty()) {
         None => "Default".to_owned(),
+        Some(id) if id == AUTO_MODEL_ID => "Auto".to_owned(),
         Some(id) => {
             choice_for(id, choices).map_or_else(|| model_title(Some(id)), |c| c.title.clone())
         }
@@ -861,12 +874,30 @@ impl<'a> ChipSettings<'a> {
         crate::new_thread::chip_badge(self.logins.account(&self.account))
     }
 
+    pub fn is_auto_model(&self) -> bool {
+        self.effective_model().as_deref() == Some(AUTO_MODEL_ID)
+    }
+
     pub fn model_chip_title(&self) -> String {
-        let rest = chip_title(
-            self.effective_model().as_deref(),
-            self.effective_effort().as_deref(),
-            self.choices(),
-        );
+        let rest = if self.is_auto_model() {
+            let active = (!self.is_new)
+                .then_some(self.model_in_use.as_deref())
+                .flatten()
+                .filter(|m| !m.is_empty() && *m != AUTO_MODEL_ID);
+            match active {
+                Some(model) => format!(
+                    "Auto ({})",
+                    chip_title(Some(model), self.effort_in_use.as_deref(), self.choices())
+                ),
+                None => "Auto".to_owned(),
+            }
+        } else {
+            chip_title(
+                self.effective_model().as_deref(),
+                self.effective_effort().as_deref(),
+                self.choices(),
+            )
+        };
         match self.owner().filter(|o| !o.is_empty()) {
             Some(owner) => format!("{owner} · {rest}"),
             None => rest,
@@ -885,6 +916,22 @@ impl<'a> ChipSettings<'a> {
                     .account(&self.account)
                     .map_or_else(|| self.account.clone(), |a| a.name())
             ));
+        }
+        if self.is_auto_model() {
+            parts.push("Auto (picks model and effort for each turn)".to_owned());
+            if !self.is_new {
+                if let Some(active) = self
+                    .model_in_use
+                    .as_deref()
+                    .filter(|m| !m.is_empty() && *m != AUTO_MODEL_ID)
+                {
+                    parts.push(format!(
+                        "last turn: {}",
+                        chip_title(Some(active), self.effort_in_use.as_deref(), self.choices())
+                    ));
+                }
+            }
+            return parts.join(", ");
         }
         if let Some(model) = &self.model {
             parts.push(model.clone());
@@ -966,13 +1013,18 @@ impl<'a> ChipSettings<'a> {
                 .map(str::to_owned)
                 .or_else(|| account.and_then(|a| a.default_model.clone()))
         };
-        picker_rows(
+        let selected = if own { self.effective_model() } else { None };
+        let mut rows = picker_rows(
             choices,
             default.as_deref(),
-            if own { self.effective_model() } else { None }.as_deref(),
+            selected.as_deref(),
             query,
             provider,
-        )
+        );
+        if self.logins.supports_auto_model(provider) {
+            prepend_auto_row(&mut rows, selected.as_deref(), query);
+        }
+        rows
     }
 
     /// Whether pools are in use and at least one login isn't in any pool.
@@ -1000,7 +1052,7 @@ impl<'a> ChipSettings<'a> {
             .find(|a| !a.models.is_empty())
             .or(logins.first())
             .copied();
-        if own {
+        let (mut rows, selected) = if own {
             let choices = if self.choices().is_empty() {
                 listing.map_or(&[][..], |a| a.models.as_slice())
             } else {
@@ -1011,13 +1063,14 @@ impl<'a> ChipSettings<'a> {
                 .or_else(|| listing.and_then(|a| a.default_model.clone()));
             let chosen =
                 resolved_model(&[self.model.as_deref(), default.as_deref()]).map(str::to_owned);
-            picker_rows(
+            let rows = picker_rows(
                 choices,
                 default.as_deref(),
                 chosen.as_deref(),
                 query,
                 provider,
-            )
+            );
+            (rows, chosen)
         } else {
             let default = self
                 .logins
@@ -1025,14 +1078,19 @@ impl<'a> ChipSettings<'a> {
                 .model_for(provider)
                 .map(str::to_owned)
                 .or_else(|| listing.and_then(|a| a.default_model.clone()));
-            picker_rows(
+            let rows = picker_rows(
                 listing.map_or(&[][..], |a| a.models.as_slice()),
                 default.as_deref(),
                 None,
                 query,
                 provider,
-            )
+            );
+            (rows, None)
+        };
+        if self.logins.supports_auto_model(provider) {
+            prepend_auto_row(&mut rows, selected.as_deref(), query);
         }
+        rows
     }
 
     fn pool_provider_rows(&self, shown: &Pool, provider: &str, query: &str) -> Vec<PickerRow> {
@@ -1370,6 +1428,9 @@ impl<'a> ChipSettings<'a> {
     }
 
     pub fn effort_levels(&self) -> Vec<String> {
+        if self.is_auto_model() {
+            return Vec::new();
+        }
         self.logins.effort_levels(
             self.effective_model().as_deref(),
             self.choices(),
@@ -1391,6 +1452,31 @@ impl<'a> ChipSettings<'a> {
 
     pub fn persistent_on(&self) -> bool {
         self.effective_effort().as_deref() == Some(PERSISTENT_EFFORT)
+    }
+}
+
+/// Prepends the synthetic "Auto" row to a supported provider's picker rows,
+/// matching the search query when one is active.
+fn prepend_auto_row(rows: &mut Vec<PickerRow>, selected: Option<&str>, query: &str) {
+    let auto = PickerRow {
+        id: AUTO_MODEL_ID.to_owned(),
+        title: "Auto".to_owned(),
+        subtitle: Some("Picks the model and effort for each turn".to_owned()),
+        is_default: false,
+        is_selected: selected == Some(AUTO_MODEL_ID),
+        is_older: false,
+    };
+    let needle = query.trim().to_lowercase();
+    let matches = needle.is_empty()
+        || auto.title.to_lowercase().contains(&needle)
+        || auto.id.contains(&needle)
+        || auto
+            .subtitle
+            .as_deref()
+            .is_some_and(|s| s.to_lowercase().contains(&needle));
+    rows.retain(|r| r.id != AUTO_MODEL_ID);
+    if matches {
+        rows.insert(0, auto);
     }
 }
 
@@ -2699,5 +2785,74 @@ mod tests {
             latest_codex_sol(&fallback).map(|c| c.id.as_str()),
             Some("codex-latest")
         );
+    }
+
+    #[test]
+    fn auto_model_row_chip_and_effort_behaviour() {
+        let mut logins = RunnerLogins::default();
+        logins.providers.push(ProviderInfo {
+            id: "codex".into(),
+            name: Some("Codex".into()),
+            auto_model: Some(true),
+            ..Default::default()
+        });
+        logins.providers.push(ProviderInfo {
+            id: "devin".into(),
+            name: Some("Devin".into()),
+            auto_model: Some(false),
+            ..Default::default()
+        });
+        logins.accounts.push(Account {
+            id: "codex-main".into(),
+            provider: "codex".into(),
+            models: vec![ModelChoice {
+                id: "gpt-6-luna".into(),
+                model: "gpt-6-luna".into(),
+                title: "GPT-6-Luna".into(),
+                effort_levels: vec!["low".into(), "medium".into(), "high".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        logins.accounts.push(Account {
+            id: "devin-main".into(),
+            provider: "devin".into(),
+            models: vec![ModelChoice {
+                id: "swe-2-1-medium".into(),
+                model: "swe-2-1-medium".into(),
+                title: "SWE-2.1 Medium".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let mut chip = ChipSettings {
+            logins: &logins,
+            account: "codex-main".into(),
+            provider: "codex".into(),
+            pool_id: None,
+            model: Some("auto".into()),
+            model_in_use: None,
+            effort: None,
+            effort_in_use: None,
+            permission_mode: "full".into(),
+            cwd: "/tmp".into(),
+            is_new: false,
+        };
+        assert!(chip.is_auto_model());
+        assert_eq!(chip.model_chip_title(), "Auto");
+        assert!(chip.effort_levels().is_empty());
+
+        chip.model_in_use = Some("gpt-6-luna".into());
+        chip.effort_in_use = Some("low".into());
+        assert_eq!(chip.model_chip_title(), "Auto (GPT-6-Luna · Low)");
+        assert!(chip.model_chip_help().contains("Auto"));
+
+        let codex_rows = chip.rows("codex", "");
+        assert_eq!(codex_rows.first().map(|r| r.id.as_str()), Some("auto"));
+        assert!(codex_rows[0].is_selected);
+
+        let devin_rows = chip.rows("devin", "");
+        assert!(devin_rows.iter().all(|r| r.id != "auto"));
     }
 }

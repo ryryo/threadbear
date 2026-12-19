@@ -205,6 +205,46 @@ pub fn default_small_job_providers(pool_providers: &[String]) -> Vec<String> {
     out
 }
 
+/// Auto model routing settings (`Settings.autoModel`), powered by Gemini Decision 2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoModelSettings {
+    pub has_key: bool,
+    pub key_source: Option<String>,
+    pub key_hint: Option<String>,
+    pub mode: String,
+    pub api_tier: String,
+    pub preset: String,
+}
+
+impl AutoModelSettings {
+    fn decode(v: &Value) -> Option<AutoModelSettings> {
+        let obj = v.as_object()?;
+        let str_or = |k: &str, def: &str| {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(def)
+                .to_owned()
+        };
+        Some(AutoModelSettings {
+            has_key: obj.get("hasKey").and_then(Value::as_bool).unwrap_or(false),
+            key_source: obj
+                .get("keySource")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            key_hint: obj
+                .get("keyHint")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            mode: str_or("mode", "per_turn"),
+            api_tier: str_or("apiTier", "free"),
+            preset: str_or("preset", "balanced"),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunnerSettings {
     pub default_cwd: String,
@@ -265,6 +305,8 @@ pub struct RunnerSettings {
     pub providers_supported: bool,
     /// Folders whose thread text is never sent, as written ("~/" kept).
     pub private_folders: Vec<String>,
+    /// Auto model routing settings (Gemini Decision 2). None from an older runner.
+    pub auto_model: Option<AutoModelSettings>,
     /// Every experiment there is, oldest first.
     pub experiments: Vec<Experiment>,
 }
@@ -355,6 +397,7 @@ impl RunnerSettings {
                 .flatten()
                 .filter_map(|f| f.as_str().map(str::to_owned))
                 .collect(),
+            auto_model: AutoModelSettings::decode(&v["autoModel"]),
             experiments: v["experiments"]
                 .as_array()
                 .into_iter()
@@ -1598,5 +1641,36 @@ mod tests {
             Some("The runner didn't answer settings.update")
         );
         assert_eq!(state.experiment_on("coordinators"), Some(true));
+    }
+
+    #[test]
+    fn auto_model_settings_decode_and_optimistic_merge() {
+        let mut base = sample_settings(true, true, true);
+        base["autoModel"] = json!({
+            "hasKey": true,
+            "keySource": "file",
+            "keyHint": "••••3a9F",
+            "mode": "per_turn",
+            "apiTier": "free",
+            "preset": "balanced"
+        });
+        let decoded = RunnerSettings::decode(&base);
+        let auto = decoded.auto_model.expect("autoModel decoded");
+        assert!(auto.has_key);
+        assert_eq!(auto.key_source.as_deref(), Some("file"));
+        assert_eq!(auto.key_hint.as_deref(), Some("••••3a9F"));
+        assert_eq!(auto.mode, "per_turn");
+        assert_eq!(auto.api_tier, "free");
+        assert_eq!(auto.preset, "balanced");
+
+        let mut state = RunnerSettingsState::default();
+        let tok = state.begin_get();
+        state.on_get_ok(tok, base);
+        let _ = state.queue_update(json!({ "autoModel": { "apiTier": "paid" } }));
+        let shown = RunnerSettings::decode(state.displayed().expect("displayed"));
+        let shown_auto = shown.auto_model.expect("autoModel after optimistic merge");
+        assert_eq!(shown_auto.api_tier, "paid");
+        assert_eq!(shown_auto.mode, "per_turn");
+        assert!(shown_auto.has_key);
     }
 }

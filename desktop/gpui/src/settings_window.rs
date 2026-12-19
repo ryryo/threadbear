@@ -37,6 +37,7 @@ use threadbear_core::runner_settings::{
     experiment_about, BringIn, RunnerSettings, StandingInstructions,
 };
 
+mod auto_model;
 mod connectors;
 pub(crate) mod devices;
 mod keyboard;
@@ -335,6 +336,8 @@ pub(crate) struct SettingsWindow {
     plugins: plugins::PluginsDraft,
     /// Pull requests' two repo boxes (`settings_window/pr_repos.rs`).
     pr_repos: pr_repos::PrReposDraft,
+    /// Auto model routing Gemini API key input and status (`settings_window/auto_model.rs`).
+    auto_model: auto_model::AutoModelDraft,
     /// Phone & browser's list and pairing (`settings_window/devices.rs`).
     devices: devices::DevicesDraft,
     /// Keyboard's search and the key being listened for (`settings_window/keyboard.rs`).
@@ -717,6 +720,7 @@ impl SettingsWindow {
             pools: Default::default(),
             plugins: Default::default(),
             pr_repos: Default::default(),
+            auto_model: Default::default(),
             devices: Default::default(),
             keyboard: Default::default(),
             search,
@@ -2648,6 +2652,7 @@ impl SettingsWindow {
     fn render_models(
         &mut self,
         settings: Option<&RunnerSettings>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(settings) = settings else {
@@ -2656,6 +2661,9 @@ impl SettingsWindow {
         let mut sections = Vec::new();
         if let Some(small_jobs) = self.small_jobs_section(settings, None, cx) {
             sections.push(small_jobs);
+        }
+        if let Some(auto_model) = self.auto_model_section(settings, None, window, cx) {
+            sections.push(auto_model);
         }
         sections.push(self.private_folders_section(settings, None, cx));
         sections
@@ -3611,7 +3619,7 @@ impl Render for SettingsWindow {
                 Tab::Keyboard => Vec::new(),
                 Tab::Instructions => self.render_instructions(window, cx),
                 Tab::CodeReview => self.render_code_review(settings.as_ref(), cx),
-                Tab::Models => self.render_models(settings.as_ref(), cx),
+                Tab::Models => self.render_models(settings.as_ref(), window, cx),
                 Tab::Pools => self.render_pools(window, cx),
                 Tab::Plugins => self.render_plugins(window, cx),
                 Tab::Connectors => self.render_connectors(cx),

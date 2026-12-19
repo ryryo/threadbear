@@ -21,7 +21,7 @@ import { bytesWords, statsFresh, isOnline, matchesSchedule, runnersShown, runner
 import { type Row } from './sidebar';
 import { showsWorking } from './sections';
 import * as Icon from './icons';
-import { defaultRunner, effortTitle, efforts, keeps, models as modelsOn, type AccountModels } from './new-thread-choices';
+import { choiceValue, defaultRunner, effortTitle, efforts, keeps, models as modelsOn, type AccountModels } from './new-thread-choices';
 
 export function useTheme(): [Theme, (t: Theme) => void] {
   const [theme, set] = useState(readTheme);
@@ -722,8 +722,9 @@ export function NewThread({ token }: { token: string }) {
   const [text, setText] = useState('');
   const [runnerId, setRunnerId] = useState('');
   const accounts = useLiveQuery(api.phone.accounts, { token }) as AccountModels[] | undefined;
-  // '' is the runner's own default for both.
-  const [modelId, setModelId] = useState('');
+  // '' is the runner's own default for both. The model state is the row's
+  // select value, not always its id: Auto has one per provider.
+  const [modelKey, setModelKey] = useState('');
   const [effort, setEffort] = useState('');
   // The text stays until the runner has made the thread, so a failure keeps it.
   const cmd = useCommand(token);
@@ -747,13 +748,15 @@ export function NewThread({ token }: { token: string }) {
     const fallback = defaultRunner(runners ?? [], (r) => isOnline(r, at))?.runnerId;
     const modelsFor = (id: string) => modelsOn(accounts ?? [], id || fallback);
     const models = modelsFor(sentRunner);
-    const model = models.find((m) => m.id === modelId);
+    const model = models.find((m) => choiceValue(m) === modelKey);
     // A model this runner has no login for, or an effort the model doesn't offer: back to the default.
-    const sentModel = model ? modelId : '';
+    const sentModel = model ? model.id : '';
+    const sentModelKey = model ? choiceValue(model) : '';
+    const sentAccount = model?.accountId ?? '';
     const sentEffort = models.length && keeps(effort, model) ? effort : '';
-    return { online, sentRunner, modelsFor, models, model, sentModel, sentEffort };
+    return { online, sentRunner, modelsFor, models, model, sentModel, sentModelKey, sentAccount, sentEffort };
   };
-  const { online, sentRunner, modelsFor, models, model, sentModel, sentEffort } = choicesAt(Math.max(clock, refreshed, Date.now()));
+  const { online, sentRunner, modelsFor, models, model, sentModelKey, sentEffort } = choicesAt(Math.max(clock, refreshed, Date.now()));
   // A model no login on any runner offers any more is dropped, not kept to
   // come back by itself. Never by which runner it would land on: that turns
   // on heartbeats, and a tab left in the background holds stale ones, which
@@ -762,22 +765,22 @@ export function NewThread({ token }: { token: string }) {
   // show what a send carries), and changing runner or model drops them.
   // Set while rendering, once the logins are in; it only clears, so it
   // settles in one more render.
-  if (accounts !== undefined && modelId && !modelsOn(accounts).some((m) => m.id === modelId)) setModelId('');
+  if (accounts !== undefined && modelKey && !modelsOn(accounts).some((m) => choiceValue(m) === modelKey)) setModelKey('');
   // A pick that the new runner or model can't take is dropped, not kept
   // hidden to come back when Mike switches back.
   const pickRunner = (id: string) => {
     const next = modelsFor(id);
-    const m = next.find((x) => x.id === modelId);
+    const m = next.find((x) => choiceValue(x) === modelKey);
     setRunnerId(id);
-    if (!m) setModelId('');
+    if (!m) setModelKey('');
     if (!next.length || !keeps(effort, m)) setEffort('');
   };
   // Picking a model or effort keeps the runner shown, so a picked runner
   // that went to sleep doesn't come back under it.
   const pickModel = (id: string) => {
     setRunnerId(sentRunner);
-    setModelId(id);
-    if (!keeps(effort, models.find((x) => x.id === id))) setEffort('');
+    setModelKey(id);
+    if (!keeps(effort, models.find((x) => choiceValue(x) === id))) setEffort('');
   };
   const submit = async () => {
     const body = text.trim();
@@ -786,11 +789,11 @@ export function NewThread({ token }: { token: string }) {
     // went quiet. If that changed what the selects show, show it and send
     // nothing, so a thread never starts on choices Mike didn't see.
     const sent = choicesAt(Date.now());
-    if (sent.sentRunner !== sentRunner || sent.sentModel !== sentModel || sent.sentEffort !== sentEffort) {
+    if (sent.sentRunner !== sentRunner || sent.sentModelKey !== sentModelKey || sent.sentEffort !== sentEffort) {
       refresh(Date.now());
       return;
     }
-    await cmd.run(() => create({ token, text: body, ...(sent.sentRunner ? { runnerId: sent.sentRunner } : {}), ...(sent.sentModel ? { model: sent.sentModel } : {}), ...(sent.sentEffort ? { effort: sent.sentEffort } : {}) }), undefined);
+    await cmd.run(() => create({ token, text: body, ...(sent.sentRunner ? { runnerId: sent.sentRunner } : {}), ...(sent.sentModel ? { model: sent.sentModel } : {}), ...(sent.sentAccount ? { accountId: sent.sentAccount } : {}), ...(sent.sentEffort ? { effort: sent.sentEffort } : {}) }), undefined);
   };
   return (
     <div className="page">
@@ -841,18 +844,22 @@ export function NewThread({ token }: { token: string }) {
               ) : null}
               {models.length ? (
                 <>
-                  <select value={sentModel} disabled={cmd.busy} onChange={(e) => pickModel(e.target.value)} aria-label={translate(msg("Model"))} title={translate(msg("Which model it uses"))}>
+                  <select value={sentModelKey} disabled={cmd.busy} onChange={(e) => pickModel(e.target.value)} aria-label={translate(msg("Model"))} title={translate(msg("Which model it uses"))}>
                     <option value=""><T>Default model</T></option>
                     {models.map((m) => (
-                      <option key={m.id} value={m.id}>
+                      <option key={choiceValue(m)} value={choiceValue(m)}>
                         {m.title}
                       </option>
                     ))}
                   </select>
-                  {efforts(model).length ? (
+                  {model?.id === 'auto' ? (
+                    <select value="" disabled aria-label={translate(msg("Effort"))} title={translate(msg("How hard it thinks"))}>
+                      <option value="">{model.title.split(' · ')[0]}</option>
+                    </select>
+                  ) : efforts(model).length ? (
                     <select value={sentEffort} disabled={cmd.busy} onChange={(e) => {
                         setRunnerId(sentRunner);
-                        setModelId(sentModel);
+                        setModelKey(sentModelKey);
                         setEffort(e.target.value);
                       }} aria-label={translate(msg("Effort"))} title={translate(msg("How hard it thinks"))}>
                       <option value=""><T>Default effort</T></option>

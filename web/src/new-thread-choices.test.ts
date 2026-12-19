@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultRunner, effortTitle, efforts, keeps, models, type AccountModels } from './new-thread-choices.ts';
+import { choiceValue, defaultRunner, effortTitle, efforts, keeps, models, type AccountModels } from './new-thread-choices.ts';
 
 const opus = { id: 'opus', title: 'Opus', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const gpt = { id: 'gpt', title: 'GPT', effortLevels: ['low', 'medium', 'high', 'ultra'] };
@@ -19,6 +19,31 @@ test('models: Claude first, each once, only the runner’s own logins', () => {
 
 test('models: an account from before API 20 has none, not a broken list', () => {
   assert.deepEqual(models([{ runnerId: 'a', provider: 'claude' }], 'a'), []);
+});
+
+
+test('models: Auto once for each provider that can route it, with that provider’s login', () => {
+  const list = models([
+    { runnerId: 'a', id: 'claude-main', provider: 'claude', models: [opus] },
+    { runnerId: 'a', id: 'codex-main', provider: 'codex', models: [gpt] },
+    { runnerId: 'a', id: 'antigravity-main', provider: 'antigravity', models: [{ id: 'gemini-4-neon', title: 'Gemini Neon' }] },
+    { runnerId: 'a', id: 'claude-1', provider: 'claude', models: [{ id: 'haiku', title: 'Haiku' }] },
+    { runnerId: 'a', id: 'cursor-main', provider: 'cursor', models: [{ id: 'cursor-fast', title: 'Cursor Fast' }] },
+  ], 'a');
+  const autos = list.filter((m) => m.id === 'auto');
+  assert.deepEqual(autos.map((m) => [m.title, m.provider, m.accountId, choiceValue(m)]), [
+    ['Auto · Claude', 'claude', 'claude-main', 'auto:claude'],
+    ['Auto · Codex', 'codex', 'codex-main', 'auto:codex'],
+    ['Auto · Gemini', 'antigravity', 'antigravity-main', 'auto:antigravity'],
+  ]);
+  assert.deepEqual(list.map((m) => choiceValue(m)), ['auto:claude', 'opus', 'haiku', 'auto:codex', 'gpt', 'auto:antigravity', 'gemini-4-neon', 'cursor-fast']);
+  assert.deepEqual(efforts(autos[0]), []);
+  assert.equal(keeps('high', autos[0]), false);
+});
+
+test('models: a CLI model called auto is left out; the synthetic row stands for it', () => {
+  const list = models([{ runnerId: 'a', id: 'claude-main', provider: 'claude', models: [{ id: 'auto', title: 'Not the router' }, opus] }], 'a');
+  assert.deepEqual(list.map((m) => [m.id, choiceValue(m)]), [['auto', 'auto:claude'], ['opus', 'opus']]);
 });
 
 test('efforts follow the model, Claude’s levels with none picked', () => {

@@ -1,13 +1,15 @@
 // The new thread page's model and effort pickers, from the mirrored
 // accounts (phone:accounts, API 20): the iPhone's NewThreadChoices, ported.
 // Naming a model is enough for the runner to pick a login of its provider
-// with room (runner.ts, pickForNew), so there's no login picker.
+// with room (runner.ts, pickForNew), so there's no login picker. Auto is the
+// exception: its row carries a login so the provider survives the create call.
 
-export type ModelChoice = { id: string; title: string; effortLevels?: string[]; defaultEffort?: string; provider?: string };
-export type AccountModels = { runnerId?: string; provider?: string; models?: ModelChoice[] };
+export type ModelChoice = { id: string; title: string; effortLevels?: string[]; defaultEffort?: string; provider?: string; accountId?: string; value?: string };
+export type AccountModels = { runnerId?: string; id?: string; provider?: string; models?: ModelChoice[] };
 export type RunnerPick = { runnerId: string; placed?: boolean; main?: boolean; draining?: boolean };
 
 const ORDER = ['claude', 'codex'];
+const AUTO_PROVIDER_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini' };
 const ALL = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const CLAUDE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TITLES: Record<string, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
@@ -33,16 +35,35 @@ export function models(accounts: AccountModels[], runnerId?: string): ModelChoic
   };
   const sorted = mine.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a.provider) - rank(y.a.provider) || x.i - y.i);
   const seen = new Set<string>();
+  const autoSeen = new Set<string>();
   const out: ModelChoice[] = [];
   for (const { a } of sorted) {
+    const provider = a.provider ?? 'claude';
+    // Auto is synthetic, one per provider, because the same reserved model id
+    // means a different provider's router on each row. Naming the account makes
+    // the provider survive phone:create, whose provider field only goes with a pool.
+    const autoName = AUTO_PROVIDER_NAMES[provider];
+    if (autoName && !autoSeen.has(provider) && typeof a.id === 'string' && a.id && Array.isArray(a.models)) {
+      autoSeen.add(provider);
+      out.push({ id: 'auto', value: `auto:${provider}`, title: `Auto · ${autoName}`, provider, accountId: a.id, effortLevels: [] });
+    }
     for (const m of Array.isArray(a.models) ? a.models : []) {
       // '' is the page's Default, so a row with no id can't stand for a model.
-      if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id || seen.has(m.id)) continue;
+      // The reserved id is the synthetic row above, never a model of the CLI's own.
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id || m.id === 'auto' || seen.has(m.id)) continue;
       seen.add(m.id);
-      out.push({ ...m, title: typeof m.title === 'string' && m.title ? m.title : m.id, provider: a.provider ?? 'claude' });
+      const choice = { ...m, title: typeof m.title === 'string' && m.title ? m.title : m.id, provider, value: m.id };
+      delete choice.accountId;
+      out.push(choice);
     }
   }
   return out;
+}
+
+// The select value that identifies one row: usually the model id, but Auto's
+// is per provider because every provider uses the same reserved id.
+export function choiceValue(model: ModelChoice): string {
+  return model.value ?? model.id;
 }
 
 // The efforts a model offers. With none picked, Claude's levels (the
@@ -52,6 +73,8 @@ export function models(accounts: AccountModels[], runnerId?: string): ModelChoic
 // have no effort, so none.
 export function efforts(model?: ModelChoice): string[] {
   if (!model) return CLAUDE_LEVELS;
+  // Auto chooses the effort as well as the model.
+  if (model.id === 'auto') return [];
   const levels = Array.isArray(model.effortLevels) ? model.effortLevels.filter((l) => ALL.includes(l)) : [];
   if (levels.length) return levels;
   return (model.provider ?? 'claude') === 'claude' ? CLAUDE_LEVELS : [];

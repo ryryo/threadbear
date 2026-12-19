@@ -144,6 +144,11 @@ impl SettingsWindow {
             if s.pool_supported && rules::matches_section(SettingsSection::SmallJobs, query, &[]) {
                 titles.push(SettingsSection::SmallJobs.title().to_owned());
             }
+            if s.auto_model.is_some()
+                && rules::matches_section(SettingsSection::AutoModel, query, &[])
+            {
+                titles.push(SettingsSection::AutoModel.title().to_owned());
+            }
             if self.private_folders_matches(query, s) {
                 titles.push(SettingsSection::PrivateFolders.title().to_owned());
             }
@@ -328,6 +333,15 @@ impl SettingsWindow {
             }
             if s.pool_supported && rules::matches_section(SettingsSection::SmallJobs, query, &[]) {
                 if let Some(sec) = self.small_jobs_section(s, Some(self.crumb(Tab::Models, cx)), cx)
+                {
+                    out.push(sec);
+                }
+            }
+            if s.auto_model.is_some()
+                && rules::matches_section(SettingsSection::AutoModel, query, &[])
+            {
+                if let Some(sec) =
+                    self.auto_model_section(s, Some(self.crumb(Tab::Models, cx)), window, cx)
                 {
                     out.push(sec);
                 }
