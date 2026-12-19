@@ -31,6 +31,7 @@
 // has.
 //
 //   node scripts/lint-split.mjs .              the whole lint, in chunks
+//   node scripts/lint-split.mjs . --quiet      the same, with eslint flags for every chunk
 //   node scripts/lint-split.mjs <files...>     one pass over the files given
 import fs from 'node:fs';
 import path from 'node:path';
@@ -56,15 +57,19 @@ function run(args) {
 }
 
 const targets = process.argv.slice(2);
-if (targets.length === 1 && targets[0] === '.') {
+if (targets[0] === '.') {
+  // eslint flags after the `.` (npm run lint -- --quiet, --fix) go to
+  // every chunk; dropping out to one eslint over `.` here would be the
+  // out-of-memory this file exists to avoid.
+  const extra = targets.slice(1);
   const chunks = CHUNKS.filter((dir) => fs.existsSync(path.join(root, dir)));
   const failed = [];
   for (const dir of chunks) {
-    if (run([dir]) !== 0) failed.push(dir);
+    if (run([dir, ...extra]) !== 0) failed.push(dir);
   }
   // Everything the chunks don't cover, so the union is the whole tree.
   const ignores = chunks.flatMap((dir) => ['--ignore-pattern', `${dir}/**`]);
-  if (run(['.', ...ignores]) !== 0) failed.push('(everything else)');
+  if (run(['.', ...ignores, ...extra]) !== 0) failed.push('(everything else)');
   if (failed.length) {
     console.error(`\nlint-split: problems in ${failed.join(', ')}`);
     process.exit(1);
