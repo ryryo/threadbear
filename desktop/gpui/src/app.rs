@@ -975,14 +975,6 @@ impl Threadbear {
         if self.shows_home && self.projects.open.is_none() {
             return;
         }
-        if self
-            .projects
-            .open
-            .as_deref()
-            .is_some_and(|project| self.coordinator_for_project(project).is_none())
-        {
-            return;
-        }
         let Some(thread) = self.pane_thread() else {
             return;
         };

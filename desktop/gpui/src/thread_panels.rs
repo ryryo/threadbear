@@ -821,9 +821,6 @@ impl Threadbear {
 
     pub(crate) fn pane_owner(&self, context: &MainContext) -> PaneOwner {
         if let Some(project) = &context.project {
-            if let Some(coordinator) = self.coordinator_for_project(project) {
-                return PaneOwner::Thread(coordinator.thread_id.clone());
-            }
             return PaneOwner::Page(MainContext {
                 thread: None,
                 project: Some(project.clone()),

@@ -1219,7 +1219,6 @@ impl Threadbear {
                 .is_some_and(|privacy| privacy.moving.is_some())
             && self.client.connected_session().is_some()
             && !self.has_thread_panel(thread, cx)
-            && self.coordinator_project_for_thread(thread).is_none()
             && self
                 .threads
                 .get(thread)

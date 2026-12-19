@@ -1100,7 +1100,7 @@ pub(crate) fn row_pieces(
                 }
                 kind => out.push(RowPiece::Chip(kind)),
             },
-            Piece::Picture(_) => {}
+            Piece::Picture(_) | Piece::PageComment(_) => {}
         }
     }
     out.iter()
@@ -1191,9 +1191,10 @@ fn row_chip(
         ChipKind::Pr { url, .. } => (pr_colour(url, cx), SLOWER, url.clone()),
         ChipKind::Thread { id, .. } => (style::secondary_label(cx), QUICK, format!("thread:{id}")),
         ChipKind::Card { url, .. } => (style::secondary_label(cx), SLOWER, url.clone()),
-        ChipKind::Picture(_) | ChipKind::Task { .. } | ChipKind::File { .. } => {
-            return div().child(name).into_any_element()
-        }
+        ChipKind::Picture(_)
+        | ChipKind::Task { .. }
+        | ChipKind::File { .. }
+        | ChipKind::PageComment(_) => return div().child(name).into_any_element(),
     };
     let shown = card_shown(&key, delay)
         .then(|| match &kind {
