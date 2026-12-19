@@ -241,6 +241,9 @@ export class CallerGate {
     // alone, from Settings: a thread on Full could otherwise switch it off
     // for every thread, and one an email reached would ask to.
     if (method === 'settings.update' && p.outsideHold !== undefined) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_HOLD_SETTING_REFUSED);
+    if (method === 'settings.setGeminiKey' || method === 'settings.testGeminiKey') {
+      throw new RpcError(ErrorCode.notAllowed, "The Gemini API key for Auto model routing is the user's to manage from Settings > Models in the app.");
+    }
     if (method === 'runner.reinstall') throw new RpcError(ErrorCode.notAllowed, "Reinstalling the runner stops every thread's turn, so it's the user's to do: Reinstall now in the app's Updates panel.");
     // A year-long token changes which Claude account a login (on any of
     // the user's runners) runs as: a thread could approve the page with an

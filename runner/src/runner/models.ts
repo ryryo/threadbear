@@ -2,7 +2,7 @@
 // Split out of runner.ts (24 Nov 2026) so its parts under runner/ can use them
 // without importing runner.ts back (mikecann-lint's no-import-cycle).
 import type { Account, EffortLevel, ModelChoice, Provider, UsageWindow } from '../protocol.ts';
-import { ErrorCode, RpcError } from '../protocol.ts';
+import { ErrorCode, isAutoModel, RpcError } from '../protocol.ts';
 import { stripModelSuffix } from '../accounts.ts';
 import { MIN_ROOM_PERCENT } from '../usage.ts';
 import { loginOk } from '../pools.ts';
@@ -142,6 +142,7 @@ export function modelLoginOk(account: Account, model: string | undefined): boole
 }
 
 export function modelTitle(account: Account, model: string): string {
+  if (isAutoModel(model)) return 'Auto';
   return modelRow(account, model)?.title ?? model;
 }
 
@@ -168,10 +169,12 @@ function idNote(id: string, title: string): string[] {
 }
 
 function catalogTitle(account: Account | undefined, id: string): string {
+  if (isAutoModel(id)) return 'Auto';
   return account ? modelTitle(account, id) : id;
 }
 
 function selectedText(account: Account | undefined, t: ThreadModelEffort): string {
+  if (isAutoModel(t.model)) return 'Auto (automatic model & effort)';
   const title = t.model ? catalogTitle(account, t.model) : 'default model';
   const effort = t.effort ? effortTitle(t.effort) : 'default effort';
   const notes = t.model ? idNote(t.model, title) : [];

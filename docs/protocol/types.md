@@ -26,6 +26,9 @@ type ProviderInfo = {
   rewind: boolean       // can go back to an earlier message
   smallJobs: boolean    // can run small jobs (titles, summaries)
   usageReadings: boolean // reports how much room a login has
+  autoModel?: boolean   // the reserved model id "auto" can be picked: Gemini
+                        // Decision 2 chooses the model and effort (claude,
+                        // codex and antigravity)
 }
 
 type Account = {
@@ -194,7 +197,11 @@ type ThreadSummary = {
                         // reaches it again (Pools, "A turn that lost the
                         // network"). since: when the line first went
   provider: Provider    // always the account's provider
-  model?: string        // undefined means the account's default
+  model?: string        // undefined means the account's default. On a provider
+                        // with ProviderInfo.autoModel, the reserved id "auto"
+                        // asks Gemini Decision 2 to choose the model and effort
+                        // each turn (or only the first, as Settings.autoModel.mode
+                        // says); what really ran is in modelInUse/effortInUse
   effort?: EffortLevel  // undefined means the model's own level
   modelInUse?: string   // full id the CLI ran the last turn on, once one has run
   effortInUse?: EffortLevel // the level the CLI reported for the last turn
@@ -850,6 +857,15 @@ type Settings = {
     privateFolders: string[] // folders (and everything under them) whose
                              // text is never sent; "~/" paths as written
     providers: Provider[] | null // the providers small jobs may use; null: the default
+  }
+  autoModel?: {
+    hasKey: boolean
+    keySource?: "file" | "env"
+    keyHint?: string      // masked suffix only, e.g. "••••3a9F"; raw key is never returned
+    mode: "per_turn" | "first_turn_only"
+    apiTier: "free" | "paid"
+    preset: "balanced" | "save_quota" | "quality_first"
+    routes?: Partial<Record<Provider, Partial<Record<"lite" | "standard" | "heavy" | "max", { model?: string; effort?: EffortLevel | null }>>>>
   }
   experiments: { id: string, name: string, does: string, on: boolean }[]
                         // every experiment there is, oldest first (always sent)

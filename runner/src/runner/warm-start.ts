@@ -20,7 +20,7 @@ import { newRuntime } from './runtime.ts';
 import { RACY_MS } from '../look-record.ts';
 import type { RunnerPart } from './part.ts';
 import type { AdapterOutput, AgentSession, QuestionAnswer, QuestionRequest, SessionSink, StartSessionOptions, ToolApprovalAnswer, ToolApprovalRequest } from '../adapters/types.ts';
-import type { EffortLevel, PermissionMode, Provider } from '../protocol.ts';
+import { isAutoModel, type EffortLevel, type PermissionMode, type Provider } from '../protocol.ts';
 
 // Unused this long, a spare is stopped: a page left open over lunch
 // shouldn't hold a CLI.
@@ -115,7 +115,7 @@ export const warmStartPart = {
     // fresh ones for a new spare.
     const build = (ids?: { id: string; sessionId: string }) => {
       const { rec, account } = this.draftRecord({ ...params, text: '' }, ids);
-      if (rec.provider !== 'claude' || rec.worktreePending || this.draining || !this.adapters[rec.provider]) return undefined;
+      if (rec.provider !== 'claude' || isAutoModel(rec.model) || rec.worktreePending || this.draining || !this.adapters[rec.provider]) return undefined;
       const st: ThreadState = { rec, rt: newRuntime(this.clock.now()) };
       return { rec, account, opts: this.sessionOptions(st, account, undefined, false).opts };
     };
