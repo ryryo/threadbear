@@ -16,6 +16,8 @@ import {
   GEMINI_KEY_FILE,
   buildDecisionInput,
   callGeminiDecisions,
+  defaultEffortTierFor,
+  effortLevelToTier,
   geminiApiKey,
   geminiKeyHint,
   isAutoModel,
@@ -53,6 +55,8 @@ import type {
 function makeAnswers(opts: {
   score?: number;
   confidence?: number;
+  reasoning?: number;
+  reasoningConfidence?: number;
   deep?: number;
   broad?: number;
   continuation?: number;
@@ -60,6 +64,7 @@ function makeAnswers(opts: {
 } = {}): DecisionAnswers {
   return {
     complexity: { score: opts.score ?? 1, confidence: opts.confidence ?? 0.9 },
+    reasoning_depth: { score: opts.reasoning ?? opts.score ?? 1, confidence: opts.reasoningConfidence ?? opts.confidence ?? 0.9 },
     needs_deep_reasoning: { noul: opts.deep ?? 0, confidence: 0.9 },
     needs_broad_context: { noul: opts.broad ?? 0, confidence: 0.9 },
     is_continuation_reply: { noul: opts.continuation ?? 0, confidence: 0.9 },
@@ -96,6 +101,14 @@ function codexCatalog(): Account {
   ]);
 }
 
+function geminiCatalog(): Account {
+  return accountFor('antigravity', [
+    row('gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high']),
+    row('gemini-4-carbon', 'Gemini 4 Carbon', ['low', 'medium', 'high']),
+    row('gemini-4-hydrogen', 'Gemini 4 Hydrogen', ['low', 'medium']),
+  ]);
+}
+
 function tmpHome(t: { after: (fn: () => void) => void }): string {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'threadbear-auto-model-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -123,6 +136,18 @@ test('auto-model public constants and provider helpers', () => {
   assert.equal(supportsAutoModel('antigravity'), true);
   assert.equal(supportsAutoModel('grok'), false);
   assert.deepEqual(DEFAULT_AUTO_MODEL_CONFIG, autoConfig('per_turn', 'free', 'balanced'));
+  assert.equal(defaultEffortTierFor('lite'), 'low');
+  assert.equal(defaultEffortTierFor('standard'), 'medium');
+  assert.equal(defaultEffortTierFor('heavy'), 'high');
+  assert.equal(defaultEffortTierFor('max'), 'max');
+  assert.equal(effortLevelToTier('low'), 'low');
+  assert.equal(effortLevelToTier('medium'), 'medium');
+  assert.equal(effortLevelToTier('high'), 'high');
+  assert.equal(effortLevelToTier('xhigh'), 'max');
+  assert.equal(effortLevelToTier('max'), 'max');
+  assert.equal(effortLevelToTier('ultra'), 'max');
+  assert.equal(effortLevelToTier('persistent'), 'max');
+  assert.equal(effortLevelToTier(undefined), undefined);
   assert.equal(GEMINI_KEY_FILE, 'gemini-api-key');
   assert.equal(GEMINI_DECISIONS_URL, 'https://generativelanguage.googleapis.com/v1beta/decisions');
 });
@@ -142,13 +167,87 @@ test('auto-model score: four tier boundaries are exact', () => {
   assert.equal(at(2.35), 'max');
 });
 
-test('auto-model score: reasoning and context boosts, clamps, and presets apply', () => {
-  assert.equal(scoreDecision(makeAnswers({ score: 1.4, deep: 0.8 })).tier, 'heavy');
-  assert.equal(scoreDecision(makeAnswers({ score: 1.2, broad: 0.8 })).tier, 'standard');
+test('auto-model score: context, architecture, clamps, and presets apply independently of reasoning depth', () => {
+  const deepButLocal = scoreDecision(makeAnswers({ score: 1.4, reasoning: 1.4, deep: 0.8, kind: 'debugging' }));
+  assert.equal(deepButLocal.tier, 'standard');
+  assert.equal(deepButLocal.effortTier, 'high');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.2, broad: 0.8 })).tier, 'heavy');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.4, kind: 'architecture' })).tier, 'heavy');
   assert.equal(scoreDecision(makeAnswers({ score: 2.9, deep: 0.8, broad: 0.8 })).effectiveScore, 3);
   assert.equal(scoreDecision(makeAnswers({ score: 0.8 }), { preset: 'save_quota' }).tier, 'lite');
   assert.equal(scoreDecision(makeAnswers({ score: 1.4 }), { preset: 'quality_first' }).tier, 'heavy');
   assert.equal(scoreDecision(makeAnswers({ score: 1.4 }), { preset: 'balanced' }).tier, 'standard');
+});
+
+test('auto-model score: reasoning depth drives effort independently of model scope', () => {
+  const shallowHard = scoreDecision(makeAnswers({ score: 2.4, reasoning: 0.2 }));
+  assert.equal(shallowHard.tier, 'max');
+  assert.equal(shallowHard.effortTier, 'high');
+  assert.equal(shallowHard.effortGuardedBy, 'tier_bounds');
+  const deepLocal = scoreDecision(makeAnswers({ score: 0.9, reasoning: 2.4 }));
+  assert.equal(deepLocal.tier, 'standard');
+  assert.equal(deepLocal.effortTier, 'high');
+  assert.equal(deepLocal.effortGuardedBy, 'tier_bounds');
+});
+
+test('auto-model score: effort tier boundaries are exact where the coherence envelope allows them', () => {
+  const at = (reasoning: number, score: number) => scoreDecision(makeAnswers({ score, reasoning })).effortTier;
+  assert.equal(at(0, 1), 'low');
+  assert.equal(at(0.69, 1), 'low');
+  assert.equal(at(0.7, 1.6), 'medium');
+  assert.equal(at(1.54, 1.6), 'medium');
+  assert.equal(at(1.55, 1.6), 'high');
+  assert.equal(at(2.34, 1.6), 'high');
+  assert.equal(at(2.35, 1.6), 'max');
+});
+
+test('auto-model score: effort continuation, low-confidence, and hysteresis guards apply on their own axis', () => {
+  const continued = scoreDecision(makeAnswers({ score: 1, reasoning: 0.1, continuation: 0.8 }), { turnIndex: 1, prevEffortTier: 'high' });
+  assert.equal(continued.effortTier, 'high');
+  assert.equal(continued.effortGuardedBy, 'continuation');
+
+  const lowConfidence = scoreDecision(makeAnswers({ score: 1, reasoning: 0.1, reasoningConfidence: 0.54 }));
+  assert.equal(lowConfidence.effortTier, 'medium');
+  assert.equal(lowConfidence.effortGuardedBy, 'low_confidence');
+  assert.equal(scoreDecision(makeAnswers({ score: 1, reasoning: 0.1, reasoningConfidence: 0.55 })).effortTier, 'low');
+
+  const down = scoreDecision(makeAnswers({ score: 1, reasoning: 0.69 }), { turnIndex: 1, prevEffortTier: 'medium' });
+  assert.equal(down.effortTier, 'medium');
+  assert.equal(down.effortGuardedBy, 'hysteresis');
+  const up = scoreDecision(makeAnswers({ score: 1, reasoning: 0.71 }), { turnIndex: 1, prevEffortTier: 'low' });
+  assert.equal(up.effortTier, 'low');
+  assert.equal(up.effortGuardedBy, 'hysteresis');
+});
+
+test('auto-model score: coherence envelope clamps effort inside each model band', () => {
+  const lite = scoreDecision(makeAnswers({ score: 0.2, reasoning: 2.4 }));
+  assert.equal(lite.tier, 'lite');
+  assert.equal(lite.effortTier, 'medium');
+  assert.equal(lite.effortGuardedBy, 'tier_bounds');
+
+  const standard = scoreDecision(makeAnswers({ score: 1, reasoning: 2.4 }));
+  assert.equal(standard.tier, 'standard');
+  assert.equal(standard.effortTier, 'high');
+  assert.equal(standard.effortGuardedBy, 'tier_bounds');
+
+  const heavy = scoreDecision(makeAnswers({ score: 1.6, reasoning: 0.1 }));
+  assert.equal(heavy.tier, 'heavy');
+  assert.equal(heavy.effortTier, 'medium');
+  assert.equal(heavy.effortGuardedBy, 'tier_bounds');
+
+  const max = scoreDecision(makeAnswers({ score: 2.4, reasoning: 0.1 }));
+  assert.equal(max.tier, 'max');
+  assert.equal(max.effortTier, 'high');
+  assert.equal(max.effortGuardedBy, 'tier_bounds');
+});
+
+test('auto-model score: a legacy answer without reasoning depth falls back to complexity for effort', () => {
+  const legacy = makeAnswers({ score: 1.2, deep: 0.8, kind: 'debugging' }) as Partial<DecisionAnswers>;
+  delete legacy.reasoning_depth;
+  const scored = scoreDecision(legacy as DecisionAnswers);
+  assert.equal(scored.tier, 'standard');
+  assert.equal(scored.rawEffortScore, 1.75);
+  assert.equal(scored.effortTier, 'high');
 });
 
 test('auto-model score: low-confidence lite is guarded up to standard', () => {
@@ -294,15 +393,37 @@ test('auto-model resolve: Codex and Gemini tiers use live catalog rows and clamp
   assert.deepEqual(resolveModelForTier(codex, 'heavy'), { tier: 'heavy', model: 'gpt-6.3-astra', effort: 'high' });
   assert.deepEqual(resolveModelForTier(codex, 'max'), { tier: 'max', model: 'gpt-6.3-astra', effort: 'xhigh' });
 
-  const gemini = accountFor('antigravity', [
-    row('gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high']),
-    row('gemini-4-carbon', 'Gemini 4 Carbon', ['low', 'medium', 'high']),
-    row('gemini-4-hydrogen', 'Gemini 4 Hydrogen', ['low', 'medium']),
-  ]);
+  const gemini = geminiCatalog();
   assert.deepEqual(resolveModelForTier(gemini, 'lite'), { tier: 'lite', model: 'gemini-4-hydrogen', effort: 'low' });
   assert.deepEqual(resolveModelForTier(gemini, 'standard'), { tier: 'standard', model: 'gemini-4-neon', effort: 'medium' });
   assert.deepEqual(resolveModelForTier(gemini, 'heavy'), { tier: 'heavy', model: 'gemini-4-carbon', effort: 'high' });
   assert.deepEqual(resolveModelForTier(gemini, 'max'), { tier: 'max', model: 'gemini-4-carbon', effort: 'high' });
+});
+
+test('auto-model resolve: non-diagonal Standard × High routes keep each provider catalog model', () => {
+  const effortTier = 'high';
+  assert.deepEqual(resolveModelForTier(geminiCatalog(), 'standard', { effortTier }), { tier: 'standard', model: 'gemini-4-neon', effort: 'high' });
+  assert.deepEqual(resolveModelForTier(claudeCatalog(), 'standard', { effortTier }), { tier: 'standard', model: 'sonnet', effort: 'high' });
+  assert.deepEqual(resolveModelForTier(codexCatalog(), 'standard', { effortTier }), { tier: 'standard', model: 'gpt-6.2-sol', effort: 'high' });
+});
+
+test('auto-model resolve: non-diagonal Standard × Low and Heavy × Medium routes resolve independently', () => {
+  assert.deepEqual(resolveModelForTier(geminiCatalog(), 'standard', { effortTier: 'low' }), { tier: 'standard', model: 'gemini-4-neon', effort: 'low' });
+  assert.deepEqual(resolveModelForTier(geminiCatalog(), 'heavy', { effortTier: 'medium' }), { tier: 'heavy', model: 'gemini-4-carbon', effort: 'medium' });
+  assert.deepEqual(resolveModelForTier(claudeCatalog(), 'heavy', { effortTier: 'medium' }), { tier: 'heavy', model: 'opus', effort: 'medium' });
+});
+
+test('auto-model resolve: coherence-clamped lite effort still leaves Claude Haiku without effort', () => {
+  const scored = scoreDecision(makeAnswers({ score: 0.2, reasoning: 2.4 }));
+  assert.equal(scored.tier, 'lite');
+  assert.equal(scored.effortTier, 'medium');
+  assert.equal(scored.effortGuardedBy, 'tier_bounds');
+  assert.deepEqual(resolveModelForTier(claudeCatalog(), scored.tier, { effortTier: scored.effortTier }), { tier: 'lite', model: 'haiku' });
+});
+
+test('auto-model resolve: unprobed Antigravity catalogs never receive unsupported max effort', () => {
+  const unprobed = accountFor('antigravity', [row('gemini-4-carbon', 'Gemini 4 Carbon', undefined)]);
+  assert.deepEqual(resolveModelForTier(unprobed, 'max', { effortTier: 'max' }), { tier: 'max', model: 'gemini-4-carbon', effort: 'high' });
 });
 
 test('auto-model resolve: a dry model window moves to the next candidate', () => {
@@ -478,6 +599,7 @@ test('auto-model routeTurn: private folders fall back without any network call o
   assert.equal(calls, 0);
   assert.equal(result?.source, 'fallback');
   assert.equal(result?.fallbackReason, 'private_folder');
+  assert.equal(result?.effortTier, 'medium');
   assert.equal(result?.model, 'gpt-6.2-sol');
   assert.match(result?.note ?? '', /Auto fallback → GPT-6\.2-Sol · Medium \(private folder\)/);
   assert.equal(fs.existsSync(ledgerPath(home)), false);
@@ -526,7 +648,7 @@ test('auto-model routeTurn: first_turn_only reuses the first route without anoth
     }) as typeof fetch,
   });
   assert.equal(calls, 0);
-  assert.deepEqual(result, { model: 'gpt-6.2-sol', effort: 'medium', tier: 'standard', source: 'sticky_first_turn', note: '' });
+  assert.deepEqual(result, { model: 'gpt-6.2-sol', effort: 'medium', tier: 'standard', effortTier: 'medium', source: 'sticky_first_turn', note: '' });
 });
 
 test('auto-model routeTurn: first_turn_only rejects a stale, foreign, or auto previous model', async (t) => {
@@ -566,6 +688,7 @@ test('auto-model routeTurn: API failure fails open to standard and records usage
   });
   assert.equal(result?.source, 'fallback');
   assert.equal(result?.fallbackReason, 'http_error');
+  assert.equal(result?.effortTier, 'medium');
   assert.equal(result?.model, 'gpt-6.2-sol');
   const lines = fs.readFileSync(ledgerPath(home), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
   assert.equal(lines.length, 1);
@@ -589,10 +712,64 @@ test('auto-model routeTurn: a successful decision routes and writes a concise no
   assert.equal(result?.tier, 'lite');
   assert.equal(result?.model, 'gpt-6-luna');
   assert.equal(result?.effort, 'low');
-  assert.match(result?.note ?? '', /^Auto → GPT-6-Luna · Low \(Lite · score 0\.20 · \d+ms\)$/);
+  assert.match(result?.note ?? '', /^Auto → GPT-6-Luna · Low \(Lite · score 0\.20 \/ effort 0\.20 · \d+ms\)$/);
   const line = JSON.parse(fs.readFileSync(ledgerPath(home), 'utf8').trim()) as { ok: boolean; inputTokens?: number };
   assert.equal(line.ok, true);
   assert.equal(line.inputTokens, 123);
+});
+
+test('auto-model routeTurn: Standard × High is an independent non-diagonal route on every provider', async (t) => {
+  const home = tmpHome(t);
+  const answers = makeAnswers({ score: 1.0, reasoning: 1.8, deep: 0.85, kind: 'debugging' });
+  const cases = [
+    [geminiCatalog(), 'gemini-4-neon'],
+    [claudeCatalog(), 'sonnet'],
+    [codexCatalog(), 'gpt-6.2-sol'],
+  ] as const;
+  for (const [account, model] of cases) {
+    const result = await routeTurn({
+      home,
+      account,
+      text: 'a localized but subtle race needs root-cause analysis',
+      apiKey: 'key',
+      fetchImpl: (async () => decisionResponse(answers)) as typeof fetch,
+    });
+    assert.equal(result?.tier, 'standard');
+    assert.equal(result?.effortTier, 'high');
+    assert.equal(result?.effortGuardedBy, 'tier_bounds');
+    assert.equal(result?.model, model);
+    assert.equal(result?.effort, 'high');
+  }
+});
+
+test('auto-model routeTurn: Standard × Low and Heavy × Medium are independent non-diagonal routes', async (t) => {
+  const home = tmpHome(t);
+  const standardLow = await routeTurn({
+    home,
+    account: geminiCatalog(),
+    text: 'small localized edit',
+    apiKey: 'key',
+    fetchImpl: (async () => decisionResponse(makeAnswers({ score: 0.9, reasoning: 0.2 }))) as typeof fetch,
+  });
+  assert.equal(standardLow?.tier, 'standard');
+  assert.equal(standardLow?.effortTier, 'low');
+  assert.equal(standardLow?.model, 'gemini-4-neon');
+  assert.equal(standardLow?.effort, 'low');
+
+  const answers = makeAnswers({ score: 1.6, broad: 0.9, reasoning: 0.9, deep: 0.1 });
+  for (const [account, model] of [[geminiCatalog(), 'gemini-4-carbon'], [claudeCatalog(), 'opus']] as const) {
+    const result = await routeTurn({
+      home,
+      account,
+      text: 'broad but mechanically clear refactor',
+      apiKey: 'key',
+      fetchImpl: (async () => decisionResponse(answers)) as typeof fetch,
+    });
+    assert.equal(result?.tier, 'heavy');
+    assert.equal(result?.effortTier, 'medium');
+    assert.equal(result?.model, model);
+    assert.equal(result?.effort, 'medium');
+  }
 });
 
 test('auto-model routeTurn: no key never calls the API and falls back to standard', async (t) => {
@@ -610,5 +787,6 @@ test('auto-model routeTurn: no key never calls the API and falls back to standar
   });
   assert.equal(calls, 0);
   assert.equal(result?.fallbackReason, 'no_key');
+  assert.equal(result?.effortTier, 'medium');
   assert.equal(result?.model, 'gpt-6.2-sol');
 });

@@ -5,18 +5,20 @@ import type { Account, EffortLevel } from '../protocol.ts';
 import { effortTitle, modelRow, modelTitle } from '../runner/models.ts';
 import { callGeminiDecisions, geminiApiKey, recordAutoModelUsage } from './client.ts';
 import type { DecisionFailureReason } from './client.ts';
-import { isAutoModel as isAutoModelId, resolveModelForTier, supportsAutoModel } from './resolve.ts';
+import { defaultEffortTierFor, isAutoModel as isAutoModelId, resolveModelForTier, supportsAutoModel } from './resolve.ts';
 import { AUTO_DECISION_QUESTIONS, DEFAULT_AUTO_MODEL_CONFIG, buildDecisionInput, scoreDecision } from './score.ts';
 import type {
+  AutoEffortTier,
   AutoModelConfig,
   AutoTier,
   BuildDecisionInputOptions,
   DecisionAnswers,
-  ScoreDecisionResult,
+  EffortDecisionGuard,
+  ScoreDecisionGuard,
 } from './score.ts';
 import type { DecisionImageInput, DecisionImageReader } from './score.ts';
 
-export { AUTO_MODEL_ID, AUTO_MODEL_PROVIDERS, isAutoModel, supportsAutoModel, resolveModelForTier } from './resolve.ts';
+export { AUTO_MODEL_ID, AUTO_MODEL_PROVIDERS, defaultEffortTierFor, isAutoModel, supportsAutoModel, resolveModelForTier } from './resolve.ts';
 export type { ResolvedRoute } from './resolve.ts';
 export {
   AUTO_DECISION_QUESTIONS,
@@ -25,6 +27,7 @@ export {
   scoreDecision,
 } from './score.ts';
 export type {
+  AutoEffortTier,
   AutoModelApiTier,
   AutoModelConfig,
   AutoModelMode,
@@ -36,6 +39,8 @@ export type {
   DecisionAnswers,
   DecisionInputBlock,
   DecisionQuestion,
+  EffortDecisionGuard,
+  ScoreDecisionGuard,
   ScoreDecisionResult,
 } from './score.ts';
 export {
@@ -62,7 +67,10 @@ export type AutoRouteResult = {
   fallbackReason?: AutoRouteFallbackReason;
   note: string;
   score?: number;
-  guardedBy?: ScoreDecisionResult['guardedBy'];
+  guardedBy?: ScoreDecisionGuard;
+  effortTier?: AutoEffortTier;
+  effortScore?: number;
+  effortGuardedBy?: EffortDecisionGuard;
   quotaFallback?: true;
   ms?: number;
 };
@@ -75,6 +83,7 @@ export type RouteTurnOptions = {
   turnIndex?: number;
   prevAssistantTail?: string;
   prevTier?: AutoTier;
+  prevEffortTier?: AutoEffortTier;
   prevModel?: string;
   prevEffort?: EffortLevel;
   images?: readonly DecisionImageInput[];
@@ -127,6 +136,14 @@ export function isPrivateFolder(cwd: string, privateFolders: readonly string[]):
   });
 }
 
+export function effortLevelToTier(effort: EffortLevel | undefined): AutoEffortTier | undefined {
+  if (effort === 'low') return 'low';
+  if (effort === 'medium') return 'medium';
+  if (effort === 'high') return 'high';
+  if (effort === 'xhigh' || effort === 'max' || effort === 'ultra' || effort === 'persistent') return 'max';
+  return undefined;
+}
+
 function tierTitle(tier: AutoTier): string {
   return `${tier.charAt(0).toUpperCase()}${tier.slice(1)}`;
 }
@@ -170,6 +187,7 @@ function fallbackRoute(
     ...resolved,
     source: 'fallback',
     fallbackReason: reason,
+    effortTier: 'medium',
     note: `Auto fallback → ${routeText(account, resolved.model, resolved.effort)} (${fallbackLabel(reason)})`,
   };
 }
@@ -189,6 +207,7 @@ export async function routeTurn(opts: RouteTurnOptions): Promise<AutoRouteResult
   if (!supportsAutoModel(opts.account.provider)) return undefined;
   const config = mergedConfig(opts.config);
   const turnIndex = opts.turnIndex ?? 0;
+  const prevEffortTier = opts.prevEffortTier ?? effortLevelToTier(opts.prevEffort);
 
   const stickyRow = opts.prevModel && !isAutoModelId(opts.prevModel) ? modelRow(opts.account, opts.prevModel) : undefined;
   if (config.mode === 'first_turn_only' && turnIndex > 0 && opts.prevModel && stickyRow) {
@@ -196,6 +215,7 @@ export async function routeTurn(opts: RouteTurnOptions): Promise<AutoRouteResult
       model: opts.prevModel,
       ...(opts.prevEffort ? { effort: opts.prevEffort } : {}),
       tier: opts.prevTier ?? 'standard',
+      effortTier: prevEffortTier ?? defaultEffortTierFor(opts.prevTier ?? 'standard'),
       source: 'sticky_first_turn',
       note: '',
     };
@@ -235,15 +255,27 @@ export async function routeTurn(opts: RouteTurnOptions): Promise<AutoRouteResult
 
   if (!call.ok) return fallbackRoute(opts.account, config, call.reason, opts.now);
 
-  const scored = scoreDecision(call.answers, { preset: config.preset, turnIndex, ...(opts.prevTier ? { prevTier: opts.prevTier } : {}) });
-  const resolved = resolveModelForTier(opts.account, scored.tier, { now: opts.now, overrides: config.routes?.[opts.account.provider] });
+  const scored = scoreDecision(call.answers, {
+    preset: config.preset,
+    turnIndex,
+    ...(opts.prevTier ? { prevTier: opts.prevTier } : {}),
+    ...(prevEffortTier ? { prevEffortTier } : {}),
+  });
+  const resolved = resolveModelForTier(opts.account, scored.tier, {
+    now: opts.now,
+    overrides: config.routes?.[opts.account.provider],
+    effortTier: scored.effortTier,
+  });
   if (!resolved) return fallbackRoute(opts.account, config, 'unresolved', opts.now);
   return {
     ...resolved,
     source: 'auto',
     score: scored.effectiveScore,
     ...(scored.guardedBy ? { guardedBy: scored.guardedBy } : {}),
+    effortTier: scored.effortTier,
+    effortScore: scored.effortScore,
+    ...(scored.effortGuardedBy ? { effortGuardedBy: scored.effortGuardedBy } : {}),
     ms: call.ms,
-    note: `Auto → ${routeText(opts.account, resolved.model, resolved.effort)} (${tierTitle(scored.tier)} · score ${scored.effectiveScore.toFixed(2)} · ${Math.round(call.ms)}ms)`,
+    note: `Auto → ${routeText(opts.account, resolved.model, resolved.effort)} (${tierTitle(scored.tier)} · score ${scored.effectiveScore.toFixed(2)} / effort ${scored.effortScore.toFixed(2)} · ${Math.round(call.ms)}ms)`,
   };
 }

@@ -1,6 +1,6 @@
 import type { Account, EffortLevel, ModelChoice, Provider } from '../protocol.ts';
 import { exhaustedModelWindow, modelRow } from '../runner/models.ts';
-import type { AutoModelProviderRoutes, AutoTier } from './score.ts';
+import type { AutoEffortTier, AutoModelProviderRoutes, AutoTier } from './score.ts';
 
 export const AUTO_MODEL_ID = 'auto';
 export const AUTO_MODEL_PROVIDERS: readonly Provider[] = ['claude', 'codex', 'antigravity'];
@@ -19,6 +19,13 @@ export function isAutoModel(model: string | undefined | null): boolean {
 
 export function supportsAutoModel(provider: string | undefined): boolean {
   return provider !== undefined && (AUTO_MODEL_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function defaultEffortTierFor(tier: AutoTier): AutoEffortTier {
+  if (tier === 'lite') return 'low';
+  if (tier === 'standard') return 'medium';
+  if (tier === 'heavy') return 'high';
+  return 'max';
 }
 
 type ModelPattern = string | RegExp;
@@ -111,17 +118,18 @@ function rowIsHaiku(row: ModelChoice): boolean {
   return /(?:^|[-/])haiku(?:$|[-/])/.test(`${row.id} ${row.model}`.toLowerCase()) || row.id.toLowerCase() === 'haiku';
 }
 
-function desiredEffort(account: Account, tier: AutoTier, row: ModelChoice): EffortLevel | undefined {
-  if (account.provider === 'claude') {
-    if (tier === 'lite') return rowIsHaiku(row) ? undefined : 'low';
-    if (tier === 'standard') return 'medium';
-    if (tier === 'heavy') return 'high';
-    return 'max';
+function desiredEffort(account: Account, effortTier: AutoEffortTier, row: ModelChoice): EffortLevel | undefined {
+  if (account.provider === 'claude' && rowIsHaiku(row)) return undefined;
+  if (effortTier === 'low') return 'low';
+  if (effortTier === 'medium') return 'medium';
+  if (effortTier === 'high') return 'high';
+  if (account.provider === 'codex') return 'xhigh';
+  if (account.provider === 'antigravity') {
+    if (row.effortLevels?.includes('max')) return 'max';
+    if (row.effortLevels?.includes('xhigh')) return 'xhigh';
+    return 'high';
   }
-  if (tier === 'lite') return 'low';
-  if (tier === 'standard') return 'medium';
-  if (tier === 'heavy') return 'high';
-  return account.provider === 'codex' ? 'xhigh' : 'max';
+  return 'max';
 }
 
 function routeFor(
@@ -146,7 +154,7 @@ function routeFor(
 export function resolveModelForTier(
   account: Account,
   tier: AutoTier,
-  opts: { now?: number; overrides?: AutoModelProviderRoutes } = {},
+  opts: { now?: number; overrides?: AutoModelProviderRoutes; effortTier?: AutoEffortTier } = {},
 ): ResolvedRoute | undefined {
   if (!supportsAutoModel(account.provider)) return undefined;
   const now = opts.now ?? Date.now();
@@ -175,7 +183,7 @@ export function resolveModelForTier(
     chosen ??= candidates[0];
   }
 
-  const naturalEffort = desiredEffort(account, tier, chosen);
+  const naturalEffort = desiredEffort(account, opts.effortTier ?? defaultEffortTierFor(tier), chosen);
   const wanted = override?.effort === null ? undefined : override?.effort ?? naturalEffort;
   const effort = override?.effort === null ? undefined : clampEffort(account, chosen, wanted);
   return routeFor(tier, chosen, effort, {

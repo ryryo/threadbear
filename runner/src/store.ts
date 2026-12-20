@@ -225,6 +225,7 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
     } else {
       if (a.model !== undefined && typeof a.model !== 'string') delete a.model;
       if (a.effort !== undefined && typeof a.effort !== 'string') delete a.effort;
+      if (a.effortTier !== undefined && a.effortTier !== 'low' && a.effortTier !== 'medium' && a.effortTier !== 'high' && a.effortTier !== 'max') delete a.effortTier;
     }
   }
   return before !== undefined && JSON.stringify(rec) !== before;
@@ -243,7 +244,7 @@ export type ThreadRecord = {
   title: string;
   cwd: string;
   accountId: string;
-  autoState?: { tier: 'lite' | 'standard' | 'heavy' | 'max'; model?: string; effort?: EffortLevel };
+  autoState?: { tier: 'lite' | 'standard' | 'heavy' | 'max'; effortTier?: 'low' | 'medium' | 'high' | 'max'; model?: string; effort?: EffortLevel };
   // The pool that picks the login (pools.ts). Absent: pinned to accountId,
   // never moved; every thread from before pools.
   poolId?: string;

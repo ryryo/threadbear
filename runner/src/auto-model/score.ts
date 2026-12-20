@@ -3,6 +3,9 @@ import { readRegular } from '../fsutil.ts';
 import type { EffortLevel, Provider } from '../protocol.ts';
 
 export type AutoTier = 'lite' | 'standard' | 'heavy' | 'max';
+export type AutoEffortTier = 'low' | 'medium' | 'high' | 'max';
+export type ScoreDecisionGuard = 'low_confidence' | 'continuation' | 'hysteresis';
+export type EffortDecisionGuard = ScoreDecisionGuard | 'tier_bounds';
 export type AutoModelMode = 'per_turn' | 'first_turn_only';
 export type AutoModelApiTier = 'free' | 'paid';
 export type AutoModelPreset = 'balanced' | 'save_quota' | 'quality_first';
@@ -30,6 +33,7 @@ export type DecisionQuestion =
 
 export type DecisionAnswers = {
   complexity: { score: number; confidence: number; probabilities?: Record<string, number> };
+  reasoning_depth?: { score: number; confidence: number; probabilities?: Record<string, number> };
   needs_deep_reasoning: { noul: number; confidence: number };
   needs_broad_context: { noul: number; confidence: number };
   is_continuation_reply: { noul: number; confidence: number };
@@ -39,12 +43,22 @@ export type DecisionAnswers = {
 export const AUTO_DECISION_QUESTIONS = {
   complexity: {
     type: 'score',
-    instructions: 'Rate the cognitive and engineering difficulty of handling this user request in a coding/AI assistant thread.',
+    instructions: 'Rate the model capability, knowledge breadth, and cross-file/module scope difficulty needed for this user request. Score scope and model-band difficulty only, not the depth of thinking the answer needs.',
     criteria: [
-      'Trivial or quick: typo fix, simple Q&A, short translation/summary, one-line command, simple lookup.',
-      'Standard: routine single-file or small multi-file edit, ordinary bug fix, straightforward doc or test update.',
-      'Complex: multi-file design or refactor, tricky debugging, deep codebase investigation, nuanced comparison or spec writing.',
-      'Extreme: system architecture, subtle concurrency/security/race bugs, large multi-stage planning, high-stakes review or formal reasoning.',
+      '0 — Trivial/quick: typo fix, simple Q&A, short translation/summary, one-line command, simple lookup, or a localized mechanical change.',
+      '1 — Standard localized: routine single-file or small localized edit, ordinary bug fix, straightforward doc or test update within one narrow area.',
+      '2 — Complex multi-module: multi-file design or refactor, deep codebase investigation, cross-module coordination, nuanced comparison or spec writing.',
+      '3 — Extreme system-wide/frontier: system-wide architecture, frontier knowledge or capability demands, large multi-stage planning, subtle cross-system invariants, or high-stakes review.',
+    ],
+  },
+  reasoning_depth: {
+    type: 'score',
+    instructions: 'Rate the depth of thinking and reasoning this user request needs, independently of how broad or difficult the model scope is.',
+    criteria: [
+      '0 — Minimal thinking: direct recall, mechanical edit, formatting, or obvious one-step answer.',
+      '1 — Moderate thinking: ordinary coding, clear requirements, routine logic and standard verification.',
+      '2 — Deep thinking: tricky logic, subtle bug or race root-cause analysis, careful tradeoff or invariant checking, non-obvious edge cases.',
+      '3 — Exhaustive thinking: formal or adversarial reasoning, subtle concurrency/security proofs, deeply entangled state machines where a small oversight breaks correctness.',
     ],
   },
   needs_deep_reasoning: {
@@ -220,6 +234,7 @@ export type ScoreDecisionOptions = {
   preset?: AutoModelPreset;
   turnIndex?: number;
   prevTier?: AutoTier;
+  prevEffortTier?: AutoEffortTier;
 };
 
 export type ScoreDecisionResult = {
@@ -227,15 +242,31 @@ export type ScoreDecisionResult = {
   score: number;
   effectiveScore: number;
   rawScore: number;
-  guardedBy?: 'low_confidence' | 'continuation' | 'hysteresis';
+  guardedBy?: ScoreDecisionGuard;
+  effortTier: AutoEffortTier;
+  effortScore: number;
+  rawEffortScore: number;
+  effortGuardedBy?: EffortDecisionGuard;
 };
 
 const TIER_ORDER: readonly AutoTier[] = ['lite', 'standard', 'heavy', 'max'];
 const TIER_MINIMUM: Record<AutoTier, number> = { lite: 0, standard: 0.7, heavy: 1.55, max: 2.35 };
+const EFFORT_ORDER: readonly AutoEffortTier[] = ['low', 'medium', 'high', 'max'];
+const EFFORT_MINIMUM: Record<AutoEffortTier, number> = { low: 0, medium: 0.7, high: 1.55, max: 2.35 };
+const EFFORT_BOUNDS: Record<AutoTier, readonly [AutoEffortTier, AutoEffortTier]> = {
+  lite: ['low', 'medium'],
+  standard: ['low', 'high'],
+  heavy: ['medium', 'max'],
+  max: ['high', 'max'],
+};
 const HYSTERESIS = 0.15;
 
 function tierIndex(tier: AutoTier): number {
   return TIER_ORDER.indexOf(tier);
+}
+
+function effortTierIndex(tier: AutoEffortTier): number {
+  return EFFORT_ORDER.indexOf(tier);
 }
 
 function tierFor(score: number): AutoTier {
@@ -245,24 +276,43 @@ function tierFor(score: number): AutoTier {
   return 'max';
 }
 
+function effortTierFor(score: number): AutoEffortTier {
+  if (score < EFFORT_MINIMUM.medium) return 'low';
+  if (score < EFFORT_MINIMUM.high) return 'medium';
+  if (score < EFFORT_MINIMUM.max) return 'high';
+  return 'max';
+}
+
 function boundaryBetween(from: AutoTier, to: AutoTier): number {
   return tierIndex(to) > tierIndex(from) ? TIER_MINIMUM[to] : TIER_MINIMUM[from];
 }
 
-// Turns Decision 2's answers into one of four routing tiers. The guards are
-// deliberately ordered: a continuation does not drop below the tier already
-// in use, a low-confidence lite answer is never trusted, and hysteresis stops
-// a borderline score oscillating between adjacent tiers turn by turn.
+function effortBoundaryBetween(from: AutoEffortTier, to: AutoEffortTier): number {
+  return effortTierIndex(to) > effortTierIndex(from) ? EFFORT_MINIMUM[to] : EFFORT_MINIMUM[from];
+}
+
+function clamped(score: number): number {
+  const stable = Math.round(score * 1e9) / 1e9;
+  return Math.max(0, Math.min(3, stable));
+}
+
+// Turns Decision 2's answers into independent model-band and thinking-effort
+// tiers. The guards are deliberately ordered on each axis: a continuation does
+// not drop below the tier already in use, a low-confidence bottom answer is
+// never trusted, and hysteresis stops a borderline score oscillating between
+// adjacent tiers turn by turn. The final coherence envelope keeps the two
+// independent axes inside the combinations a provider is asked to run.
 export function scoreDecision(answers: DecisionAnswers, opts: ScoreDecisionOptions = {}): ScoreDecisionResult {
   const preset = opts.preset ?? 'balanced';
+
   let rawScore = answers.complexity.score;
-  if (answers.needs_deep_reasoning.noul >= 0.75) rawScore += 0.4;
-  if (answers.needs_broad_context.noul >= 0.75) rawScore += 0.3;
+  if (answers.needs_broad_context.noul >= 0.75) rawScore += 0.35;
+  if (answers.task_kind.choice === 'architecture') rawScore += 0.15;
   if (preset === 'save_quota') rawScore -= 0.25;
   if (preset === 'quality_first') rawScore += 0.25;
-  const effectiveScore = Math.max(0, Math.min(3, rawScore));
+  const effectiveScore = clamped(rawScore);
   let tier = tierFor(effectiveScore);
-  let guardedBy: ScoreDecisionResult['guardedBy'];
+  let guardedBy: ScoreDecisionGuard | undefined;
 
   if (
     (opts.turnIndex ?? 0) > 0
@@ -288,5 +338,58 @@ export function scoreDecision(answers: DecisionAnswers, opts: ScoreDecisionOptio
     }
   }
 
-  return { tier, score: effectiveScore, effectiveScore, rawScore, ...(guardedBy ? { guardedBy } : {}) };
+  const depth = answers.reasoning_depth ?? answers.complexity;
+  let rawEffortScore = depth.score;
+  if (answers.needs_deep_reasoning.noul >= 0.75) rawEffortScore += 0.4;
+  if (answers.task_kind.choice === 'debugging' || answers.task_kind.choice === 'architecture') rawEffortScore += 0.15;
+  if (preset === 'save_quota') rawEffortScore -= 0.2;
+  if (preset === 'quality_first') rawEffortScore += 0.25;
+  const effortScore = clamped(rawEffortScore);
+  let effortTier = effortTierFor(effortScore);
+  let effortGuardedBy: EffortDecisionGuard | undefined;
+
+  if (
+    (opts.turnIndex ?? 0) > 0
+    && opts.prevEffortTier
+    && answers.is_continuation_reply
+    && answers.is_continuation_reply.noul >= 0.65
+    && effortTierIndex(effortTier) < effortTierIndex(opts.prevEffortTier)
+  ) {
+    effortTier = opts.prevEffortTier;
+    effortGuardedBy = 'continuation';
+  } else if ((depth.confidence ?? 1) < 0.55 && effortTier === 'low') {
+    effortTier = 'medium';
+    effortGuardedBy = 'low_confidence';
+  } else if (
+    (opts.turnIndex ?? 0) > 0
+    && opts.prevEffortTier
+    && Math.abs(effortTierIndex(effortTier) - effortTierIndex(opts.prevEffortTier)) === 1
+  ) {
+    const boundary = effortBoundaryBetween(opts.prevEffortTier, effortTier);
+    if (Math.abs(effortScore - boundary) < HYSTERESIS) {
+      effortTier = opts.prevEffortTier;
+      effortGuardedBy = 'hysteresis';
+    }
+  }
+
+  const [minEffort, maxEffort] = EFFORT_BOUNDS[tier];
+  if (effortTierIndex(effortTier) < effortTierIndex(minEffort)) {
+    effortTier = minEffort;
+    effortGuardedBy = 'tier_bounds';
+  } else if (effortTierIndex(effortTier) > effortTierIndex(maxEffort)) {
+    effortTier = maxEffort;
+    effortGuardedBy = 'tier_bounds';
+  }
+
+  return {
+    tier,
+    score: effectiveScore,
+    effectiveScore,
+    rawScore,
+    ...(guardedBy ? { guardedBy } : {}),
+    effortTier,
+    effortScore,
+    rawEffortScore,
+    ...(effortGuardedBy ? { effortGuardedBy } : {}),
+  };
 }

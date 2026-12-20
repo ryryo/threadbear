@@ -37,9 +37,10 @@ const CLAUDE_AUTO_ACCOUNT: Account = {
   ],
 };
 
-function decisionPayload(opts: { score: number; confidence?: number; deep?: number; broad?: number; continuation?: number; kind?: string }): Response {
+function decisionPayload(opts: { score: number; confidence?: number; reasoning?: number; reasoningConfidence?: number; deep?: number; broad?: number; continuation?: number; kind?: string }): Response {
   const answers: DecisionAnswers = {
     complexity: { score: opts.score, confidence: opts.confidence ?? 0.9 },
+    reasoning_depth: { score: opts.reasoning ?? opts.score, confidence: opts.reasoningConfidence ?? opts.confidence ?? 0.9 },
     needs_deep_reasoning: { noul: opts.deep ?? 0, confidence: 0.9 },
     needs_broad_context: { noul: opts.broad ?? 0, confidence: 0.9 },
     is_continuation_reply: { noul: opts.continuation ?? 0, confidence: 0.9 },
@@ -118,6 +119,50 @@ test('auto-model runner: cold start routes Lite, turn 2 upgrades live session to
   assert.equal(h.codex.sessions.length, 1);
   assert.deepEqual(s.models, ['gpt-6.3-astra'], 'continuation guard keeps Heavy without downgrading');
   assert.deepEqual(s.efforts, ['high']);
+  s.result('completed');
+  await tick(4);
+});
+
+test('auto-model runner: Standard × High is kept on a short continuation reply', async () => {
+  const home = tmpDir();
+  const cwd = tmpDir();
+  writeGeminiApiKey(home, 'AIzaSyTestStandardHigh1234');
+
+  const replies = [
+    decisionPayload({ score: 1.0, reasoning: 1.8, deep: 0.85, kind: 'debugging' }),
+    decisionPayload({ score: 0.1, reasoning: 0.1, continuation: 0.9, kind: 'chat_qa' }),
+  ];
+  let fetchCalls = 0;
+  const autoModelFetch: typeof fetch = async () => replies[fetchCalls++]!;
+
+  const h = makeHarness(home, {}, {
+    accounts: new FakeAccounts([CODEX_AUTO_ACCOUNT]),
+    autoModelFetch,
+  });
+
+  const created = h.runner.create({ text: 'debug a subtle but localized race', cwd, accountId: 'codex-main', model: 'auto' });
+  await tick(10);
+
+  assert.equal(fetchCalls, 1);
+  const s = h.codex.sessions[0]!;
+  assert.equal(s.opts.model, 'gpt-6.2-sol');
+  assert.equal(s.opts.effort, 'high');
+  const notes = h.events(created.thread.id).filter((e) => e.type === 'system.note').map((e) => e.text as string);
+  assert.ok(notes.some((n) => /Standard · score 1\.00 \/ effort 2\.35/.test(n)), `expected two-axis note, got ${JSON.stringify(notes)}`);
+
+  s.init('native-codex-standard-high', 'gpt-6.2-sol');
+  s.effort('high');
+  s.text('m1', 'Found the localized race.');
+  s.result('completed');
+  await tick(6);
+
+  h.runner.send(created.thread.id, 'ok go ahead');
+  await tick(10);
+
+  assert.equal(fetchCalls, 2);
+  assert.equal(h.codex.sessions.length, 1);
+  assert.deepEqual(s.models, [], 'continuation keeps the Standard model without a downgrade');
+  assert.deepEqual(s.efforts, [], 'continuation keeps High effort instead of dropping to Medium');
   s.result('completed');
   await tick(4);
 });

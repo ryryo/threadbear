@@ -4311,6 +4311,7 @@ export class Runner {
           turnIndex,
           ...(prevAssistantTail ? { prevAssistantTail } : {}),
           ...(rec.autoState?.tier ? { prevTier: rec.autoState.tier } : {}),
+          ...(rec.autoState?.effortTier ? { prevEffortTier: rec.autoState.effortTier } : {}),
           ...(rec.autoState?.model ? { prevModel: rec.autoState.model } : {}),
           ...(rec.autoState?.effort ? { prevEffort: rec.autoState.effort } : {}),
           ...(images?.length ? { images } : {}),
@@ -4322,7 +4323,12 @@ export class Runner {
         if (gone()) return;
         if (decision && isAutoModel(rec.model) && rec.accountId === routeAccount.id) {
           routed = decision;
-          rec.autoState = { tier: decision.tier, model: decision.model, ...(decision.effort ? { effort: decision.effort } : {}) };
+          rec.autoState = {
+            tier: decision.tier,
+            ...(decision.effortTier ? { effortTier: decision.effortTier } : {}),
+            model: decision.model,
+            ...(decision.effort ? { effort: decision.effort } : {}),
+          };
           this.markDirty(st);
           if (decision.note) this.emit(st, { type: 'system.note', text: decision.note }, msg.turnId);
         }

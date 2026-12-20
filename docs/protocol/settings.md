@@ -220,9 +220,15 @@ it needs no key and costs nothing beyond the login's usage.
 `runner.json`'s `autoModel` configures the reserved thread model `"auto"`
 for Claude, Codex and Gemini (Antigravity). Its defaults are
 `mode: "per_turn"`, `apiTier: "free"` and `preset: "balanced"`;
-`first_turn_only` asks once and keeps that route. `routes` can override any
-provider's `lite`, `standard`, `heavy` or `max` tier with a model and effort
-of your own.
+`first_turn_only` asks once and keeps that route. Each turn is one
+`gemini-decision-2` call, scored on two independent axes: the model band
+(`lite`, `standard`, `heavy` or `max`) and the thinking effort (`low`,
+`medium`, `high` or `max`, sent as `xhigh` where a provider names it that).
+The router keeps the pair inside the band's allowed effort range (`lite`:
+low to medium, `standard`: low to high, `heavy`: medium to max, `max`: high
+to max), so broad but simple work need not think deeply and local but subtle
+work can think hard.
+`routes` can override any provider tier with a model and effort of your own.
 
 The Gemini key is read from `<data dir>/secrets/gemini-api-key` first, then
 `GEMINI_API_KEY`. The key is only the runner's: the `agy` subprocess has the

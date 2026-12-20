@@ -126,6 +126,37 @@ test('thread store saves atomically and loads every thread', () => {
   assert.deepEqual(broken, []);
 });
 
+test('thread store keeps a valid autoState effort tier and drops invalid ones', () => {
+  const home = tmpDir();
+  ensureHome(home);
+  const store = new ThreadStore(home);
+  const base = {
+    title: 't',
+    cwd: '/tmp',
+    accountId: 'claude-main',
+    provider: 'claude',
+    permissionMode: 'full',
+    status: 'idle',
+    createdAt: 'x',
+    updatedAt: 'x',
+    lastActivityAt: 'x',
+    preview: '',
+    lastSeq: 0,
+    lastSeenSeq: 0,
+    lastTurnCompletedSeq: 0,
+    queue: [],
+    pendingApprovals: [],
+  };
+  store.create({ ...base, id: 'good-auto', autoState: { tier: 'standard', effortTier: 'high', model: 'sonnet', effort: 'high' } } as ThreadRecord);
+  assert.deepEqual(new ThreadStore(home).load('good-auto')?.autoState, { tier: 'standard', effortTier: 'high', model: 'sonnet', effort: 'high' });
+
+  store.create({ ...base, id: 'bad-auto-effort', autoState: { tier: 'standard', effortTier: 'extreme', model: 'sonnet' } } as unknown as ThreadRecord);
+  assert.deepEqual(new ThreadStore(home).load('bad-auto-effort')?.autoState, { tier: 'standard', model: 'sonnet' });
+
+  store.create({ ...base, id: 'bad-auto-tier', autoState: { tier: 'extreme', effortTier: 'high' } } as unknown as ThreadRecord);
+  assert.equal(new ThreadStore(home).load('bad-auto-tier')?.autoState, undefined);
+});
+
 // A handover lets go of every idle thread at once; rewriting and fsyncing
 // each unchanged thread.json held a restart back 5.5 s (12 Nov).
 test('saveIfChanged leaves an unchanged thread.json alone and writes a changed or missing one', () => {
