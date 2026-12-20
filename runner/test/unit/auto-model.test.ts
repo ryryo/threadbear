@@ -31,6 +31,7 @@ import {
   writeGeminiApiKey,
 } from '../../src/auto-model/index.ts';
 import type {
+  AutoEffortTier,
   AutoModelApiTier,
   AutoModelConfig,
   AutoModelMode,
@@ -47,8 +48,10 @@ import type {
   DecisionFailureReason,
   DecisionInputBlock,
   DecisionQuestion,
+  EffortDecisionGuard,
   ResolvedRoute,
   RouteTurnOptions,
+  ScoreDecisionGuard,
   ScoreDecisionResult,
 } from '../../src/auto-model/index.ts';
 
@@ -252,8 +255,9 @@ test('auto-model score: a legacy answer without reasoning depth falls back to co
 
 test('auto-model score: low-confidence lite is guarded up to standard', () => {
   const scored: ScoreDecisionResult = scoreDecision(makeAnswers({ score: 0.1, confidence: 0.54 }));
+  const modelGuard: ScoreDecisionGuard | undefined = scored.guardedBy;
   assert.equal(scored.tier, 'standard');
-  assert.equal(scored.guardedBy, 'low_confidence');
+  assert.equal(modelGuard, 'low_confidence');
   assert.equal(scoreDecision(makeAnswers({ score: 0.1, confidence: 0.55 })).tier, 'lite');
 });
 
@@ -401,7 +405,7 @@ test('auto-model resolve: Codex and Gemini tiers use live catalog rows and clamp
 });
 
 test('auto-model resolve: non-diagonal Standard × High routes keep each provider catalog model', () => {
-  const effortTier = 'high';
+  const effortTier: AutoEffortTier = 'high';
   assert.deepEqual(resolveModelForTier(geminiCatalog(), 'standard', { effortTier }), { tier: 'standard', model: 'gemini-4-neon', effort: 'high' });
   assert.deepEqual(resolveModelForTier(claudeCatalog(), 'standard', { effortTier }), { tier: 'standard', model: 'sonnet', effort: 'high' });
   assert.deepEqual(resolveModelForTier(codexCatalog(), 'standard', { effortTier }), { tier: 'standard', model: 'gpt-6.2-sol', effort: 'high' });
@@ -417,7 +421,8 @@ test('auto-model resolve: coherence-clamped lite effort still leaves Claude Haik
   const scored = scoreDecision(makeAnswers({ score: 0.2, reasoning: 2.4 }));
   assert.equal(scored.tier, 'lite');
   assert.equal(scored.effortTier, 'medium');
-  assert.equal(scored.effortGuardedBy, 'tier_bounds');
+  const effortGuard: EffortDecisionGuard | undefined = scored.effortGuardedBy;
+  assert.equal(effortGuard, 'tier_bounds');
   assert.deepEqual(resolveModelForTier(claudeCatalog(), scored.tier, { effortTier: scored.effortTier }), { tier: 'lite', model: 'haiku' });
 });
 
