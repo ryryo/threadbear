@@ -341,7 +341,7 @@ test('Plan first: saved command and edit rules ask, and Always allow is neither 
 });
 
 // Daybreak 252 (13 Dec 2026): a rule is words, and a pull can make the same
-// words reach another file: a link where the file was (cat reads the link's
+// words reach another file: a link where the file was (grep reads the link's
 // target) or where a folder on the way was (rm deletes through it). Each
 // match walks every word on the disk again, so it holds across turns, a
 // hibernated or restarted CLI and a restarted runner alike: the rule is the
@@ -357,21 +357,21 @@ function repo(): { dir: string; outside: string; sentinel: string } {
   return { dir, outside, sentinel };
 }
 
-test('Daybreak 252: an Always allow on cat asks again once its file is a link out of the folder, in this session and a restarted one', async () => {
+test('Daybreak 252: an Always allow on grep asks again once its file is a link out of the folder, in this session and a restarted one', async () => {
   const { dir, sentinel } = repo();
   const h = harness();
   h.answerWith(async () => ({ decision: 'allowAlways' }));
-  h.a.handle(0, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  h.a.handle(0, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
   await flush();
-  assert.deepEqual(h.added, [[commandRule(['cat', 'docs/summary.txt'], dir)]]);
-  h.a.handle(1, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  assert.deepEqual(h.added, [[commandRule(['grep', 'notes', 'docs/summary.txt'], dir)]]);
+  h.a.handle(1, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
   await flush();
   assert.equal(h.asked.length, 1, 'the plain file: answered by the rule');
   // A pull swaps the file for a link to a file outside.
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
   fs.symlinkSync(sentinel, path.join(dir, 'docs', 'summary.txt'));
   h.answerWith(async () => ({ decision: 'deny' }));
-  h.a.handle(2, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  h.a.handle(2, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
   await flush();
   assert.equal(h.asked.length, 2, 'asks again');
   assert.equal(h.asked[1].canAlwaysAllow, false, 'and offers no rule for a link');
@@ -379,8 +379,8 @@ test('Daybreak 252: an Always allow on cat asks again once its file is a link ou
   // The next turn, or a new CLI or runner with the thread's saved rules.
   const later = harness([...h.rules]);
   later.answerWith(async () => ({ decision: 'deny' }));
-  later.a.handle(3, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
-  later.a.handle(4, 'execCommandApproval', { conversationId: 't', callId: 'c1', command: ['cat', 'docs/summary.txt'], cwd: dir, reason: null }, { fromChild: false });
+  later.a.handle(3, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
+  later.a.handle(4, 'execCommandApproval', { conversationId: 't', callId: 'c1', command: ['grep', 'notes', 'docs/summary.txt'], cwd: dir, reason: null }, { fromChild: false });
   await flush();
   assert.equal(later.asked.length, 2, 'both request kinds ask');
   assert.deepEqual(later.replies[0]?.result, { decision: 'decline' });
@@ -389,7 +389,7 @@ test('Daybreak 252: an Always allow on cat asks again once its file is a link ou
   // same place in the folder, so the rule answers again.
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
   fs.writeFileSync(path.join(dir, 'docs', 'summary.txt'), 'rewritten');
-  later.a.handle(5, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  later.a.handle(5, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
   await flush();
   assert.equal(later.asked.length, 2);
   assert.deepEqual(later.replies.at(-1)?.result, { decision: 'accept' });
@@ -605,23 +605,23 @@ test('Daybreak 252: a missing folder before .., clustered options and links foll
 
 test('Daybreak 252: the card after a held rule is Mike\'s alone, and a link made while it waits stops the command', async () => {
   const { dir, sentinel } = repo();
-  const rule = commandRule(['cat', 'docs/summary.txt'], dir);
+  const rule = commandRule(['grep', 'notes', 'docs/summary.txt'], dir);
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
   fs.symlinkSync(sentinel, path.join(dir, 'docs', 'summary.txt'));
   const h = harness([rule]);
   h.answerWith(async () => ({ decision: 'deny' }));
-  h.a.handle(0, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
-  h.a.handle(1, 'execCommandApproval', { conversationId: 't', callId: 'c1', command: ['cat', 'docs/summary.txt'], cwd: dir, reason: null }, { fromChild: false });
+  h.a.handle(0, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
+  h.a.handle(1, 'execCommandApproval', { conversationId: 't', callId: 'c1', command: ['grep', 'notes', 'docs/summary.txt'], cwd: dir, reason: null }, { fromChild: false });
   await flush();
   assert.deepEqual(h.asked.map((a) => a.noReview), [true, true], "never Auto's reviewer");
-  assert.match(h.notes[0] ?? '', /Always allow rule covers "cat docs\/summary\.txt"/);
+  assert.match(h.notes[0] ?? '', /Always allow rule covers "grep notes docs\/summary\.txt"/);
   // A plain file when the card showed it, a link by the time it's answered.
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
   fs.writeFileSync(path.join(dir, 'docs', 'summary.txt'), 'notes');
   const w = harness();
   let release!: (a: ToolApprovalAnswer) => void;
   w.answerWith(() => new Promise((r) => (release = r)));
-  w.a.handle(2, 'item/commandExecution/requestApproval', req('cat docs/summary.txt', { cwd: dir }), { fromChild: false });
+  w.a.handle(2, 'item/commandExecution/requestApproval', req('grep notes docs/summary.txt', { cwd: dir }), { fromChild: false });
   await flush();
   assert.equal(w.asked[0]?.canAlwaysAllow, true);
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
@@ -634,18 +634,18 @@ test('Daybreak 252: the card after a held rule is Mike\'s alone, and a link made
 
 test('Daybreak 252: a changed folder, a hard link, a link in an option or behind -f, and a folder that is not its own path all stop a rule', async (t) => {
   const { dir, outside, sentinel } = repo();
-  const catRule = commandRule(['cat', 'docs/summary.txt'], dir);
+  const grepRule = commandRule(['grep', 'notes', 'docs/summary.txt'], dir);
   // The folder the rule was for, reached another way, is another folder.
   fs.symlinkSync(dir, path.join(WORK, `alias-${path.basename(dir)}`));
   const alias = path.join(WORK, `alias-${path.basename(dir)}`);
-  assert.equal(commandAllowed(req('cat docs/summary.txt', { cwd: alias }), [commandRule(['cat', 'docs/summary.txt'], alias)], alias), false, 'a rule saved under a link to the folder');
+  assert.equal(commandAllowed(req('grep notes docs/summary.txt', { cwd: alias }), [commandRule(['grep', 'notes', 'docs/summary.txt'], alias)], alias), false, 'a rule saved under a link to the folder');
   // The command's folder now leads somewhere else.
-  const h = harness([commandRule(['cat', 'summary.txt'], path.join(dir, 'docs'))]);
+  const h = harness([commandRule(['grep', 'notes', 'summary.txt'], path.join(dir, 'docs'))]);
   h.answerWith(async () => ({ decision: 'deny' }));
   fs.renameSync(path.join(dir, 'docs'), path.join(dir, 'docs-old'));
   fs.writeFileSync(path.join(outside, 'summary.txt'), 'secret');
   fs.symlinkSync(outside, path.join(dir, 'docs'));
-  h.a.handle(0, 'item/commandExecution/requestApproval', req('cat summary.txt', { cwd: path.join(dir, 'docs') }), { fromChild: false });
+  h.a.handle(0, 'item/commandExecution/requestApproval', req('grep notes summary.txt', { cwd: path.join(dir, 'docs') }), { fromChild: false });
   await flush();
   assert.equal(h.asked.length, 1, 'a changed cwd asks');
   fs.rmSync(path.join(dir, 'docs'));
@@ -653,19 +653,19 @@ test('Daybreak 252: a changed folder, a hard link, a link in an option or behind
   // A hard link to a file outside, where the file was.
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
   fs.linkSync(sentinel, path.join(dir, 'docs', 'summary.txt'));
-  assert.equal(commandAllowed(req('cat docs/summary.txt', { cwd: dir }), [catRule], dir), false, 'a hard link');
-  assert.equal(ruleFor(req('cat docs/summary.txt', { cwd: dir }), dir), null, 'and no rule is made for one');
+  assert.equal(commandAllowed(req('grep notes docs/summary.txt', { cwd: dir }), [grepRule], dir), false, 'a hard link');
+  assert.equal(ruleFor(req('grep notes docs/summary.txt', { cwd: dir }), dir), null, 'and no rule is made for one');
   fs.rmSync(path.join(dir, 'docs', 'summary.txt'));
   fs.writeFileSync(path.join(dir, 'docs', 'summary.txt'), 'notes');
-  assert.equal(commandAllowed(req('cat docs/summary.txt', { cwd: dir }), [catRule], dir), true);
+  assert.equal(commandAllowed(req('grep notes docs/summary.txt', { cwd: dir }), [grepRule], dir), true);
   // A link named in an option's value, or right after a one-letter option.
   fs.symlinkSync(sentinel, path.join(dir, 'pats'));
   assert.equal(commandAllowed(req('grep --file=pats docs/summary.txt', { cwd: dir }), [commandRule(['grep', '--file=pats', 'docs/summary.txt'], dir)], dir), false);
   assert.equal(commandAllowed(req('grep -fpats docs/summary.txt', { cwd: dir }), [commandRule(['grep', '-fpats', 'docs/summary.txt'], dir)], dir), false);
   // Words that name nothing there, and the system's own links, are fine.
-  assert.equal(commandAllowed(req('cat docs/missing/new.txt', { cwd: dir }), [commandRule(['cat', 'docs/missing/new.txt'], dir)], dir), true);
+  assert.equal(commandAllowed(req('grep notes docs/missing/new.txt', { cwd: dir }), [commandRule(['grep', 'notes', 'docs/missing/new.txt'], dir)], dir), true);
   const etc = fs.lstatSync('/etc', { throwIfNoEntry: false });
-  if (etc?.isSymbolicLink() && etc.uid === 0) assert.equal(commandAllowed(req('cat /etc/hosts', { cwd: dir }), [commandRule(['cat', '/etc/hosts'], dir)], dir), true, "the system's own /etc link");
+  if (etc?.isSymbolicLink() && etc.uid === 0) assert.equal(commandAllowed(req('grep localhost /etc/hosts', { cwd: dir }), [commandRule(['grep', 'localhost', '/etc/hosts'], dir)], dir), true, "the system's own /etc link");
   else t.diagnostic('/etc is no link of the system\'s here');
 });
 
