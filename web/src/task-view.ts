@@ -2,24 +2,25 @@
 // which tasks show, in what order, under which headings, and how subtasks
 // fold under their parent. Newest added first with no headings until the
 // sort or group menu says otherwise. No React here, so the tests run it bare.
+import { msg } from 'gt-react';
 import { HEADINGS, isClosed, STATUS_ORDER, type ProjectTask, type Status } from './project-tasks.ts';
 
 export type TaskSort = 'added' | 'oldest' | 'changed' | 'priority' | 'due';
 export type TaskGroup = 'none' | 'status' | 'project' | 'priority';
 
 export const SORTS: { sort: TaskSort; label: string }[] = [
-  { sort: 'added', label: 'Newest added' },
-  { sort: 'oldest', label: 'Oldest added' },
-  { sort: 'changed', label: 'Recently changed' },
-  { sort: 'priority', label: 'Priority' },
-  { sort: 'due', label: 'Due date' },
+  { sort: 'added', label: msg('Newest added') },
+  { sort: 'oldest', label: msg('Oldest added') },
+  { sort: 'changed', label: msg('Recently changed') },
+  { sort: 'priority', label: msg('Priority') },
+  { sort: 'due', label: msg('Due date') },
 ];
 
 export const GROUPS: { group: TaskGroup; label: string }[] = [
-  { group: 'none', label: 'No grouping' },
-  { group: 'status', label: 'Status' },
-  { group: 'project', label: 'Project' },
-  { group: 'priority', label: 'Priority' },
+  { group: 'none', label: msg('No grouping') },
+  { group: 'status', label: msg('Status') },
+  { group: 'project', label: msg('Project') },
+  { group: 'priority', label: msg('Priority') },
 ];
 
 // The filter menu's switches.
@@ -88,7 +89,7 @@ const addedMs = (t: ProjectTask) => ms(t.createdAt) ?? ms(t.updatedAt) ?? 0;
 const changedMs = (t: ProjectTask) => ms(t.updatedAt) ?? addedMs(t);
 
 // Urgent first and no priority last, as Linear has it.
-const PRIORITY_TITLES = ['Urgent', 'High', 'Medium', 'Low', 'No priority'];
+const PRIORITY_TITLES = [msg('Urgent'), msg('High'), msg('Medium'), msg('Low'), msg('No priority')];
 const priorityRank = (p: ProjectTask['priority']) => (p === 'urgent' ? 0 : p === 'high' ? 1 : p === 'medium' ? 2 : p === 'low' ? 3 : p ? 2 : 4);
 
 const cmp = (a: number | string, b: number | string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -188,7 +189,7 @@ export function sections(list: Line[], group: TaskGroup, projects: [string, stri
       const known = new Map(projects);
       for (const l of list) for (const id of memberships(l.task)) if (!known.has(id)) known.set(id, id);
       out = [...known].map(([id, title]) => ({ key: `project:${id}`, title, lines: list.filter((l) => memberships(l.task).includes(id)) }));
-      out.push({ key: 'project:', title: 'No project', lines: list.filter((l) => !memberships(l.task).length) });
+      out.push({ key: 'project:', title: msg('No project'), lines: list.filter((l) => !memberships(l.task).length) });
       break;
     }
   }

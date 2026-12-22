@@ -8,7 +8,7 @@
 // chip or a Group being filled is on this page alone until it's finished.
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { msg, T, useMessages } from 'gt-react';
-import { m } from './i18n/messages';
+import { m } from './i18n/messages.ts';
 import { errorText } from './command';
 import * as Icon from './icons';
 import { MenuChoice } from './menu';
@@ -240,9 +240,9 @@ function ChoiceMenu({ values, projects, pick }: { values: (field: ViewField) => 
       ))}
       {empties.length && offered.length ? <hr /> : null}
       {offered.map((v) => (
-        <button key={v} type="button" className="menu-choice" title={describeValue(field, v, projects)} onClick={() => take('is', v)}>
+        <button key={v} type="button" className="menu-choice" title={translate(describeValue(field, v, projects))} onClick={() => take('is', v)}>
           <FieldIcon field={field} />
-          <span className="menu-label">{describeValue(field, v, projects)}</span>
+          <span className="menu-label">{translate(describeValue(field, v, projects))}</span>
         </button>
       ))}
     </>
@@ -292,7 +292,7 @@ function Chip({ field, op, values, projects, offered, pending, start, setOp, tog
   const shownValues = held ? [] : values;
   const empty = shownOp !== undefined && isEmptyOp(shownOp);
   const opWord = shownOp === undefined ? translate(msg('choose…')) : translate(getOpLabel(field, shownOp)).toLowerCase();
-  const said = shownValues.map((v) => describeValue(field, v, projects)).join(', ');
+  const said = shownValues.map((v) => translate(describeValue(field, v, projects))).join(', ');
   const choices = [...offered(field), ...shownValues.filter((v) => !offered(field).includes(v))];
   const whole = `${label} ${opWord}${empty || !said ? '' : ` ${said}`}`;
   const openMenu = (m: ChipMenu) => {
@@ -789,7 +789,8 @@ export function ViewMore({ name, rename, duplicate, remove, full, badge, menu }:
           {BADGE_COLORS.map((color) => {
             const other = badge.holders[color];
             const label = BADGE_LABELS[color];
-            const tip = badge.color === color ? translate(msg('The {color} Tasks badge counts this view'), { color }) : other ? translate(msg('Count this view in the {color} Tasks badge, in place of {other}'), { color, other }) : translate(msg('Count this view in the {color} Tasks badge'), { color });
+            const colorName = translate(BADGE_LABELS[color]);
+            const tip = badge.color === color ? translate(msg('The {color} Tasks badge counts this view'), { color: colorName }) : other ? translate(msg('Count this view in the {color} Tasks badge, in place of {other}'), { color: colorName, other }) : translate(msg('Count this view in the {color} Tasks badge'), { color: colorName });
             return <MenuChoice key={color} icon={<span className={`badge-dot ${color}`} aria-hidden="true" />} label={translate(label)} note={other} tip={tip} on={badge.color === color} pick={run(() => badge.pick(color))} />;
           })}
           <hr />

@@ -4,6 +4,7 @@
 // progress, Waiting, To do, and the closed ones last, each top-level task
 // with its subtasks nested under it whatever their own status. No React
 // here, so the tests can run it bare.
+import { msg } from 'gt-react';
 import { linkWords } from './format.ts';
 import { showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
 import { backendCapabilitiesFor, backendHasUpstreamApi, type BackendAdvertisement, type BackendCapabilities } from './backend-api.ts';
@@ -43,14 +44,14 @@ export type Status = 'needsYou' | 'doing' | 'waiting' | 'todo' | 'upNext' | 'bac
 export const STATUS_ORDER: Status[] = ['needsYou', 'doing', 'waiting', 'upNext', 'todo', 'backlog', 'done', 'dropped'];
 
 export const HEADINGS: Record<Status, string> = {
-  needsYou: 'Needs you',
-  doing: 'In progress',
-  waiting: 'Waiting',
-  upNext: 'Up next',
-  todo: 'To do',
-  backlog: 'Backlog',
-  done: 'Done',
-  dropped: 'Dropped',
+  needsYou: msg('Needs you'),
+  doing: msg('In progress'),
+  waiting: msg('Waiting'),
+  upNext: msg('Up next'),
+  todo: msg('To do'),
+  backlog: msg('Backlog'),
+  done: msg('Done'),
+  dropped: msg('Dropped'),
 };
 
 export const isClosed = (s: TaskState | Status) => s === 'done' || s === 'dropped';

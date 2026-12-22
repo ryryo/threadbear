@@ -9,6 +9,8 @@
 // as it was, and only what changed is written (docs/protocol/task-workspace.md,
 // "Saved views (desktop)"). No React here, so the tests run it bare:
 // node --test web/src/task-view-edit.test.ts
+import { msg } from 'gt-react';
+import { m } from './i18n/messages.ts';
 import type { ProjectTask } from './project-tasks.ts';
 import { GROUPS, SORTS } from './task-view.ts';
 import { BADGE_COLORS, isObject, otherJoin, readClause, readFilter, readGroupOf, type BadgeColor, type Join, type ViewClause, type ViewField } from './task-views.ts';
@@ -34,22 +36,22 @@ export type At = { entry: number; choice?: number };
 export const PICKABLE: ViewField[] = ['status', 'priority', 'due', 'project', 'tag', 'list', 'kind', 'owner', 'addedBy', 'threads', 'added', 'changed'];
 
 const FIELD_LABELS: Record<ViewField, string> = {
-  status: 'Status',
-  list: 'List',
-  priority: 'Priority',
-  due: 'Due date',
-  project: 'Project',
-  tag: 'Tag',
-  kind: 'Type',
-  owner: 'Owner',
-  addedBy: 'Added by',
-  threads: 'Threads',
-  title: 'Title',
-  added: 'Added',
-  changed: 'Changed',
+  status: msg('Status'),
+  list: msg('List'),
+  priority: msg('Priority'),
+  due: msg('Due date'),
+  project: msg('Project'),
+  tag: msg('Tag'),
+  kind: msg('Type'),
+  owner: msg('Owner'),
+  addedBy: msg('Added by'),
+  threads: msg('Threads'),
+  title: msg('Title'),
+  added: msg('Added'),
+  changed: msg('Changed'),
 };
 
-export const getFieldLabel = (field: ViewField) => FIELD_LABELS[field];
+export const getFieldLabel = (field: ViewField) => m(FIELD_LABELS[field]);
 
 // A field's fixed values, in menu order; undefined for those taken from the
 // tasks (list, project, tag) and for title text.
@@ -81,25 +83,26 @@ function findFixedValues(field: ViewField): string[] | undefined {
 }
 
 const VALUE_WORDS: Partial<Record<ViewField, Record<string, string>>> = {
-  status: { needsYou: 'Needs you', doing: 'In progress', waiting: 'Waiting', todo: 'To do', done: 'Done', dropped: 'Dropped' },
-  priority: { urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low' },
-  due: { overdue: 'Overdue', today: 'Today', tomorrow: 'Tomorrow', thisWeek: 'This week', next7Days: 'Next 7 days', thisMonth: 'This month', any: 'Any date', none: 'No date' },
-  kind: { feature: 'Feature', bug: 'Bug', chore: 'Chore' },
-  owner: { you: 'You', agent: 'An agent' },
-  addedBy: { you: 'You', agent: 'An agent', librarian: 'The librarian' },
-  threads: { any: 'Linked', none: 'None linked' },
-  added: { today: 'Today', last7Days: 'Last 7 days', last30Days: 'Last 30 days' },
-  changed: { today: 'Today', last7Days: 'Last 7 days', last30Days: 'Last 30 days' },
-  list: { none: 'No list' },
-  project: { none: 'No project' },
-  tag: { none: 'No tag' },
+  status: { needsYou: msg('Needs you'), doing: msg('In progress'), waiting: msg('Waiting'), todo: msg('To do'), done: msg('Done'), dropped: msg('Dropped') },
+  priority: { urgent: msg('Urgent'), high: msg('High'), medium: msg('Medium'), low: msg('Low') },
+  due: { overdue: msg('Overdue'), today: msg('Today'), tomorrow: msg('Tomorrow'), thisWeek: msg('This week'), next7Days: msg('Next 7 days'), thisMonth: msg('This month'), any: msg('Any date'), none: msg('No date') },
+  kind: { feature: msg('Feature'), bug: msg('Bug'), chore: msg('Chore') },
+  owner: { you: msg('You'), agent: msg('An agent') },
+  addedBy: { you: msg('You'), agent: msg('An agent'), librarian: msg('The librarian') },
+  threads: { any: msg('Linked'), none: msg('None linked') },
+  added: { today: msg('Today'), last7Days: msg('Last 7 days'), last30Days: msg('Last 30 days') },
+  changed: { today: msg('Today'), last7Days: msg('Last 7 days'), last30Days: msg('Last 30 days') },
+  list: { none: msg('No list') },
+  project: { none: msg('No project') },
+  tag: { none: msg('No tag') },
 };
 
 // A value as a chip shows it. A project's is its name when `projects` has it.
 export function describeValue(field: ViewField, value: string, projects?: Map<string, string>): string {
-  if (field === 'title') return `“${value}”`;
+  if (field === 'title') return m(msg('“{value}”'), { value });
   if (field === 'project' && value !== 'none') return projects?.get(value) ?? value;
-  return VALUE_WORDS[field]?.[value] ?? (value === 'none' ? 'None' : value);
+  const fixed = VALUE_WORDS[field]?.[value];
+  return fixed ? m(fixed) : value === 'none' ? m(msg('None')) : value;
 }
 
 const describeValues = (c: ViewClause, projects?: Map<string, string>) => c.values.map((v) => describeValue(c.field, v, projects)).join(', ');
@@ -123,9 +126,9 @@ export function listOps(field: ViewField): MenuOp[] {
 // which a task can have several of, and title text say Contains.
 export function getOpLabel(field: ViewField, op: MenuOp): string {
   const contains = field === 'tag' || field === 'project' || field === 'title';
-  if (op === 'is') return contains ? 'Contains' : 'Is';
-  if (op === 'isNot') return contains ? 'Does not contain' : 'Is not';
-  return op === 'empty' ? 'Is empty' : 'Is not empty';
+  if (op === 'is') return contains ? m(msg('Contains')) : m(msg('Is'));
+  if (op === 'isNot') return contains ? m(msg('Does not contain')) : m(msg('Is not'));
+  return op === 'empty' ? m(msg('Is empty')) : m(msg('Is not empty'));
 }
 
 const just = (values: string[], word: string) => values.length === 1 && values[0].toLowerCase() === word;
@@ -150,8 +153,10 @@ function writeEmptyOp(field: ViewField, op: 'empty' | 'notEmpty'): { op: 'is' | 
 // A clause in words: "Tag contains weekend", "Priority is empty".
 export function describeClause(c: ViewClause, projects?: Map<string, string>): string {
   const op = readOp(c);
-  const said = `${getFieldLabel(c.field)} ${getOpLabel(c.field, op).toLowerCase()}`;
-  return isEmptyOp(op) ? said : `${said} ${describeValues(c, projects)}`;
+  const field = getFieldLabel(c.field);
+  const opWord = getOpLabel(c.field, op).toLowerCase();
+  if (isEmptyOp(op)) return m(msg('{field} {op}'), { field, op: opWord });
+  return m(msg('{field} {op} {values}'), { field, op: opWord, values: describeValues(c, projects) });
 }
 
 // The values a chip's menu offers: the field's own, or those the tasks use
@@ -437,9 +442,9 @@ export function setOrder(view: Raw, order: { sort?: string; group?: string }): R
 // chips: "Due date is Overdue, Today or Priority is Urgent and Tag contains
 // weekend". The line's word between entries, a group's own inside it.
 export function describeView(view: Raw, projects?: Map<string, string>): string {
-  const word = (join: Join) => (join === 'any' ? ' or ' : ' and ');
+  const word = (join: Join) => (join === 'any' ? ` ${m(msg('or'))} ` : ` ${m(msg('and'))} `);
   const said = listChipEntries(view).map((e) => e.chips.map(({ clause }) => describeClause(clause, projects)).join(word(e.join ?? 'any')));
-  return said.length ? said.join(word(getJoin(view))) : 'All tasks';
+  return said.length ? said.join(word(getJoin(view))) : m(msg('All tasks'));
 }
 
 const knownSort = (v: unknown) => (SORTS.some((s) => s.sort === v) ? (v as string) : undefined);
@@ -514,7 +519,7 @@ export function takeChange(view: Raw, draft: ParsedDraft): Raw {
 export function makeViewFromDraft(draft: ParsedDraft, said: string, id: string, list: unknown[]): Raw {
   return {
     id,
-    name: tidyName(draft.name) ?? makeUniqueName('New view', list),
+    name: tidyName(draft.name) ?? makeUniqueName(m(msg('New view')), list),
     prompt: clip(said, PROMPT_CHARS_MAX),
     filter: draft.filter,
     ...(draft.sort ? { sort: draft.sort } : {}),
@@ -554,7 +559,7 @@ export function duplicateView(list: unknown[], id: string, copyId: string): unkn
 
 // The Tasks badge colours' names (docs/protocol/task-workspace.md, "The
 // Tasks badge"), in the menu's order.
-export const BADGE_LABELS: Record<BadgeColor, string> = { red: 'Red', amber: 'Amber', blue: 'Blue' };
+export const BADGE_LABELS: Record<BadgeColor, string> = { red: msg('Red'), amber: msg('Amber'), blue: msg('Blue') };
 
 // The colour a view holds; undefined for none, or one this version doesn't know.
 export function getBadge(view: unknown): BadgeColor | undefined {
@@ -660,14 +665,14 @@ export function readParseReply(raw: unknown): ParseReply {
 // Pick filters by hand when it was a new view.
 export type Judged = { kind: 'use'; draft: ParsedDraft; note?: string } | { kind: 'stay'; note: string; byHand: boolean };
 
-export const NEEDS_UPDATE = 'Your Mac’s Threadbear needs updating to read that.';
-export const NEEDS_MAC = 'Your Mac’s Threadbear needs to be online to read sentences.';
+export const NEEDS_UPDATE = msg('Your Mac’s Threadbear needs updating to read that.');
+export const NEEDS_MAC = msg('Your Mac’s Threadbear needs to be online to read sentences.');
 export const NO_ANSWER = 'Your Mac didn’t answer. It may be asleep, offline or need updating.';
 
 export function judgeReply(reply: ParseReply, changing: boolean): Judged {
   // A runner from before changes in words reads one as a new view.
   if (changing && reply.changed !== true) return { kind: 'stay', note: 'Your Mac’s Threadbear needs updating to change a view in words.', byHand: false };
   const unused = reply.unused.map((u) => u.trim()).filter(Boolean);
-  if (!reply.view) return { kind: 'stay', note: reply.reason?.trim() || 'Couldn’t read that. Add conditions by hand.', byHand: !changing };
-  return { kind: 'use', draft: reply.view, ...(unused.length ? { note: `Couldn’t use: ${unused.join(', ')}` } : {}) };
+  if (!reply.view) return { kind: 'stay', note: reply.reason?.trim() || m(msg('Couldn’t read that. Add conditions by hand.')), byHand: !changing };
+  return { kind: 'use', draft: reply.view, ...(unused.length ? { note: m(msg('Couldn’t use: {unused}'), { unused: unused.join(', ') }) } : {}) };
 }

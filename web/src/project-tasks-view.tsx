@@ -105,7 +105,7 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
         const label = (
           <>
             <Mark status={status} question={false} />
-            <span className="tasks-heading">{HEADINGS[status]}</span>
+            <span className="tasks-heading">{translate(HEADINGS[status])}</span>
             <span className="count">{rows.length}</span>
             {closed ? <Icon.ChevronDown /> : null}
           </>

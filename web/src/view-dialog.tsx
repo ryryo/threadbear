@@ -108,7 +108,7 @@ export function ViewDialog({ changing, reading, parse, take, byHand, close }: Vi
         />
         {note ? (
           <div className="view-dialog-note">
-            <span role="alert">{note.text}</span>
+            <span role="alert">{translate(note.text)}</span>
             {note.byHand ? (
               <button type="button" className="view-link" title={translate(msg('Make the view by picking its filters yourself'))} onClick={byHand}>
                 <T>Pick filters by hand</T>

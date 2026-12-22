@@ -5,7 +5,7 @@
 // picked it on 20 Dec 2026 over a live group chat and a note per stage.
 
 import { msg } from 'gt-react';
-import { m } from './i18n/messages';
+import { m } from './i18n/messages.ts';
 
 export type CouncilBar = {
   stage: string;

@@ -346,7 +346,7 @@ function DeleteBadgeView({ name, color, cancel, remove }: { name: string; color:
     <div className="confirm-back" onClick={cancel}>
       <div className="confirm" role="alertdialog" aria-modal="true" aria-labelledby="delete-view-title" onClick={(e) => e.stopPropagation()}>
         <h2 id="delete-view-title">{translate(msg('Delete “{name}”?'), { name })}</h2>
-        <p className="muted">{translate(msg('The {color} Tasks badge counts this view. Delete it and that badge goes until you give another view its colour.'), { color })}</p>
+        <p className="muted">{translate(msg('The {color} Tasks badge counts this view. Delete it and that badge goes until you give another view its colour.'), { color: translate(color) })}</p>
         <div className="confirm-buttons">
           <button ref={keep} className="btn" title={translate(msg('Keep this view'))} onClick={cancel}>
             <T>Cancel</T>
@@ -503,7 +503,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
           <div key={section.key} className="task-group">
             {section.title ? (
               <button className="task-group-head" aria-expanded={!folded} title={translate(folded ? msg('Show {title} tasks') : msg('Hide {title} tasks'), { title: section.title })} onClick={() => setCollapsed(flip(collapsed, section.key))}>
-                <span className="tasks-heading">{section.title}</span>
+                <span className="tasks-heading">{translate(section.title)}</span>
                 <span className="count">{section.lines.length}</span>
                 <Icon.ChevronDown />
               </button>
