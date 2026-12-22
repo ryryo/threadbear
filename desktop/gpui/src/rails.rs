@@ -764,6 +764,48 @@ impl Threadbear {
     }
 
     /// The views at the top of the bar, the one on show lit.
+    // Recipes (recipes.rs): how many are on, plus a blue star when any
+    // recipe needs attention (e.g. updated habit wording to approve).
+    fn recipes_view(&mut self, mut button: RailButton, cx: &mut Context<Self>) -> AnyElement {
+        let attention = self
+            .recipes
+            .list
+            .as_ref()
+            .map_or(0, |l| threadbear_core::recipes::attention_count(l));
+        button.tip = if attention > 0 {
+            format!(
+                "Recipes: {} waiting for your approval",
+                if attention == 1 {
+                    "1 recipe has updated wording".to_owned()
+                } else {
+                    format!("{attention} recipes have updated wording")
+                }
+            )
+        } else {
+            self.shortcut_tip(tr!("Recipes"), ShortcutCommand::ShowRecipes)
+        };
+        button.hint = self.shortcut_display(ShortcutCommand::ShowRecipes);
+        button.badge = self
+            .recipes
+            .list
+            .as_ref()
+            .map(|l| threadbear_core::recipes::on_count(l))
+            .filter(|n| *n > 0);
+        button.star = attention > 0;
+        let el = rail_button(
+            button,
+            |this, window, cx| {
+                this.unfold_threads(cx);
+                let page = this.recipes.open.clone();
+                this.show_recipes(page, cx);
+                window.focus(&this.sidebar.focus, cx);
+                crate::web_panels::keyboard_to_app(window);
+            },
+            cx,
+        );
+        self.with_left_bar_menu(el, "rail-recipes-wrap", Some(LeftButton::Recipes), cx)
+    }
+
     fn activity_views(&mut self, names: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let inbox_count = self.inbox_count(cx);
         let mut views = vec![];
@@ -896,54 +938,13 @@ impl Threadbear {
         // Recipes (recipes.rs): how many are on, plus a blue star when any
         // recipe needs attention (e.g. updated habit wording to approve).
         if shows(self, LeftButton::Recipes, cx) {
-            let attention = self
-                .recipes
-                .list
-                .as_ref()
-                .map_or(0, |l| threadbear_core::recipes::attention_count(l));
-            let mut button = view_button(
+            let button = view_button(
                 "rail-recipes",
                 "book",
                 tr!("Recipes"),
                 mode == SidebarMode::Recipes,
             );
-            button.tip = if attention > 0 {
-                format!(
-                    "Recipes: {} waiting for your approval",
-                    if attention == 1 {
-                        "1 recipe has updated wording".to_owned()
-                    } else {
-                        format!("{attention} recipes have updated wording")
-                    }
-                )
-            } else {
-                self.shortcut_tip(tr!("Recipes"), ShortcutCommand::ShowRecipes)
-            };
-            button.hint = self.shortcut_display(ShortcutCommand::ShowRecipes);
-            button.badge = self
-                .recipes
-                .list
-                .as_ref()
-                .map(|l| threadbear_core::recipes::on_count(l))
-                .filter(|n| *n > 0);
-            button.star = attention > 0;
-            let el = rail_button(
-                button,
-                |this, window, cx| {
-                    this.unfold_threads(cx);
-                    let page = this.recipes.open.clone();
-                    this.show_recipes(page, cx);
-                    window.focus(&this.sidebar.focus, cx);
-                    crate::web_panels::keyboard_to_app(window);
-                },
-                cx,
-            );
-            views.push(self.with_left_bar_menu(
-                el,
-                "rail-recipes-wrap",
-                Some(LeftButton::Recipes),
-                cx,
-            ));
+            views.push(self.recipes_view(button, cx));
         }
         // Live pages (live_pages_list.rs): how many pages are on the list.
         if self.live_pages.on && shows(self, LeftButton::LivePages, cx) {

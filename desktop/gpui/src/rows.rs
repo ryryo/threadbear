@@ -387,6 +387,40 @@ impl ThreadPane {
 
     /// `userText`: Mike's words, or for a message answering asks or a review
     /// each question small and quiet with his answer under it.
+    /// The pencil, left of a user's bubble and level with its last line, on
+    /// hover. Sending the edit goes back to that message.
+    fn user_edit_pencil(
+        ix: usize,
+        row_id: &str,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row_id = row_id.to_owned();
+        let quiet = style::quiet_text(cx);
+        let hover = style::primary_opacity(cx, 0.08);
+        crate::highlights::tipped(
+            div()
+                .id(("edit-message", ix))
+                .flex_none()
+                .size(px(22.))
+                .mb(px(4.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .hover(move |s| s.bg(hover)),
+            "Edit this message: sending it goes back to here".to_owned(),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.edit_message(&row_id, window, cx)
+        }))
+        .child(parts::icon("pencil", 12., quiet))
+        .into_any_element()
+    }
+
     fn user_row(
         &mut self,
         ix: usize,
@@ -563,31 +597,8 @@ impl ThreadPane {
                 && self.can_rewind(cx)
                 && self.subagent_id.is_none();
             if editable {
-                let (row_id, group) =
-                    (row.id.clone(), SharedString::from(format!("user-row-{ix}")));
-                let hover = style::primary_opacity(cx, 0.08);
-                line = line.child(
-                    crate::highlights::tipped(
-                        div()
-                            .id(("edit-message", ix))
-                            .flex_none()
-                            .size(px(22.))
-                            .mb(px(4.))
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .invisible()
-                            .group_hover(group.clone(), |s| s.visible())
-                            .hover(move |s| s.bg(hover)),
-                        "Edit this message: sending it goes back to here".to_owned(),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.edit_message(&row_id, window, cx)
-                    }))
-                    .child(parts::icon("pencil", 12., quiet)),
-                );
+                let group = SharedString::from(format!("user-row-{ix}"));
+                line = line.child(Self::user_edit_pencil(ix, &row.id, &group, cx));
                 col = col.group(group);
             }
             if message.origin.as_deref() == Some("phone") {
@@ -1778,7 +1789,10 @@ mod footer_tests {
     #[test]
     fn the_footer_appends_the_average_output_rate_to_the_counts_it_uses() {
         let done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
-        assert_eq!(footer_text(&done), "12s · 310 out · 1k in · ~26 tok/s");
+        assert_eq!(
+            footer_text(&done, None),
+            "12s · 310 out · 1k in · ~26 tok/s"
+        );
         assert_eq!(footer_rate_text(&done).as_deref(), Some("~26 tok/s"));
     }
 
@@ -1787,12 +1801,12 @@ mod footer_tests {
         let mut done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
         done.outcome = TurnOutcome::Interrupted;
         assert_eq!(
-            footer_text(&done),
+            footer_text(&done, None),
             "Stopped after 12s · 310 out · 1k in · ~26 tok/s"
         );
         done.outcome = TurnOutcome::Failed;
         assert_eq!(
-            footer_text(&done),
+            footer_text(&done, None),
             "Failed after 12s · 310 out · 1k in · ~26 tok/s"
         );
     }
@@ -1809,11 +1823,11 @@ mod footer_tests {
             (0.0, json!({"inputTokens": 1_000, "outputTokens": 310})),
         ] {
             let done = completion(duration_ms, usage);
-            assert!(!footer_text(&done).contains("tok/s"), "{done:?}");
+            assert!(!footer_text(&done, None).contains("tok/s"), "{done:?}");
         }
         let mut done = completion(12_000.0, json!({"inputTokens": 1_000, "outputTokens": 310}));
         done.output_rate_incomplete = true;
-        assert!(!footer_text(&done).contains("tok/s"));
+        assert!(!footer_text(&done, None).contains("tok/s"));
     }
 
     #[test]
@@ -1832,6 +1846,21 @@ mod footer_tests {
             tip.contains("may include output not shown in the transcript"),
             "{tip}"
         );
+    }
+
+    /// How long ago it was sent goes on the end, after the tokens.
+    #[test]
+    fn the_footer_ends_with_how_long_ago() {
+        let done = TurnCompletion {
+            duration_ms: 12_000.,
+            usage: Some(serde_json::json!({"inputTokens": 381_000, "outputTokens": 1_700})),
+            ..TurnCompletion::default()
+        };
+        assert_eq!(
+            footer_text(&done, Some("3 days ago")),
+            "12s · 1.7k out · 381k in · 3 days ago"
+        );
+        assert_eq!(footer_text(&done, None), "12s · 1.7k out · 381k in");
     }
 }
 
@@ -1887,26 +1916,6 @@ impl crate::thread::ThreadPane {
 }
 
 #[cfg(test)]
-mod footer_tests {
-    use super::footer_text;
-    use threadbear_core::reducer::TurnCompletion;
-
-    /// How long ago it was sent goes on the end, after the tokens.
-    #[test]
-    fn the_footer_ends_with_how_long_ago() {
-        let done = TurnCompletion {
-            duration_ms: 12_000.,
-            usage: Some(serde_json::json!({"inputTokens": 381_000, "outputTokens": 1_700})),
-            ..TurnCompletion::default()
-        };
-        assert_eq!(
-            footer_text(&done, Some("3 days ago")),
-            "12s · 1.7k out · 381k in · 3 days ago"
-        );
-        assert_eq!(footer_text(&done, None), "12s · 1.7k out · 381k in");
-    }
-}
-
 #[cfg(test)]
 mod highlighter_tests {
     use gpui_kit::component::highlighter::HighlightTheme;

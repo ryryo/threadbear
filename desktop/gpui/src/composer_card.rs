@@ -2076,19 +2076,20 @@ impl Composer {
         use gpui_kit::component::menu::DropdownMenu as _;
         own_press(slot())
             .child(
-                crate::highlights::tipped(div().id(id).flex_none(), TIP).child(
-                    dots(
-                        SharedString::from(format!("follow-up-more-dots-{index}")),
-                        false,
-                    )
-                    .dropdown_menu_with_anchor(
-                        gpui_kit::Anchor::TopRight,
-                        move |menu, window, cx| {
-                            let owner = window.window_handle();
-                            build(menu, owner, window, cx)
-                        },
+                crate::highlights::tipped(div().id(id).flex_none(), tr!("More for this follow-up"))
+                    .child(
+                        dots(
+                            SharedString::from(format!("follow-up-more-dots-{index}")),
+                            false,
+                        )
+                        .dropdown_menu_with_anchor(
+                            gpui_kit::Anchor::TopRight,
+                            move |menu, window, cx| {
+                                let owner = window.window_handle();
+                                build(menu, owner, window, cx)
+                            },
+                        ),
                     ),
-                ),
             )
             .into_any_element()
     }
