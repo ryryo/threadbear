@@ -2,6 +2,7 @@
 // while the runner is asleep. Saving a thought never queues an agent turn.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { msg, T, useMessages } from 'gt-react';
+import { m } from './i18n/messages.ts';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import { api } from '../../convex/_generated/api';
@@ -363,13 +364,13 @@ function DeleteBadgeView({ name, color, cancel, remove }: { name: string; color:
 // What the Undo on a page with no view open puts back: a view deleted.
 function describeUndone(undo: ViewsEdit['undo'], list: unknown[]): string {
   const gone = undo?.list.find((v) => isObject(v) && typeof v.name === 'string' && !list.some((w) => isObject(w) && w.id === v.id));
-  return isObject(gone) ? `Deleted “${String(gone.name)}”` : 'Changed.';
+  return isObject(gone) ? m(msg('Deleted “{name}”'), { name: String(gone.name) }) : m(msg('Changed.'));
 }
 
 const SWITCHES: { key: keyof Show; label: string }[] = [
-  { key: 'closed', label: 'Done and dropped' },
-  { key: 'subtaskRows', label: 'Subtasks as their own rows' },
-  { key: 'agentAdded', label: 'Tasks agents added' },
+  { key: 'closed', label: msg('Done and dropped') },
+  { key: 'subtaskRows', label: msg('Subtasks as their own rows') },
+  { key: 'agentAdded', label: msg('Tasks agents added') },
 ];
 
 // The three small menus beside the add box: which tasks show, their order,
@@ -446,11 +447,11 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
     const note = t.details?.trim().split('\n')[0];
     const secondary: string[] = [];
     if (depth > 0) {
-      secondary.push(workspaceGroup(t, line.status));
+      secondary.push(translate(workspaceGroup(t, line.status)));
       if (note) secondary.push(t.by && t.by !== 'you' ? translate(msg('Why: {note}'), { note: note.replace(/^Why:\s*/, '') }) : note);
     } else {
       secondary.push(labels(t, projects, translate));
-      if (!byStatus) secondary.push(workspaceGroup(t, line.status));
+      if (!byStatus) secondary.push(translate(workspaceGroup(t, line.status)));
       const parent = parentOf(t);
       if (parent) secondary.push(translate(msg('Subtask of {title}'), { title: parent.title }));
       else if (note) secondary.push(note);
@@ -502,7 +503,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClo
         return (
           <div key={section.key} className="task-group">
             {section.title ? (
-              <button className="task-group-head" aria-expanded={!folded} title={translate(folded ? msg('Show {title} tasks') : msg('Hide {title} tasks'), { title: section.title })} onClick={() => setCollapsed(flip(collapsed, section.key))}>
+              <button className="task-group-head" aria-expanded={!folded} title={translate(folded ? msg('Show {title} tasks') : msg('Hide {title} tasks'), { title: translate(section.title) })} onClick={() => setCollapsed(flip(collapsed, section.key))}>
                 <span className="tasks-heading">{translate(section.title)}</span>
                 <span className="count">{section.lines.length}</span>
                 <Icon.ChevronDown />

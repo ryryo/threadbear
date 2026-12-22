@@ -5,6 +5,7 @@
 // with its subtasks nested under it whatever their own status. No React
 // here, so the tests can run it bare.
 import { msg } from 'gt-react';
+import { m } from './i18n/messages.ts';
 import { linkWords } from './format.ts';
 import { showsWorking, waitStateOf, type ThreadRow } from './sections.ts';
 import { backendCapabilitiesFor, backendHasUpstreamApi, type BackendAdvertisement, type BackendCapabilities } from './backend-api.ts';
@@ -127,7 +128,7 @@ export function grouped(tasks: ProjectTask[], live: (threadId: string) => Thread
   return STATUS_ORDER.filter((s) => groups.has(s)).map((status) => ({ status, rows: groups.get(status)! }));
 }
 
-export const ownerLabel = (o: TaskOwner | undefined): string | undefined => (o === undefined ? undefined : o.kind === 'you' ? 'You' : o.kind === 'person' ? o.name : 'Agent');
+export const ownerLabel = (o: TaskOwner | undefined): string | undefined => (o === undefined ? undefined : o.kind === 'you' ? m(msg('You')) : o.kind === 'person' ? o.name : m(msg('Agent')));
 
 // What a tick does: a closed one opens again, an open one is done.
 export const nextState = (t: ProjectTask): 'todo' | 'done' => (isClosed(t.state) ? 'todo' : 'done');

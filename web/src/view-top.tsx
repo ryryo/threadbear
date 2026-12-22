@@ -186,9 +186,9 @@ function FieldList({ pick, group }: { pick: (field: ViewField) => void; group?: 
   return (
     <>
       {PICKABLE.map((f) => (
-        <button key={f} type="button" className="menu-choice" title={translate(msg('Show tasks by {field}'), { field: translate(getFieldLabel(f)).toLowerCase() })} onClick={() => pick(f)}>
+        <button key={f} type="button" className="menu-choice" title={translate(msg('Show tasks by {field}'), { field: getFieldLabel(f).toLowerCase() })} onClick={() => pick(f)}>
           <FieldIcon field={f} />
-          <span className="menu-label">{translate(getFieldLabel(f))}</span>
+          <span className="menu-label">{getFieldLabel(f)}</span>
         </button>
       ))}
       {group ? (
@@ -212,9 +212,9 @@ function ChoiceMenu({ values, projects, pick }: { values: (field: ViewField) => 
   const [field, setField] = useState<ViewField>();
   if (!field) {
     return PICKABLE.map((f) => (
-      <button key={f} type="button" className="menu-choice" title={translate(msg('Show tasks by {field}'), { field: translate(getFieldLabel(f)).toLowerCase() })} onClick={() => setField(f)}>
+      <button key={f} type="button" className="menu-choice" title={translate(msg('Show tasks by {field}'), { field: getFieldLabel(f).toLowerCase() })} onClick={() => setField(f)}>
         <FieldIcon field={f} />
-        <span className="menu-label">{translate(getFieldLabel(f))}</span>
+        <span className="menu-label">{getFieldLabel(f)}</span>
         <Icon.Chevron />
       </button>
     ));
@@ -229,20 +229,20 @@ function ChoiceMenu({ values, projects, pick }: { values: (field: ViewField) => 
     <>
       <button type="button" className="menu-choice menu-back" title={translate(msg('Back to the fields'))} onClick={() => setField(undefined)}>
         <Icon.Back />
-        <span className="menu-label">{translate(getFieldLabel(field))}</span>
+        <span className="menu-label">{getFieldLabel(field)}</span>
       </button>
       <hr />
       {empties.map((op) => (
-        <button key={op} type="button" className="menu-choice" title={translate(getOpLabel(field, op))} onClick={() => take(op)}>
+        <button key={op} type="button" className="menu-choice" title={getOpLabel(field, op)} onClick={() => take(op)}>
           <FieldIcon field={field} />
-          <span className="menu-label">{translate(getOpLabel(field, op))}</span>
+          <span className="menu-label">{getOpLabel(field, op)}</span>
         </button>
       ))}
       {empties.length && offered.length ? <hr /> : null}
       {offered.map((v) => (
-        <button key={v} type="button" className="menu-choice" title={translate(describeValue(field, v, projects))} onClick={() => take('is', v)}>
+        <button key={v} type="button" className="menu-choice" title={describeValue(field, v, projects)} onClick={() => take('is', v)}>
           <FieldIcon field={field} />
-          <span className="menu-label">{translate(describeValue(field, v, projects))}</span>
+          <span className="menu-label">{describeValue(field, v, projects)}</span>
         </button>
       ))}
     </>
@@ -291,8 +291,8 @@ function Chip({ field, op, values, projects, offered, pending, start, setOp, tog
   const shownOp = held ?? op;
   const shownValues = held ? [] : values;
   const empty = shownOp !== undefined && isEmptyOp(shownOp);
-  const opWord = shownOp === undefined ? translate(msg('choose…')) : translate(getOpLabel(field, shownOp)).toLowerCase();
-  const said = shownValues.map((v) => translate(describeValue(field, v, projects))).join(', ');
+  const opWord = shownOp === undefined ? translate(msg('choose…')) : getOpLabel(field, shownOp).toLowerCase();
+  const said = shownValues.map((v) => describeValue(field, v, projects)).join(', ');
   const choices = [...offered(field), ...shownValues.filter((v) => !offered(field).includes(v))];
   const whole = `${label} ${opWord}${empty || !said ? '' : ` ${said}`}`;
   const openMenu = (m: ChipMenu) => {
@@ -323,19 +323,19 @@ function Chip({ field, op, values, projects, offered, pending, start, setOp, tog
     toggle(v);
   };
   return (
-    <span className={`view-chip ${pending ? 'pending' : ''}`} ref={ref} title={pending ? 'Not saved until you pick a value' : undefined}>
+    <span className={`view-chip ${pending ? 'pending' : ''}`} ref={ref} title={pending ? translate(msg('Not saved until you pick a value')) : undefined}>
       <span className="view-chip-part dim">{label}</span>
       <Drop
         open={menu === 'op'}
         trigger={
-          <button type="button" className="view-chip-part dim view-chip-op" title={`Change how ${label.toLowerCase()} is matched`} aria-haspopup="menu" aria-expanded={menu === 'op'} onClick={() => openMenu('op')}>
+          <button type="button" className="view-chip-part dim view-chip-op" title={translate(msg('Change how {field} is matched'), { field: label.toLowerCase() })} aria-haspopup="menu" aria-expanded={menu === 'op'} onClick={() => openMenu('op')}>
             {shownOp === undefined ? <i className="view-chip-choose">{opWord}</i> : opWord}
             <Icon.ChevronDown />
           </button>
         }
       >
         {listOps(field).map((o) => (
-          <MenuChoice key={o} icon={null} label={translate(getOpLabel(field, o))} tip={translate(getOpLabel(field, o))} on={shownOp === o} pick={() => pickOp(o)} />
+          <MenuChoice key={o} icon={null} label={getOpLabel(field, o)} tip={getOpLabel(field, o)} on={shownOp === o} pick={() => pickOp(o)} />
         ))}
       </Drop>
       {empty || shownOp === undefined ? null : field === 'title' ? (
@@ -344,7 +344,7 @@ function Chip({ field, op, values, projects, offered, pending, start, setOp, tog
         <Drop
           open={menu === 'values' || menu === 'choice'}
           trigger={
-            <button type="button" className="view-chip-part value" title={translate(msg('Choose which {field} it shows'), { field: translate(label).toLowerCase() })} aria-haspopup="menu" aria-expanded={menu === 'values'} onClick={() => openMenu('values')}>
+            <button type="button" className="view-chip-part value" title={translate(msg('Choose which {field} it shows'), { field: label.toLowerCase() })} aria-haspopup="menu" aria-expanded={menu === 'values'} onClick={() => openMenu('values')}>
               {said || <i className="view-chip-choose">{translate(msg('choose…'))}</i>}
             </button>
           }
@@ -361,9 +361,9 @@ function Chip({ field, op, values, projects, offered, pending, start, setOp, tog
           ) : (
             <>
               {choices.map((v) => (
-                <MenuChoice key={v} toggle icon={<FieldIcon field={field} />} label={translate(describeValue(field, v, projects))} on={shownValues.includes(v)} pick={() => tick(v)} />
+                <MenuChoice key={v} toggle icon={<FieldIcon field={field} />} label={describeValue(field, v, projects)} on={shownValues.includes(v)} pick={() => tick(v)} />
               ))}
-              {choices.length ? null : <p className="view-menu-empty">{translate(msg('No {field} on any task yet'), { field: translate(label).toLowerCase() })}</p>}
+              {choices.length ? null : <p className="view-menu-empty">{translate(msg('No {field} on any task yet'), { field: label.toLowerCase() })}</p>}
               {choice && !pending && !held ? (
                 <>
                   <hr />
@@ -378,7 +378,7 @@ function Chip({ field, op, values, projects, offered, pending, start, setOp, tog
           )}
         </Drop>
       )}
-      <button type="button" className="view-chip-part dim" title={pending ? translate(msg('Drop this {field} condition'), { field: translate(label).toLowerCase() }) : translate(msg('Remove {condition}'), { condition: whole })} aria-label={pending ? translate(msg('Drop this {field} condition'), { field: translate(label).toLowerCase() }) : translate(msg('Remove {condition}'), { condition: whole })} onClick={remove}>
+      <button type="button" className="view-chip-part dim" title={pending ? translate(msg('Drop this {field} condition'), { field: label.toLowerCase() }) : translate(msg('Remove {condition}'), { condition: whole })} aria-label={pending ? translate(msg('Drop this {field} condition'), { field: label.toLowerCase() }) : translate(msg('Remove {condition}'), { condition: whole })} onClick={remove}>
         ×
       </button>
     </span>
@@ -823,9 +823,9 @@ export function ViewMore({ name, rename, duplicate, remove, full, badge, menu }:
 }
 
 const SWITCHES: { key: keyof Show; label: string }[] = [
-  { key: 'closed', label: 'Done and dropped' },
-  { key: 'subtaskRows', label: 'Subtasks as their own rows' },
-  { key: 'agentAdded', label: 'Tasks agents added' },
+  { key: 'closed', label: msg('Done and dropped') },
+  { key: 'subtaskRows', label: msg('Subtasks as their own rows') },
+  { key: 'agentAdded', label: msg('Tasks agents added') },
 ];
 
 // Sort, Group and Show, named as on the Mac: the dim name and what it's set

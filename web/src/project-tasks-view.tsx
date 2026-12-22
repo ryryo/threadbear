@@ -61,7 +61,7 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
         setAdding((list) => list.filter((a) => a.key !== key));
         // Back in the field, unless something else is being typed there.
         setDraft((d) => d || title);
-        setProblem(`Couldn't add it: ${errorText(e)}`);
+        setProblem(translate(msg("Couldn't add it: {error}"), { error: errorText(e) }));
       });
   };
 
@@ -87,7 +87,7 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
             maxLength={TASK_TITLE_MAX}
             placeholder={translate(msg("New task"))}
             aria-label={translate(msg("New task"))}
-            title={`Add a task to this project, up to ${TASK_TITLE_MAX} characters. Enter adds it.`}
+            title={translate(msg('Add a task to this project, up to {max} characters. Enter adds it.'), { max: TASK_TITLE_MAX })}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -113,7 +113,7 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
         return (
           <div key={status} className={`task-group ${folded ? 'folded' : ''}`}>
             {closed ? (
-              <button className="task-group-head" aria-expanded={!folded} title={folded ? 'Show the closed ones' : 'Hide the closed ones'} onClick={() => setClosedOpen((o) => !o)}>
+              <button className="task-group-head" aria-expanded={!folded} title={folded ? translate(msg('Show the closed ones')) : translate(msg('Hide the closed ones'))} onClick={() => setClosedOpen((o) => !o)}>
                 {label}
               </button>
             ) : (
@@ -127,12 +127,12 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
                   const owner = ownerLabel(t.owner);
                   const pending = isPending(t);
                   const busy = pending || sending.has(t.id);
-                  const tip = pending ? 'Adding it' : t.answer ?? t.details ?? (thread ? `Open ${thread.title || 'its thread'}` : threadId ? 'Open its thread' : t.title);
+                  const tip = pending ? translate(msg('Adding it')) : t.answer ?? t.details ?? (thread ? (thread.title ? translate(msg('Open {title}'), { title: thread.title }) : translate(msg('Open its thread'))) : threadId ? translate(msg('Open its thread')) : t.title);
                   const body = (
                     <>
                       <span className="task-n">{pending ? '' : `#${t.number}`}</span>
                       <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
-                      {thread ? <span className="task-thread">{thread.title || 'Untitled'}</span> : null}
+                      {thread ? <span className="task-thread">{thread.title || translate(msg('Untitled'))}</span> : null}
                       {owner ? <span className="task-owner">{owner}</span> : null}
                     </>
                   );
@@ -141,8 +141,8 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
                       <button
                         className="task-tick"
                         disabled={busy}
-                        aria-label={isClosed(t.state) ? `Open #${t.number} again` : t.type === 'question' ? `Mark #${t.number} settled` : `Mark #${t.number} done`}
-                        title={pending ? 'Adding it' : busy ? 'Saving it' : isClosed(t.state) ? 'Open it again' : t.type === 'question' ? 'Mark it settled' : 'Mark it done'}
+                        aria-label={isClosed(t.state) ? translate(msg('Open #{number} again'), { number: t.number }) : t.type === 'question' ? translate(msg('Mark #{number} settled'), { number: t.number }) : translate(msg('Mark #{number} done'), { number: t.number })}
+                        title={pending ? translate(msg('Adding it')) : busy ? translate(msg('Saving it')) : isClosed(t.state) ? translate(msg('Open it again')) : t.type === 'question' ? translate(msg('Mark it settled')) : translate(msg('Mark it done'))}
                         onClick={() => tick(t)}
                       >
                         {busy ? <span className="spinner" /> : <Mark status={s} question={t.type === 'question'} />}
@@ -180,6 +180,7 @@ function TaskList({ token, runnerId, projectId, threads, live }: { token: string
 // Ticking a task off, or opening it again: shown at once, rolled back with a
 // short note if it's refused.
 export function useTicks(token: string, runnerId: string) {
+  const translate = useMessages();
   const setState = useMutation(api.phone.setTaskState);
   const [ticks, setTicks] = useState<ReadonlyMap<string, Tick>>(new Map());
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
@@ -199,12 +200,12 @@ export function useTicks(token: string, runnerId: string) {
       .then((r) => {
         if (r === null) {
           undo();
-          setProblem(`#${t.number} changed meanwhile, so it shows the newer one.`);
+          setProblem(translate(msg('#{number} changed meanwhile, so it shows the newer one.'), { number: t.number }));
         }
       })
       .catch((e: unknown) => {
         undo();
-        setProblem(`Couldn't change #${t.number}: ${errorText(e)}`);
+        setProblem(translate(msg("Couldn't change #{number}: {error}"), { number: t.number, error: errorText(e) }));
       })
       .finally(() =>
         setSending((s) => {
