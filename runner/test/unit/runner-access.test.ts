@@ -145,7 +145,7 @@ test('every Runner endpoint declares its access and calls the gate under the doc
       exported.push(gate);
       if (KEYLESS.includes(gate)) continue;
       // An action calls the auth query, since it cannot read the database itself.
-      assert.match(body, new RegExp(`(runnerAuth|actionAuth)\(ctx, key, '${gate}'(, \{[^}]*\})?\)`), `${file}:${name} asks for '${gate}'`);
+      assert.match(body, new RegExp(`(runnerAuth|actionAuth)\\(ctx, key, '${gate}'(, \\{[^}]*\\})?\\)`), `${file}:${name} asks for '${gate}'`);
       assert.doesNotMatch(body, /checkRunnerKey/, `${file}:${name} doesn't use the old check`);
     }
   }
