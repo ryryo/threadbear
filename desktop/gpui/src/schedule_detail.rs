@@ -101,7 +101,7 @@ impl Threadbear {
         };
         let Some(sc) = self
             .schedule(&d.id)
-            .filter(|s| s.created_at == d.created_at && self.experiment_on("scheduleRunLog"))
+            .filter(|s| s.created_at == d.created_at)
         else {
             self.scheduled.detail = None;
             return;
@@ -311,7 +311,7 @@ impl Threadbear {
         let note = match d.history {
             History::Loading => "Loading recent runs…",
             History::Unavailable => "History unavailable. Showing the last known result.",
-            History::Loaded(_) => "Recent runs · Local time",
+            History::Loaded(_) => "Up to 100 recent runs · Local time",
         };
         let mut list = v_flex().child(
             h_flex()
@@ -319,7 +319,13 @@ impl Threadbear {
                 .my(px(14.))
                 .text_size(px(13.))
                 .text_color(p.secondary)
-                .child(note)
+                .gap(px(12.))
+                .child(v_flex().flex_1().min_w_0().gap(px(4.)).child(note).when(
+                    matches!(d.history, History::Loaded(_)),
+                    |s| {
+                        s.child("Runs on other machines may be missing if this runner was offline.")
+                    },
+                ))
                 .child(self.schedule_filter(d.filter, cx)),
         );
         if d.rows().next().is_none() && matches!(d.history, History::Loaded(_)) {

@@ -1,4 +1,4 @@
-import { escapeHtml } from './shareCard.ts';
+import { escapeHtml, previewTags } from './shareCard.ts';
 import type { ArtifactTableSpec } from '../runner/src/artifact-tables.ts';
 
 export const ARTIFACT_PATH = '/a/';
@@ -102,6 +102,9 @@ function validDataEndpoint(endpoint: string): string | null {
 export function artifactCsp(dataEndpoint?: string): string {
   const checked = dataEndpoint ? validDataEndpoint(dataEndpoint) : null;
   return [
+    // Only the outer viewer can save, on a click in the tray. Removing
+    // allow-downloads here would also disable that button. The authored
+    // iframe has its own stricter sandbox, including for native links.
     'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads',
     "default-src 'none'",
     "script-src 'unsafe-inline' 'unsafe-eval' blob: data:",
@@ -264,7 +267,7 @@ const FRAME_OFFLINE = `<meta http-equiv="Content-Security-Policy" content="conne
 // document without the guard. So the frame keeps each Blob a script makes a URL
 // for, and when a link with a download attribute to one of them (or to a data:
 // URL) is followed and nothing cancelled it, it hands the file to the viewer,
-// which saves it, and stops the frame's own attempt (Chrome would save twice).
+// which offers it for approval. The iframe itself can't download anything.
 // It decides as late as it can, so the page's own handlers (React's, delegated
 // on the root, included) can set the link up or cancel it first: as a click
 // starts, a listener goes on the end of each node it will pass, both phases,
@@ -335,11 +338,44 @@ function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
   return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}${DOWNLOAD_BRIDGE}${dataBridge}</script>`;
 }
 
+// Sent to the viewer as source. A suggested name must describe a supported
+// export, never a path. Generic Blob types still need an allowed extension.
+// Save as octet-stream regardless of what the page called the bytes.
+export function findDownloadName(name: unknown, type: string, size: number): string | null {
+  if (typeof name !== 'string' || name.length > 160 || !Number.isSafeInteger(size) || size < 0 || size > 32 * 1024 * 1024) return null;
+  const formats = new Map([
+    ['text/plain', 'txt log md csv tsv json har'], ['text/csv', 'csv'], ['text/tab-separated-values', 'tsv'],
+    ['text/markdown', 'md'], ['application/json', 'json har'], ['application/pdf', 'pdf'],
+    ['image/png', 'png'], ['image/jpeg', 'jpg jpeg'], ['image/gif', 'gif'], ['image/webp', 'webp'],
+    ['image/avif', 'avif'], ['audio/mpeg', 'mp3'], ['audio/wav', 'wav'], ['audio/ogg', 'ogg'],
+    ['video/mp4', 'mp4'], ['video/webm', 'webm'], ['application/zip', 'zip'], ['application/gzip', 'gz'],
+  ]);
+  if (type.length > 255) return null;
+  const base = type.split(';', 1)[0]!.trim().toLowerCase();
+  const generic = !base || base === 'application/octet-stream';
+  const extensions = generic ? [...formats.values()].join(' ') : formats.get(base);
+  if (!extensions) return null;
+  if (!name) return generic ? null : 'download.' + extensions.split(' ')[0];
+  const parts = name.split('.');
+  const extension = parts.pop()!;
+  if (!extensions.split(' ').includes(extension.toLowerCase())) return null;
+  if (!parts.length || parts.some((part) => !/^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_ ()+-]*$/u.test(part))) return null;
+  if (parts.slice(1).some((part) => /^(exe|bat|cmd|lnk|app|msi|js|sh|html?|scr|vbs|ps1)$/i.test(part.trim()))) return null;
+  if (/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *\./i.test(name)) return null;
+  if (new TextEncoder().encode(name).length > 240) return null;
+  return name;
+}
+
+export function canQueueDownload(count: number, pendingBytes: number, size: number): boolean {
+  return count < 8 && pendingBytes + size <= 64 * 1024 * 1024;
+}
+
 export function artifactPage(
   body: Blob | string | { title?: string; html: string } | null,
   extraHeaders?: Record<string, string>,
   title = 'Threadbear page',
   dataConfig?: ArtifactDataConfig,
+  preview?: { url: URL; title: string; description: string; image: string },
 ): Response {
   const content = body && typeof body === 'object' && !(body instanceof Blob) ? body.html : body;
   if (content === null) {
@@ -363,9 +399,21 @@ export function artifactPage(
   // Plain pages get the whole viewport; the strip only earns its space when it carries data access controls.
   const header = activeData ? `<header><span>${safeTitle}</span>${headerRight}</header>` : '';
 
-  const head = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${safeTitle}</title><style>
+  const tags = preview ? previewTags({ ...preview, imageType: 'image/png', width: 1200, height: 630 }, preview.url) : '';
+  const head = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${safeTitle}</title>${tags}<style>
   :root {color-scheme:light dark;font:14px system-ui} body{margin:0;display:flex;flex-direction:column;height:100dvh} header{padding:8px 12px;border-bottom:1px solid #8885;display:flex;gap:12px;align-items:center;justify-content:space-between} .badge{font-size:12px;opacity:.75;padding:2px 8px;border:1px solid #8885;border-radius:999px} .owner-link{font-size:12px;color:inherit;opacity:.75;text-decoration:none;padding:2px 8px;border:1px solid #8885;border-radius:999px} .owner-link:hover{opacity:1} #link[hidden]{display:none} #destination{overflow-wrap:anywhere} iframe{border:0;flex:1;width:100%;min-height:0} button,a{font:inherit} #link{padding:10px;background:Canvas;border-bottom:1px solid #8885}
-  </style></head><body>${header}<div id="link" hidden><span id="destination"></span> <a id="open" target="_blank" rel="noopener noreferrer">Open link</a> <button id="dismiss">Dismiss</button></div><iframe title="Page content" sandbox="allow-scripts allow-forms allow-downloads"></iframe><script>const parts=[];</script>`;
+    #downloads{position:fixed;bottom:14px;right:14px;width:min(412px,calc(100% - 28px));max-height:47dvh;overflow:auto;box-sizing:border-box;border:1px solid #8886;border-radius:14px;padding:4px 14px;background:Canvas;color:CanvasText;box-shadow:0 15px 45px #0004}
+    #downloads:empty{display:none}
+    #downloads .file{display:flex;align-items:center;gap:7px;padding:13px 0}
+    #downloads .file+.file{border-top:1px solid #8885}
+    #downloads span{flex:1;min-width:0;overflow-wrap:anywhere}
+    #downloads small{display:block;margin-top:3px;opacity:.78}
+    #downloads button{cursor:pointer;border:0;border-radius:8px;padding:8px 11px;background:none;color:inherit}
+    #downloads button:hover{box-shadow:inset 0 0 0 1px currentColor}
+    #downloads .save{background:#d4e4ff;color:#102542;font-weight:600}
+    @media(prefers-color-scheme:dark){#downloads{background:#28292e}}
+    @media(max-width:450px){#downloads{inset:auto 0 0;width:100%;border-radius:15px 15px 0 0;font-size:13px;padding-bottom:max(4px,env(safe-area-inset-bottom))}#downloads button{padding:8px}}
+  </style></head><body>${header}<div id="link" hidden><span id="destination"></span> <a id="open" target="_blank" rel="noopener noreferrer">Open link</a> <button id="dismiss">Dismiss</button></div><iframe title="Page content" sandbox="allow-scripts allow-forms"></iframe><aside id="downloads" aria-label="Downloads" aria-live="polite"></aside><script>const parts=[];</script>`;
 
   const bridgeLit = JSON.stringify(buildIframeBridge(activeData)).replace(/</g, '\\u003c');
   const bridgeLimits: DataBridgeLimits = { ...DATA_BRIDGE_LIMITS };
@@ -461,20 +509,50 @@ export function artifactPage(
       document.getElementById('destination').textContent=url.href;
       link.href=url.href;box.hidden=false;
     });
-    // DOWNLOAD_BRIDGE: a file the page asked to save, saved from here. A
-    // nameless one of a few plain types keeps its type, which gives it its
-    // extension; anything else goes as octet-stream, so Safari adds no
-    // extension of its own to a name, and a browser that ignored download=
-    // couldn't open the page's markup here, outside the frame guard.
-    const kept=new Set(['image/png','image/jpeg','image/gif','image/webp','image/avif','audio/mpeg','audio/wav','audio/ogg','video/mp4','video/webm','text/csv','text/plain','application/json','application/zip','application/gzip']);
+    const downloadName=${findDownloadName.toString()};
+    const hasRoom=${canQueueDownload.toString()};
+    const tray=document.getElementById('downloads');
+    let pendingBytes=0;
+    function showDownloadNotice(message){
+      const existing=tray.querySelector('.notice span');
+      if(existing){existing.textContent=message;return}
+      const row=document.createElement('div'),label=document.createElement('span'),dismiss=document.createElement('button');
+      row.className='file notice';label.textContent=message;dismiss.textContent='Dismiss';
+      dismiss.onclick=()=>row.remove();row.append(label,dismiss);tray.prepend(row);
+    }
     addEventListener('message',e=>{
       if(e.source!==frame.contentWindow||e.data?.type!=='threadbear.artifact.download'||!(e.data.blob instanceof Blob))return;
-      const name=typeof e.data.name==='string'?e.data.name.slice(0,255):'';
-      const base=e.data.blob.type.split(';')[0].trim().toLowerCase();
-      const type=!name&&kept.has(base)?base:'application/octet-stream';
-      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([e.data.blob],{type}));
-      a.download=name;a.click();
-      setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+      const blob=e.data.blob;
+      const name=downloadName(e.data.name,blob.type,blob.size);
+      if(!name)return showDownloadNotice('Cannot save this file. Check its name, format and size (up to 32 MiB).');
+      if(!hasRoom(tray.querySelectorAll('.save').length,pendingBytes,blob.size))
+        return showDownloadNotice('Downloads full. Save or dismiss a file and try again.');
+      pendingBytes+=blob.size;
+      const row=document.createElement('div'),label=document.createElement('span');
+      const title=document.createElement('bdi'),size=document.createElement('small');
+      title.textContent=name;
+      size.textContent=blob.size>=1048576?(blob.size/1048576).toFixed(1)+' MiB':blob.size>=1024?Math.ceil(blob.size/1024)+' KiB':blob.size+' B';
+      row.className='file';label.append(title,size);
+      row.setAttribute('role','group');row.setAttribute('aria-label',name);
+      const save=document.createElement('button'),dismiss=document.createElement('button');
+      save.className='save';save.textContent='Save';dismiss.className='dismiss';dismiss.textContent='Dismiss';
+      const removeFile=()=>{
+        if(!row.isConnected)return;
+        pendingBytes-=blob.size;row.remove();
+      };
+      dismiss.onclick=removeFile;
+      save.onclick=event=>{
+        if(!event.isTrusted||!row.isConnected)return;
+        removeFile();
+        const a=document.createElement('a');
+        a.href=URL.createObjectURL(new Blob([blob],{type:'application/octet-stream'}));
+        a.download=name;a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+      };
+      row.append(label,save,dismiss);
+      // Insert above earlier offers so the bottom row stays put.
+      const notice=tray.querySelector('.notice');
+      if(notice)notice.after(row);else tray.prepend(row);
     });
     const hasSecret=h=>{try{const p=new URLSearchParams(h.replace(/^#/,''));for(const k of p.keys()){const l=k.toLowerCase();if(l==='code'||l==='token')return true;}}catch{}return /(?:^|[#&])(?:code|token)=/i.test(h)};
     const fragment=()=>{const at=location.href.indexOf('#');if(at===-1)return '';const h=location.href.slice(at);return hasSecret(h)?'':h};

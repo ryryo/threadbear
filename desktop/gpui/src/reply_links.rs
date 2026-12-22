@@ -17,9 +17,12 @@
 // any button's release, so a probe then would click early or end the drag. A
 // right-click's menu asks with the right button down, whose release nothing
 // in a reply acts on.
+use crate::a11y::A11yRole as _;
+use crate::highlights::{PanePreview, Target};
 use crate::open_gate::{self, Origin};
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
@@ -180,75 +183,101 @@ pub(crate) fn set_pr_merge_method(method: threadbear_core::pull_requests::MergeM
 // ---------------------------------------------------------------- Chrome's windows and profiles
 
 /// What a web link's menu offers for Chrome, when it's the default browser
-/// and running: with more than one window open, each of them (asked of
-/// Chrome as the menu opens, each named by profile from its session file);
-/// if Chrome can't be asked (its scripting not allowed yet), the profiles
-/// with a window that Chrome's "Local State" names, as before.
+/// and running: with more than one window open, each of them, named by
+/// profile, as BrowserBear lists them when the menu opens (a few
+/// milliseconds). Without BrowserBear, the profiles with a window that
+/// Chrome's "Local State" names, where the system lets Threadbear read it
+/// (macOS doesn't).
 pub(crate) fn offered_chrome() -> ChromeOffer {
-    // A spec's made-up windows ("Alex: PR #12 | Work: Studio", ids 1 up), as
-    // a scripted app never asks the real Chrome.
+    // A spec's Chrome, taken as the browser in use and running so the menu
+    // asks its stand-in BrowserBear (`BROWSERBEAR_HOME`) for the windows.
     #[cfg(feature = "automation")]
-    if std::env::var_os("THREADBEAR_AUTOMATION").is_some() {
-        if let Ok(fake) = std::env::var("THREADBEAR_TEST_CHROME_WINDOWS") {
-            let windows = fake
-                .split(" | ")
-                .enumerate()
-                .map(|(i, w)| {
-                    let (profile, title) = w.split_once(": ").unwrap_or(("", w));
-                    rules::ChromeWindow {
-                        id: (i + 1).to_string(),
-                        title: title.to_owned(),
-                        profile: (!profile.is_empty()).then(|| profile.to_owned()),
-                        incognito: false,
-                    }
-                })
-                .collect();
-            return ChromeOffer::new(true, Some(windows), Vec::new);
-        }
-    }
-    let chrome = open_gate::default_browser_app().is_some_and(|b| {
-        b.bundle_id
-            .as_deref()
-            .is_some_and(|id| id.eq_ignore_ascii_case(rules::CHROME_BUNDLE_ID))
-    }) && open_gate::is_running(rules::CHROME_BUNDLE_ID);
+    let assumed = std::env::var_os("THREADBEAR_AUTOMATION").is_some()
+        && std::env::var_os("THREADBEAR_TEST_CHROME_RUNNING").is_some();
+    #[cfg(not(feature = "automation"))]
+    let assumed = false;
+    let chrome = assumed
+        || open_gate::default_browser_app().is_some_and(|b| {
+            b.bundle_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(rules::CHROME_BUNDLE_ID))
+        }) && open_gate::is_running(rules::CHROME_BUNDLE_ID);
     if !chrome {
         return ChromeOffer::Nothing;
     }
-    let folder = rules::chrome_data_folder(&crate::files::home_dir());
-    let state = std::fs::read_to_string(folder.join("Local State")).unwrap_or_default();
-    let windows = open_gate::chrome_window_listing().map(|listing| {
-        let count = listing.matches('\u{1e}').count();
-        // One window needs no profile names: its file isn't read.
-        let sessions = if count > 1 {
-            chrome_sessions(&folder, &state)
-        } else {
-            Vec::new()
-        };
-        rules::chrome_windows(&listing, &sessions)
-    });
-    ChromeOffer::new(true, windows, || {
+    ChromeOffer::new(true, crate::agent_browser::chrome_windows(), || {
+        let folder = rules::chrome_data_folder(&crate::files::home_dir());
+        let state = std::fs::read_to_string(folder.join("Local State")).unwrap_or_default();
         rules::chrome_profiles(&state, &folder, &|p| p.exists())
     })
 }
 
-/// Each profile's name and the windows its newest session file records
-/// (`session_window_ids`). Chrome never reuses a window's id, so an older
-/// run's file only names windows long closed.
-fn chrome_sessions(folder: &Path, local_state: &str) -> Vec<(String, Vec<i64>)> {
-    rules::chrome_profile_names(local_state)
-        .into_iter()
-        .filter_map(|(directory, name)| {
-            let newest = std::fs::read_dir(folder.join(&directory).join("Sessions"))
-                .ok()?
-                .filter_map(Result::ok)
-                .filter(|e| e.file_name().to_string_lossy().starts_with("Session_"))
-                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-                .max_by_key(|(modified, _)| *modified)?
-                .1;
-            let file = std::fs::read(newest).ok()?;
-            Some((name, rules::session_window_ids(&file)))
+/// A Chrome window's row in "Open in Chrome ›": its profile's name over its
+/// tabs' icons, the tab it's showing ringed (Mike's pick, 19 Dec), so two
+/// windows of one profile can be told apart. A tab with no icon gets a
+/// globe; past `WINDOW_ICONS`, a count.
+pub(crate) fn chrome_window_row(
+    title: &str,
+    profile: &str,
+    icons: &[(Option<String>, bool)],
+    more: usize,
+    pictures: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> PopupMenuItem {
+    let icons: Vec<(Option<std::sync::Arc<Image>>, bool)> = icons
+        .iter()
+        .map(|(key, active)| {
+            let picture = key.as_ref().and_then(|k| pictures.get(k)).map(|bytes| {
+                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone()))
+            });
+            (picture, *active)
         })
-        .collect()
+        .collect();
+    let title = SharedString::from(title.to_owned());
+    let profile = SharedString::from(profile.to_owned());
+    PopupMenuItem::element(move |_, cx| {
+        let ring = cx.theme().primary;
+        let muted = cx.theme().muted_foreground;
+        let strip = h_flex()
+            .gap(px(4.))
+            .children(icons.iter().map(|(picture, active)| {
+                let cell = div()
+                    .size(px(18.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .when(*active, |c| c.border_1().border_color(ring));
+                match picture {
+                    Some(picture) => cell.child(
+                        img(crate::fit_picture::bytes_source(picture.clone())).size(px(14.)),
+                    ),
+                    None => cell.child(
+                        crate::icons::symbol("globe")
+                            .size(px(12.))
+                            .text_color(muted),
+                    ),
+                }
+            }));
+        let strip = strip.when(more > 0, |s| {
+            s.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(format!("+{more}")),
+            )
+        });
+        v_flex()
+            .id(ElementId::Name(title.clone()))
+            .test_support()
+            .a11y_role(Role::MenuItem)
+            .aria_label(title.clone())
+            .py(px(3.))
+            .gap(px(4.))
+            .child(profile.clone())
+            .child(strip)
+    })
+    .icon(crate::icons::symbol("person.crop.circle"))
 }
 
 /// The default browser's name, for "Open in Google Chrome".
@@ -919,6 +948,23 @@ fn fill_menu(
                         .on_click(move |_, _, cx| choose(&target, &choice, cx)),
                 );
             }
+            LinkMenuEntry::Window {
+                title,
+                profile,
+                icons,
+                more,
+                choice,
+            } => {
+                let pictures = match &target.chrome {
+                    ChromeOffer::Windows(windows) => windows.icons.clone(),
+                    _ => Default::default(),
+                };
+                let (target, choice) = (target.clone(), choice.clone());
+                menu = menu.item(
+                    chrome_window_row(title, profile, icons, *more, &pictures)
+                        .on_click(move |_, _, cx| choose(&target, &choice, cx)),
+                );
+            }
             LinkMenuEntry::Submenu {
                 title,
                 symbol,
@@ -979,8 +1025,8 @@ fn choose(target: &MenuTarget, choice: &LinkChoice, cx: &mut App) {
         }
         (LinkChoice::OpenInWindow(index), LinkTarget::Web(url)) => {
             if let ChromeOffer::Windows(windows) = &target.chrome {
-                if let Some(chrome_window) = windows.get(*index) {
-                    open_gate::open_in_chrome_window(url, &chrome_window.id, cx);
+                if let Some(w) = windows.windows.get(*index) {
+                    open_gate::open_in_chrome_window(url, &w.profile_id, w.window_id, cx);
                 }
             }
         }

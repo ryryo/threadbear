@@ -6,28 +6,34 @@
 // sent to Convex in the background (`pending`), so the app and agents never
 // wait on the network.
 import { createActivity, listMemberships, type ActivityPage, type ActivityQuery, type TaskActivity } from './task-activity.ts';
+import { readCurrentView, VIEW_TEXT_MAX, type ParsedView, type ParseViewResult } from './task-views.ts';
 import { createReadyEntry, hasExpired, getTaskSnapshot, isConditionalTask, type ReadyEntry, type ReadyHint, type TaskMatch } from './task-ready.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { Clock } from './clock.ts';
+import { settleSince } from './since-settle.ts';
 import type { Logger } from './log.ts';
 import type { Notification } from './runner.ts';
 import type { Post, Subscribe } from './sync.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, taskBytes, TASK_AUTO_FIELDS, TASK_KINDS, TASK_LINKS_MAX, TASK_LIST_MAX, TASK_NUMBER_MAX, TASK_OPTIONS_MAX, TASK_PRIORITIES, TASK_TEXT_MAX, TASK_THREADS_MAX, TASK_TITLE_MAX } from './project-task-limits.ts';
-import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
+import { PROJECT_TASK_METADATA_API_VERSION, TASK_DELETE_API_VERSION, TASK_SINCE_API_VERSION, TASK_WORKSPACE_API_VERSION } from './sync.ts';
 
 export { TASK_KINDS, TASK_PRIORITIES, TASK_TITLE_MAX };
 // Who adds what (docs/protocol/task-workspace.md): the top level of the list is
 // the user's, agents work underneath it. update_tasks enforces the parts a
 // check can (threadbear-mcp.ts); this is the rest.
 export const TASK_GUIDANCE = 'Add milestones and research as subtasks of an existing task, with why in details. No tasks for steps, questions or finished work: keep an open question as a comment on its task or a project note. A top-level task only when the user asks for one (quote them in asked): otherwise offer it in end_turn.next. A check-back is a schedule.';
-// One of the user's tasks an agent has finished: it closes when they archive
-// that thread, unless they untick it on the done card first (`on`). Kept on
-// this runner only (docs/protocol/task-workspace.md, "Closing with the
-// thread").
-export type TaskClosing = { threadId: string; on: boolean };
+// One of the user's tasks an agent says it has finished: it stays open, on
+// that thread's done card as a Close row, until they tick it there (`on`,
+// which closes it at once; `was` is the state an untick puts back). Kept on
+// this runner only (docs/protocol/task-workspace.md, "Closing on the done
+// card"). Until 20 Dec 2026 `on` meant "closes when they archive the thread".
+// `shelved`: they archived that thread without ticking it, so its row is
+// gone from the card and it holds no thread, but the Tasks page still says
+// an agent finished it.
+export type TaskClosing = { threadId: string; on: boolean; was?: OpenTaskState; shelved?: true };
 // The fields the New task box left for the small model to fill in
 // (tasks.create's autoFields, task-autofill.ts), and the ones it has filled:
 // shown on the task as automatic until someone else changes them. Kept on
@@ -52,6 +58,20 @@ function editedFields(e: TaskEdit): AutoField[] {
   if (e.kind !== undefined) out.push('kind');
   return out;
 }
+// Which of those fields differ between two copies of a task, compared as
+// fillTask compares them (task-autofill.ts).
+function changedAutoFields(a: ProjectTask, b: ProjectTask): AutoField[] {
+  const same: Record<AutoField, boolean> = {
+    title: a.title === b.title,
+    list: a.list === b.list,
+    priority: a.priority === b.priority,
+    projects: JSON.stringify(a.projectIds ?? []) === JSON.stringify(b.projectIds ?? []),
+    tags: JSON.stringify(a.tags ?? []) === JSON.stringify(b.tags ?? []),
+    due: a.due === b.due,
+    kind: a.kind === b.kind,
+  };
+  return TASK_AUTO_FIELDS.filter((f) => !same[f]);
+}
 // The ones waiting on a thread, as its done card shows them off this Mac
 // (the thread row's `doneTasks` in Convex, API 145;
 // docs/protocol/task-workspace.md, "On the phone and the website").
@@ -68,6 +88,8 @@ export const TASK_TYPES = ['task', 'question'] as const;
 export const TASK_STATES = ['todo', 'doing', 'waiting', 'done', 'dropped'] as const;
 type TaskType = (typeof TASK_TYPES)[number];
 type TaskState = (typeof TASK_STATES)[number];
+type OpenTaskState = Exclude<TaskState, 'done' | 'dropped'>;
+const isOpenState = (s: unknown): s is OpenTaskState => s === 'todo' || s === 'doing' || s === 'waiting';
 type TaskPriority = (typeof TASK_PRIORITIES)[number];
 type TaskKind = (typeof TASK_KINDS)[number];
 type TaskLink = { title?: string; url: string };
@@ -153,6 +175,9 @@ export type TaskEdit = WorkspaceFields & {
   addThread?: string;
   removeThread?: string;
   beforeId?: string | null;
+  // The user asked this turn for the agent to close or drop it
+  // (update_tasks' asked, found in their words): it happens at once.
+  userAsked?: boolean;
 };
 
 // Longer than a model call can take (models/index.ts waits 60 s for one).
@@ -165,7 +190,18 @@ const AUTO_FILL_HEARD_MS = 7 * 24 * 3600_000;
 // Done and dropped tasks stay listed this long after they close.
 const CLOSED_SHOWN_MS = 30 * 24 * 3600_000;
 const RETRY_MS = 30_000;
+// How long a handover waits for task writes already on their way (freeze):
+// longer than a post can take (sync.ts POST_TIMEOUT_MS), so one Convex took
+// has answered by then.
+const FREEZE_SETTLE_MS = 20_000;
+// Following only what changed (sync:projectTasksSince), the runner reads
+// again this long after hearing writes, from before them, for any that
+// started first and landed second: a write's time is when it started in
+// Convex (a mutation's code may run a second, but its reads can wait on the
+// database longer).
+export const SINCE_OVERLAP_MS = 60_000;
 
+export const TASK_WAIT_WHY = 'A task of his is finished here, for him to tick off.';
 const isClosed = (t: Pick<ProjectTask, 'state'>): boolean => t.state === 'done' || t.state === 'dropped';
 const bad = (message: string): RpcError => new RpcError(ErrorCode.badParams, message);
 
@@ -202,6 +238,9 @@ export class ProjectTaskStore {
   // (AUTO_FILL_HEARD_MS), so a row an older runner writes back as it heard
   // it isn't filled twice either.
   private fillsHeard = new Map<string, number | null>();
+  // Phone fills a restart cut short, with the fields still to fill, until
+  // setAutoFill starts them again.
+  private resumeFills = new Map<string, AutoField[]>();
   private file: string;
   private items = new Map<string, ProjectTask>();
   // Changed here and not yet in Convex: the rev Convex had when the change
@@ -225,24 +264,55 @@ export class ProjectTaskStore {
   private deleting = new Set<string>();
   private deletingNow?: Promise<void>;
   private unsubscribe?: () => void;
+  // Which query `unsubscribe` follows: the whole list (sync:projectTasks,
+  // before API 160) or only what changed (sync:projectTasksSince).
+  private following?: 'whole' | 'since';
+  // Deleted for good here and gone from Convex too (sync:deleteProjectTasks
+  // answered). An answer on its way before that can still hold one, and an
+  // answer of only what changed never says it's gone, so they're ignored for
+  // as long as this runs (a task id is never used again).
+  private gone = new Set<string>();
+  // Convex's copy of a task, heard while a change made here was on its way
+  // (heard keeps this copy meanwhile). Following only what changed, Convex
+  // may not send it again, so once the change lands a newer one is taken.
+  private held = new Map<string, ProjectTask>();
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
   private frozen = false;
+  // Frozen and settled: what was on its way when it froze has answered (or
+  // FREEZE_SETTLE_MS passed), so tasks.json is the new runner's from here.
+  private sealed = false;
   private deps: ProjectTaskDeps;
 
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
+    const saved = readJsonSync<{ ready?: [string, ReadyEntry][]; closing?: [string, TaskClosing][]; autoFilled?: [string, string[]][]; autoFillHeard?: [string, number | null][]; autoFillRunning?: [string, string[]][]; tasks?: ProjectTask[]; activity?: TaskActivity[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[]; deleting?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...withoutAutoFill(t), threadIds: t.threadIds ?? [] });
     for (const [id, rev] of saved?.autoFillHeard ?? []) if (this.items.has(id)) this.fillsHeard.set(id, typeof rev === 'number' ? rev : null);
     for (const [id, entry] of saved?.ready ?? []) if (this.items.has(id)) this.ready.set(id, entry);
-    for (const [id, c] of saved?.closing ?? []) if (this.items.has(id) && typeof c?.threadId === 'string') this.closing.set(id, { threadId: c.threadId, on: c.on !== false });
+    // A tick saved before 20 Dec 2026 meant "closes on archive", on a task
+    // still open: that one waits for a tick again. One saved since (it has
+    // `was`) on a task that isn't done was overtaken elsewhere, and goes.
+    for (const [id, c] of saved?.closing ?? []) {
+      const t = this.items.get(id);
+      if (!t || typeof c?.threadId !== 'string') continue;
+      const on = c.on === true && t.state === 'done';
+      const overtaken = c.on === true && !on && c.was !== undefined;
+      if (on || (!isClosed(t) && !overtaken)) this.closing.set(id, { threadId: c.threadId, on, ...(on && isOpenState(c.was) ? { was: c.was } : {}), ...(!on && c.shelved === true ? { shelved: true } : {}) });
+    }
     for (const [id, fields] of saved?.autoFilled ?? []) {
       const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (TASK_AUTO_FIELDS as readonly string[]).includes(f)) : [];
       if (this.items.has(id) && kept.length) this.autoFilled.set(id, kept);
     }
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
+    // A phone's fill a restart cut short: started again when its row is
+    // next heard (heard), whatever the row says by then (a change made here
+    // before the restart may already have gone up without autoFill).
+    for (const [id, fields] of saved?.autoFillRunning ?? []) {
+      const kept = Array.isArray(fields) ? fields.filter((f): f is AutoField => (TASK_AUTO_FIELDS as readonly string[]).includes(f)) : [];
+      if (typeof id === 'string' && this.items.has(id) && kept.length) this.resumeFills.set(id, kept);
+    }
     for (const item of saved?.activity ?? []) this.queueActivity(item);
     this.adopted = saved?.adopted === true;
     for (const id of saved?.deleting ?? []) if (typeof id === 'string') this.deleting.add(id);
@@ -271,9 +341,26 @@ export class ProjectTaskStore {
   }
 
   // A draining runner (handover): the new one owns the tasks now.
-  freeze(): void {
+  // Changes stop at once; a write already on its way to Convex gets a moment
+  // to answer and be saved, so the new runner starts from the rev it left
+  // (a change made after it would otherwise go from the old rev and be lost
+  // as a conflict). After that, nothing here writes tasks.json.
+  async freeze(settleMs = FREEZE_SETTLE_MS): Promise<void> {
     this.frozen = true;
     this.stop();
+    const out = [this.flushing, this.adopting, this.deletingNow].filter((p): p is Promise<void> => p !== undefined);
+    if (out.length) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(out),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, settleMs);
+          timer.unref?.();
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    this.sealed = true;
   }
 
   on(): boolean {
@@ -312,7 +399,7 @@ export class ProjectTaskStore {
   }
 
   forDisplay(task: ProjectTask): ProjectTask & { ready?: ReadyHint; closing?: TaskClosing; autoFilled?: AutoField[]; autoFilling?: AutoField[] } {
-    const closing = isClosed(task) ? undefined : this.closing.get(task.id);
+    const closing = this.closingNote(task);
     const autoFilled = this.autoFilled.get(task.id);
     const autoFilling = this.autoFilling.get(task.id);
     const shown = closing || autoFilled || autoFilling ? { ...task, ...(closing ? { closing } : {}), ...(autoFilled ? { autoFilled } : {}), ...(autoFilling ? { autoFilling } : {}) } : task;
@@ -352,9 +439,16 @@ export class ProjectTaskStore {
   // The model has answered, or given up: whatever it didn't fill stays as
   // saved, and the app stops greying it out.
   endAutoFilling(id: string): void {
+    // Handing over: its change can't be made here, so it stays listed as
+    // running for the new runner to start again.
+    if (this.frozen) return;
     if (!this.autoFilling.delete(id) || !this.items.has(id)) return;
     if (this.queueAutoFillDrop(id)) this.changed([this.items.get(id)!.projectId]);
-    else this.publish([this.items.get(id)!.projectId]);
+    else {
+      // No longer running, so a restart doesn't start it again.
+      if (this.fillsHeard.has(id)) this.save();
+      this.publish([this.items.get(id)!.projectId]);
+    }
   }
 
   // Fields the small model filled on a task (task-autofill.ts), added to
@@ -369,59 +463,127 @@ export class ProjectTaskStore {
     this.publish([this.items.get(id)!.projectId]);
   }
 
+  // Someone other than the small model changed these fields: they're theirs
+  // now, so no longer shown as automatic, and one changed while the model is
+  // still thinking stops waiting at once (fillTask leaves it as they set it).
+  // True when that changed what the task shows.
+  private forgetAutoFields(id: string, edited: readonly AutoField[]): boolean {
+    let noted = false;
+    // A fill a restart cut short, still to start again: not for these.
+    const resume = this.resumeFills.get(id);
+    if (resume) {
+      const left = resume.filter((f) => !edited.includes(f));
+      if (left.length) this.resumeFills.set(id, left);
+      else this.resumeFills.delete(id);
+    }
+    for (const notes of [this.autoFilled, this.autoFilling]) {
+      const had = notes.get(id);
+      if (!had) continue;
+      const left = had.filter((f) => !edited.includes(f));
+      if (left.length === had.length) continue;
+      noted = true;
+      if (left.length) notes.set(id, left);
+      else notes.delete(id);
+    }
+    return noted;
+  }
+
   // The top level of the list is the user's, and so is anything they added:
-  // an agent that finishes one doesn't close it. It closes when the user
-  // archives the thread that finished it, where the done card shows it ticked.
-  private closesWithThread(task: ProjectTask): boolean {
+  // an agent that finishes one doesn't close it, and can't drop it. Done
+  // waits on the done card of the thread that finished it for their tick;
+  // either happens at once when they asked the agent for it (update's
+  // userAsked).
+  private isUsersToClose(task: ProjectTask): boolean {
     return this.workspace() && task.type === 'task' && !isClosed(task) && (task.by === 'you' || !task.parentId);
   }
 
-  // The tasks waiting to close with this thread, ticked ones only.
-  pendingCloses(threadId: string): ProjectTask[] {
+  // A task's note while it holds: waiting for a tick on an open task, or
+  // ticked on one that tick closed.
+  private closingNote(task: ProjectTask): TaskClosing | undefined {
+    const c = this.closing.get(task.id);
+    return c && (c.on ? task.state === 'done' : !isClosed(task)) ? c : undefined;
+  }
+
+  // The tasks an agent finished in this thread that wait for the user's tick.
+  awaitingTick(threadId: string): ProjectTask[] {
     const out: ProjectTask[] = [];
     for (const [id, c] of this.closing) {
       const t = this.items.get(id);
-      if (c.on && c.threadId === threadId && t && !isClosed(t)) out.push(t);
+      if (!c.on && !c.shelved && c.threadId === threadId && t && !isClosed(t)) out.push(t);
     }
     return out.sort((a, b) => a.number - b.number);
   }
 
-  // The user's tick on the done card's Close row.
-  // From the phone or the website the thread whose card it was on is named,
-  // and has to be the one the task waits on.
+  // The user's tick on the done card's Close row: on closes the task there
+  // and then, as theirs; off opens it again as it was. From the phone or
+  // the website the thread whose card it was on is named, and has to be the
+  // one the task waits on.
   setClosing(id: string, on: boolean, threadId?: string): ProjectTask {
     const t = this.items.get(id);
-    const c = this.closing.get(id);
-    if (!t || !c || isClosed(t) || (threadId !== undefined && c.threadId !== threadId)) throw bad("That task isn't waiting to close with a thread.");
-    if (c.on !== on) {
-      this.closing.set(id, { ...c, on });
-      this.save();
-      this.publish([t.projectId]);
-    }
-    return t;
+    const c = t && this.closingNote(t);
+    // The row went first (they archived the thread with the tick still on
+    // its way, 20 Dec 2026): the tick is theirs all the same, so it closes.
+    if (t && !c && on) return isClosed(t) ? t : this.update(id, { state: 'done', by: 'you' });
+    if (!t || !c || (threadId !== undefined && c.threadId !== threadId)) throw bad("That task isn't waiting on a thread's done card.");
+    if (c.on === on) return t;
+    return on
+      ? this.update(id, { state: 'done', by: 'you' }, { threadId: c.threadId, on: true, ...(isOpenState(t.state) ? { was: t.state } : {}) })
+      : this.update(id, { state: c.was ?? 'todo', by: 'you' }, { threadId: c.threadId, on: false });
   }
 
-  // The user archived a thread: what was waiting on that is done, as theirs
-  // to close. Whoever else archives it leaves the tasks waiting.
-  closeWith(threadId: string): ProjectTask[] {
+  // The user says a task an agent finished isn't (the phone's or the
+  // website's Tasks, setting the status it has, as the desktop sends
+  // tasks.update): the note goes and nothing else changes.
+  settleClosing(id: string, threadId: string): ProjectTask {
+    const t = this.items.get(id);
+    const c = t && this.closingNote(t);
+    if (!t || !c || c.on || c.threadId !== threadId) throw bad("An agent isn't waiting on that task.");
+    return this.update(id, { state: t.state, by: 'you' });
+  }
+
+  // The open tasks an agent says it finished, on a done card or shelved,
+  // newest first, for the phone's and the website's Tasks (heartbeat
+  // agentFinished, backend API 161). Empty with Tasks off.
+  agentFinished(max = 100): { taskId: string; threadId: string }[] {
     if (!this.workspace()) return [];
-    const closed: ProjectTask[] = [];
-    for (const t of this.pendingCloses(threadId)) closed.push(this.update(t.id, { state: 'done', by: 'you' }));
-    let dropped = false;
-    for (const [id, c] of this.closing) if (c.threadId === threadId) dropped = this.closing.delete(id) || dropped;
-    if (dropped) this.save();
-    return closed;
+    const out: { task: ProjectTask; threadId: string }[] = [];
+    for (const [id, c] of this.closing) {
+      const t = this.items.get(id);
+      if (!c.on && t && !isClosed(t)) out.push({ task: t, threadId: c.threadId });
+    }
+    out.sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt) || b.task.number - a.task.number);
+    return out.slice(0, max).map(({ task, threadId }) => ({ taskId: task.id, threadId }));
+  }
+
+  // The user archived a thread: its done card's rows go with it. Nothing
+  // closes: a task they didn't tick stays open, shelved, so the Tasks page
+  // goes on saying an agent finished it. Whoever else archives it leaves
+  // the rows for them. `gone`: the thread was deleted, and so are its notes.
+  forgetClosingWith(threadId: string, gone = false): void {
+    if (!this.workspace()) return;
+    const projects = new Set<string>();
+    for (const [id, c] of this.closing) {
+      if (c.threadId !== threadId || (c.shelved && !gone)) continue;
+      const t = this.items.get(id);
+      if (gone || c.on || !t || isClosed(t)) this.closing.delete(id);
+      else this.closing.set(id, { threadId, on: false, shelved: true });
+      if (t) projects.add(t.projectId);
+    }
+    if (!projects.size) return;
+    this.save();
+    this.publish([...projects]);
   }
 
   // The done card's Tasks strip for a thread off this Mac (the phone and the
-  // website, through its Convex row): the tasks that close with it, ticked
-  // or not. Undefined with Tasks off or nothing to show.
+  // website, through its Convex row): the tasks an agent finished there,
+  // ticked (closed by that tick) or not. Undefined with Tasks off or nothing
+  // to show.
   doneTasks(threadId: string): DoneTasks | undefined {
     if (!this.workspace()) return undefined;
     const closes: DoneTasks['closes'] = [];
     for (const [id, c] of this.closing) {
       const t = this.items.get(id);
-      if (c.threadId === threadId && t && !isClosed(t)) closes.push({ taskId: id, number: t.number, title: t.title, on: c.on });
+      if (c.threadId === threadId && !c.shelved && t && this.closingNote(t)) closes.push({ taskId: id, number: t.number, title: t.title, on: c.on });
     }
     closes.sort((a, b) => a.number - b.number);
     return closes.length ? { closes } : undefined;
@@ -432,11 +594,11 @@ export class ProjectTaskStore {
     return new Set([...this.closing.values()].map((c) => c.threadId));
   }
 
-  // What keeps a finished thread in the inbox: one of the user's tasks that
-  // closes when they archive it, theirs to decide on there (inbox-guess.ts).
+  // What keeps a finished thread in the inbox: one of the user's tasks an
+  // agent finished there, theirs to tick off or leave (inbox-guess.ts).
   waitingWhy(threadId: string): string | undefined {
     if (!this.workspace()) return undefined;
-    return this.pendingCloses(threadId).length ? 'A task of his closes when he archives this.' : undefined;
+    return this.awaitingTick(threadId).length ? TASK_WAIT_WHY : undefined;
   }
 
   markReady(shown: ProjectTask, match: TaskMatch): void {
@@ -516,12 +678,20 @@ export class ProjectTaskStore {
     if (fields.tags !== undefined) task.tags = [...new Set(fields.tags.map((s) => s.trim()).filter(Boolean))];
   }
 
-  threadBrief(threadId: string): string | undefined {
+  // `text` is the message the brief goes before: a task chip in it
+  // (`[#41 Title](task:t_…)`, docs/protocol/projects.md) stands for the
+  // task's words, so the agent is told which task to read.
+  threadBrief(threadId: string, text = ''): string | undefined {
     const open = this.list().filter((t) => !isClosed(t) && t.threadIds.includes(threadId));
-    const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closing.get(t.id)?.on ? 'closes when the user archives its thread' : t.state) + ')');
-    const context = refs.length
+    const refs = open.slice(0, 10).map((t) => t.id + ' (' + (this.closingNote(t) ? "finished, the user's to tick off" : t.state) + ')');
+    const named = [...new Set([...text.matchAll(/\(task:(t_[A-Za-z0-9]{10})\)/g)].map((m) => m[1]))]
+      .map((id) => this.items.get(id))
+      .filter((t): t is ProjectTask => !!t && !t.threadIds.includes(threadId))
+      .slice(0, 10)
+      .map((t) => t.id + ' (#' + t.number + ', ' + t.state + ')');
+    const context = (refs.length
       ? 'Linked open tasks: ' + refs.join(', ') + '. A link never asks you to start work. '
-      : '';
+      : '') + (named.length ? 'Tasks named in this message: ' + named.join(', ') + '. Read each with list_tasks task. ' : '');
     return '[Threadbear] ' + context +
       'Check list_tasks for existing work. Keep its status and key decisions current with update_tasks. ' + TASK_GUIDANCE;
   }
@@ -593,14 +763,22 @@ export class ProjectTaskStore {
     return task;
   }
 
-  update(id: string, e: TaskEdit): ProjectTask {
+  // `note` is setClosing's: the tick's own note, kept where any other state
+  // change would settle it.
+  update(id: string, e: TaskEdit, note?: TaskClosing): ProjectTask {
     this.writable();
     const old = this.items.get(id);
     if (!old) throw bad(`No task ${id}.`);
     // An agent's done on one of the user's tasks waits for the user: the
-    // rest of the edit goes through, and the task closes with the thread.
-    const withThread = e.state === 'done' && e.by === 'agent' && e.addThread && this.closesWithThread(old) ? e.addThread : undefined;
-    if (withThread) e = { ...e, state: undefined };
+    // rest of the edit goes through, and the task waits on the thread's done
+    // card. Its dropped doesn't happen at all. Unless they asked for it,
+    // which is them doing it.
+    // Dropping drops what's under it, so one with a task of theirs beneath
+    // it is theirs to drop too.
+    const theirs = e.by === 'agent' && !e.userAsked && (e.state === 'done' || e.state === 'dropped')
+      && (this.isUsersToClose(old) || (e.state === 'dropped' && this.descendants(id).some((t) => this.isUsersToClose(t))));
+    const withThread = theirs && e.state === 'done' && e.addThread ? e.addThread : undefined;
+    if (theirs) e = { ...e, state: undefined };
     if (e.rev !== undefined && e.rev !== old.rev) throw new RpcError(ErrorCode.other, `Task #${old.number} changed meanwhile. Load it again.`);
     const task: ProjectTask = structuredClone(old);
     if (e.title !== undefined) task.title = cleanTitle(e.title);
@@ -642,34 +820,30 @@ export class ProjectTaskStore {
     }
     this.check(task);
     // Any other state anyone sets settles it: closed, or back to work.
-    let noted = Boolean(withThread);
-    // Someone else changed a field the small model filled: it's theirs now.
-    const auto = this.autoFilled.get(id);
-    if (auto && e.by !== 'librarian') {
-      const edited = editedFields(e);
-      const left = auto.filter((f) => !edited.includes(f));
-      if (left.length !== auto.length) {
-        noted = true;
-        if (left.length) this.autoFilled.set(id, left);
-        else this.autoFilled.delete(id);
+    let noted = false;
+    if (e.by !== 'librarian') noted = this.forgetAutoFields(id, editedFields(e)) || noted;
+    // The notes this edit leaves, written only once it holds up (the checks
+    // below can refuse it). A ticked row stays while its task is still done.
+    const setNotes = (): boolean => {
+      let set = false;
+      if (withThread) {
+        this.closing.set(id, { threadId: withThread, on: false });
+        set = true;
+      } else if (e.state) {
+        for (const t of changes) {
+          const c = this.closing.get(t.id);
+          if (c && !(c.on && t.state === 'done')) set = this.closing.delete(t.id) || set;
+        }
       }
-    }
-    // One changed while the model is still thinking is theirs: it stops
-    // waiting at once (fillTask leaves it as they set it).
-    const filling = this.autoFilling.get(id);
-    if (filling && e.by !== 'librarian') {
-      const edited = editedFields(e);
-      const left = filling.filter((f) => !edited.includes(f));
-      if (left.length !== filling.length) {
-        noted = true;
-        if (left.length) this.autoFilling.set(id, left);
-        else this.autoFilling.delete(id);
+      if (note) {
+        this.closing.set(id, note);
+        set = true;
       }
-    }
-    if (withThread) this.closing.set(id, { threadId: withThread, on: true });
-    else if (e.state) for (const t of changes) noted = this.closing.delete(t.id) || noted;
+      return set;
+    };
     if (!e.comment && JSON.stringify({ ...task, rev: 0, updatedAt: '' }) === JSON.stringify({ ...old, rev: 0, updatedAt: '' })) {
       // Only the note changed: nothing for Convex, but the card should know.
+      noted = setNotes() || noted;
       if (noted) {
         this.save();
         this.publish([old.projectId]);
@@ -682,6 +856,7 @@ export class ProjectTaskStore {
     // subtask gains closedAt): one Convex refuses holds up every later write.
     for (const t of changes) this.check(t);
     this.checkRoom(changes);
+    setNotes();
     for (const t of changes) {
       const before = this.items.get(t.id)!;
       if (this.workspace()) {
@@ -709,7 +884,7 @@ export class ProjectTaskStore {
     for (const t of gone) {
       // Convex may have it (or will, from a first upload part way): it goes
       // there too. One only ever made here just goes.
-      if (this.adopted || this.uploaded.has(t.id) || this.pending.get(t.id) !== undefined) this.deleting.add(t.id);
+      if (this.adopted || this.adopting !== undefined || this.uploaded.has(t.id) || this.pending.get(t.id) !== undefined) this.deleting.add(t.id);
       this.items.delete(t.id);
       this.pending.delete(t.id);
       this.uploaded.delete(t.id);
@@ -719,6 +894,8 @@ export class ProjectTaskStore {
       this.autoFilled.delete(t.id);
       this.autoFilling.delete(t.id);
       this.fillsHeard.delete(t.id);
+      this.resumeFills.delete(t.id);
+      this.held.delete(t.id);
     }
     this.save();
     this.publish([...new Set(gone.map((t) => t.projectId))]);
@@ -732,13 +909,16 @@ export class ProjectTaskStore {
     if (!src || !this.deleting.size || (src.apiVersion ?? 0) < TASK_DELETE_API_VERSION) return Promise.resolve();
     this.deletingNow ??= (async () => {
       try {
-        // After any write already on its way, which could put a row back.
-        await this.adopting?.catch(() => undefined);
-        await this.flushing;
         while (this.deleting.size && !this.frozen) {
+          // After any write already on its way, which could put a row back:
+          // before each call, as one can start while the last was out.
+          await this.adopting?.catch(() => undefined);
+          await this.flushing;
+          if (this.frozen) break;
           const ids = [...this.deleting].slice(0, MAX_TASKS_PER_CALL);
+          if (!ids.length) break;
           await src.post('mutation', 'sync:deleteProjectTasks', { key: src.key, runnerId: src.runnerId, ids });
-          for (const id of ids) this.deleting.delete(id);
+          for (const id of ids) (this.deleting.delete(id), this.gone.add(id));
           this.save();
         }
       } catch (e) {
@@ -753,22 +933,186 @@ export class ProjectTaskStore {
   // ------------------------------------------------------------- Convex
 
   private connect(): void {
-    if (this.frozen || this.unsubscribe || !this.deps.on()) return;
+    if (this.frozen || !this.deps.on()) return;
     const src = this.deps.source();
+    // Following the whole list and the backend has since gone to 160 (it was
+    // deployed while this runner ran): over to following what changed.
+    if (this.unsubscribe && this.following === 'whole' && src && (src.apiVersion ?? 0) >= TASK_SINCE_API_VERSION) {
+      this.unsubscribe();
+      this.unsubscribe = undefined;
+    }
+    if (this.unsubscribe) return;
     if (!src || (!this.adopted && (src.apiVersion ?? 0) < TASK_WORKSPACE_API_VERSION && this.activityQueue.size)) return;
     void this.adopt(src).then(() => {
       if (this.unsubscribe || this.frozen) return;
-      this.unsubscribe = src.subscribe(
+      if ((src.apiVersion ?? 0) >= TASK_SINCE_API_VERSION) {
+        this.follow(src);
+        return;
+      }
+      let live = true;
+      let unsubscribe: (() => void) | undefined;
+      const stop = () => {
+        live = false;
+        unsubscribe?.();
+      };
+      this.unsubscribe = stop;
+      this.following = 'whole';
+      unsubscribe = src.subscribe(
         'sync:projectTasks',
         { key: src.key, runnerId: src.runnerId },
-        (rows) => this.heard(Array.isArray(rows) ? (rows as ProjectTask[]) : []),
+        (rows) => {
+          if (live) this.heard(Array.isArray(rows) ? (rows as ProjectTask[]) : []);
+        },
         (err) => {
+          if (!live) return;
           this.deps.log.warn('project tasks: following Convex failed', { error: String(err) });
-          this.unsubscribe?.();
-          this.unsubscribe = undefined;
+          stop();
+          if (this.unsubscribe === stop) this.unsubscribe = undefined;
         },
       );
+      if (!live) unsubscribe();
     }).catch(() => undefined); // said in adopt; the next tick tries again
+  }
+
+  // API 160: every task first, then only the ones written since, from just
+  // past the newest write heard, so a change reads its row rather than the
+  // whole list; and a while after hearing writes, one fresh read from the
+  // last time it had heard everything before, for a write that started first
+  // and landed second (since-settle.ts; as schedule-follow.ts and
+  // thread-index.ts follow theirs). Until a row has a write time (rows from
+  // before 160 have none until they're next written) it stays on the whole
+  // list. More changed than one answer holds: every task again; that twice
+  // in a row (a burst bigger than an answer inside the overlap), the whole
+  // list from then on, as before 160, rather than ask from past rows it
+  // hasn't read. A failure drops it, and the next tick starts again from
+  // every task, as a restart does: that's how a task gone from Convex some
+  // other way goes from here.
+  private follow(src: TasksSource): void {
+    let since: number | undefined;
+    let newest: number | undefined;
+    let whole = false;
+    let moreAt = -Infinity;
+    let asked = 0;
+    let inner: (() => void) | undefined;
+    let stopped = false;
+    const settle = settleSince(
+      (run, ms) => {
+        const timer = this.deps.clock.setTimeout(run, ms);
+        return () => timer.cancel();
+      },
+      SINCE_OVERLAP_MS,
+      // The fresh read: its first answer, taken as any since answer is, and
+      // none once closed (a start over closes it).
+      (from, done) => {
+        let first = true;
+        const close = src.subscribe(
+          'sync:projectTasksSince',
+          { key: src.key, runnerId: src.runnerId, since: from.get('')! },
+          (value) => {
+            if (!first || stopped) return;
+            first = false;
+            done(take(value));
+          },
+          () => {
+            if (!first) return;
+            first = false;
+            done(false);
+          },
+        );
+        return () => {
+          first = false;
+          close();
+        };
+      },
+    );
+    const stop = () => {
+      stopped = true;
+      settle.reset();
+      inner?.();
+      inner = undefined;
+    };
+    const ask = () => {
+      inner?.();
+      inner = undefined;
+      if (stopped) return;
+      const mine = ++asked;
+      const from = since;
+      const unsubscribe = src.subscribe(
+        'sync:projectTasksSince',
+        { key: src.key, runnerId: src.runnerId, ...(from !== undefined ? { since: from } : {}) },
+        // An answer or error from an ask that's been replaced says nothing about now.
+        (value) => {
+          if (mine === asked && !stopped) answer(value, from);
+        },
+        (err) => {
+          if (mine !== asked || stopped) return;
+          this.deps.log.warn('project tasks: following Convex failed', { error: String(err) });
+          stop();
+          if (this.unsubscribe === stop) this.unsubscribe = undefined;
+        },
+      );
+      if (mine === asked && !stopped) inner = unsubscribe;
+      else unsubscribe();
+    };
+    // On from just past the newest write heard; settle reads again later for
+    // any stamped before it that lands after.
+    const moveTo = (t: number) => {
+      settle.heard('', t);
+      if (since === undefined || t + 1 > since) {
+        since = t + 1;
+        ask();
+      }
+    };
+    // More changed than one answer holds: every task again.
+    const startOver = () => {
+      const now = this.deps.clock.now();
+      whole = now - moreAt < 2 * SINCE_OVERLAP_MS;
+      moreAt = now;
+      if (whole) this.deps.log.warn('project tasks: more changed at once than one answer holds; following the whole list until the runner restarts');
+      since = undefined;
+      newest = undefined;
+      settle.reset();
+      ask();
+    };
+    // An answer from a time (the live ask's or settle's): false if it said more.
+    const take = (value: unknown): boolean => {
+      const a = (value && typeof value === 'object' ? value : {}) as { tasks?: unknown; newest?: unknown; more?: unknown };
+      if (a.more === true) {
+        startOver();
+        return false;
+      }
+      this.heard(Array.isArray(a.tasks) ? (a.tasks as ProjectTask[]) : [], true);
+      if (typeof a.newest === 'number' && Number.isFinite(a.newest) && (newest === undefined || a.newest > newest)) newest = a.newest;
+      if (newest !== undefined) moveTo(newest);
+      return true;
+    };
+    const answer = (value: unknown, from: number | undefined) => {
+      if (from !== undefined) {
+        take(value);
+        return;
+      }
+      const a = (value && typeof value === 'object' ? value : {}) as { tasks?: unknown; newest?: unknown; more?: unknown };
+      // Every task didn't fit one answer (the main key keeps more than a
+      // runner key may): one beyond them shows up only when another goes, as
+      // the whole list re-read, so it stays on that, as before 160.
+      if (a.more === true && !whole) {
+        whole = true;
+        this.deps.log.warn("project tasks: more tasks than one answer holds; following the whole list until the runner restarts");
+      }
+      this.heard(Array.isArray(a.tasks) ? (a.tasks as ProjectTask[]) : [], false);
+      if (whole) {
+        settle.reset();
+        return;
+      }
+      if (typeof a.newest === 'number' && Number.isFinite(a.newest) && (newest === undefined || a.newest > newest)) newest = a.newest;
+      if (newest === undefined) return;
+      // Everything stamped a while before the newest was in this read.
+      settle.start('', newest - SINCE_OVERLAP_MS);
+      moveTo(newest);
+    };
+    this.unsubscribe = stop;
+    this.following = 'since';
+    ask();
   }
 
   // The first time this runner reaches a backend that keeps tasks, what it
@@ -786,18 +1130,20 @@ export class ProjectTaskStore {
     const supportsMeta = (src.apiVersion ?? PROJECT_TASK_METADATA_API_VERSION) >= PROJECT_TASK_METADATA_API_VERSION;
     try {
       for (let i = 0; i < all.length;) {
+        // Handing over: the rest is the new runner's to send.
+        if (this.frozen) return;
         const chunk = all.slice(i, i + this.batchSize());
         i += chunk.length;
         const tasks = chunk.map((task) => ({ task: forConvex(task, supportsMeta), ...this.prepareActivity(task,src) }));
         const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks })) as PutResult[];
-        // A runner handing over writes nothing more (freeze).
-        if (this.frozen) return;
+        // Handed over and settled: tasks.json is the new runner's (freeze).
+        if (this.sealed) return;
         const projects = new Set<string>();
         for (const r of res ?? []) {
           const sent = chunk.find((t) => t.id === r.id);
           if (!sent) continue;
           // Deleted here while this was on its way: Convex's goes next.
-          if (this.deleting.has(r.id)) {
+          if (this.deleting.has(r.id) || this.gone.has(r.id)) {
             this.uploaded.add(r.id);
             continue;
           }
@@ -817,6 +1163,7 @@ export class ProjectTaskStore {
             // base, a rev of this copy, could match Convex's and overwrite
             // it), as a flush's conflict takes Convex's copy too.
             this.pending.delete(r.id);
+            if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
             projects.add(r.conflict.projectId);
             if (this.activityQueue.has(r.id)) this.pending.set(r.id,r.conflict.rev);
@@ -837,6 +1184,7 @@ export class ProjectTaskStore {
         // Each part as it lands, so a restart before the rest knows what's up.
         this.save();
         if (projects.size) this.publish([...projects]);
+        this.replayHeld();
       }
       this.adopted = true;
       this.uploaded.clear();
@@ -849,8 +1197,9 @@ export class ProjectTaskStore {
   }
 
   // Convex's rows, as they change: they replace this copy, except tasks
-  // changed here that are still on their way.
-  heard(rows: ProjectTask[]): void {
+  // changed here that are still on their way. `partial`: only the rows that
+  // changed (sync:projectTasksSince), so the rest stay as they are.
+  heard(rows: ProjectTask[], partial = false): void {
     const src = this.deps.source();
     const supportsMeta = (src?.apiVersion ?? PROJECT_TASK_METADATA_API_VERSION) >= PROJECT_TASK_METADATA_API_VERSION;
     const projects = new Set<string>();
@@ -859,19 +1208,58 @@ export class ProjectTaskStore {
     // Rows still asking for a fill (autoFill), filled here or not, by rev.
     const asking = new Map<string, number>();
     for (const row of rows) {
-      if (!row || typeof row.id !== 'string' || this.deleting.has(row.id)) continue;
+      if (!row || typeof row.id !== 'string' || this.deleting.has(row.id) || this.gone.has(row.id)) continue;
       const local = this.items.get(row.id);
-      if (this.pending.has(row.id) && local) next.set(row.id, local);
-      else next.set(row.id, mergeLegacyMeta({ ...withoutAutoFill(row), threadIds: row.threadIds ?? [] }, local, supportsMeta));
-      const auto = heardAutoFill(row);
+      if (this.pending.has(row.id) && local) {
+        next.set(row.id, local);
+        // A later answer at the same rev is the newer copy (a scrub keeps the rev).
+        if (!((this.held.get(row.id)?.rev ?? -1) > row.rev)) this.held.set(row.id, row);
+      } else {
+        this.held.delete(row.id);
+        next.set(row.id, mergeLegacyMeta({ ...withoutAutoFill(row), threadIds: row.threadIds ?? [] }, local, supportsMeta));
+      }
+      let auto = heardAutoFill(row);
       if (auto.length) asking.set(row.id, row.rev);
+      // Changed here and not up yet (someone set it, or the model did before
+      // a restart): those fields are left as they are.
+      if (auto.length && this.pending.has(row.id) && local) {
+        const mine = changedAutoFields(row, local);
+        auto = auto.filter((f) => !mine.includes(f));
+      }
       if (auto.length && this.fill && !this.frozen && !this.fillsHeard.has(row.id) && this.newEnoughToFill(row)) fills.push([next.get(row.id)!, auto]);
     }
+    const answered = new Set(next.keys());
+    if (!partial) for (const id of [...this.held.keys()]) if (!answered.has(id)) this.held.delete(id);
+    if (partial) for (const [id, local] of this.items) if (!next.has(id)) next.set(id, local);
     // One the phone saved with autoFields: filled in once, as tasks.create's.
+    // A row not in a partial answer still asks as it did.
     for (const id of this.fillsHeard.keys()) {
       const task = next.get(id);
       if (!task || !this.newEnoughToFill(task)) this.fillsHeard.delete(id);
-      else this.fillsHeard.set(id, asking.get(id) ?? null);
+      else if (answered.has(id)) this.fillsHeard.set(id, asking.get(id) ?? null);
+    }
+    // Fills a restart cut short, on Convex's copy now: less what the model
+    // filled before, what's been set elsewhere since (the row no longer
+    // asks for it, or it changed), and, as the row's own fills, what a
+    // change made here sets.
+    if (this.fill && !this.frozen) {
+      for (const [id, fields] of [...this.resumeFills]) {
+        if (!answered.has(id)) continue;
+        this.resumeFills.delete(id);
+        const task = next.get(id)!;
+        const row = rows.find((r) => r?.id === id)!;
+        const before = this.items.get(id);
+        const asks = heardAutoFill(row);
+        const done = this.autoFilled.get(id) ?? [];
+        const elsewhere = before && before !== task ? changedAutoFields(before, task) : [];
+        const mine = this.pending.has(id) ? changedAutoFields(row, task) : [];
+        // Written elsewhere since and no longer asking: the phone picked
+        // what was left (even "none", which changes nothing), so nothing's
+        // filled. One this runner wrote is at the rev it saved.
+        if (!asks.length && before && row.rev !== before.rev && !this.pending.has(id)) continue;
+        const left = fields.filter((f) => !done.includes(f) && !elsewhere.includes(f) && !mine.includes(f) && (!asks.length || asks.includes(f)));
+        if (left.length && this.newEnoughToFill(task)) fills.push([task, left]);
+      }
     }
     const started = fills.map(([task, auto]) => {
       this.fillsHeard.set(task.id, task.rev);
@@ -886,12 +1274,22 @@ export class ProjectTaskStore {
       // Made here and not up yet.
       if (!next.has(id) && this.pending.has(id)) next.set(id, local);
     }
-    for (const [id, t] of next) if (JSON.stringify(this.items.get(id)) !== JSON.stringify(t)) projects.add(t.projectId);
+    for (const [id, t] of next) if (this.items.get(id) !== t && JSON.stringify(this.items.get(id)) !== JSON.stringify(t)) projects.add(t.projectId);
+    // Changed elsewhere (the phone's phone:updateTask, API 155), as a change
+    // made here would leave it: a field set there is no longer automatic, and
+    // any new state settles a closing note.
+    let noted = false;
+    for (const [id, t] of next) {
+      const was = this.items.get(id);
+      if (!was || was === t) continue;
+      noted = this.forgetAutoFields(id, changedAutoFields(was, t)) || noted;
+      if (was.state !== t.state) noted = this.closing.delete(id) || noted;
+    }
     for (const [id, t] of this.items) if (!next.has(id)) projects.add(t.projectId);
     this.items = next;
     const dropping = [...this.fillsHeard.keys()].filter((id) => this.queueAutoFillDrop(id));
     if (projects.size) this.changed([...projects], false);
-    else if (started.length || dropping.length) this.save();
+    else if (started.length || dropping.length || noted) this.save();
     if (dropping.length) void Promise.resolve().then(() => this.flush());
     for (const { task, auto, filling } of started) this.startAutoFill(task, auto, filling);
   }
@@ -912,9 +1310,29 @@ export class ProjectTaskStore {
     const task = this.items.get(id);
     // Written since the row asked (the model's change): that write dropped it.
     const asked = this.fillsHeard.get(id);
-    if (!task || asked === null || asked === undefined || task.rev !== asked || this.frozen || this.autoFilling.has(id) || this.pending.has(id)) return false;
+    if (!task || asked === null || asked === undefined || task.rev !== asked || this.frozen || this.autoFilling.has(id) || this.resumeFills.has(id) || this.pending.has(id)) return false;
     this.pending.set(id, task.rev);
     return true;
+  }
+
+  // Convex rows heard while a change here was on its way, once that change
+  // has landed: any newer than what this copy now has goes in, as heard
+  // would have taken it (`held`).
+  private replayHeld(): void {
+    const rows: ProjectTask[] = [];
+    for (const [id, row] of this.held) {
+      if (this.pending.has(id)) continue;
+      this.held.delete(id);
+      const now = this.items.get(id);
+      // The same rev is Convex's copy of the change that landed, which can
+      // differ (its secrets scrubbed); an older one is from before it. At the
+      // same rev it beats a conflict answer too: either can be the newer
+      // (a scrub keeps the rev), but the live query ends on the latest copy,
+      // so an answer newer than this one is heard again next, and one older
+      // never is.
+      if (now && row.rev >= now.rev) rows.push(row);
+    }
+    if (rows.length) this.heard(rows, true);
   }
 
   async flush(): Promise<void> {
@@ -926,6 +1344,8 @@ export class ProjectTaskStore {
       let sentSome = false;
       let full = false;
       try {
+        // One deleted while its write was out has nothing left to send.
+        for (const id of [...this.pending.keys()]) if (!this.items.has(id)) this.pending.delete(id);
         const ids = [...this.pending.keys()].filter(id => {
           if ((src.apiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION) return true;
           const task = this.items.get(id);
@@ -938,10 +1358,12 @@ export class ProjectTaskStore {
           runnerId: src.runnerId,
           tasks: sent.map(({task,baseRev,...extra}) => ({ task: forConvex(task, supportsMeta), ...(baseRev !== undefined ? {baseRev} : {}), ...extra })),
         })) as PutResult[];
+        // Handed over and settled: tasks.json is the new runner's (freeze).
+        if (this.sealed) return;
         const projects = new Set<string>();
         for (const r of res ?? []) {
           // Deleted here while this was on its way: Convex's goes next.
-          if (this.deleting.has(r.id)) continue;
+          if (this.deleting.has(r.id) || this.gone.has(r.id)) continue;
           const now = this.items.get(r.id);
           const packet = sent.find((s) => s.task.id === r.id);
           const was = packet?.task;
@@ -951,7 +1373,7 @@ export class ProjectTaskStore {
           // refused as a change made elsewhere and the newer change here
           // lost to Convex's copy.
           if (now !== was) {
-            if (!r.conflict && r.rev !== undefined) this.pending.set(r.id, r.rev);
+            if (now && !r.conflict && r.rev !== undefined) this.pending.set(r.id, r.rev);
             continue;
           }
           if (r.full) {
@@ -968,6 +1390,8 @@ export class ProjectTaskStore {
           if (this.activityQueue.has(r.id)) this.pending.set(r.id, r.conflict?.rev ?? r.rev);
           if (r.conflict) {
             this.deps.log.warn('project tasks: changed elsewhere meanwhile; kept that change', { id: r.id });
+            // Its state as Convex has it settles a note, as any change heard does.
+            if (now && now.state !== r.conflict.state) this.closing.delete(r.id);
             this.items.set(r.id, mergeLegacyMeta(withoutAutoFill(r.conflict), now, supportsMeta));
             projects.add(r.conflict.projectId);
           } else if (r.rev !== undefined && now) {
@@ -977,6 +1401,7 @@ export class ProjectTaskStore {
         }
         this.save();
         if (projects.size) this.publish([...projects]);
+        this.replayHeld();
         sentSome = true;
       } catch (e) {
         this.deps.log.warn('project tasks: sending to Convex failed, trying again later', { error: String(e) });
@@ -1084,9 +1509,20 @@ export class ProjectTaskStore {
     }
   }
 
+  // A phone's fills the model is on now, or still to start again after a
+  // restart (autoFillRunning in tasks.json).
+  private runningPhoneFills(): [string, AutoField[]][] {
+    const out = new Map(this.resumeFills);
+    for (const [id, fields] of this.autoFilling) if (this.fillsHeard.has(id)) out.set(id, fields);
+    return [...out].filter(([id]) => this.items.has(id));
+  }
+
   private save(): void {
+    // Handed over: tasks.json is the new runner's, and an answer here later
+    // than freeze waits for mustn't write over its tasks.
+    if (this.sealed) return;
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ ...(this.ready.size ? { ready: [...this.ready] } : {}), ...(this.closing.size ? { closing: [...this.closing].filter(([id]) => this.items.has(id)) } : {}), ...(this.autoFilled.size ? { autoFilled: [...this.autoFilled].filter(([id]) => this.items.has(id)) } : {}), ...(this.fillsHeard.size ? { autoFillHeard: [...this.fillsHeard].filter(([id]) => this.items.has(id)) } : {}), ...(this.runningPhoneFills().length ? { autoFillRunning: this.runningPhoneFills() } : {}), adopted: this.adopted, ...(this.activityQueue.size ? {activity:[...this.activityQueue.values()].flat()} : {}), pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), ...(this.deleting.size ? { deleting: [...this.deleting] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }
@@ -1260,12 +1696,31 @@ function taskEdit(p: Record<string, unknown>): TaskEdit {
   };
 }
 
+export type ReadView = (text: string, current?: ParsedView) => Promise<ParseViewResult>;
+
+// tasks.parseView (docs/protocol/task-workspace.md, "Saved views (desktop)"),
+// for the Mac's request and the website's parseView command (sync.ts) alike:
+// the same checks, the same model. Changes nothing. read: the model's
+// reading (task-views.ts parseView); without one, it says there's no model.
+export async function answerParseView(store: ProjectTaskStore, read: ReadView | undefined, p: Record<string, unknown>): Promise<ParseViewResult> {
+  if (!store.workspace()) throw new RpcError(ErrorCode.methodNotFound, 'Unknown method tasks.parseView');
+  if (typeof p.text !== 'string' || !p.text.trim() || p.text.length > VIEW_TEXT_MAX) throw bad(`text must be 1 to ${VIEW_TEXT_MAX} characters.`);
+  // current: the open view to change. A bad one is refused, never guessed at.
+  const current = p.current == null ? undefined : readCurrentView(p.current);
+  if (typeof current === 'string') throw bad(current);
+  if (!read) return { unused: [], reason: 'No model is set up on this runner to read that.', ...(current ? { changed: true as const } : {}) };
+  return current ? read(p.text.trim(), current) : read(p.text.trim());
+}
+
 // autoFill: fills in a task's fields left on automatic (`autoFields`, or
 // the older `autoTitle` for its title alone) in the background
 // (task-autofill.ts); the reply doesn't wait for it. Without one, the
-// store's (setAutoFill).
-export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
+// store's (setAutoFill). parseView: reads a saved view's sentence with the
+// model (task-views.ts), with the open view when it's being changed; without
+// one, tasks.parseView says there's no model.
+export function taskMethods(store: ProjectTaskStore, opts: { autoFill?: AutoFill; parseView?: ReadView } = {}): Record<string, (p: Record<string, unknown>) => unknown> {
   return {
+    'tasks.parseView': (p) => answerParseView(store, opts.parseView, p),
     'tasks.list': (p) => {
       const projectId = str(p.projectId, 'projectId');
       return store.on() ? { on: true, ...(store.workspace()?{workspace:true}:{}), tasks: store.list({ projectId, all: p.all === true }).map(t => store.forDisplay(t)) } : { on: false, tasks: [] };
@@ -1319,9 +1774,20 @@ export type TaskControl = {
   find(ref: string, projectId?: string): Promise<ProjectTask | undefined>;
   create(p: NewTask): Promise<ProjectTask>;
   update(id: string, e: TaskEdit): Promise<ProjectTask>;
+  // What keeps a finished thread in the inbox over a task (waitingWhy). On
+  // a draining runner, the new runner's answer once a change went there.
+  waitingWhy?(threadId: string): string | undefined;
+  // The user archived or deleted a thread (forgetClosingWith): on a
+  // draining runner, done on the new runner, which has the notes.
+  forgetClosingWith?(threadId: string, gone?: boolean): Promise<void>;
+  // The words a scheduled message (its text, and when it was logged in ms)
+  // carries that its schedule's check matched to the user's voice, only for
+  // a schedule the user vouched for (owner-said.ts); `undefined` when that
+  // schedule isn't one.
+  ownerSaid?(text: string, scheduleId: string, ts: number): string[] | undefined;
 };
 
-const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update'] as const;
+const DRAIN_TASK_OPS = ['list', 'find', 'create', 'update', 'waitingWhy', 'forgetClosingWith'] as const;
 export type DrainTaskOp = (typeof DRAIN_TASK_OPS)[number];
 
 // drain.tasks (docs/protocol/updates.md, "Handovers"): a kept thread's task
@@ -1363,7 +1829,20 @@ export function drainTaskMethods(store: ProjectTaskStore): Record<string, (p: Re
         case 'update': {
           const id = str((p.args as unknown[])[0], 'id');
           if (!id) throw bad('id is needed.');
-          return { result: store.update(id, {...taskEdit(arg(1)),by:'agent'}) };
+          // userAsked is the old runner's own check of the user's words
+          // (threadbear-mcp.ts), which taskEdit doesn't read.
+          return { result: store.update(id, {...taskEdit(arg(1)),by:'agent',...((arg(1) as { userAsked?: unknown }).userAsked === true ? { userAsked: true } : {})}) };
+        }
+        case 'waitingWhy': {
+          const threadId = str((p.args as unknown[])[0], 'threadId');
+          if (!threadId) throw bad('threadId is needed.');
+          return { result: store.waitingWhy(threadId) ?? null };
+        }
+        case 'forgetClosingWith': {
+          const threadId = str((p.args as unknown[])[0], 'threadId');
+          if (!threadId) throw bad('threadId is needed.');
+          store.forgetClosingWith(threadId, (p.args as unknown[])[1] === true);
+          return { result: null };
         }
       }
     },

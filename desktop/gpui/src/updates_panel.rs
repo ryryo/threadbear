@@ -664,10 +664,7 @@ impl Threadbear {
                 false,
                 false,
                 cx,
-                |t, _, cx| {
-                    t.updates_panel.popover = false;
-                    t.restart_to_update(cx);
-                },
+                Threadbear::restart_to_update,
             )),
             // A failed build isn't tried again until main moves, so the
             // quick way is building it again; the panel says why and has
@@ -700,11 +697,13 @@ impl Threadbear {
             .border_color(border)
             .shadow_lg()
             .when_some(focus, |s, f| s.track_focus(&f))
-            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
-                    "enter" if this.updater.staged.is_some() => {
-                        this.updates_panel.popover = false;
-                        this.restart_to_update(cx);
+                    "enter"
+                        if this.updater.staged.is_some() && !ev.keystroke.modifiers.modified() =>
+                    {
+                        cx.stop_propagation();
+                        this.restart_to_update(window, cx);
                     }
                     "escape" => {
                         this.updates_panel.popover = false;
@@ -718,7 +717,8 @@ impl Threadbear {
                 cx.notify();
             }))
             .child(line)
-            .children(button.map(|b| h_flex().child(b)));
+            .children(button.map(|b| h_flex().child(b)))
+            .child(self.left_bar_popover_foot(threadbear_core::left_bar::Button::Updates, cx));
         // Beside the button, whatever its width (it has its name under it in
         // a tall enough window), its foot level with the button's, kept in
         // the window.
@@ -763,7 +763,7 @@ impl Threadbear {
             ));
         }
         if side.staged.is_some() {
-            out.push(h_flex().child(push_button("updates-restart", tr!("Restart to Update"), tr!("Quit and reopen on the new version. Running threads carry on in the runner."), false, false, cx, |t, _, cx| t.restart_to_update(cx))).into_any_element());
+            out.push(h_flex().child(push_button("updates-restart", tr!("Restart to Update"), tr!("Quit and reopen on the new version. Running threads carry on in the runner."), false, false, cx, Threadbear::restart_to_update)).into_any_element());
         } else if side.failed {
             // Try Again turns as it's pressed and until that build ends (or
             // a newer main's, which the line is then about).

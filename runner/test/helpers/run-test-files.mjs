@@ -184,7 +184,7 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
 // /usr/bin/git checks the Xcode licence again for each worker's private
 // HOME. Resolve Apple's Git once here. Its git-core directory has a link
 // to that same binary, without putting all of Xcode's tools ahead of ours.
-function useAppleGit() {
+async function useAppleGit() {
   const dirs = (process.env.PATH ?? '').split(':');
   const index = dirs.findIndex((dir) => path.join(dir, 'git') === '/usr/bin/git');
   if (index < 0) return;
@@ -194,16 +194,18 @@ function useAppleGit() {
     const git = execFileSync('/usr/bin/xcrun', ['--find', 'git'], opts).trim();
     if (!path.isAbsolute(git) || git.includes(':') || git === '/usr/bin/git') return;
     const core = path.resolve(path.dirname(git), '../libexec/git-core');
-    const link = path.join(core, 'git');
-    if (fs.realpathSync(link) !== fs.realpathSync(git)) return;
-    fs.accessSync(link, fs.constants.X_OK);
+    // A developer directory owned by another account would invalidate
+    // the entire PATH for workers that use strict program lookup.
+    const { resolveProgramOnPath } = await import('../../src/script-trust.ts');
+    const lookup = resolveProgramOnPath('git', [core], { strict: true, top: path.resolve(import.meta.dirname, '../../..') });
+    if (!lookup.ok || lookup.resolved?.real !== fs.realpathSync(git)) return;
     dirs.splice(index, 0, core);
     process.env.PATH = dirs.join(':');
   } catch {
     // No developer tools or a different layout: leave the usual lookup alone.
   }
 }
-if (process.platform === 'darwin') useAppleGit();
+if (process.platform === 'darwin') await useAppleGit();
 
 const stream = run({
   files: order.map(([f]) => f),

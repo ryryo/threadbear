@@ -18,6 +18,7 @@ import { useTheme } from './pages';
 import { signOut } from './token';
 import { day } from './format';
 import { isOnline, runnersShown, runnerState } from './view-logic';
+import { describeBadgePills, listBadgePills, type BadgePill } from './task-views';
 import * as Icon from './icons';
 
 // Where Threads goes back to: the thread last open, so a trip to Scheduled and
@@ -39,17 +40,20 @@ export function Rail({ token, route }: { token: string; route: Route }) {
   const threads = route.page === 'list' || route.page === 'thread' || route.page === 'new';
   const narrow = () => matchMedia('(max-width: 760px)').matches;
 
-  // The Tasks count (API 148, runner/src/task-badge.ts): open tasks overdue,
-  // due today or urgent, red when any is overdue.
+  // The Tasks pills (API 164, runner/src/task-badge.ts taskBadges): a count
+  // per saved view holding a badge colour, stacked red, amber, blue. From a
+  // runner before, the one count (API 148): open tasks overdue, due today or
+  // urgent, red when any is overdue.
   // The runner Tasks opens on (task-workspace.tsx): the main Mac, else the
   // first, so the number matches the list a click shows.
   const tasked = runners?.filter((r) => r.taskWorkspace) ?? [];
   const shown = tasked.find((r) => r.main) ?? tasked[0];
+  const pills: BadgePill[] | undefined = shown?.taskBadges ? listBadgePills(shown.taskBadges) : undefined;
   const pressing = shown?.taskBadge?.count ?? 0;
   const late = shown?.taskBadge?.tone === 'red';
-  const tasksTitle = pressing ? `Tasks: ${pressing} overdue, due today or urgent` : 'Tasks';
+  const tasksTitle = pills ? describeBadgePills(pills) : pressing ? `Tasks: ${pressing} overdue, due today or urgent` : 'Tasks';
 
-  const view = (name: RailView, title: string, icon: ReactNode, badge?: number, tone?: 'amber' | 'red') => (
+  const view = (name: RailView, title: string, icon: ReactNode, badge?: number, tone?: 'amber' | 'red', stack?: BadgePill[]) => (
     <a
       className={`rail-btn ${route.page === name ? 'on' : ''}`}
       href={viewPath(name)}
@@ -62,7 +66,12 @@ export function Rail({ token, route }: { token: string; route: Route }) {
     >
       {icon}
       <span className="word">{title}</span>
-      {badge ? <b className={tone}>{badge}</b> : null}
+      {stack ? (
+        // Drawn over the button's corner, so the icon and its word stay put.
+        <span className="pills" aria-hidden="true">
+          {stack.map((p) => <b key={p.color} className={p.color}>{p.count > 99 ? '99+' : p.count}</b>)}
+        </span>
+      ) : badge ? <b className={tone}>{badge}</b> : null}
     </a>
   );
 
@@ -83,7 +92,7 @@ export function Rail({ token, route }: { token: string; route: Route }) {
         <span className="word"><T>Threads</T></span>
         {waiting ? <b>{waiting}</b> : null}
       </a>
-      {tasked.length ? view('tasks', m(msg('Tasks')), <Icon.CircleCheck />, pressing, late ? 'red' : 'amber') : null}
+      {tasked.length ? view('tasks', m(msg('Tasks')), <Icon.CircleCheck />, pressing, late ? 'red' : 'amber', pills) : null}
       {view('scheduled', m(msg('Scheduled')), <Icon.Clock />, active)}
       {view('projects', m(msg('Projects')), <Icon.Stack />)}
       {botsAvailable ? <a className="rail-btn" href="/bots" title={m(msg('Bots'))} aria-label={m(msg('Bots'))}

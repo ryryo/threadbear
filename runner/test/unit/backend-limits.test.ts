@@ -1059,44 +1059,21 @@ test('a runner key\'s updateFailed is cut to fit, read by the main key only, and
   assert.equal(after.find((r) => r.runnerId === MINI)?.updateFailed, undefined);
 });
 
-// API 132: a runner's own screen (runner/src/screen.ts) is kept as the app
-// reads it, cut to fit, never refused, and read by the main key.
-test("a runner's screen is kept in the app's shape, cut to fit, and gone once it stops sending it", async () => {
+// The runner screens experiment (API 132, 133) is taken out: an older
+// runner's heartbeat with a screen still lands, but it isn't kept or listed,
+// and another runner's screen can't be asked for.
+test("an older runner's screen in its heartbeat is taken and dropped, and screen calls are refused", async () => {
   const s = await setup();
   const runner = { runnerId: MINI, name: 'mac-mini', version: 'v', startedAt: '2026-11-19T00:00:00Z', draining: false, threadCount: 1 };
-  const others = async () => ((await call(s.ctx, sync.otherRunnersList, { key: OWNER, runnerId: LAPTOP })) as { runnerId: string; screen?: unknown }[]).find((r) => r.runnerId === MINI)?.screen;
-  const listed = async () => ((await call(s.ctx, sync.runnersList, { key: OWNER })) as { runnerId: string; screen?: unknown }[]).find((r) => r.runnerId === MINI)?.screen;
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'needs-permission', needs: ['screen', 'input', 'everything', 'input'], host: 'mac-mini.example.ts.net', message: 'x'.repeat(5000) } } });
-  const kept = { state: 'needs-permission', needs: ['screen', 'input'], host: 'mac-mini.example.ts.net', message: 'x'.repeat(200) };
-  assert.deepEqual(await others(), kept);
-  assert.deepEqual(await listed(), kept);
-  // Not a host: left out; a state it doesn't know: the whole screen.
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'evil host/../' + 'a'.repeat(300), port: 70000 } } });
-  assert.deepEqual(await others(), { state: 'on' });
-  // API 133: the port it's served on.
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'mac-mini.example.ts.net', port: 6901 } } });
-  assert.deepEqual(await others(), { state: 'on', host: 'mac-mini.example.ts.net', port: 6901 });
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'sideways' } } });
-  assert.equal(await others(), undefined);
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'mac-mini.example.ts.net' } } });
-  await call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner });
-  assert.equal(await others(), undefined);
-});
-
-test("screen.set and screen.token go to another runner only from the owner key, with nothing but a switch or a key", async () => {
-  const s = await setup();
+  assert.equal(await outcome(call(s.ctx, sync.heartbeat, { key: MINI_KEY, runner: { ...runner, screen: { state: 'on', host: 'mac-mini.example.ts.net', port: 6901 } } })), 'ok');
+  const others = (await call(s.ctx, sync.otherRunnersList, { key: OWNER, runnerId: LAPTOP })) as { runnerId: string; screen?: unknown }[];
+  const listed = (await call(s.ctx, sync.runnersList, { key: OWNER })) as { runnerId: string; screen?: unknown }[];
+  assert.ok(others.some((r) => r.runnerId === MINI) && listed.some((r) => r.runnerId === MINI));
+  assert.equal(others.find((r) => r.runnerId === MINI)?.screen, undefined);
+  assert.equal(listed.find((r) => r.runnerId === MINI)?.screen, undefined);
+  assert.equal((s.rows('runners') as unknown as { runnerId: string; screen?: unknown }[]).find((r) => r.runnerId === MINI)?.screen, undefined);
   const { commandArgs } = relay as { commandArgs: (kind: string, a: unknown) => Record<string, unknown> };
-  const KEY = Buffer.alloc(32, 9).toString('base64');
-  assert.deepEqual(commandArgs('call', { method: 'screen.set', params: { on: true, password: 'x' } }), { method: 'screen.set', params: { on: true } });
-  assert.deepEqual(commandArgs('call', { method: 'screen.token', params: { key: KEY, other: 1 } }), { method: 'screen.token', params: { key: KEY } });
-  assert.throws(() => commandArgs('call', { method: 'screen.set', params: { on: 'yes' } }), /on: true or false/);
-  for (const key of ['', 'x', Buffer.alloc(31).toString('base64'), Buffer.alloc(33).toString('base64'), `${KEY.slice(0, -1)}!`]) {
-    assert.throws(() => commandArgs('call', { method: 'screen.token', params: { key } }), /X25519/, key);
-  }
-  assert.notEqual(await outcome(call(s.ctx, relay.queueCommand, { key: MINI_KEY, runnerId: LAPTOP, kind: 'call', args: { method: 'screen.set', params: { on: true } } })), 'ok');
-  const id = await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: MINI, kind: 'call', args: { method: 'screen.token', params: { key: KEY } } });
-  const row = (s.rows('commands') as unknown as { _id: unknown; args: Record<string, unknown> }[]).find((c) => c._id === id)!;
-  assert.deepEqual(row.args, { method: 'screen.token', params: { key: KEY }, from: 'mac' });
+  for (const method of ['screen.set', 'screen.token']) assert.throws(() => commandArgs('call', { method, params: {} }), /can be asked of another runner/, method);
 });
 
 test('an F-Droid phone registers its UnifiedPush endpoint and keys (API 93), and only a public https one', async () => {
@@ -1300,7 +1277,7 @@ const storedTaskBytes = (s: S, runnerId = MINI) =>
   s
     .rows('projectTasks')
     .filter((t) => t.runnerId === runnerId)
-    .reduce((n, { _id, _creationTime, runnerId: _r, ...t }) => n + Buffer.byteLength(JSON.stringify(t)), 0);
+    .reduce((n, { _id, _creationTime, runnerId: _r, changedMs: _c, ...t }) => n + Buffer.byteLength(JSON.stringify(t)), 0);
 
 test('Daybreak 231: a runner key can keep only so many project tasks, in rows and bytes, refused per task', async () => {
   const s = await setup();
@@ -2323,6 +2300,9 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
   assert.equal(row!.by, 'you');
   assert.equal(row!.state, 'todo');
   assert.equal(row!.details, 'semi-skimmed');
+  // The runner's model fills in the rest, but never a project, and a
+  // short title is kept as said.
+  assert.deepEqual(row!.autoFill, ['list', 'priority', 'tags', 'due', 'kind']);
 
   // Wrong key, no title, a body too big, a title too long: nothing written.
   const before = snapshot(s);
@@ -2353,6 +2333,7 @@ test('a shortcut key adds an unfiled task to Backlog as Mike\'s, and a refusal w
   assert.equal(longTitle, 'I need to remember to book the van for the market stall on Saturday so we can…');
   const longRow = (s.rows('projectTasks') as Record<string, unknown>[]).find((t) => t.title === longTitle)!;
   assert.equal(longRow.details, said);
+  assert.deepEqual(longRow.autoFill, ['title', 'list', 'priority', 'tags', 'due', 'kind'], 'a title cut short gets a new one');
   const both = phone.fitTitle as (t: string, d?: string) => { title: string; details?: string };
   assert.deepEqual(both('x'.repeat(100), ' notes '), { title: 'x'.repeat(79) + '…', details: 'x'.repeat(100) + '\n\nnotes' });
   assert.deepEqual(both('Short one', 'notes'), { title: 'Short one', details: 'notes' });

@@ -6,8 +6,9 @@ needing a redesign. It came out of a four-lab run of the thing it
 describes, done by hand with the `delegate` skill, and the skill still
 runs them this way for the trial (see "The trial"). Mike named it
 Council the same day (it was "panel" until then, which already meant
-two other things here). The first part is built, behind the `council`
-experiment: see "What is built".
+two other things here). The first stage is built, behind the `council`
+experiment: the run, its answer as a card, and Finish now. See "What is
+built".
 
 Today Mike gets a second opinion by asking an agent to "ask the panel":
 a private shell-script skill that sends one question to Codex, Gemini,
@@ -20,41 +21,204 @@ idea for a question instead of a diff.
 
 ## What is built
 
-Behind the `council` experiment (off unless runner.json turns it on),
-18 Dec 2026: `/council <question>` with a plain result.
+Behind the `council` experiment (off unless runner.json turns it on):
+`/council <question>`, where what was measured decides, ending on a card
+with two buttons. The seats and the chair landed on 18 Dec 2026; fresh
+eyes, the measurement, the attack rounds, the card and Finish now on
+19 Dec; asking in words (`ask_council`) and the Ask the council chip
+later that day.
 
-- **The run.** Up to three seats on three labs, each a thread of its
+- **Round 1.** Up to three seats on three labs, each a thread of its
   own in its own copy of the folder, with no more access than the asking
   thread has. Each must answer under four headings (Design, Rival,
   Killable claim, Measurement). A reply without them gets one reminder,
-  then counts as running short. Then a chair reads the answers by letter
-  and picks one base design, with what decided it, what to take from the
-  others, the dissent and the open questions. `runner/src/council.ts`
-  has the record, the briefs and the rules; `runner/src/runner/council.ts`
-  starts and stops the threads.
-- **What you see.** The asking thread goes under Running, waiting on the
-  seats' threads (listed under it), with a note for each stage
-  ("Council · round 1", "Council · the chair is deciding"). It ends with
-  "Council's answer" as a message the runner writes: the chair's words,
-  then who sat under each letter, with links to their threads. `/council
-  stop`, or Stop while it waits, ends one early.
+  then counts as running short.
+- **Fresh eyes.** When round 1 ends, a model with no tools reads the
+  question and the lettered answers and says what they all assume and
+  what none of them proposed. It is one `Models.generate` call on the
+  strong model. It is skipped in a private folder, in a folder kept for
+  one pool's logins, and where there is no small-jobs pool, and the
+  answer says so.
+- **The measurement.** A chair session that will never see the result
+  picks the cheapest thing that would change the decision and writes its
+  pass mark. The seat that proposed it writes one shell script, and
+  a seat that named a measurement in round 1 was asked to write the
+  script with its answer, so that one runs with no second ask unless the
+  chair wanted a different script. The
+  runner puts the script in a fresh copy of the folder and starts a
+  thread there on another seat's login, which runs it and reports. The
+  script and what it printed are kept on the council's record as
+  Evidence 1, so they outlive the copy. Only what the runner read from
+  the output file counts: a seat that reports without one leaves the
+  evidence "not run", with why. If the chair finds nothing worth
+  measuring, or the folder can't be copied, the answer says nothing was
+  measured and the run goes on.
+- **The attack round.** Each seat reads the others by letter, with the
+  evidence, the fresh-eyes note and anything the user wrote meanwhile,
+  and answers under Attack, Weakest assumption, Position (Hold, or
+  Changed with a "Moved by:" line naming the one thing that moved it)
+  and New check. The answer says "citing Evidence 1" of a seat only when
+  that line names the evidence and nothing else. Otherwise it gives the
+  seat's own reason and says no evidence was cited. If a seat names a new
+  check, the picker is asked once more, and if that measurement runs
+  there is a third round on it. Three rounds at most.
+- **The verdict.** A second chair session reads it all by letter and
+  picks one base design, citing evidence by number and marking each
+  claim as measured, checked by the chair, claimed by a seat or argument
+  only. It doesn't count votes or blend, and it keeps the dissent.
+- **What you see.** The asking thread goes under Running, waiting on
+  whichever threads are working (listed under it). Over its message box,
+  on the Mac, the iPhone, Android and the website alike, is a stage bar:
+  four dots on a line, Alone, Measuring, Attacks and Chair, with the
+  one it's at lit, a short line per model ("Grok running Evidence 1",
+  "Codex held its position"), "16 min so far", and Finish now and Stop.
+  It comes from the thread's summary (`council`, protocol threads.md "A
+  council"), not from the thread being busy, as the thread is parked
+  idle. Mike picked it on 20 Dec over the group chat this plan had (he
+  found it superfluous: "maybe just a scale is all that's needed"),
+  over keeping a note per stage, and over a bar with a row per model;
+  those are passed over, not to be offered again as new. The chat then
+  has one short line when it starts, saying a message written meanwhile
+  goes to the models as a fact, and no note per stage.
+  `/council stop`, or Stop, ends one at any stage and deletes every
+  copy, the measurement's too.
+- **Finish now and Stop** are on the bar, and send `/council finish` and
+  `/council stop` as typing them would, so the phone and the website
+  have them too. A press shows at once: the button goes off and the bar
+  says "Finishing early…" or "Stopping…" until the summary shows it
+  took. Until 20 Dec these were two action chips on the Mac only.
+- **Finish now.** Whatever is still working is stopped where it is and a
+  chair decides on what there is, with up to 10 minutes. With no answer
+  in at all there is nothing to sum up, and the run ends short. The
+  answer says it was finished early, during which stage, and which
+  stages never ran.
+- **The answer.** "Council's answer" is a turn the runner writes, and it
+  ends in Needs you. The reply is the chair's words (the decision, what
+  decided it with each item marked measured, checked by the chair,
+  claimed by a seat or argument only, what is still disputed and by
+  which seat, open questions), then one line, "Council worked for 9
+  minutes: 2 models, 2 rounds, 1 measurement", with a rough cost when a
+  seat's CLI reported one, then who sat under each letter, whether each
+  held or changed and why, and which dropped out. Under it is the same
+  card an agent's `end_turn` makes, with **Write the plan** and **Test
+  the disputed point**; a follow-up goes in the card's own answer box.
+  The evidence with its scripts and output, the fresh-eyes note and what
+  wasn't done are a turn of their own just before it, and the answer is
+  its own turn's summary, so on every device they fold into the "Worked
+  for" line above the reply.
+- **A message from the user while one runs** is kept as a fact: the
+  seats read it at their next round and the chair after them. It doesn't
+  go to the thread's agent and resets no limit. Once the chair is
+  deciding, a message goes to the agent as usual.
 - **The asking thread's agent** takes no part and hears nothing while it
-  runs. It is told the answer with the user's next message, unless a
-  seat had less access than the thread has by then.
-- **Limits.** 20 minutes for the seats, 10 for the chair, one council
-  per thread at a time. A seat or chair can't start a council, and `tb
-  land` refuses in one and in any seat's copy. A login billed per token
-  sits only when runner.json's `councilSeats` names it.
+  runs. After `/council` it is told the answer, and what the two buttons
+  mean, with the user's next message, unless a seat had less access than
+  the thread has by then (the card then has no buttons). After
+  `ask_council` the answer wakes it.
+- **Asking in words: `ask_council`.** Mike dictates, and on 19 Dec he
+  typed "hey please /cou" in a new thread and the palette had no
+  `/council`: a command only runs as the start of a message. So the
+  thread's agent has a tool, `ask_council` (the question, facts it has
+  checked, and one line of why), offered while the experiment is on and
+  never to a council's own threads or a reviewer. It starts the same run
+  in the agent's turn, the thread says who asked and why, and the tool's
+  result tells the agent to end its turn. The thread then waits under
+  Running as after `/council`. When the council ends, the work and the
+  answer go into the thread as before, without the card, and one more
+  message from the runner hands the agent the answer and starts its
+  turn. Claude Code shows a deferred tool by name only, so a line in the
+  tool server's instructions says when to call it.
+- **Whose council it is, and the agent's cap.** The runner reads what
+  the user said last from the thread's events: their latest message, and
+  any others of that message's turn, since the thread's previous council
+  started (or since it began). If one names a council (the word,
+  `/council` partway through a message, the chip's message), it is the
+  user's and always allowed. Not only this turn's: the agent's work for
+  what the user asked can run on into a turn of its own (its move's
+  `then`, a wake-up from its own job), which holds only its words. On
+  20 Dec Mike asked to "get back to the council", the agent moved the
+  thread and asked in the turn its `then` started, and the council was
+  counted as its own. A message from the agent or another thread, and
+  the runner's wake-ups, are never the user's. Otherwise it is the
+  agent's own, counted on the thread's record since the user's last
+  message, and refused past one (`runner.json` `councilOwnLimit`), with
+  words the agent can pass on. Nothing the agent passes to the tool
+  changes which it is.
+- **The Ask the council chip.** While a thread waits on the user with a
+  choice of two or more on its card, and no council runs there, a third
+  chip of the runner's sits over the message box on the Mac. Its message
+  asks the thread's agent to put the open question to the council with
+  `ask_council`. It isn't on the council's own card.
+- **`/council` partway through a message** is in the palette on the Mac,
+  the iPhone and Android (one line each, and a shared case), beside the
+  skills an agent runs when it reads one named. Picking it puts the word
+  in the message, and the agent does the rest.
+- **Limits.** Round 1 has 20 minutes, picking 5, the script 10, running
+  it 10, an attack round 15, and everything before the chair 60 in all;
+  then the chair has 10. A stage that runs out is left behind and the
+  run goes on with what there is. One council per thread at a time. A
+  seat or chair can't start a council, and `tb land` refuses in one and
+  in any seat's copy. A login billed per token sits only when
+  runner.json's `councilSeats` names it.
 - **Who sits.** runner.json `councilSeats` (the same shape as
   `labPanel`), else the review panel's list followed by every other lab,
   one seat per lab, on a login with room that the folder's pool allows.
   The chair is runner.json `councilChair`, else the folder's Claude
-  login on its default model.
+  login on its default model. A seat whose login runs out in round 1
+  hands its seat to the next lab not yet sitting, if one has room and
+  at least 8 minutes are left.
 
-Tried for real on 18 Dec, on a dev runner in a scratch repo with the
-cheapest models: Codex and Grok sat, a second Codex login chaired, and
-"Council's answer" was in the thread 1 minute 40 seconds after the
-question. The copies went when the thread was archived.
+`runner/src/council.ts` has the record, the briefs, the parsing and the
+rule for what happens next; `runner/src/runner/council.ts` starts and
+stops the threads. The record's phase goes `round1`, `pick`, `script`,
+`measure`, `attack` (then `pick`, `script`, `measure`, `attack` once
+more at most), `chair`, and ends `answered`, `short`, `failed` or
+`stopped`.
+
+Tried for real on a dev runner in a scratch repo, with cheap models on
+personal logins:
+
+- 18 Dec, seats and chair only: Codex and Grok sat, a second Codex
+  login chaired, and the answer was in the thread 1 minute 40 seconds
+  after the question.
+- 19 Dec, the whole run, three times, with Codex and Grok sitting and
+  Gemini chairing. They took 12, 9 and 9 minutes. In the last, on
+  "cache slug() in a Map for 20,000 posts, or compute it fresh": round 1
+  took 4 minutes, the pick 10 seconds, writing the script 2 minutes 20,
+  running it 15 seconds, round 2 1 minute 45 and the chair 23 seconds.
+  The measurement (40 fresh calls in 0.012 ms, against 2.4 MiB kept by
+  the Map) fell on the side of the pass mark that says don't cache, and
+  the chair's first two reasons cite it. Grok changed its position, to
+  what fresh eyes had said and neither seat had: store the slug when the
+  post is saved. In the first run two measurements were picked and the
+  second (one pass at 242 ns a call against 628 ns for the regex chain)
+  moved Codex off the regex chain.
+- 19 Dec, with the card, on "keep slug.js's chain of regex replaces, or
+  one pass over the characters": 6 minutes. Round 1 took 3 and a half,
+  the pick 20 seconds, and the measurement ran at once, because Grok had
+  written its script with its answer (that stage took 2 to 4 minutes in
+  the runs before). The one-pass loop came out 1.53 times faster with
+  the same output, over the 1.1 the pass mark asked for. Codex wrote
+  "Moved by: Evidence 1" and the answer says so. The turn ended in Needs
+  you with the two buttons, and the chips were gone.
+- 19 Dec, Finish now, three times, each from the chip. Pressed in round
+  2 with one seat's second answer in: the chair decided in 13 seconds,
+  and the answer says "You finished it early, during round 2" and that
+  the other seat "gave no second answer". Pressed twice in round 1 with
+  one answer in (Grok was still working after 5 minutes): no chair,
+  "The council ran short" with that one answer as it came, what never
+  ran listed, and only Write the plan on the card. Seen drawn in the
+  debug app, dark: the two chips over the message box, the answer under
+  "Worked for 4m 47s" with what the council did inside that line, and
+  the card. That drawing found two more faults, both fixed: the long
+  part and the answer were two messages of one turn, which the app
+  showed as one reply with the decision at the bottom, and the chips'
+  icons were names the app doesn't have.
+- Those runs found three faults, all fixed. The runner read the chair's
+  three-line closing summary as its verdict. It counted a measurement
+  that never ran as evidence. And two of the first three measurements
+  never ran because the brief named the folder the copy was made from,
+  and the seat ran its commands there, leaving a file in it.
 
 Where it departs from the plan below, and why:
 
@@ -62,16 +226,51 @@ Where it departs from the plan below, and why:
   later. Mike's runner moves to a new release many times a day, so a
   council tied to the runner it started on would rarely finish. What
   happens next is worked out from the records each time, and only the
-  deadline's timer is in memory.
-- **A message from the user while one runs goes to the thread's agent**,
-  as it always has, and the council carries on. Passing it to the seats
-  as a fact waits for the attack round, which is where they would read
-  it.
+  deadline's timer and the fresh-eyes call are in memory (the call is
+  made again after a handover).
+- **Fresh eyes reads the answers, after round 1.** The plan had it
+  beside round 1, on the goal alone. What it is for is the assumption
+  the seats share, and it can't see that without their answers. It
+  still has no tools and none of the thread.
+- **Fresh eyes is also skipped in a folder kept for one pool**, as well
+  as in a private one: a kept folder's text mustn't reach another
+  pool's login, and the small-jobs login may be one.
+- **Every seat sees the same letters.** The plan shuffled them per
+  seat. The chair has to follow who attacked whom, and the letters
+  already hide the labs' names.
+- **Round 2 always runs**, whether or not anything was measured: the
+  seats reading each other is worth having without a number.
+- **Two chair sessions.** The one that sets the pass mark never sees
+  the result, and the one that decides never chose what to measure.
+- **The measurement runs in a thread of its own**, on the other lab's
+  login in a fresh copy, not in that seat's own thread: a seat can't
+  write outside its own folder, and its copy has its own design built
+  in it.
+- **The script is one POSIX shell script**, written into the copy by
+  the runner, and its output is a file the runner reads. That is what
+  lets the runner keep both and tell a measurement that ran from one
+  that was only described.
+- **A user's message is a fact only until the chair starts**, ten at
+  most, text only. After that nobody is left to read it, so it goes to
+  the agent as before.
+- **A replaced seat gets a new letter and what is left of the round**,
+  and only in round 1 with 8 minutes or more left. Later rounds are
+  short enough that a seat which drops is left out.
+- **A third round only when a second measurement really ran.** The plan
+  allowed one whenever a seat named a new check. Without a result there
+  is nothing new to argue about.
+- **A cap of 60 minutes before the chair**, which the plan didn't have.
+  The stages' own limits add up to more.
+- **The reply the runner reads is the latest one with the headings**,
+  not the thread's last words: a thread often ends with a few lines
+  summing up, and every brief now says nobody reads those.
+- **A brief names the copy and never the folder it came from.** The
+  first version gave the user's folder "for reference", and a seat ran
+  there. Nothing but its instructions keeps a seat with full access
+  inside its copy, so the path isn't offered.
 - **The copies are kept until the asking thread is archived or asks
   again**, so a seat's thread still opens on what it built. One that was
   stopped or gave no answer loses its copies at once.
-- **A seat whose login runs out drops out** at the deadline. Moving it
-  to the next lab, as a review does, isn't built.
 - **A seat on Ask before edits** shows its approval cards in its own
   thread, under the asking thread in the sidebar, not in the asking
   thread's chat, and its clock doesn't stop for them.
@@ -79,10 +278,87 @@ Where it departs from the plan below, and why:
   change nothing, not a bare model call: it can open a file to check a
   claim.
 
-Not built yet, in the order the plan has them: the fresh-eyes check, the
-shared measurement and its Evidence numbers, the attack round, the
-answer card with its buttons, Finish now, `ask_council`, the choice on a
-decision card, keeping what a seat built, and the group chat.
+- **The card is the one `end_turn` makes**, written by the runner, not
+  a new kind of card: it already shows on every device, in Needs you, in
+  the sidebar and in notifications. So Ask a follow-up isn't a button.
+  The card has its own answer box, and a button could only send those
+  three words to the agent.
+- **No Add a fact button.** A chip sends a set message and can't put
+  words in the box, and a message typed while a council runs is already
+  a fact.
+- **The buttons are on the Mac only.** Action chips don't exist on the
+  phone, the web app or a relayed Mac.
+- **The long material is folded by the app's own rule**, with no new
+  drawing: a turn the runner starts joins the turns before it, and a
+  turn's summary is the one reply of the stretch. So the runner writes
+  two turns, the work and then the answer as a summary. Two messages in
+  one turn came out as one long reply with the decision at the bottom.
+  The answer's turn is given the council's length, so the app's own
+  line reads "Worked for 6m". The fuller line ("Council worked for 6
+  minutes: 2 models, 2 rounds, 1 measurement") is in the reply, as the
+  app's line has no room for words of ours.
+- **Who sat stays in the reply**, not in the fold: the chair names
+  dissent by letter, and the letters mean nothing without it.
+- **The cost is a sum of what each seat's CLI reported**, at API
+  prices. A lab that reports none adds nothing, and the line then gives
+  no cost.
+- **A script may come with round 1's answer.** The plan had the script
+  written after the pick. The pass mark is still set before anything
+  runs, and the picker can ask for a new script.
+
+- **`ask_council` takes no favourite.** The plan had the agent pass its
+  own favourite, sealed. Nothing reads a sealed favourite yet (it was
+  for the blind comparison), and a field for it is one more way for it
+  to leak into a brief, so the tool's description forbids it and there
+  is nowhere to put it. The seats get the agent's wording and its
+  checked facts, marked as its claims.
+- **A council the user asked for in words wakes the agent too.** The
+  plan woke the agent only for its own. Someone who says "ask the
+  council and then go with what it picks" expects the thread to carry
+  on, and an agent that was only asked to ask ends its turn with the
+  choice.
+- **Whose council it is comes from one word.** The runner counts a
+  council as the user's when their latest message (since the thread's
+  previous council) has the word "council" in it. It can't read intent, and an agent can't write the
+  user's messages, so that is the line the cap stands on. A user who
+  mentions a council in passing lets the agent start one that turn.
+- **The chip shows only on a card with a choice**, not in every thread.
+  The plan left the button to a patch a folder could add, because a
+  built-in Second opinion button there was taken out in December. A
+  choice on the card is when a design question is open, which is also
+  what the plan's "choice on a decision card" was for, and it needs no
+  app change. From a thread with no card, say it in words.
+- **The cap is a line in runner.json**, not a control in Settings.
+
+Tried for real on a dev runner on 19 Dec, on a scratch folder with a
+Codex thread asking, Codex and Grok seated and Gemini in the chair:
+
+- **Asked in words.** "ok try again please: /council should slug.js
+  strip accents..." partway through a message: the agent called
+  `ask_council`, ended its turn in one line, the thread waited under
+  Running, and 7 minutes later (2 models, 2 rounds, nothing to measure)
+  it was woken with the answer and said what the council picked and
+  what it left open.
+- **The button.** A thread waiting on a card with two choices showed
+  "Ask the council" over the message box in the debug app. Pressing it
+  sent its message, the agent asked, it counted as the user's, and
+  Finish now and Stop council took the chip's place. That run was
+  stopped there to save the logins.
+- **On its own.** A thread opened by another agent's `tb new` has no
+  words of the user's in its first message, so the same request there
+  was counted as the agent's own, as it should be.
+- **What it showed.** The agent first ended its turn waiting for a
+  thread called "council", which there isn't, so the tool's reply now
+  says to add no wait of its own. The chip's first icon name was one
+  the Mac app doesn't draw.
+- **Not tried live:** a Claude thread asking (its logins wouldn't sign
+  in on the dev runner, so only the tests cover the deferred tool and
+  the line in its instructions), and the palette change in a built app
+  (the Rust cases cover it).
+
+Not built yet, in the order the plan has them: the `council: true`
+choice inside a decision card, keeping what a seat built, and the group
+chat.
 
 ## What it has to do
 
@@ -96,7 +372,8 @@ In Mike's words, 18 Dec:
    like max mode ... but across providers."
 2. Watch it: "watch them discuss it in real time, almost like a chat".
    He picked a group chat inside the thread that asked, which folds
-   away when the council is done.
+   away when the council is done, then dropped it on 20 Dec as
+   superfluous for a stage bar ("What you see").
 3. Full power for each model: "giving it the full power is the right
    move but maybe we need to eval this".
 4. Four ways to start one: "models can invoke this ... when it wants to
@@ -284,6 +561,10 @@ live view.
 
 ## What you see
 
+**Dropped, 20 Dec 2026.** Mike dropped the group chat below for a stage
+bar ("What is built", "What you see"): the strip, the bubbles and the
+fold are the earlier plan, kept for the record and not to be built.
+
 Sketches: `docs/council-design/` (open `1-live.html` in a browser and
 press Play).
 
@@ -353,12 +634,14 @@ press Play).
   question, optional options, and its own favourite. Capped at one
   council between two of the user's messages, a cap only the user can
   raise in Settings. A council started this way says so in the thread and
-  why.
+  why. (Built on 19 Dec without the favourite, and with the cap in
+  runner.json: "What is built" says why.)
 - **A button above the message box** needs no app change: a patch
   action whose `prompt` is `/council` (`runner/src/runner/patches.ts`
   sends it as a message, and commands are caught before the CLI). Mike
   had a built-in Second opinion button there removed in December, so
-  this stays a patch a folder can add.
+  this stays a patch a folder can add. (Built on 19 Dec as a chip of the
+  runner's own that shows only on a card with a choice.)
 
 Limits, all enforced by the runner:
 
@@ -553,22 +836,19 @@ and the stages below go ahead, change or stop on what that shows.
 
 Behind one experiment, off by default and on for Mike.
 
-1. **The run, with a plain result.** `/council` only. Built: the
-   copies, three seats, the chair, the limits, a plain answer, and
-   carrying on across a runner handover ("What is built"). Still to
-   come in this stage: fresh eyes, the measurement, the attack round,
-   Finish now, and the Council's answer card in place of the plain
-   message. Useful by itself, and it replaces the skill's CLI seats with
-   Threadbear's own logins and pools.
-2. **The group chat.** The strip, the bubbles with each seat's current
-   step, the evidence bubble, the buttons over the message box, and the
-   fold when it ends. Desktop first.
+1. **The run, with its answer card.** `/council` only. Built, all of
+   it: the copies, three seats, fresh eyes, the measurement, the attack
+   rounds, the chair, the limits, Finish now, the stage bar while it
+   runs, the Council's answer card, and carrying on across a runner
+   handover ("What is built"). Useful by itself, and it replaces the
+   skill's CLI seats with Threadbear's own logins and pools.
+2. **The stage bar**, which replaced the group chat (Mike, 20 Dec):
+   built on every app, with Finish now and Stop in it.
 3. **The other ways in.** The card choice, then `ask_council` with its
    cap. Mike's standing "ask Gemini for a second opinion" rule can
    point here once it's in.
 4. **Keeping what a seat built**, as a branch from the card.
-5. **Phone and website** bubbles, and seats on cloud runners when
-   those exist.
+5. **Seats on cloud runners** when those exist.
 
 ## Still to decide
 
@@ -587,6 +867,19 @@ Behind one experiment, off by default and on for Mike.
    dropped or the limit extended mid-run. The chair's summary asked for
    all three; the first version has the time limit, Finish now and
    Stop.
-6. **Fresh eyes from another lab.** It is a Claude call today because
-   that is what `Models.generate` can make. A seat's lab could do it
-   once there is a no-tools call on other providers.
+6. **Fresh eyes from another lab.** It is whichever login does the
+   runner's small jobs today, because that is what `Models.generate`
+   can call, so it may share a lab with a seat. A lab that isn't
+   sitting would be better.
+7. **Who runs the measurement when a seat can't.** In the real run the
+   first measurement was lost because the seat running it couldn't
+   start a command. The runner could run the script itself, as it
+   already writes it and reads its output, but then nothing checks the
+   script before it runs outside a sandbox.
+8. **Whether the script needs its own stage.** Writing it took longer
+   than anything else in the first real runs (4 minutes of 12). Since
+   19 Dec a seat is asked to write it in round 1, under its Measurement
+   heading, and the stage is skipped when it did (a 6-minute run). The
+   stage is still there for a seat that wrote none and for a script the
+   picker wants changed. Whether to drop it, and have the picker choose
+   only from scripts that exist, waits on more runs.

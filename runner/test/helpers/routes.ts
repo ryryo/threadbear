@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from './fakes.ts';
 import { call, load, memoryBackend } from './convex-memory.ts';
+import type { AdapterOutput } from '../../src/adapters/types.ts';
 import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -34,6 +35,8 @@ export type View = {
   needs?: string;
   asks: Ask[];
   next: string[];
+  // Why each follow-up is suggested, the line under its row.
+  nextNotes?: string[];
   nextPick?: string;
   nextSuggested?: number;
   // The done card's loose ends, as their words.
@@ -53,7 +56,12 @@ export type View = {
   // What it's waiting on (docs/protocol/needs-you.md, "Wait state"): the
   // section, badge and order every app draws it with.
   waitState?: string;
+  // A running council's stage bar (ThreadSummary.council): its stage and
+  // each model's line, as every app draws them.
+  council?: { stage: string; models: string[]; canFinish: boolean };
 };
+
+const councilOf = (c: { stage: string; models: { status: string }[]; canFinish?: boolean } | undefined) => (c ? { stage: c.stage, models: c.models.map((m) => m.status), canFinish: c.canFinish === true } : undefined);
 
 export type Play = {
   /** The user reads the thread: unread settles, open questions remain. */
@@ -62,6 +70,7 @@ export type Play = {
   say(text: string): void;
   /** The Bot's private kickoff prompt before it says hello. */
   botKickoff(text: string): void;
+  output(item: AdapterOutput): void;
   watchEmail(): void;
   /** The agent proposes a standing rule (propose_rule), which the runner
    * puts on the card the turn ends with as an Add or Skip ask (rule-cards.ts). */
@@ -99,9 +108,16 @@ export type Play = {
   stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
+  /** The login's provider says it ran out (a usage.banner, never the reply) and the pool moves the thread on with an Out-of note (runner/pools.ts moveLogin with what ran out). */
+  ranOut(): void;
+  /** The same on a pinned thread with Carry on by itself off: no move, the amber note says when it's back (runner/pools.ts stoppedAtLimit). */
+  ranOutStopped(): void;
+  agentChangedModel(): void;
   loseCodexLogin(): Promise<void>;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
+  /** Alex starts the done card's follow-up at `index` in a new thread (threads.carryOn): this one keeps its card and gets a note naming it. */
+  carryOn(index: number, text: string): Promise<void>;
   /** The email watcher passes the idle thread an email (runner/mail.ts passMail), which holds it back until Alex writes (runner/outside.ts). */
   emailPassed(email: string): void;
   /** The quiet inbox archives the finished thread, as Opus guessed it a skip (runner/inbox-guess.ts quietArchive, Settings.quietInbox). */
@@ -110,6 +126,8 @@ export type Play = {
   shouldHaveShown(): void;
   /** A council the thread asked for (/council, runner/council.ts) ends with this as its chair's pick, and the runner writes its answer into the idle thread. */
   councilAnswered(verdict: string): void;
+  /** A council the thread asked for is measuring: Codex answered, Grok runs Evidence 1. */
+  councilMeasuring(): void;
 };
 
 export async function threeWays(play: (p: Play) => void | Promise<void>) {
@@ -174,7 +192,7 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const t = h.runner.get(id);
     const events = h.runner.events(id, {}).events as Record<string, any>[];
     const end = events.filter((e) => e.type === 'turn.completed').at(-1);
-    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState };
+    return { unread: t.lastSeq > t.lastSeenSeq, needs: t.needs, asks: (t.asks ?? []) as Ask[], next: lastNext(events), nextNotes: end?.nextNotes, nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: (t.looseEnds?.ends ?? []).map((e) => e.text), review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: t.waitState, council: councilOf(t.council) };
   };
   let relayEvents: Record<string, any>[] = [];
   const viaRelay = async (): Promise<View> => {
@@ -186,16 +204,16 @@ export async function threeWays(play: (p: Play) => void | Promise<void>) {
     const end = events.filter((e) => e.type === 'turn.completed').at(-1);
     // The loose ends as the app gets them: on the thread's row in the
     // sidebar's list, for the done card's own seq.
-    const listed = relay.overlay(remote()).threads.find((t) => t.threadId === id) as { looseEnds?: { seq: number; ends: { text: string }[] } } | undefined;
+    const listed = relay.overlay(remote()).threads.find((t) => t.threadId === id) as { looseEnds?: { seq: number; ends: { text: string }[] }; council?: never } | undefined;
     const ends = listed?.looseEnds && end && listed.looseEnds.seq === end.seq ? listed.looseEnds.ends.map((e) => e.text) : [];
     // The state as another Mac's sidebar has it: the thread's index row.
     const indexed = ((await b.ctx.db.query('threadIndex').collect()) as unknown as { threadId: string; waitState?: string; unread?: boolean }[]).find((r) => r.threadId === id);
-    return { unread: indexed?.unread ?? false, needs: end?.needs, asks: (end?.asks ?? []) as Ask[], next: (end?.next ?? []) as string[], nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: ends, review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: indexed?.waitState };
+    return { unread: indexed?.unread ?? false, needs: end?.needs, asks: (end?.asks ?? []) as Ask[], next: (end?.next ?? []) as string[], nextNotes: end?.nextNotes, nextPick: end?.nextPick, nextSuggested: end?.nextSuggested, looseEnds: ends, review: end?.review, plans: plansOf(events), messages: messagesOf(events), notes: loginNotes(events), failed: lastFailed(events), waitState: indexed?.waitState, council: councilOf(listed?.council) };
   };
   const viaPhone = async (): Promise<View> => {
     const r = (await call(b.ctx, mods.phone.thread!, { token: TOKEN, threadId: id })) as { thread: Record<string, any>; messages: { role: 'user' | 'assistant'; text: string; origin?: string }[] };
     const page = await call(b.ctx, mods.phone.messages!, { token: TOKEN, threadId: id, notes: true }) as { messages: { role: string; text: string; plan?: boolean; planDecision?: string }[] };
-    return { unread: r.thread.unread, needs: r.thread.needs, asks: (r.thread.asks ?? []) as Ask[], next: (r.thread.next ?? []) as string[], nextPick: r.thread.nextPick, nextSuggested: r.thread.nextSuggested, looseEnds: ((r.thread.looseEnds ?? []) as { text: string }[]).map((e) => e.text), review: r.thread.review, plans: page.messages.filter((m) => m.plan).map((m) => `${m.text.split('\n')[0]} (${m.planDecision ?? 'waiting'})`), messages: r.messages.map((m) => ({ role: m.role, text: m.text, pictures: 0, ...(m.origin ? { origin: m.origin } : {}) })), notes: page.messages.filter(m => m.role === 'note').map(m => m.text), failed: r.thread.status === 'error', waitState: r.thread.waitState };
+    return { unread: r.thread.unread, needs: r.thread.needs, asks: (r.thread.asks ?? []) as Ask[], next: (r.thread.next ?? []) as string[], nextNotes: r.thread.nextNotes, nextPick: r.thread.nextPick, nextSuggested: r.thread.nextSuggested, looseEnds: ((r.thread.looseEnds ?? []) as { text: string }[]).map((e) => e.text), review: r.thread.review, plans: page.messages.filter((m) => m.plan).map((m) => `${m.text.split('\n')[0]} (${m.planDecision ?? 'waiting'})`), messages: r.messages.map((m) => ({ role: m.role, text: m.text, pictures: 0, ...(m.origin ? { origin: m.origin } : {}) })), notes: page.messages.filter(m => m.role === 'note').map(m => m.text), failed: r.thread.status === 'error', waitState: r.thread.waitState, council: councilOf(r.thread.council) };
   };
   const views = { here: here(), relay: await viaRelay(), phone: await viaPhone() };
   await sync.stop();
@@ -259,6 +277,7 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         };
         h.runner.noteRuleProposal(thread.id, { id });
       },
+      output: (item) => s.out(item),
       say: (text) => s.text(`m${++n}`, text),
       botKickoff: (text) => {
         const st = h.runner.mustGet(thread.id);
@@ -300,14 +319,34 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         accounts.base = before;
         h.runner.rescanAccounts();
       },
+      agentChangedModel: () => {
+        h.runner.update({ threadId: thread.id, model: 'sonnet', byAgent: true, agentThreadId: thread.id });
+      },
       loginMoved: () => {
         const st = h.runner.threads.get(thread.id)!;
         h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit, back at 11:30 am');
+      },
+      ranOut: () => {
+        s.out({ kind: 'event', event: { type: 'usage.banner', itemId: `b${++n}`, text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' } });
+        const st = h.runner.threads.get(thread.id)!;
+        h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit', {
+          what: 'room',
+          said: 'alex@example.net hit its 5-hour limit.',
+          back: { label: 'alex@example.net', at: Date.parse('2026-12-24T14:36:00Z') },
+        });
+      },
+      ranOutStopped: () => {
+        s.out({ kind: 'event', event: { type: 'usage.banner', itemId: `b${++n}`, text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' } });
+        const st = h.runner.threads.get(thread.id)!;
+        h.runner.stoppedAtLimit(st, undefined, undefined, 'alex@example.net hit its 5-hour limit');
       },
       folderDeleted: () => {
         const st = h.runner.threads.get(thread.id)!;
         st.rec.cwd = path.join(tmpDir('tb-folder-deleted-'), 'gone');
         h.runner.leaveMissingFolder(st);
+      },
+      carryOn: async (index, text) => {
+        await h.runner.startFollowUp({ threadId: thread.id, index, text });
       },
       emailPassed: (email) => {
         if (!h.runner.passMail(thread.id, email, {})) throw new Error('emailPassed: the runner would not pass it');
@@ -334,9 +373,29 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
       councilAnswered: (verdict) => {
         const st = h.runner.threads.get(thread.id)!;
         const at = new Date(h.clock.now()).toISOString();
-        const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: `seat-${letter}`, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
-        st.rec.council = { id: 'c1', question: 'Where should the index live?', startedAt: at, endedAt: at, deadline: at, phase: 'answered', seats: [seat('A', 'Codex'), seat('B', 'Grok')], chair: { who: 'Claude', threadId: 'chair', state: 'answered', answer: verdict } };
+        // The seats' and the chair's threads stand in as this one: the card's
+        // buttons are offered only when every thread of the council had at
+        // least this thread's access (one that isn't here counts as none).
+        const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: thread.id, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
+        st.rec.council = { id: 'c1', question: 'Where should the index live?', startedAt: at, endedAt: at, deadline: at, phase: 'answered', seats: [seat('A', 'Codex'), seat('B', 'Grok')], chair: { who: 'Claude', threadId: thread.id, state: 'answered', answer: verdict } };
         h.runner.deliverCouncil(st);
+      },
+      councilMeasuring: () => {
+        const st = h.runner.threads.get(thread.id)!;
+        const at = new Date(h.clock.now()).toISOString();
+        const seat = (letter: string, lab: string) => ({ letter, who: lab, lab, threadId: thread.id, state: 'answered' as const, answer: `## Design\nFrom ${lab}.` });
+        st.rec.council = {
+          // Still measuring when the apps look: a deadline a day off, and a
+          // measurement thread that isn't here, so the runner waits on it
+          // rather than moving on to the attacks (it did, in the 21 Dec
+          // parity run, with the deadline already passed and nothing running).
+          id: 'c1', question: 'Where should the index live?', startedAt: at, deadline: new Date(h.clock.now() + 86_400_000).toISOString(), phase: 'measure', round: 1,
+          seats: [seat('A', 'Codex'), seat('B', 'Grok')],
+          evidence: [{ n: 1, round: 2, what: 'Time the phone index', passMark: 'Under 50 ms', by: 'A', runBy: 'B', state: 'measuring', threadId: 'measuring-elsewhere' }],
+        };
+        h.runner.markDirty(st);
+        // The runner has its say, as the parity run's does: it must still be measuring.
+        h.runner.reconcileCouncil(st);
       },
       queuedReminder: (text, scheduleId) => {
         h.runner.send(thread.id, text, [], { origin: 'schedule', scheduleId, queue: true });
@@ -391,10 +450,11 @@ function plansOf(events: Record<string, any>[]): string[] {
     });
 }
 
-// The notes that go up to the backend (a login's, a saved message's, and a
-// move to or from Hibernating or the archive), as their words.
+// The notes that go up to the backend (a login's, a saved message's, a
+// follow-up started in a new thread, and a move to or from Hibernating or
+// the archive), as their words.
 function loginNotes(events: Record<string, any>[]): string[] {
-  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || e.outside === true || isPlaceNote(String(e.text)))).map((e) => String(e.text));
+  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || e.outside === true || typeof e.startedThreadId === 'string' || isPlaceNote(String(e.text)))).map((e) => String(e.text));
 }
 
 function lastFailed(events: Record<string, any>[]): boolean {

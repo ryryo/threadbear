@@ -61,6 +61,8 @@ struct ThreadView: View {
     @State private var askNote = ""
     /// Follow-ups ticked on the done card, and the reply it's under.
     @State private var nextPicks: Set<Int> = []
+    /// Done card rows with Ask what this means on, for the card ticked on (nextPickedFor).
+    @State private var nextExplains: Set<Int> = []
     @State private var nextPickedFor: Int?
     /// Save as task: the follow-up whose sheet is open, what each row of the
     /// card saved as (for the card's life, under the reply at `seq`), and a
@@ -242,16 +244,37 @@ struct ThreadView: View {
                 // And its messages, which key the card.
                 try? await Task.sleep(for: .seconds(1))
                 if let thread = detail?.thread, let text = thread.next?.first {
-                    let seq = (history.live != nil ? history.messages : detail?.messages ?? []).last?.seq
-                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text)
+                    let seq = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
+                    let followUp = FollowUpToSave(index: 0, seq: seq, text: text, why: thread.nextNote(0))
                     if args.contains("-ThreadbearSavedTask"), let backend = model.backend,
                        let made = try? await backend.createTask(runnerId: thread.runnerId, title: FollowUpTask.title(text), projectIds: [],
-                                                                details: FollowUpTask.details(text), threadId: thread.threadId) {
+                                                                details: FollowUpTask.details(text, why: thread.nextNote(0)), threadId: thread.threadId) {
                         markSaved(followUp, number: made.number, project: nil)
                     } else {
                         followUpToSave = followUp
                     }
                 }
+            }
+            // For sim-shots.sh: the done card's first ⋯ menu open
+            // ("done-menu"), or its rows ticked, asked about and started in
+            // a new thread ("done-states").
+            if model.isFake, args.contains("-ThreadbearDoneMenu") || args.contains("-ThreadbearDoneStates") {
+                for _ in 0..<50 where detail == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                try? await Task.sleep(for: .seconds(1.5))
+                if args.contains("-ThreadbearDoneStates"), let thread = detail?.thread, let next = thread.next, next.count > 2 {
+                    nextPickedFor = Turns.doneCardSeq(history.live != nil ? history.messages : detail?.messages ?? [])
+                    nextPicks = [0, 2]
+                    nextExplains = [1]
+                    carryOn(thread, card: nextPickedFor, index: 2)
+                }
+                #if DEBUG
+                if args.contains("-ThreadbearDoneMenu") {
+                    // With the states, the started row's: once it's made.
+                    let states = args.contains("-ThreadbearDoneStates")
+                    if states { try? await Task.sleep(for: .seconds(3)) }
+                    MenuOpener.open(row: states ? 2 : 0)
+                }
+                #endif
             }
             // For sim-shots.sh: a reply box with something typed in.
             if let text = model.draftText {
@@ -337,7 +360,20 @@ struct ThreadView: View {
                         case let .tools(run): ToolRunView(items: run)
                         case let .worked(worked): WorkedView(worked: worked)
                         case let .gap(gap): NoteRow(gap: gap)
-                        case let .note(note): NoteRow(note: note)
+                        case let .note(note):
+                            let pill = NotePill(note: note)
+                            NoteRow(note: note,
+                                    buttons: NoteButton.buttons(for: pill, note: note, in: messages, thread: model.shown(thread),
+                                                                now: model.now, canSayShouldHaveShown: model.canSayShouldHaveShown,
+                                                                canMove: model.canChangeThreadSettings)) { button in
+                                // Move to… opens the composer's model picker; a
+                                // pick there moves the thread as the chip's does.
+                                if let change = button.change {
+                                    model.change(thread.threadId, change)
+                                } else if button == .moveTo {
+                                    modelPickerShown = true
+                                }
+                            }
                         }
                     }
                     ForEach(pins.trailing) { PinnedPicture(image: $0) }
@@ -386,11 +422,12 @@ struct ThreadView: View {
                         // Ticked follow-ups go from the card's Send on their
                         // own; anything typed stays in the box for later.
                         // Already archived, its button takes it back to the inbox (26 Nov).
-                        DoneCard(next: thread.next ?? [], nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
+                        DoneCard(next: thread.next ?? [], nextNotes: (thread.next ?? []).indices.map { thread.nextNote($0) },
+                                 nextPick: thread.nextPick, nextSuggested: thread.nextSuggestedIndex, looseEnds: thread.looseEnds ?? [],
                                  tasks: DoneTaskRows(strip: thread.doneTasks, pending: model.doneTaskTick(thread.threadId)),
                                  tasksBusy: model.doneTaskBusy(thread.threadId), tick: { model.tickDoneTask(thread.threadId, $0) },
                                  openThread: { pushThread($0) }, picked: $nextPicks, busy: sendingCard, archived: thread.archivedAt != nil) {
-                            sendCard(thread, lastSeq: messages.last?.seq)
+                            sendCard(thread, lastSeq: Turns.doneCardSeq(messages))
                         } archive: {
                             if thread.archivedAt != nil { change(.unarchive) } else { archive() }
                         }
@@ -398,13 +435,23 @@ struct ThreadView: View {
                         .savingTasks(model.canSaveFollowUps(thread) ? { index in
                             let next = thread.next ?? []
                             guard next.indices.contains(index) else { return }
-                            followUpToSave = FollowUpToSave(index: index, seq: messages.last?.seq, text: next[index])
-                        } : nil, savedAs: savedFollowUps.seq == messages.last?.seq ? savedFollowUps.rows : [:])
-                        .onChange(of: messages.last?.seq, initial: true) {
+                            followUpToSave = FollowUpToSave(index: index, seq: Turns.doneCardSeq(messages), text: next[index], why: thread.nextNote(index))
+                        } : nil, savedAs: savedFollowUps.seq == Turns.doneCardSeq(messages) ? savedFollowUps.rows : [:])
+                        .carryingOn(explained: $nextExplains, start: model.canCarryOn(thread) ? { index in
+                            carryOn(thread, card: Turns.doneCardSeq(messages), index: index)
+                        } : nil, state: { index in
+                            let next = thread.next ?? []
+                            guard next.indices.contains(index) else { return .none }
+                            return model.carryOnState(CarryOnRow(threadId: thread.threadId, card: Turns.doneCardSeq(messages), index: index, text: next[index]))
+                        })
+                        .onChange(of: Turns.doneCardSeq(messages), initial: true) {
                             // A new reply's card starts with nothing ticked.
-                            if nextPickedFor != messages.last?.seq { nextPicks = []; nextPickedFor = messages.last?.seq }
+                            if nextPickedFor != Turns.doneCardSeq(messages) { nextPicks = []; nextExplains = []; nextPickedFor = Turns.doneCardSeq(messages) }
                         }
                         .transition(Juice.cardGoes)
+                    }
+                    if let council = thread.council, thread.archivedAt == nil {
+                        CouncilBarView(council: council) { await sendCouncil($0, to: thread) }
                     }
                     if let note = sentNote {
                         Text(note).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
@@ -422,6 +469,20 @@ struct ThreadView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollPosition($scrollPosition)
+            #if DEBUG
+            // -ThreadbearScrollTop (debug builds): the parity run's second
+            // look (scripts/parity/ios-shots.sh), for words a tall reply and
+            // its card pushed off the top of the screen.
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-ThreadbearScrollTop") else { return }
+                // Again each second: a page of history landing late
+                // scrolls back to the newest (the onChange below).
+                for _ in 0..<30 {
+                    try? await Task.sleep(for: .seconds(1))
+                    scrollPosition.scrollTo(edge: .top)
+                }
+            }
+            #endif
             .onScrollPhaseChange { _, phase in
                 scrolling = phase.isScrolling
                 guard !scrolling else { return }
@@ -830,7 +891,7 @@ struct ThreadView: View {
             // Waiting on its own work isn't done, as on the Mac.
             && thread.wait?.section != .running
             && Turns.lastShown(messages)?.role == .assistant && nothingOnItsWay
-            && (answeredDone == nil || answeredDone != messages.last?.seq)
+            && (answeredDone == nil || answeredDone != Turns.doneCardSeq(messages))
     }
 
     /// Which card is showing, so it's only that changing that animates.
@@ -862,6 +923,22 @@ struct ThreadView: View {
         }
     }
 
+    /// Start it in a new thread on a done card row: off the next message as
+    /// it's sent, so it never goes with it too; back on only if the runner
+    /// refuses, and only while it's still this card.
+    private func carryOn(_ thread: PhoneThread, card: Int?, index: Int) {
+        let next = thread.next ?? []
+        guard next.indices.contains(index) else { return }
+        let ours = nextPickedFor == card
+        let taken = ours ? CarryOnTaken.take(index, picked: &nextPicks, explained: &nextExplains) : nil
+        let pickOne = thread.nextPick == "one" && next.count > 1
+        let started = model.carryOn(CarryOnRow(threadId: thread.threadId, card: card, index: index, text: next[index])) {
+            guard let taken, nextPickedFor == card else { return }
+            taken.restore(picked: &nextPicks, explained: &nextExplains, pickOne: pickOne)
+        }
+        if !started, let taken { taken.restore(picked: &nextPicks, explained: &nextExplains, pickOne: pickOne) }
+    }
+
     /// Sends what's typed, with any answers picked on the card of asks
     /// before it (the Mac's one message: each picked ask, then the rest),
     /// or the follow-ups ticked on the done card.
@@ -872,12 +949,13 @@ struct ThreadView: View {
         let answers = AskAnswer.answers(asks: asks, picks: picks).map(\.answer)
         let next = thread.next ?? []
         // Only while the card they were ticked on is the last reply's.
-        let lastSeq = (history.live?.messages ?? detail?.messages)?.last?.seq
+        let lastSeq = Turns.doneCardSeq(history.live?.messages ?? detail?.messages ?? [])
         let followUps = nextPickedFor == lastSeq ? next.indices.filter { nextPicks.contains($0) }.map { next[$0] } : []
+        let explain = nextPickedFor == lastSeq ? next.indices.filter { nextExplains.contains($0) }.map { next[$0] } : []
         // The card's Add details, then what's typed in the composer.
         let parts: [String] = [askNote, text].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let extra: String = parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
-        let message = !followUps.isEmpty ? AskAnswer.followUpMessage(followUps, extra: text)
+        let message = !followUps.isEmpty || !explain.isEmpty ? AskAnswer.followUpMessage(followUps, explain: explain, extra: text)
             : answers.isEmpty ? text : AskAnswer.message(asks: asks, picks: picks, extra: extra)
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty else { return false }
         do {
@@ -890,9 +968,26 @@ struct ThreadView: View {
             picks = [:]
             if !answers.isEmpty { askNote = "" }
             nextPicks = []
+            nextExplains = []
             return true
         } catch is CancellationError {
             return false
+        } catch {
+            guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
+            model.report(error)
+            return false
+        }
+    }
+
+    /// Finish now or Stop on the council's stage bar: its message, as typing it would send.
+    private func sendCouncil(_ press: PhoneCouncil.Press, to thread: PhoneThread) async -> Bool {
+        let pairingEpoch = model.currentPairingEpoch
+        guard let backend = model.liveBackend(forPairing: pairingEpoch) else { return false }
+        do {
+            let id = try await backend.send(threadId: thread.threadId, text: press.command)
+            guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
+            sent = (id, nil)
+            return true
         } catch {
             guard !Task.isCancelled, model.currentPairingEpoch == pairingEpoch else { return false }
             model.report(error)
@@ -1024,10 +1119,11 @@ struct MessageView: View {
 
     var body: some View {
         switch message.role {
-        case .user where folds && !open && message.isFromSchedule:
-            // A schedule's: a calendar pill on a line, like a note's, that
-            // opens the whole message.
-            NoteRow(pill: NotePill(schedule: ScheduledHeader(message.text)?.title ?? "Sent by a schedule", gist: message.gist), at: message.at) { open = true }
+        case .user where folds && message.isFromSchedule:
+            // A schedule's: a blue "Scheduled message" pill on a line, like a
+            // note's, that opens into a note's box with the message in it
+            // (Mike, 19 Dec 2026, option A of review 8e97aa7f).
+            NoteRow(scheduled: message)
         case .user where folds && !open:
             FoldedMessageLine(message: message) { open = true }
         case .user where message.agentHeader != nil:

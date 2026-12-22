@@ -318,6 +318,24 @@ function mockUsageStats(days) {
   }
   return { generatedAt: iso(), ready: true, tokens, limits, ...(spend.length ? { spend } : {}), ...(untracked.length ? { untracked } : {}) };
 }
+// The user's synced preferences (userPrefs.*): off, as a runner without
+// Convex, until mock.userPrefs plays another device saving some, from when
+// this runner carries every field as one on a backend of API 158 does.
+let userPrefs = null;
+const userPrefsEnvelope = () => (userPrefs
+  ? { prefs: userPrefs, synced: true, fields: ['recentSlash', 'lastPicker', 'accent', 'dictationWords', 'taskViews'], pending: false }
+  : { prefs: null, synced: false, fields: [], pending: false });
+function saveUserPrefs(patch, onlyIfUnset) {
+  const next = { ...(userPrefs ?? {}), revs: { ...(userPrefs?.revs ?? {}) } };
+  for (const [k, v] of Object.entries(patch)) {
+    if (onlyIfUnset && next.revs[k] > 0) continue;
+    next[k] = v;
+    next.revs[k] = (next.revs[k] ?? 0) + 1;
+  }
+  userPrefs = next;
+  broadcast('userPrefs.updated', userPrefsEnvelope());
+  return userPrefsEnvelope();
+}
 // mock.accounts {old: true}: acts like a runner from before step 4, with
 // no Codex accounts, no usage, notes or plans on the rest, and no clis.*
 // requests.
@@ -493,6 +511,11 @@ let lastMove;
 let lastSendSpeed = {};
 // The last archive's thread and verdict, for the specs (mock.lastArchive).
 let lastArchive;
+// The last follow-up started in a new thread, for the specs (mock.lastCarryOn).
+let lastCarryOn;
+let refuseCarryOn;
+// While set, threads.carryOn waits for mock.releaseCarryOn.
+let carryOnHold;
 // The quiet inbox's "Should have shown me" (docs/protocol/threads.md, "Inbox
 // guess"): the last one asked for, and whether the next is refused.
 let lastWrongHide;
@@ -527,19 +550,6 @@ let memoryRefuse = false;
 // mock.revokeMemoryRunner: its key was revoked elsewhere, so it has no switch
 // any more: it's no longer listed, and a set for it is refused.
 let memoryRevoked = false;
-// Experiment runnerScreens (RunnerInfo.screen): each runner's shared screen.
-// This Mac's is off; mac-mini's waits for macOS's permission (and keeps its
-// hand-written address, which wins: runners.list gives it without its
-// sign-in, screen.open whole). screen.set answers starting and stays
-// there until mock.screen moves it on, as Voxl's download takes a while.
-const runnerScreens = new Map([
-  ['runner_mock', { state: 'off' }],
-  ['runner_mini', { state: 'needs-permission', needs: ['screen', 'input'], host: 'mac-mini.example.ts.net' }],
-]);
-// mac-mini's hand-written screen address, as this Mac's runner.json has it.
-const MINI_SCREEN_URL = 'https://mac-mini.example.ts.net:6901/?token=handwritten';
-// The demo thread screen.approve answers as the one it started.
-const SCREEN_APPROVE_THREAD = 'demo_settings_tabs';
 let shareHold;
 // Files on mac-mini's Mac that its threads name (docs/protocol/runners.md, "Other
 // runners' threads"): the picture is a real PNG, the rest text. None of
@@ -595,7 +605,6 @@ if (process.env.TB_MOCK_LIVE_PAGES) addLivePageDemo(process.env.TB_MOCK_LIVE_PAG
 // TB_MOCK_NESTED, etc.
 function mockExperiments() {
   return [
-    'scheduleRunLog',
     // TB_MOCK_NESTED_OFF keeps its demo threads with the experiment off.
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
@@ -932,6 +941,12 @@ function addLivePagesList() {
   livePages.set(pageSource('/Users/alex/Desktop/launch-party.html'), { title: 'Launch party invite', threads: [], url: 'https://pages.example.test/a/q2launch', visibility: 'public', hasTables: true, opens: 0, at: minutes(60 * 24 * 9) });
 }
 if (process.env.TB_MOCK_PAGES_LIST) addLivePagesList();
+// demo_live_page's reply shows its page, so the list has it under the reply's
+// title, as the runner records a page an agent shows (runner/src/live-pages-store.ts).
+if (process.env.TB_MOCK_LIVE_PAGES) {
+  const page = process.env.TB_MOCK_LIVE_PAGES;
+  livePages.set(pageSource(page), { title: 'Garden lights', path: page, threads: ['demo_live_page'], shownByAgent: true, opens: 0, at: Date.now() - 5 * 60_000 });
+}
 
 // `LivePage[]`, newest first: each page's threads and their projects are
 // looked up as the list is read, as the runner's are.
@@ -1038,6 +1053,29 @@ function addLivePageDemo(page) {
 // GitHub for the PR tab, made up: one open PR whose checks
 // have a failure, which Close turns closed a moment later, as gh would.
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
+// TB_MOCK_PR_AVATARS: GitHub's own pictures for them (fetched from GitHub),
+// for a screenshot; without it every one shows its letter, and no spec
+// reaches out to GitHub.
+function mockPrActivity() {
+  const at = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const avatar = (path) => (process.env.TB_MOCK_PR_AVATARS ? { avatar: `https://avatars.githubusercontent.com/${path}?s=64&v=4` } : {});
+  const bot = (author, path) => ({ author, bot: true, ...avatar(path) });
+  const review = (minutes, files) => ({
+    kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(minutes),
+    body: `**No issues found** across ${files} file${files === 1 ? '' : 's'}.\n\n<details>\n<summary>Prompt for agents</summary>\n\n\`\`\`\nCheck each finding is real before you fix it.\n\`\`\`\n\n</details>\n\n<sub>Reply to ask review-bot about it.</sub>`,
+  });
+  return [
+    { kind: 'comment', ...bot('deploy-bot', 'u/9919'), at: at(300), body: '<!-- deploy-bot -->\n### Preview is ready\n\n| Project | Status | Preview |\n|---|---|---|\n| app | Ready | [Open it](https://example.com/preview) |\n\n<sub>Updated for the latest commit.</sub>' },
+    review(280, 2),
+    review(260, 3),
+    review(240, 1),
+    review(220, 2),
+    { kind: 'comment', ...bot('ci-bot', 'in/15368'), at: at(200), body: '> [!IMPORTANT]\n> This PR changes a file other teams use, so one of them should look at it too.[^1]\n\n[^1]: The shared files are listed in `CODEOWNERS`.' },
+    { kind: 'review', review: 'commented', ...bot('review-bot', 'in/15368'), at: at(150), body: '**1 issue found** in `runner/src/swift-changes.ts`: a commit touching only `desktop/` now returns `ported` before it checks for Swift files. A very long line so the row has to cut it short with an ellipsis at its end.' },
+    { kind: 'comment', author: 'ianmacartney', bot: false, ...(process.env.TB_MOCK_PR_AVATARS ? { avatar: 'https://avatars.githubusercontent.com/u/583231?s=64&v=4' } : {}), at: at(60), body: 'Good catch from the bot:\n\n> a commit touching only `desktop/` now returns `ported`\n\nFixed in the last push.' },
+    { kind: 'comment', author: 'mikecann', at: at(30), body: 'Thanks, looking now.' },
+  ];
+}
 // Set once a TB_MOCK_PR_DRAFT draft is marked ready, so it stays open.
 let mockPrReadied = false;
 // The PRs whose auto-fix wand is on (`prWatch.set`).
@@ -1045,13 +1083,16 @@ const mockPrWatched = new Set();
 const mockPr = {
   url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: 'Fewer approvals when a fork brings in a release', author: 'ianmacartney',
   state: 'open', head: 'approvals-fixes', base: 'main', additions: 33, deletions: 11, changedFiles: 2,
-  body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.',
+  body: 'Changes from a fork bringing in a release while switching to the new app.\n\n- A Swift commit that also changed `desktop/` now counts as ported.\n\n<details>\n<summary>How I tested it</summary>\n\nBrought a release into a fork with two Swift commits waiting, and checked each was marked ported.\n\n</details>',
   createdAt: new Date(Date.now() - 3600_000).toISOString(), review: '', mergeable: 'yes', canMerge: true, mergeMethods: ['rebase', 'squash'],
   checks: [
     { name: 'Windows', state: 'failed', url: 'https://github.com/acme/app/actions/runs/1', seconds: 451 },
     { name: 'Quick check', state: 'passed', url: 'https://github.com/acme/app/actions/runs/2', seconds: 64 },
   ],
-  activity: [{ kind: 'comment', author: 'mikecann', body: 'Thanks, looking now.', at: new Date(Date.now() - 1800_000).toISOString() }],
+  // Made-up bots and people (the PR panel's Activity, pr_activity.rs): a
+  // deploy bot, a reviewer bot's run of four, a CI bot's alert, the
+  // reviewer again, then people.
+  activity: mockPrActivity(),
   files: [{ path: 'runner/src/swift-changes.ts', additions: 3, deletions: 1, hunks: [{ oldStart: 41, oldLines: 3, newStart: 41, newLines: 5, lines: ['   const touched = files.filter(isSwift)', "-  if (touched.length) return 'port'", "+  if (!touched.length) return 'none'", "+  if (files.some((f) => f.startsWith('desktop/'))) return 'ported'", "+  return 'port'"] }] }],
 };
 
@@ -1087,8 +1128,9 @@ let pendingRestart;
 // threads.create, threads.update and reviews.respond that long before
 // they're handled, as a stalled event loop does; `queueMs` answers threads.send at once but
 // starts its turn (and its user.message) that much later, as a message
-// queued behind a running turn is. Both 0 by default.
-let slow = { ms: 0, queueMs: 0 };
+// queued behind a running turn is. closingMs delays a tick so an archive
+// can finish before the tick arrives. All 0 by default.
+let slow = { ms: 0, queueMs: 0, closingMs: 0 };
 const sentRequests = [];
 let pagePictureDelay = 0;
 let rejectPagePicture = false;
@@ -1201,6 +1243,9 @@ async function handle(client, { id, method, params = {} }) {
     // Not the specs' own mock.* calls: they set up a scenario in order, and a
     // real runner never sees them.
     if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
+    if (slow.closingMs > 0 && method === 'tasks.update' && params?.closing === true) {
+      await new Promise((resolve) => setTimeout(resolve, slow.closingMs));
+    }
     if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update', 'reviews.respond'].includes(method)) {
       await new Promise((resolve) => setTimeout(resolve, slow.ms));
     }
@@ -1738,6 +1783,53 @@ async function dispatch(client, method, p) {
       setTimeout(() => fakeTurn(threadId, p.text, p.images ?? []), 10);
       return { thread: summary };
     }
+    // The done card's Start it in a new thread (protocol `threads.carryOn`):
+    // a thread of Mike's from one of the open card's follow-ups, in the
+    // source's folder and login, with a line pointing back; the source gets
+    // a note naming it. A moment's wait, so the row's spinner shows.
+    case 'threads.carryOn': {
+      const src = need(p.threadId);
+      const done = [...src.events].reverse().find((e) => e.type === 'turn.completed' || e.type === 'turn.started' || e.type === 'user.message');
+      const next = done?.type === 'turn.completed' && done.needs === 'nothing' ? done.next ?? [] : [];
+      if (!Number.isInteger(p.index) || p.index < 0 || next[p.index] !== p.text) throw rpcError(-32602, "That follow-up isn't on the card any more.");
+      await sleep(300);
+      await carryOnHold?.promise;
+      if (refuseCarryOn) {
+        const message = refuseCarryOn;
+        refuseCarryOn = undefined;
+        throw rpcError(-32602, message);
+      }
+      const s = src.summary;
+      const why = done.nextNotes?.[p.index];
+      const text = `${p.text}\n\n(Carried on from "${s.title}", thread ${s.id.slice(0, 8)}.${why ? ` Why: ${why}` : ''} Use read_thread on it for the context.)`;
+      const { thread } = await dispatch(client, 'threads.create', {
+        text, title: safeSlice(p.text, 0, 60), cwd: s.cwd,
+        ...(s.poolId ? { poolId: s.poolId, provider: s.provider } : { accountId: s.accountId }),
+        model: s.model, effort: s.effort, permissionMode: s.permissionMode,
+      });
+      // Cut as the runner's cutSafely(text, 120, '...') does.
+      const said = p.text.length <= 120 ? p.text : `${safeSlice(p.text, 0, 117).trimEnd()}...`;
+      persist(s.id, { type: 'system.note', text: `Started a new thread from a follow-up: "${said}".`, startedThreadId: thread.id });
+      lastCarryOn = { threadId: p.threadId, index: p.index, text: p.text, startedThreadId: thread.id };
+      return { thread };
+    }
+    case 'mock.lastCarryOn':
+      return { params: lastCarryOn ?? null };
+    // The next threads.carryOn is refused with these words.
+    case 'mock.refuseCarryOn':
+      refuseCarryOn = p.message;
+      return {};
+    // The next threads.carryOn waits until mock.releaseCarryOn.
+    case 'mock.holdCarryOn': {
+      let release;
+      const promise = new Promise((done) => (release = done));
+      carryOnHold = { promise, release };
+      return {};
+    }
+    case 'mock.releaseCarryOn':
+      carryOnHold?.release();
+      carryOnHold = undefined;
+      return {};
     // The Usage panel's Find work for it (protocol `accounts.findWork`): a
     // thread pinned to that login, or the one already open for it. A moment's
     // wait, so the button's spinner shows.
@@ -1991,8 +2083,8 @@ async function dispatch(client, method, p) {
           if (p.verdict) s.archiveVerdict = p.verdict;
           else delete s.archiveVerdict;
           lastArchive = { threadId: s.id, verdict: p.verdict ?? null };
-          // Like the runner: his tasks that were waiting on it close now.
-          if (!p.byAgent && (p.archivedBy ?? 'mike') === 'mike') closeTasksWith(s.id);
+          // Like the runner: its done card's Close rows go, closing nothing.
+          if (!p.byAgent && (p.archivedBy ?? 'mike') === 'mike') forgetTaskRowsWith(s.id);
         }
       }
       if (p.starred === true) s.starredAt ??= iso();
@@ -2267,6 +2359,9 @@ async function dispatch(client, method, p) {
     }
     case 'mock.taskByTitle':
       return { task: tasksOf().find((task) => task.title === p.title) };
+    // What the app last sent tasks.parseView: its sentence and `current`.
+    case 'mock.lastParseView':
+      return { request: lastParseView };
     case 'mock.taskTouched': {
       // Nobody has changed this task for `daysAgo` days.
       const task = tasksOf().find((x) => x.title === p.title);
@@ -2297,10 +2392,10 @@ async function dispatch(client, method, p) {
     }
     case 'mock.taskClosing': {
       // An agent in `threadId` finished this task of the user's: it waits,
-      // ticked, to close when they archive that thread.
+      // unticked, on that thread's done card for them to close.
       const task = tasksOf().find((x) => x.title === p.title);
       if (!task) throw rpcError(-32602, `No task ${p.title}.`);
-      task.closing = { threadId: p.threadId, on: true };
+      task.closing = { threadId: p.threadId, on: false };
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
@@ -2724,12 +2819,18 @@ async function dispatch(client, method, p) {
     }
     case 'userPrefs.get': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      return { prefs: null, synced: false };
+      return userPrefsEnvelope();
     }
     case 'userPrefs.set': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const patch = p.patch && typeof p.patch === 'object' && !Array.isArray(p.patch) ? p.patch : {};
-      return { prefs: { ...patch, revs: {} }, synced: false };
+      if (userPrefs) return saveUserPrefs(patch, p.onlyIfUnset === true);
+      return { prefs: { ...patch, revs: {} }, synced: false, fields: [], pending: false };
+    }
+    case 'mock.userPrefs': {
+      // Another device saving these fields ({ taskViews: [...] }, say).
+      const patch = p.patch && typeof p.patch === 'object' && !Array.isArray(p.patch) ? p.patch : {};
+      return saveUserPrefs(patch, false);
     }
     case 'runners.list':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
@@ -2740,43 +2841,10 @@ async function dispatch(client, method, p) {
           id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: r.self,
           ...(r.self
             ? { version: '0.1.0+20261105T064853Z-c4d90ca', release: '20261105T064853Z-c4d90ca', startedAt: iso(-16 * 60_000) }
-            : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000),
-              // Experiment runnerScreens: its screen's address, from runner.json.
-              ...(r.name === 'mac-mini' ? { screenUrl: MINI_SCREEN_URL.split('?')[0] } : {}) }),
-          ...(runnerScreens.has(r.id) ? { screen: runnerScreens.get(r.id) } : {}),
+            : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000) }),
         })).concat(MORE_RUNNERS.map((r) => ({ id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: false,
           version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-3 * 3_600_000) }))),
       };
-    // Experiment runnerScreens (docs/protocol/types.md RunnerInfo.screen).
-    case 'screen.set': {
-      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
-      if (typeof p.on !== 'boolean') throw rpcError(-32602, 'on must be true or false');
-      const screen = p.on ? { state: 'starting' } : { state: 'off' };
-      runnerScreens.set(p.runnerId, screen);
-      return { screen };
-    }
-    case 'screen.open': {
-      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      if (runners.find((r) => r.id === p.runnerId)?.name === 'mac-mini') return { url: MINI_SCREEN_URL };
-      const screen = runnerScreens.get(p.runnerId);
-      if (screen?.state !== 'on') throw rpcError(-32602, "That runner's screen isn't on.");
-      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
-      return { url: `https://${screen.host ?? `${name}.example.ts.net`}:6901/?token=mock-screen-password` };
-    }
-    case 'screen.approve': {
-      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
-      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
-      if (p.runnerId === SELF_RUNNER.id) return { opened: 'settings' };
-      return { threadId: SCREEN_APPROVE_THREAD };
-    }
-    case 'mock.screen': {
-      // A runner's screen as its next heartbeat would say: { runnerId, state, needs?, host? }.
-      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, `No screen for ${p.runnerId}`);
-      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
-      runnerScreens.set(p.runnerId, { state: p.state, ...(p.needs ? { needs: p.needs } : {}), host: p.host ?? `${name}.example.ts.net` });
-      return { ok: true };
-    }
     case 'runners.stats': {
       // Each runner's machine figures, a little different each ask.
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
@@ -2872,6 +2940,7 @@ async function dispatch(client, method, p) {
     case 'tasks.create':
     case 'tasks.update':
     case 'tasks.delete':
+    case 'tasks.parseView':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return taskRequest(method, p);
     // The Connectors gateway (docs/protocol/panels.md, "Connectors"): a made-up
@@ -3339,7 +3408,7 @@ async function dispatch(client, method, p) {
     case 'mock.sentRequests':
       return sentRequests.slice();
     case 'mock.slow': {
-      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)) };
+      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)) };
       return slow;
     }
     case 'mock.restartPending': {
@@ -3374,7 +3443,7 @@ async function dispatch(client, method, p) {
     }
     case 'mock.updates': {
       // The runner's own update, as hello and runner.updates carry it:
-      // { state, commit?, subject?, reason?, oldRunners?, launcherChanged?, launcherReason?, upstream? }.
+      // { state, commit?, subject?, reason?, hostWait?, oldRunners?, launcherChanged?, launcherReason?, upstream? }.
       // Threads named in oldRunners get onOldRunner in their summaries, as
       // the real primary marks a draining runner's threads.
       updates = { state: p.state ?? 'idle', oldRunners: Array.isArray(p.oldRunners) ? p.oldRunners : [] };
@@ -3383,6 +3452,8 @@ async function dispatch(client, method, p) {
       // Like the real runner since 15 Nov: its update of the launcher stages.
       if (p.launcherChanged && p.launcherStages !== false) updates.launcherStages = true;
       if (p.reinstall && typeof p.reinstall === 'object') updates.reinstall = p.reinstall;
+      // Main's build waiting for a check host (protocol hostWait), as given.
+      if (p.hostWait && typeof p.hostWait === 'object') updates.hostWait = p.hostWait;
       // Mike's releases (protocol "Mike's releases"), as given.
       if (p.tour && typeof p.tour === 'object') updates.tour = p.tour;
       if (p.upstream && typeof p.upstream === 'object') updates.upstream = p.upstream;
@@ -3555,7 +3626,39 @@ async function dispatch(client, method, p) {
       // composer just to get that row into the transcript.
       if (typeof p.userText === 'string') {
         persist(threadId, { type: 'user.message', text: p.userText, images: [] });
-      } else {
+      }
+      if (p.loginChange) {
+        persist(threadId, { type: 'user.message', text: 'Why did my meeting appear twice?', images: [] });
+        persist(threadId, { type: 'system.note', text: 'Login changed by an agent in thread 8a30a7b3 on Mon 21 Dec, 8:15 am: Claude 1 → Claude 2.', login: true });
+      }
+      // A usage limit's switch (runner/pools.ts moveLogin with what ran out):
+      // the provider's banner, taken back as a usage.banner, then the pool's
+      // one amber Out-of note.
+      if (p.ranOut) {
+        persist(threadId, { type: 'user.message', text: 'Write the intro', images: [] });
+        persist(threadId, { type: 'usage.banner', itemId: 'banner-1', text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' });
+        persist(threadId, {
+          type: 'system.note',
+          text: "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.",
+          login: true,
+        });
+      }
+      // A pinned thread with Carry on by itself off, stopped at the quota:
+      // the failed turn (its error in the adapter's own words), then the
+      // amber note saying when it's back.
+      if (p.ranOutStopped) {
+        persist(threadId, { type: 'user.message', text: 'Write the intro', images: [] }, 'turn_stopped');
+        persist(threadId, { type: 'usage.banner', itemId: 'banner-2', text: '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 77h19m34s.' }, 'turn_stopped');
+        const stoppedWhy = 'antigravity-main is out of its Claude and GPT quota on Antigravity, so Antigravity stopped partway through (it resets in 77h19m34s).';
+        persist(threadId, { type: 'error', message: stoppedWhy }, 'turn_stopped');
+        persist(threadId, { type: 'turn.completed', turnId: 'turn_stopped', outcome: 'failed', durationMs: 900, error: stoppedWhy, errorKind: 'usageLimit' }, 'turn_stopped');
+        persist(threadId, {
+          type: 'system.note',
+          text: "Out of Claude: back Thu 2:36 pm.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). It won't carry on by itself: send a message once it's back, or move it.\nModel: Claude Opus 5.5.\nClaude back: Thu 24 Dec, 2:36 pm.",
+          login: true,
+        });
+      }
+      if (typeof p.userText !== 'string' || p.loginChange || p.ranOut || p.ranOutStopped) {
         broadcastSummary(threadId);
       }
       return { thread: summary };
@@ -4923,6 +5026,87 @@ function listTaskActivity(p) {
   return { items: items.filter((item) => p.taskId ? item.taskId === p.taskId : item.threadId === p.threadId) };
 }
 
+// tasks.parseView (docs/protocol/task-workspace.md, "Saved views (desktop)"):
+// a few fixed sentences in place of the runner's model, so specs know what
+// comes back. Anything else reads as nothing, with the reason the runner
+// gives then.
+const PARSED_VIEWS = {
+  'high priority with no due date': { view: { name: 'High, no date', filter: { all: [
+    { field: 'priority', op: 'is', values: ['high'] },
+    { field: 'due', op: 'is', values: ['none'] },
+  ] } }, unused: [] },
+  'backlog chores due by friday': { view: { name: 'Backlog chores', filter: { all: [
+    { field: 'list', op: 'is', values: ['Backlog'] },
+    { field: 'kind', op: 'is', values: ['chore'] },
+  ] } }, unused: ['due by friday'] },
+  'everything by project': { view: { name: 'By project', filter: { all: [] }, group: 'project' }, unused: [] },
+};
+// Parts a sentence joined by " or " can be made of, for an or-group.
+const VIEW_PARTS = {
+  'in the backlog': { field: 'list', value: 'Backlog' },
+  'due today': { field: 'due', value: 'today' },
+  'overdue': { field: 'due', value: 'overdue' },
+  'urgent': { field: 'priority', value: 'urgent' },
+  'high priority': { field: 'priority', value: 'high' },
+};
+// "in the backlog or due today": parts on one field are one clause, and
+// two fields or more make a group, `{ any: [...] }`. Null when a part
+// isn't known.
+function parseOrView(said) {
+  const parts = said.split(' or ').map((p) => VIEW_PARTS[p.trim()]);
+  if (parts.length < 2 || parts.some((p) => !p)) return null;
+  const clauses = [];
+  for (const { field, value } of parts) {
+    const same = clauses.find((c) => c.field === field);
+    if (same) same.values.push(value);
+    else clauses.push({ field, op: 'is', values: [value] });
+  }
+  const filter = { all: clauses.length > 1 ? [{ any: clauses }] : clauses };
+  return { view: { name: said.charAt(0).toUpperCase() + said.slice(1), filter }, unused: [] };
+}
+// With `current`, a change to that view: a few fixed sentences, each
+// answered with the whole view after it and `changed: true`, read or not.
+// "old runner" answers as a runner from before changes did, with no
+// `changed`, so a spec can see the app refuse it.
+const VIEW_CHANGES = {
+  // "also X": another choice beside the first condition.
+  'also anything urgent': (filter) => addChoice(filter, { field: 'priority', op: 'is', values: ['urgent'] }),
+  'not in the backlog': (filter) => filter.all.push({ field: 'list', op: 'isNot', values: ['Backlog'] }),
+  'only ones with no due date': (filter) => filter.all.push({ field: 'due', op: 'is', values: ['none'] }),
+};
+function addChoice(filter, clause) {
+  const first = filter.all[0];
+  if (!first) filter.all.push(clause);
+  else if (first.any) first.any.push(clause);
+  else filter.all[0] = { any: [first, clause] };
+}
+function changeView(said, current) {
+  const f = current && typeof current === 'object' ? current.filter : undefined;
+  if (!f || typeof f !== 'object' || !(Array.isArray(f.all) || Array.isArray(f.any))) {
+    throw rpcError(-32602, 'current must be a view: { name, filter: { all: [...] } or { any: [...] } }.');
+  }
+  const [key, unused] = said.endsWith(' by friday') ? [said.slice(0, -' by friday'.length), ['by friday']] : [said, []];
+  if (key === 'old runner') return PARSED_VIEWS['high priority with no due date'];
+  const change = VIEW_CHANGES[key];
+  if (!change) return { unused: [], reason: 'Nothing in that could be read as a change.', changed: true };
+  const view = structuredClone({ name: current.name, filter: current.filter, sort: current.sort, group: current.group });
+  // An "or" view: the change applies to the whole of it, as one group beside the new condition.
+  if (Array.isArray(view.filter.any) && view.filter.any.length) view.filter = { all: [{ any: view.filter.any }] };
+  if (!Array.isArray(view.filter.all)) view.filter.all = [];
+  change(view.filter);
+  return { view, unused, changed: true };
+}
+let lastParseView = null;
+function parseView(text, current) {
+  const said = typeof text === 'string' ? text.trim() : '';
+  if (!said || said.length > 500) throw rpcError(-32602, 'Say what the view shows, in 1 to 500 characters.');
+  const key = said.toLowerCase().replace(/[.!?]+$/, '');
+  lastParseView = { text: said, current: current ?? null };
+  if (current !== undefined) return structuredClone(changeView(key, current));
+  const known = PARSED_VIEWS[key] ?? parseOrView(key);
+  return known ? structuredClone(known) : { unused: [], reason: 'Nothing in that could be read as a filter.' };
+}
+
 let projectTasks;
 function demoTasks() {
   const t = (n, title, state, extra = {}) => ({
@@ -4950,14 +5134,15 @@ function demoTasks() {
     ] : []),
   ];
 }
-// The tasks waiting to close with a thread the user archived: the ticked
-// ones are done, and none of them waits any longer.
-function closeTasksWith(threadId) {
+// The Close rows on the done card of a thread the user archived: they go,
+// and a task they didn't tick stays open, shelved, so Tasks still says an
+// agent finished it.
+function forgetTaskRowsWith(threadId) {
   const projects = new Set();
   for (const task of tasksOf()) {
-    if (task.closing?.threadId !== threadId) continue;
-    if (task.closing.on && task.state !== 'done' && task.state !== 'dropped') Object.assign(task, { state: 'done', closedAt: iso(), updatedAt: iso(), rev: task.rev + 1 });
-    delete task.closing;
+    if (task.closing?.threadId !== threadId || task.closing.shelved) continue;
+    if (task.closing.on || task.state === 'done' || task.state === 'dropped') delete task.closing;
+    else task.closing = { threadId, on: false, shelved: true };
     projects.add(task.projectId);
   }
   for (const projectId of projects) broadcast('tasks.updated', { projectId, tasks: tasksOf(projectId) });
@@ -4980,6 +5165,10 @@ function taskRequest(method, p) {
   }
   const workspace = process.env.TB_MOCK_TASK_WORKSPACE === '1';
   if (method === 'tasks.list') return { on: true, workspace, tasks: tasksOf(p.projectId) };
+  if (method === 'tasks.parseView') {
+    if (!workspace) throw rpcError(-32601, 'Unknown method tasks.parseView');
+    return parseView(p.text, p.current);
+  }
   // Gone for good, with everything under it (project-tasks-store.ts remove).
   if (method === 'tasks.delete') {
     const top = projectTasks.find((x) => x.id === p.taskId);
@@ -5016,8 +5205,20 @@ function taskRequest(method, p) {
       return { task };
     }
     if (typeof p.closing === 'boolean') {
-      if (!task.closing) throw rpcError(-32602, "That task isn't waiting to close with a thread.");
-      task.closing = { ...task.closing, on: p.closing };
+      // Like the runner: a tick closes the task there and then, and an
+      // untick opens it again as it was.
+      if (!task.closing) throw rpcError(-32602, "That task isn't waiting on a thread's done card.");
+      if (task.closing.on !== p.closing) {
+        const { threadId, was } = task.closing;
+        if (p.closing) {
+          task.closing = { threadId, on: true, was: task.state };
+          Object.assign(task, { state: 'done', closedAt: iso(), updatedAt: iso(), rev: task.rev + 1 });
+        } else {
+          task.closing = { threadId, on: false };
+          Object.assign(task, { state: was ?? 'todo', updatedAt: iso(), rev: task.rev + 1 });
+          delete task.closedAt;
+        }
+      }
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }

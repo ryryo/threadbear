@@ -270,3 +270,17 @@ test('an interrupted package install is retried before the next check', { skip: 
     fs.rmSync(c.root, { recursive: true, force: true });
   }
 });
+
+test('a clean checkout installs the root packages before typechecking runner tests that import Convex code', { skip: process.platform === 'win32' }, () => {
+  const c = checkout();
+  try {
+    fs.rmSync(path.join(c.root, 'node_modules/.package-lock.json'));
+    c.put('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+    c.put('runner/package.json', JSON.stringify({ scripts: { typecheck: 'test -f ../node_modules/.package-lock.json' } }));
+    const result = run(c.root, ['--quick', '--only', 'runner typecheck']);
+    assert.equal(result.status, 0, result.out);
+    assert.match(step(result.out, 'runner typecheck') ?? '', /^ok/, result.out);
+  } finally {
+    fs.rmSync(c.root, { recursive: true, force: true });
+  }
+});

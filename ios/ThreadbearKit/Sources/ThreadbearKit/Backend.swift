@@ -37,6 +37,10 @@ public extension Backend {
         try await create(text: text, runnerId: runnerId, cwd: cwd, images: [])
     }
 
+    func carryOn(threadId: String, index: Int, text: String) async throws -> String {
+        throw TransportError.server("Starting a follow-up in a new thread is unavailable on this backend.")
+    }
+
     func create(text: String, runnerId: String?, cwd: String?, images: [String]) async throws -> String {
         try await create(text: text, runnerId: runnerId, cwd: cwd, images: images, settings: NewThreadSettings())
     }
@@ -88,6 +92,10 @@ public extension Backend {
 
     func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
         nil
+    }
+
+    func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int? {
+        throw TransportError.server("Changing tasks needs a newer Threadbear on your Mac.")
     }
 
     func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool = false) async throws -> UserPrefsSnapshot {
@@ -182,6 +190,12 @@ public protocol Backend: Sendable {
     /// `settings` (backend API 20 for an effort): the model and effort it starts on.
     func create(text: String, runnerId: String?, cwd: String?, images: [String], settings: NewThreadSettings) async throws -> String
     func create(text: String, runnerId: String?, cwd: String?, images: [String], videos: [PhoneVideoUpload], settings: NewThreadSettings) async throws -> String
+    /// Starts done card follow-up `index` (its words `text`, which must still
+    /// be that row) in a new thread of its own, on the thread's runner, login
+    /// and folder, pointing back at it (`phone:carryOn`, backend API 166,
+    /// `BackendCompatibility.carryOnAPIVersion`). The command's result names
+    /// the new thread; the thread itself stays as it is.
+    func carryOn(threadId: String, index: Int, text: String) async throws -> String
     /// Every runner's logins with the models they offer (backend API 20), for the new thread pickers.
     func accounts() -> AsyncThrowingStream<[PhoneAccount], Error>
     /// The newest `limit` messages of a thread, tool lines included, live
@@ -239,6 +253,10 @@ public protocol Backend: Sendable {
     /// Ticks a task off or opens it again from the rev the sheet showed: the new
     /// rev, or nil when it changed meanwhile (`phone:setTaskState`).
     func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int?
+    /// Changes a task's fields from the rev the page showed (`phone:updateTask`,
+    /// backend API 155, `BackendCompatibility.taskEditAPIVersion`): the new rev,
+    /// or nil when it changed meanwhile.
+    func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int?
     /// Pending visitor requests to view private hosted HTML pages (API 129), live.
     func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error>
     /// Answers a pending access request (API 129).
@@ -673,6 +691,12 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         return try await command("phone:create", extra)
     }
 
+    public func carryOn(threadId: String, index: Int, text: String) async throws -> String {
+        try await command("phone:carryOn", [
+            "threadId": .string(threadId), "index": .number(Double(index)), "text": .string(text),
+        ])
+    }
+
     public func loadEarlier(threadId: String, beforeSeq: Int) async throws -> String {
         try await command("phone:loadEarlier", ["threadId": .string(threadId), "beforeSeq": .number(Double(beforeSeq))])
     }
@@ -762,6 +786,13 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
     public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
         let data = try await transport.mutation("phone:setTaskState", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
             "rev": .number(Double(rev)), "state": .string(done ? "done" : "todo")]))
+        struct Answer: Decodable { var rev: Int }
+        return try Self.decode(Answer?.self, data)?.rev
+    }
+
+    public func updateTask(runnerId: String, taskId: String, rev: Int, edits: [TaskEdit]) async throws -> Int? {
+        let data = try await transport.mutation("phone:updateTask", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
+            "rev": .number(Double(rev)), "patch": .object(TaskEdits.getPatch(edits))]))
         struct Answer: Decodable { var rev: Int }
         return try Self.decode(Answer?.self, data)?.rev
     }

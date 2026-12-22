@@ -63,7 +63,7 @@ function setup(values: string[] = []) {
     dbFile: path.join(home, 'archive-search', 'index.db'),
     threadsDir,
     scrub: (t) => redactSecrets(known.mask(t)).text,
-    mask: (t, b, a) => known.maskBetween(t, b, a),
+    maskSpans: (t, b, a) => known.maskSpans(t, b, a),
   });
   return { home, threadsDir, index, known };
 }
@@ -778,19 +778,31 @@ test('a crashed query worker is started again, and a hung one is ended and start
     `import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
+let dir;
 parentPort.on('message', (m) => {
-  if (m.kind === 'init') fs.appendFileSync(path.join(path.dirname(m.dbFile), workerData.role + '.starts'), 'x');
+  if (m.kind === 'init') {
+    dir = path.dirname(m.dbFile);
+    fs.appendFileSync(path.join(dir, workerData.role + '.starts'), 'x');
+  }
+  if (dir) fs.appendFileSync(path.join(dir, workerData.role + '.kinds'), m.kind + '\\n');
   if (m.id === 0 || m.kind === 'search') return;
-  parentPort.postMessage({ id: m.id, ok: true, value: m.kind === 'excluded' ? [] : undefined });
+  // init answers with the index's private threads, as archive-worker.ts does.
+  parentPort.postMessage({ id: m.id, ok: true, value: m.kind === 'init' ? [] : undefined });
 });
 parentPort.postMessage({ ready: true });
 `,
   );
-  const h = runnerSide(hung, new Map([[A, meta(A)]]), undefined, { script: new URL(`file://${script}`), limits: { searchMs: 100, stuckMs: 100 } });
+  const warned: string[] = [];
+  const h = runnerSide(hung, new Map([[A, meta(A)]]), undefined, { script: new URL(`file://${script}`), limits: { searchMs: 100, stuckMs: 100 }, log: { ...nullLogger, warn: (m: string) => void warned.push(m) } });
   const starts = () => fs.readFileSync(path.join(hung, 'archive-search', 'query.starts'), 'utf8').length;
   try {
     h.start();
     await until(async () => sides(h).query.ready, 'up');
+    // The index side started all the way, its answer to init taken as the
+    // list it is: no start that failed after it, and its first look over
+    // every thread went to it.
+    await until(async () => fs.existsSync(path.join(hung, 'archive-search', 'index.kinds')) && fs.readFileSync(path.join(hung, 'archive-search', 'index.kinds'), 'utf8').split('\n').includes('threads'), 'reconciled');
+    assert.deepEqual(warned.filter((w) => /did not start/.test(w)), []);
     await assert.rejects(h.search(B, { query: 'anything' }), /took too long/);
     assert.equal(sides(h).query.ready, false);
     await until(async () => sides(h).query.ready && starts() === 2, 'started again');

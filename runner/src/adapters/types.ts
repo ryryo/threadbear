@@ -66,12 +66,6 @@ export type StartSessionOptions = {
   // local settings and gets these instead: the same settings without the
   // parts that run anything.
   untrustedProjectSettings?: Record<string, unknown>;
-  // Claude: the folder's own settings that run something by themselves
-  // (hooks, a status line) are loaded, as the session started on Full
-  // access. Switched below Full mid-turn, the shell, edit and other
-  // servers' tools are refused until the next message starts a CLI without
-  // them (runner.sessionOptions, claudeHeld; Daybreak 253).
-  projectCommandsLive?: boolean;
   // Threadbear's self-updating main checkout (`release.checkout`), write-denied
   // to restricted threads (`main-vouch.ts`).
   followCheckout?: string;

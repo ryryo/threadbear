@@ -1431,6 +1431,29 @@ fn step(
                     .ok_or_else(|| format!("ask {n} has no Something else box on screen"))?;
                 return Ok(json!(format!("ok {x} {y}")));
             }
+            // `morePoint`: where follow-up n's (1-based) ⋯ is, the same way.
+            if let Some(n) = cmd["morePoint"].as_u64() {
+                window.render_frame(cx);
+                let id = format!("follow-up-more-{}", (n as usize).wrapping_sub(1));
+                let (x, y) = window
+                    .find_all(SharedString::from(id))
+                    .into_iter()
+                    .find(|e| e.visible())
+                    .and_then(|e| whole_point(e.visible_bounds()))
+                    .ok_or_else(|| format!("follow-up {n} has no ⋯ on screen"))?;
+                return Ok(json!(format!("ok {x} {y}")));
+            }
+            // `notePoint`: where a note's pill (its row id) is, the same way.
+            if let Some(row) = cmd["notePoint"].as_str() {
+                window.render_frame(cx);
+                let (x, y) = window
+                    .find_all(SharedString::from(format!("note-pill-{row}")))
+                    .into_iter()
+                    .find(|e| e.visible())
+                    .and_then(|e| whole_point(e.visible_bounds()))
+                    .ok_or_else(|| format!("note {row} has no pill on screen"))?;
+                return Ok(json!(format!("ok {x} {y}")));
+            }
             composer
                 .update(cx, |c, cx| c.decide(cmd, window, cx))
                 .map(|s| json!(s))
@@ -2124,19 +2147,23 @@ fn shell_step(
             });
             Ok(json!("ok"))
         }
+        // The mouse's side button, pressed through the window's hit testing
+        // as a real one is: over the main panel, or at `x` and `y`. A page
+        // that kept the press from the window's own listener would fail
+        // here as it does for Mike; calling Back straight never could.
         "mouse-button" => {
-            let back = match cmd["button"].as_str() {
-                Some("back") => true,
-                Some("forward") => false,
+            let direction = match cmd["button"].as_str() {
+                Some("back") => NavigationDirection::Back,
+                Some("forward") => NavigationDirection::Forward,
                 _ => return Err("button is back or forward".into()),
             };
-            app.update(cx, |t, cx| {
-                if back {
-                    t.go_back(window, cx)
-                } else {
-                    t.go_forward(window, cx)
-                }
-            });
+            window.render_frame(cx);
+            let size = window.viewport_size();
+            let at = match (cmd["x"].as_f64(), cmd["y"].as_f64()) {
+                (Some(x), Some(y)) => point(px(x as f32), px(y as f32)),
+                _ => point(size.width * 0.65, size.height * 0.5),
+            };
+            click_at(window, at, MouseButton::Navigate(direction), 1, cx);
             let t = app.read(cx);
             Ok(json!(format!(
                 "ok {} {} back={} forward={}",

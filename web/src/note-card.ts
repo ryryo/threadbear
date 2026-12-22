@@ -10,13 +10,18 @@
 // sentence in the box. Tests: node --test web/src/note-card.test.ts
 import { gapParts, type TurnGap } from './turns.ts';
 
-const NOTE_KINDS = ['hibernate', 'wake', 'later', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'saved', 'other'] as const;
-export type NoteKind = (typeof NOTE_KINDS)[number];
+const NOTE_KINDS = ['hibernate', 'wake', 'later', 'archive', 'inbox', 'schedule', 'login', 'folder', 'outside', 'lifted', 'saved', 'model', 'other'] as const;
+// 'message' is a schedule's message to the thread (scheduleView), drawn here
+// from the message itself: no note row carries it, so a card that says it
+// draws as "other" like any kind this page doesn't know.
+export type NoteKind = (typeof NOTE_KINDS)[number] | 'message';
 type NoteFact = { label: string; value: string };
 
 // As the backend sends it on a note row. A kind this page doesn't know yet
 // draws as "other".
-export type NoteCard = { kind: NoteKind; warning?: boolean; headline: string; detail?: string; facts?: NoteFact[] };
+// `full` (API 165): what the box says when it isn't the whole note, maybe
+// nothing (a usage limit's "Out of …" note's sentence alone).
+export type NoteCard = { kind: (typeof NOTE_KINDS)[number]; warning?: boolean; headline: string; detail?: string; facts?: NoteFact[]; full?: string };
 
 export type NoteView = {
   kind: NoteKind;
@@ -46,10 +51,12 @@ export function noteView(text: string, card?: NoteCard): NoteView {
   const warns = WARNINGS.some((w) => line.replace(/’/g, "'").startsWith(w));
   const headline = card?.headline?.trim();
   if (card && headline) {
-    const kind = NOTE_KINDS.includes(card.kind) ? card.kind : 'other';
+    const known = (NOTE_KINDS as readonly string[]).includes(card.kind) ? card.kind : 'other';
+    // The runner sends a lifted hold as 'outside' too; it gets an open lock.
+    const kind = known === 'outside' && headline === 'Hold lifted' ? 'lifted' : known;
     const detail = card.detail?.trim() ? clip(card.detail, DETAIL_CHARS) : undefined;
     const facts = (card.facts ?? []).map((f) => ({ label: f.label.trim(), value: f.value.trim() })).filter((f) => f.label && f.value);
-    return finish({ kind, warning: !!card.warning || warns, headline, detail, full, facts });
+    return finish({ kind, warning: !!card.warning || warns, headline, detail, full: typeof card.full === 'string' ? card.full.trim() : full, facts });
   }
   const plain = line.replace(/\.+$/, '').trim();
   const colon = line.indexOf(': ');
@@ -70,6 +77,67 @@ function finish(v: Omit<NoteView, 'opens'>): NoteView {
   return { ...v, opens: v.facts.length > 0 || sentence !== pill };
 }
 
+// The amber note a usage limit's switch leaves ("Out of Claude · now on
+// Gemini Neon"): the Mac's is_out_of_note.
+export function isOutOfNote(view: Pick<NoteView, 'kind' | 'warning' | 'headline'>): boolean {
+  return view.warning && (view.kind === 'model' || view.kind === 'login') && view.headline.startsWith('Out of ');
+}
+
+// A button in a note's opened box, bottom right, as the Mac's note_buttons
+// (desktop/gpui/src/rows/note.rs) offers them. The first is tinted.
+export type NoteButtonId = 'wake' | 'shouldHaveShown' | 'schedules' | 'usage';
+// `sends`: it sends a command to the runner, so it waits while one is on its
+// way; the others only open a page here.
+export type NoteButton = { id: NoteButtonId; label: string; tip: string; sends?: true };
+
+// The thread as it is now, which decides which buttons a note offers.
+export type NoteThreadNow = {
+  // Hibernating or snoozed.
+  asleep: boolean;
+  archived: boolean;
+  // The seq of the last note that put it to sleep or woke it
+  // (lastSleepNoteSeq): Wake now goes only on that one or later.
+  lastSleepSeq?: number;
+  // The backend takes Should've shown me's verdict (API 156).
+  canSayShouldHaveShown: boolean;
+};
+
+// A note saying the thread went to sleep or woke, read from its sentence
+// as the Mac does.
+export function isSleepNote(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith('Hibernat') || t.startsWith('Moved to Hibernating') || t.startsWith('Woke') || t.startsWith('Woken');
+}
+
+export function lastSleepNoteSeq(rows: readonly { seq: number; role: string; text: string }[]): number | undefined {
+  let last: number | undefined;
+  for (const r of rows) if (r.role === 'note' && isSleepNote(r.text) && (last === undefined || r.seq > last)) last = r.seq;
+  return last;
+}
+
+// Which buttons a note's box offers, in the Mac's order: Wake now on a
+// sleep or schedule note while the thread still sleeps and nothing later
+// woke it or put it to sleep again; Show schedules on a schedule's note or
+// message;
+// Should've shown me on Quiet inbox's archive note while it's still
+// archived; Open Usage on a login's note and a usage limit's. Only a box
+// that opens has any. The Mac's Move to… on a usage limit's note opens its
+// model picker, which this page hasn't got for a thread, so it's left out.
+export function noteButtons(view: NoteView, seq: number, now: NoteThreadNow): NoteButton[] {
+  if (!view.opens) return [];
+  const out: NoteButton[] = [];
+  const laterSleep = now.lastSleepSeq !== undefined && now.lastSleepSeq > seq;
+  if ((view.kind === 'hibernate' || view.kind === 'schedule') && !view.warning && now.asleep && !laterSleep) {
+    out.push({ id: 'wake', label: 'Wake now', tip: 'Bring this thread back to the inbox now', sends: true });
+  }
+  if (view.kind === 'schedule' || view.kind === 'message') out.push({ id: 'schedules', label: 'Show schedules', tip: 'Open the Scheduled list' });
+  if (view.kind === 'archive' && view.headline.includes('Quiet inbox') && now.archived && now.canSayShouldHaveShown) {
+    out.push({ id: 'shouldHaveShown', label: "Should've shown me", tip: 'Bring it back, and teach Quiet inbox to show threads like this', sends: true });
+  }
+  if (view.kind === 'login' || isOutOfNote(view)) out.push({ id: 'usage', label: 'Open Usage', tip: 'See how much room each login has left' });
+  return out;
+}
+
 // The wait between turns as a pill, the pair of Hibernating's moon: "6 min
 // later", what woke it and when. It opens when more than one thing finished
 // (each a fact) or the cause didn't fit.
@@ -84,10 +152,25 @@ export function gapView(gap: TurnGap): NoteView {
   return { kind: 'later', warning: false, headline: time, detail, full: cause ? `${cause}.` : time, facts, opens: facts.length > 0 || cut };
 }
 
-// A schedule's folded message as a pill: its title, then the folded words.
-// It has no box: a click opens the whole message.
-export function scheduleTitle(title: string): string {
-  return title.trim() ? clip(title, HEADLINE_CHARS) : 'Scheduled';
+// A schedule's message to the thread, as a pill like a note's but blue with
+// an envelope, saying what it is: "Scheduled message", then the schedule's
+// name, or what its check found when it found something. It opens into the
+// same box as a note, the message in it as a reply's words (note-pill.tsx
+// `NoteRow`'s body), then the schedule and when it runs. Mike picked this,
+// option A of review 8e97aa7f, on 19 Dec 2026: closed, the old pill read
+// like a change to the thread, and opened it was the old message card. The
+// Mac's copy is note_view.rs `schedule_view`. `full` is the message's words,
+// for the pill's tooltip; the box draws them as Markdown instead. gist: the
+// message's first words, for one with no "[Scheduled: ...]" line to name it
+// (the Mac draws those as a line of their gist). Unlike a note's, the pill's
+// words keep their full stop, as the Mac's do.
+export function scheduleView(title: string, when: string, found: string | undefined, full: string, gist?: string): NoteView {
+  const name = title.trim() || 'Untitled';
+  const words = found?.trim() || title.trim() || gist?.trim() || name;
+  const detail = Array.from(words).length <= DETAIL_CHARS ? words : clip(words, DETAIL_CHARS);
+  const facts = [{ label: 'Schedule', value: name }];
+  if (when.trim()) facts.push({ label: 'Runs', value: when.trim() });
+  return { kind: 'message', warning: false, headline: 'Scheduled message', detail, full, facts, opens: true };
 }
 
 // The time on a pill: "9:02 am" today, "Thu 9:02 am" this week, "12 Dec"

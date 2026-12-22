@@ -721,8 +721,8 @@
 // `rev`, `num` and `holes` in the archive's answers (only for the caller's
 // own mark, as `high` now is), and uploads and usage of kind `index`.
 // Runners of 152 ignore the new answer fields; the runner that first calls
-// nums or reads rev bumps this (to the next number past 153) and copes with
-// a backend without them.
+// nums or reads rev bumps this (154, below) and copes with a backend
+// without them.
 // 153: the phone's New task box. phone:createTask takes `autoFields` (any of
 //    title, list, priority, projects, tags, due, kind; anything else is
 //    badArgs) and the fields picked by hand, `list`, `priority`, `due`
@@ -733,4 +733,110 @@
 //    it. sync:putProjectTasks takes `autoFill` too, so an older runner that
 //    sends the row back as it heard it isn't refused. A phone sends the new
 //    arguments only to a backend of 153 or later.
-export const API_VERSION = 153;
+// Note: since 19 Dec 2026, with no bump as nothing new is asked for: the
+// runner screens experiment (132, 133) is taken out. sync:heartbeat still
+// takes `screen` but drops it (a row's old one goes with its next
+// heartbeat); sync:runnersList and sync:otherRunnersList no longer return
+// it; relay:queueCommand refuses `screen.set` and `screen.token` calls.
+// 154: the archive's stage 3 groundwork, numbered now that a runner relies
+//    on it (docs/archive-search-plan.md; in since piece A2, the note above).
+//    A runner calls archive:nums (its index segments' thread numbers) only
+//    from 154 (sync.ts ARCHIVE_NUMS_API_VERSION): against 153 or older it
+//    builds no segment and tb status says why; the answers' new fields it
+//    reads where they are and does without where they aren't. Older runners
+//    ignore them.
+// 155: phone:updateTask, the phone's Tasks screen changing a task: any of
+//    its state, list, priority, due date (YYYY-MM-DD), projects, tags, title
+//    and details from the rev it showed, written as the runner's
+//    tasks.update writes them (null clears; dropping drops the open tasks
+//    under it), each a history entry in the runner's words
+//    (runner/src/task-changes.ts). A field set there leaves the row's
+//    `autoFill`. Answers { rev }, the same rev for no change, or null when
+//    stale; counts against setTaskState's allowance. A runner that knows it
+//    stops showing a field changed elsewhere as automatic and lets a new
+//    state settle a closing note; an older one takes the row as it takes
+//    setTaskState's. A phone calls it only on a backend of 155 or later and
+//    keeps setTaskState for older ones.
+// 156: phone:update's unarchive takes `verdict: "shouldHaveShown"`, Quiet
+//    inbox's "Should've shown me" (the button on an archive note's box on
+//    the website and the phones): the runner brings the thread back and
+//    writes the wrong hide down, as the Mac's does. relay:queueCommand
+//    passes it on an unarchive too. An app sends it only to a backend of
+//    156 or later; a runner from before brings the thread back without it.
+// 157: thread rows can carry `council` ({ stage, startedAt, round?,
+//    finishing?, canFinish?, models: [{ name, status, active? }] }): a
+//    council under way in the thread, for the stage bar the phone and the
+//    website draw, with Finish now and Stop on it (they send `/council
+//    finish` and `/council stop` as a typed message). Absent once it ends.
+//    A runner sends it only to a backend of 157 or later; an older app
+//    ignores it.
+// 158: userPrefs carries `taskViews`, the Mac's saved task views as one
+//    whole list (docs/protocol/task-workspace.md, "Saved views (desktop)"):
+//    at most 50 objects, each with an `id` ("v_" and 6 to 20 of a-z0-9) and
+//    a `name` (1 to 40 characters), at most 16 KB each and 256 KB in all,
+//    everything else in a view kept as it came. An older backend's validator
+//    refuses the field, so a runner sends it only to 158 or later.
+// 159: phone:parseView({ token, runnerId, text, current? }), the website's
+//    saved view in words: a `parseView` command for no thread, answered
+//    with the runner's tasks.parseView reply as phone:command's `result`
+//    ({ view?, unused, reason?, changed? }). text 1 to 500 characters,
+//    current an object of at most 16 KB as JSON. A heartbeat's
+//    `parseView: true` (with taskWorkspace only) says the runner answers
+//    it, and phone:runners passes it on; phone:parseView refuses a runner
+//    without it (badArgs), so nothing waits on a runner from before. A
+//    runner sends the flag only to 159 or later, whose validator takes it.
+// 160: sync:projectTasksSince { key, runnerId, since? } answers { tasks,
+//    newest?, more? }: without `since` every task, as sync:projectTasks;
+//    with it only those written at or after `since`, oldest first. Each
+//    projectTasks row keeps Convex's time of its last write (`changedMs`,
+//    never sent out). A runner follows it from 60 s before `newest`,
+//    so a change re-reads only what changed rather than the whole list
+//    (docs/protocol/projects.md, "Tasks"). A runner asks only a backend of
+//    160 or later and keeps sync:projectTasks for older ones.
+// 161: the runner's heartbeat can carry `agentFinished` ([{ taskId,
+//    threadId }], at most 100): the open tasks of the user's an agent says it
+//    finished, waiting on a tick on that thread's Done card or shelved after
+//    an archive (docs/protocol/task-workspace.md, "Closing on the done
+//    card"). Convex keeps it on the runners row only with Tasks on and
+//    phone:runners returns it, so the phone's and website's Tasks say "Agent
+//    finished" on those rows. phone:update's taskClosing takes `settle: true`
+//    (with on false): the user says it isn't finished, and the runner drops
+//    the note. A runner sends the field, and an app sends settle, only to a
+//    backend of 161 or later; an older runner sends neither and an older app
+//    ignores the field.
+// 162: sync:appendBodies takes `unknownJob` on a withheld body: a read of a
+//    background job whose start its runner never saw (a restart reads again
+//    only from its head). A full body with its answer at that seq stays over
+//    it; the mark isn't stored. A runner sends it only to 162 or later.
+// 163: thread rows can carry `nextNotes`, parallel to `next`: why the agent
+//    suggests each follow-up, drawn as a muted line under its row ("" for a
+//    row with none). A runner sends it only to a backend of 163 or later; an
+//    older app ignores it and ticking a row still sends only its text.
+// 164: the runner's heartbeat can carry `taskBadges` ([{ color: "red" |
+//    "amber" | "blue", count, view }]): a pill for each saved view holding a
+//    badge colour, the open tasks it matches, and the view's name
+//    (docs/protocol/task-workspace.md, "The Tasks badge"). Kept on the
+//    runners row only with Tasks on, at most one per colour, whole counts
+//    of 1 to 1,000,000, names cut to 40 characters, and returned by
+//    phone:runners beside `taskBadge`, which runners still send for older
+//    apps. [] is kept: the views hold no badge that counts anything, so the
+//    apps show no pill rather than taskBadge. A runner sends it only to a
+//    backend of 164 or later; an app without it shows taskBadge.
+// 165: a note row's `noteCard` can carry `full`, what its box says when it
+//    isn't the note's whole text (the "Out of Claude" note a usage limit's
+//    switch leaves: its sentence alone, its other lines being the pill and
+//    the facts), and the kind `model`, drawn with a cpu, which a backend
+//    from before keeps as "other". A runner sends `full` only to 165 or
+//    later; an app given a card without it shows the whole note.
+// 166: phone:carryOn({ token, threadId, index, text }), the done card's
+//    "Start it in a new thread" on one follow-up row: a `create` command on
+//    the thread's own runner, naming the thread, with `text: ""` and
+//    `carryOn: { threadId, index, text }`; relay:queueCommand's `create`
+//    takes the same from the main Mac. That runner starts it through its
+//    threads.carryOn, which checks the row and picks the folder, login and
+//    the rest from the source thread. The command's resultThreadId is the
+//    new thread. A runner from before 166 refuses it ("nothing to send")
+//    rather than starting a plain thread, as the row's text is only in
+//    `carryOn`. The apps show the menu item only from 166
+//    (CARRY_ON_API_VERSION in each app; runner/src/protocol.ts).
+export const API_VERSION = 166;

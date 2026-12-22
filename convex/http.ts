@@ -1,14 +1,9 @@
-// The website's HTTP routes (docs/website.md). Everything is the static
-// site from the static-hosting component, except a shared thread's page,
-// /s/<slug>, which is the same index.html with that thread's title, the
-// start of its last reply and its first picture in the meta tags, so a
-// link pasted into Slack, X or iMessage unfurls as the thread rather than
-// as plain "Threadbear". Link-preview bots don't run the page's script, so
-// the tags have to be in the HTML itself.
+// Link previews for shared threads and public Live pages have to be in
+// the outer HTML. Chat clients don't run the app or open the page's iframe.
 import { httpRouter } from 'convex/server';
 import { registerStaticRoutes } from '@convex-dev/static-hosting';
 import { components, internal } from './_generated/api';
-import { httpAction } from './_generated/server';
+import { httpAction, type ActionCtx } from './_generated/server';
 import type { Id } from './_generated/dataModel';
 import { MAX_RUNNER_UPLOAD_BYTES } from './sync';
 import { PHONE_UPLOADS } from './phone';
@@ -17,6 +12,7 @@ import { safeDecode, withCard } from './shareCard';
 import { promoteRoute } from './boxImage';
 import { capture, TASK_CAPTURE_PATH } from './taskCapture';
 import { cappedJson } from './httpJson';
+import { readPreviewText } from './livePagePreview';
 import { READ_SAMPLE } from './artifacts';
 import { validateRowData } from '../runner/src/artifact-tables';
 import {
@@ -71,11 +67,44 @@ http.route({
   }),
 });
 
+// On the hosted site a .png suffix changes no-store to a four-hour
+// browser cache lifetime. Keep the URL extensionless so revocation works.
+const PREVIEW_SUFFIX = '/card';
+const OLD_PREVIEW_SUFFIX = '/card.png';
+
+async function servePreview(ctx: ActionCtx, url: URL): Promise<Response> {
+  const missing = () => new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  const legacy = url.pathname.endsWith(OLD_PREVIEW_SUFFIX);
+  const slug = artifactSlug(url.pathname.slice(0, -(legacy ? OLD_PREVIEW_SUFFIX : PREVIEW_SUFFIX).length));
+  const revision = url.searchParams.get('v');
+  if (!slug || !revision || !/^\d{1,15}$/.test(revision)) return missing();
+  const key = { slug, version: Number(revision) };
+  const source = await ctx.runQuery(internal.artifacts.readPreview, key);
+  if (!source) return missing();
+  // Chat apps may have saved the first version of the image URL.
+  if (legacy) return new Response(null, { status: 302, headers: {
+    Location: `${ARTIFACT_PATH}${slug}${PREVIEW_SUFFIX}?v=${revision}`, 'Cache-Control': 'no-store',
+  } });
+  let png: ArrayBuffer;
+  if (source.png) png = source.png;
+  else {
+    const body = source.storageId ? await ctx.storage.get(source.storageId) : source.html;
+    if (!body) return missing();
+    const text = await readPreviewText(body, source.title);
+    png = await ctx.runAction(internal.renderPreview.renderPreviewImage, text);
+    if (!await ctx.runMutation(internal.artifacts.savePreview, { ...key, png })) return missing();
+  }
+  return new Response(png, { headers: {
+    'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+  } });
+}
+
 http.route({
   pathPrefix: ARTIFACT_PATH,
   method: 'GET',
   handler: httpAction(async (ctx, request) => {
     const url = new URL(request.url);
+    if (url.pathname.endsWith(PREVIEW_SUFFIX) || url.pathname.endsWith(OLD_PREVIEW_SUFFIX)) return servePreview(ctx, url);
     const statusSlug = artifactAccessStatusSlug(url.pathname);
     if (statusSlug) {
       const status = await ctx.runQuery(internal.sync.artifactAccessStatus, { slug: statusSlug });
@@ -117,16 +146,24 @@ http.route({
     const body = artifact.storageId
       ? await ctx.storage.get(artifact.storageId)
       : artifact.html ?? null;
-    if (!artifact.hasTables) return artifactPage(body, clearHeader, artifact.title);
-    const tables = await ctx.runQuery(internal.sync.artifactTablesForViewer, { slug });
     const origin = `${isSecureRequest(request, url) ? 'https' : 'http'}://${url.host}`;
+    const canonical = new URL(ARTIFACT_PATH + slug, origin);
+    const preview = body && artifact.visibility === 'public' && !wantsOwner
+      ? {
+          ...await readPreviewText(body, artifact.title),
+          url: canonical,
+          image: `${canonical.href}${PREVIEW_SUFFIX}?v=${artifact.previewVersion ?? 0}`,
+        }
+      : undefined;
+    if (!artifact.hasTables) return artifactPage(body, clearHeader, artifact.title, undefined, preview);
+    const tables = await ctx.runQuery(internal.sync.artifactTablesForViewer, { slug });
     const owner = dataToken !== undefined;
     return artifactPage(body, clearHeader, artifact.title, {
       endpoint: `${origin}${ARTIFACT_PATH}${slug}/data`,
       mode: owner ? 'owner' : 'public',
       tables: owner ? tables : tables.filter((t) => t.access !== 'owner'),
       ...(owner ? { ownerToken: dataToken } : { ownerSignInUrl: `${ARTIFACT_PATH}${slug}?owner=1` }),
-    });
+    }, preview);
   }),
 });
 

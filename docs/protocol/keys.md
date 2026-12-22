@@ -454,9 +454,12 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
 | `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
 | `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152) |
-| `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; nothing calls it yet) |
+| `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; API 154, a runner's segment build) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
 | `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
+| `indexUploadUrl` | owner only | `runnerId`, `bytes` (1 to 8 MiB), `replaces` (the live segments of the runner's its put will replace, at most 64, the same for every part of a put), `put` (the runner's name for one try at a put, 1 to 64 letters, digits, `-` and `_`: a fresh random one for each try, never one made from the period, so a retry after a crash or a refusal is a new put); a one-use URL on `/archive/upload` for one part of an index segment. A runner has one put staged at a time: a ticket for another put drops the one before, its stored parts deleted and given back. A put whose tickets have all lapsed with no part stored holds nothing: a new ticket under its name starts it afresh, whatever it replaces. A put stages at most 8 parts and 64 MiB (past that with its stored parts: `badArgs`; only with tickets still in flight: `retryLater`). Counted as index against the archive's limit and the runner's allowance: a segment where there's none must fit under the limit, a growing replacement may use the 64 MiB re-send margin, and one that doesn't grow always goes while every segment it names is live. Shares the 600 URLs an hour with `textUploadUrl`. A part no segment names within the hour is deleted (stage 3, piece B; nothing calls it before the put lands) |
+| `liveSegments` | owner only | `runnerId`; its live index segments (not retired) in `t0` order, each `{ id, t0, t1, builtRev, buildSeq, parts, bytes, at }`, at most 512, with `more` when there are more (stage 3, piece B; nothing calls it before the runner's build) |
+| `putSegment` | owner only | `runnerId`, `put`, `span` (`t0`, `t1` or null), `replaces`, and `segment` (`builtRev`, `buildSeq`, `parts`: every part the put stored, in order) or none to retire only; an action. `replaces` must be exactly the runner's live segments whose `t0` lies in the span. Part 0's front is read and must be this runner's, span, `builtRev`, `buildSeq` and size; `builtRev` no higher than the archive's revision. Then the segment goes in and what it replaces is retired, gone from `liveSegments` at once and purged 30 s on. What each answer asks of the runner: **done:** `{ ok, id }`, also when the same put is already in, its answer lost: the same `runnerId`, `put`, `span`, `replaces` (as a set), `builtRev`, `buildSeq` and every part in order. **Call `putSegment` again with the same put:** `retryLater` thrown (part 0's front couldn't be read: a network failure, 5xx, 429, another status, or fewer than 2,048 bytes), or the call failing or timing out with no answer; nothing of the put was discarded, its parts stay staged for their hour (which runs from the put's newest part). That hour bounds the retries: once the parts expire the same put answers `gone`, and the runner replans; the runner bounds those cycles itself (backoff, then a status saying the deployment can't read its own storage). **Replan from `liveSegments` and put under a new name, uploading again:** `stale` (the live segments starting in the span aren't `replaces` any more), `gone` (a part is no longer the put's: dropped by another put, expired, gone from storage since the check, or the put already in and since purged; or, in a put with a `segment`, a part the put stored isn't named, as after an upload whose answer was lost). Both discard the put. **A part upload with no answer** (the request failed or timed out): the part may be stored or not, and nothing tells which, so the runner abandons the put and starts a fresh one under a new name (its first ticket drops the old put, giving its room back); it never asks a second ticket for the same part. After a lost answer, `gone` or `stale` means the same: replan, never re-upload blindly. **The build or the plan is wrong (don't retry; say so in status):** `front` (part 0 under 2,048 bytes, or a front that isn't a segment's or isn't this put's), `badArgs` (the call's shape, the record's `replaces` not the call's, a put with no `segment` that stored parts, sizes out of order, `builtRev` past the revision, or this put's name already in with other parts, span, `replaces` or build), `tooMany` (more than 64 live segments start in the span). Each discards the put. `forbidden` thrown: a runner on an allowance the owner hasn't allowed (the put discarded) (stage 3, piece B) |
 | `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
 | `textLimits` | owner only | the archive's text limit and how much text it holds (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
@@ -499,10 +502,11 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `setRunnerOrder` | owner only | a key that could move the order could put its own Mac first for Mike's phone's new threads |
 | `starredModels` | any runner | Mike's starred models in the model picker, shared with every desktop app |
 | `setStarredModels` | owner only | only the main Mac (and paired phones) changes Mike's starred models |
-| `userPrefs` | any runner | Mike's cross-device preferences (recent slash commands, last-used picker picks, accent colour, dictation words) |
+| `userPrefs` | any runner | Mike's cross-device preferences (recent slash commands, last-used picker picks, accent colour, dictation words, the Tasks page's saved views) |
 | `setUserPrefs` | owner only | only the main Mac (and paired phones) changes Mike's cross-device preferences |
 | `taskActivity` | its own | read the latest 200 changes for a task or thread, then pass before for older changes |
 | `projectTasks` | its own | its own projects' tasks and open questions |
+| `projectTasksSince` | its own | the same, only those changed since a time (API 160) |
 | `putProjectTasks` | its own | writes its own projects' tasks, one rev at a time; a runner key's capped (Caps, above), a task past them answered `full` |
 | `deleteProjectTasks` | its own | deletes its own tasks for good, with their activity (API 146) |
 | `otherRunnersThreads` | owner only | other runners' sidebars |
@@ -672,7 +676,9 @@ has to be on for it.
   the runner reads the repo from `cwd` on this Mac (`origin` without
   credentials, which it must have, and which a box must be able to clone:
   a box clones over https with no ssh key, so an https address, or GitHub's
-  ssh forms sent as their https address; a folder, `file://`, http, git://
+  ssh forms sent as their https address. The box accepts only a direct
+  HTTPS clone, with redirects disabled. Use the final URL for a renamed
+  repository. A folder, `file://`, http, git://
   or another host's ssh is refused, `-32602`, before anything is started,
   and the app keeps the draft; the subfolder from the repo's top; the
   base branch the current branch's upstream on `origin`, else `origin`'s
@@ -888,7 +894,9 @@ runner, the phone and the website never do, and see no change.
   files raises it, and it comes back with `ok` when there is one. Stage 3:
   every stretch recorded takes the next `rev` (deployment-wide, one more
   each time), stamped on its files and the mark, and the thread gets a
-  number (`num`) if it has none; `ok` says both. An index upload can't be
+  number (`num`) if it has none; `ok` says both, with the mark's `holes`
+  (`[]` for none), and `stale` says the same of the mark when it's the
+  caller's (API 154). An index upload can't be
   named as a stretch's text (`forbidden`).
 - **Taking out.** `archive:dropText({ key, runnerId, threadId, fromSeq,
   keep? })` deletes every file reaching `fromSeq` and lowers the mark (a rewind, a
@@ -945,7 +953,8 @@ runner, the phone and the website never do, and see no change.
   throughSeq, rules?, high?, holes?, rev?, num? }` (-1 for none; `high`,
   `holes`, `rev` and `num` only when the mark is the caller's, so never
   another runner's mid-move, and the same in `textMarks` and `dropText`;
-  `rev` 0 for a stage 2 mark), `{ refused }` if it isn't the
+  `rev` 0 for a stage 2 mark, `holes` `[]` for none: an answer with
+  `rev` is about the caller's own mark, one without it never is), `{ refused }` if it isn't the
   runner's thread (or there's none), `{ closed }` for a closed id of the
   caller's, checked in that order. The runner asks it before uploading
   anything of a thread it has no mark for, and again when `addText` says
@@ -959,16 +968,21 @@ runner, the phone and the website never do, and see no change.
   refusal show the runner's mark for the thread (Convex holds its text as
   the runner's), it's tried then, whatever the tries, at most once a read.
   Marks are read hourly, and once more ten minutes after a refusal of a
-  thread with a mark (once a thread until a drop of it goes through,
-  whichever drop it was), so a move that completes is picked up within
-  minutes, and a drop Convex would take waits an hour at most while Convex
-  shows the mark. A refusal leaves the cached mark as it was (only a read
-  replaces it), and a question refused after keeps the drop's count. A
-  private thread's refused drop is tried the same way, and the runner stops
-  trying (clears it for good) only when Convex says there's nothing of the
-  runner's to drop: it took the drop, or every mark was read (not cut off at
-  400 pages) with none of the runner's for the thread, since the refusal or
-  at its first. One Convex never takes and holds no mark of the runner's
+  thread with a mark (once a thread for each refusal: given back when its
+  drop goes through or the refusal ends some other way, its mark gone from
+  what Convex reads or the thread cleared), so a move that completes is
+  picked up within minutes, and a drop Convex would take waits an hour at
+  most while Convex shows the mark. A refusal leaves the cached mark as it
+  was (only a read replaces it); a question refused once no drop is due
+  waits on the question's own schedule, and a drop refused later starts
+  afresh. A private thread's refused drop is tried the same way, and the
+  runner stops trying (clears it for good) only when Convex says there's
+  nothing of the runner's to drop: it took the drop, or a read of every
+  mark (not cut off at 400 pages) taken after a refusal shows none of the
+  runner's for the thread; never on a refusal itself, so one with nothing
+  there costs about four calls (at once, then at one, two and five
+  minutes) before the hourly read clears it. One Convex never takes and
+  holds no mark of the runner's
   for costs a call every 8 to 16 days. A redo of a thread none of whose
   text was ever in Convex (the index never built a stretch of it, Convex
   has no mark of the runner's for it, and it didn't come from another
@@ -977,11 +991,13 @@ runner, the phone and the website never do, and see no change.
   A mark's `holes` are every seq up to it the archive doesn't hold; one
   with `mixed` (two joined past 100) may hold some stored text after all,
   so a reader looks for files there before calling it missing.
-- **Numbers (stage 3; nothing calls it yet).** `archive:nums({ key,
+- **Numbers (stage 3, API 154).** `archive:nums({ key,
   runnerId, threadIds })`: the numbers of up to 200 threads (deduped),
   only those with a mark of the caller's, each made the first time it's
   asked and never given to another thread. A move keeps a thread's
-  number; a clear or purge deletes it.
+  number; a clear or purge deletes it. A runner asks for the threads a
+  segment build needs that it has no number for (`tb archive build`),
+  only of a backend at API 154 or later.
 - **Lifecycle.** `archiveText` is among the tables a thread clear empties
   (its files and bytes go too, and its mark) and a move carries to the new
   runner, charged to that runner's archive allowance; one with no room for

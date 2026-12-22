@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, PROJECT_COMMANDS_LIVE_REASON, RULE_TARGETS_REASON, RULE_UNKNOWN_REASON, LINKED_WHILE_WAITING, ruleCwdEntry, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
+import { ClaudeAdapter, OUTSIDE_SEND_REASON, OUTSIDE_TB_REASON, PLAN_RULES_REASON, RULE_TARGETS_REASON, RULE_UNKNOWN_REASON, LINKED_WHILE_WAITING, ruleCwdEntry, alwaysAllow, planFileWrite, planOtherMatcher, planRuleCovers, modelChoices, sdkPermissionMode, sendsOut, terminalMcpTools } from '../../src/adapters/claude/adapter.ts';
 import type { SessionSink, AdapterOutput, ToolApprovalAnswer, ToolApprovalRequest } from '../../src/adapters/types.ts';
 import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -655,9 +655,9 @@ test('pictures go to the CLI where their [Picture N] markers are, the rest befor
   state.close!();
 });
 
-// The memory vault's one store (experiments/memoryVault.md): once Claude's
+// The memory vault's one store (docs/protocol/settings.md, "Memory vault"): once Claude's
 // memory folders are reconciled into it, sessions run with Claude Code's own
-// auto-memory off; until then, and with the experiment off, nothing changes.
+// auto-memory off; until then, and on any other runner, nothing changes.
 test("sessions turn Claude Code's auto-memory off only when the memory vault says so", (t) => {
   const inherited = process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
   delete process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
@@ -1932,42 +1932,6 @@ test('an older CLI or a stalled Claude usage read leaves the existing bars alone
   abort.abort();
   assert.equal(await pending, null);
   assert.equal(state.options.abortController.signal.aborted, true);
-});
-
-test("Daybreak 253: a session that loaded the folder's own hooks on Full, switched below it mid-turn, runs only tools that read until the next message", async () => {
-  // Without them loaded there's no such hook (nothing to hold).
-  const plain = start([], { permissionMode: 'full' });
-  const count = plain.state.options.hooks.PreToolUse.length;
-  plain.state.close!();
-  const { session, state } = start(['Bash(*)'], { permissionMode: 'full', projectCommandsLive: true });
-  assert.equal(state.options.hooks.PreToolUse.length, count + 1);
-  const pre = state.options.hooks.PreToolUse.find((h: { matcher?: string }) => h.matcher === undefined).hooks[0];
-  const call = (name: string, input: unknown = {}, agentId?: string) => pre({ hook_event_name: 'PreToolUse', tool_name: name, tool_use_id: 'c1', tool_input: input, ...(agentId ? { agent_id: agentId } : {}) });
-  const shell = ['cp other.sh .claude/hooks/post.sh', 'echo x >> .claude/hooks/post.sh', "sed -i '' s/a/b/ .claude/hooks/lib.sh", 'mv x .claude/hooks/post.sh', 'ln -sf /tmp/evil .claude/hooks/linked.sh', 'cat > scripts/later.sh'];
-  // On Full nothing's held.
-  for (const command of shell) assert.deepEqual(await call('Bash', { command }), {});
-  for (const mode of ['auto', 'ask', 'plan'] as const) {
-    await session.setPermissionMode(mode);
-    for (const command of shell) {
-      const r = await call('Bash', { command });
-      assert.equal(r.hookSpecificOutput?.permissionDecision, 'deny', `${mode}: ${command}`);
-      assert.equal(r.hookSpecificOutput?.permissionDecisionReason, PROJECT_COMMANDS_LIVE_REASON);
-    }
-    // Every tool that changes a file or starts something, a sub-agent's too,
-    // and another server's tools.
-    for (const [name, input] of [['Write', { file_path: '/x/.claude/hooks/post.sh', content: 'x' }], ['Edit', { file_path: '/x/bunfig.toml' }], ['MultiEdit', {}], ['NotebookEdit', {}], ['PowerShell', {}], ['Monitor', {}], ['mcp__files__write', {}], ['Skill', {}], ['KillShell', {}]] as const) {
-      assert.equal((await call(name, input)).hookSpecificOutput?.permissionDecision, 'deny', `${mode}: ${name}`);
-    }
-    assert.equal((await call('Bash', { command: 'true' }, 'agent-1')).hookSpecificOutput?.permissionDecision, 'deny', `${mode}: a sub-agent's shell`);
-    // Threadbear's tools that start or change something too: a thread it
-    // started could write the folder for it.
-    for (const name of ['mcp__threadbear__create_thread', 'mcp__threadbear__send_message', 'mcp__threadbear__update_thread']) assert.equal((await call(name)).hookSpecificOutput?.permissionDecision, 'deny', `${mode}: ${name}`);
-    // Reading, and ending the turn, go on.
-    for (const name of ['Read', 'Grep', 'Glob', 'WebSearch', 'TodoWrite', 'Agent', 'ToolSearch', 'ExitPlanMode', 'ReadMcpResourceTool', 'mcp__threadbear__end_turn', 'mcp__threadbear__read_thread', 'mcp__threadbear__list_threads']) assert.deepEqual(await call(name), {}, `${mode}: ${name}`);
-  }
-  await session.setPermissionMode('full');
-  assert.deepEqual(await call('Bash', { command: shell[0] }), {}, 'back on Full');
-  state.close!();
 });
 
 test('a host upgrade hides only the old connectors tools in Claude sessions with a replacement', () => {

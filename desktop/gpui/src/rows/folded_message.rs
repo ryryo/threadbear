@@ -1,7 +1,7 @@
 // A message from another thread's agent, folded to one line: the sending
 // thread's chip, then the gist (its first sentence) and a chevron. A
-// schedule's message is a pill like a note's (rows/note.rs
-// `schedule_pill_row`, since 18 Dec 2026). A click
+// schedule's message is a note's pill and box instead (rows/note.rs
+// `schedule_message_pill`, since 19 Dec 2026). A click
 // opens the whole card (rows.rs `message_card`), whose top line folds it
 // again. Mike asked on 3 Dec 2026, as email doorbell checks and threads
 // briefing each other each ran a card tall; he picked this over showing only
@@ -34,9 +34,6 @@ impl ThreadPane {
         message: &UserMessage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(h) = message.scheduled_header() {
-            return self.schedule_pill_row(row, &h.title, &message.gist(), cx);
-        }
         let (faint_icon, secondary) = (style::faint_icon(cx), style::secondary_label(cx));
         let hover = style::hover_fill(cx);
         let (symbol, sender) = match message.agent_header() {

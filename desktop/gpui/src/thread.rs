@@ -2466,6 +2466,26 @@ impl ThreadPane {
         })
         .detach();
     }
+
+    /// Redraws once a minute while a reply's footer is on screen, so its
+    /// "5 min ago" keeps up without the row changing.
+    pub(crate) fn ensure_age_ticking(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !active || self.rows.age_tick_scheduled {
+            return;
+        }
+        self.rows.age_tick_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
+            this.update(cx, |this, cx| {
+                this.rows.age_tick_scheduled = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
 }
 
 impl ThreadPane {
@@ -2557,9 +2577,10 @@ impl ThreadPane {
                     if message.folds() && self.feed.model().opening_message() != Some(row.id.as_str()) {
                         out["expanded"] = json!(self.row_open(row));
                         out["gist"] = json!(message.gist());
-                        // A schedule's is a pill (rows/note.rs, schedule_pill_row).
+                        // A schedule's is a pill (rows/note.rs, schedule_message_row).
                         if let Some(h) = message.scheduled_header() {
-                            out["note"] = json!({ "kind": "Schedule", "warning": false, "pill": threadbear_core::reducer::schedule_view(&h.title, &message.gist()).pill_text(), "facts": [] });
+                            let v = threadbear_core::reducer::schedule_view(&h.title, &h.when_text, message.check_found().as_deref());
+                            out["note"] = json!({ "kind": "Message", "warning": false, "pill": v.pill_text(), "facts": v.facts.iter().map(|f| json!([f.label, f.value])).collect::<Vec<_>>() });
                         }
                     }
                 }

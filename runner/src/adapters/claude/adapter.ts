@@ -170,8 +170,8 @@ export type ClaudeAdapterDeps = {
   // ~/.claude: an extra local Claude login shares CLAUDE.md, skills/ and
   // projects/<slug>/memory/ from here before starting a session (claude-home-share.ts).
   claudeMainDir?: string;
-  // The memory vault is the one memory store (experiments/memoryVault.md, "One
-  // store"): true once Claude's memory folders are reconciled into it, read
+  // The memory vault is the one memory store (docs/protocol/settings.md, "Memory vault",
+  // "One store"): true once Claude's memory folders are reconciled into it, read
   // as each session starts, which then runs with Claude Code's own
   // auto-memory off so the vault's remember tool is the one way to save.
   autoMemoryOff?: () => boolean;
@@ -419,12 +419,6 @@ const ASKS_IN_ASK = new Set([...EDIT_TOOLS, 'NotebookEdit', 'Bash', 'WebFetch'])
 // The PreToolUse hook's tools: edits (onEditCall) and anything that can
 // queue (wouldAsk). A regex, as the CLI reads it.
 const QUEUE_HOOK_MATCHER = [...ASKS_IN_ASK, 'mcp__.*'].join('|');
-
-// Besides Plan first's reads: a sub-agent (its own calls come through the
-// same hook), finding a tool, a plan, an MCP server's resources.
-const HELD_FREE_TOOLS = new Set(['Agent', 'Task', 'ToolSearch', 'ExitPlanMode', 'ListMcpResourcesTool', 'ReadMcpResourceTool']);
-
-export const PROJECT_COMMANDS_LIVE_REASON = "This folder's own Claude Code hooks were loaded while this thread had Full access, and they only run on Full access. Until the next message, which starts Claude without them, only tools that read run here: switch back to Full access, or send the next message.";
 
 export const PLAN_RULES_REASON = 'This thread is in Plan first, so it asks before changing anything, whatever was always allowed before.';
 
@@ -817,11 +811,6 @@ class ClaudeSession implements AgentSession {
         PreToolUse: [
           ...(opts.bindChiefCreation ? [{ matcher: 'mcp__threadbear__create_bot|mcp__threadbear__create_group',
             hooks: [async (input: HookInput) => this.onChiefCreation(input)] }] : []),
-          // The folder's own settings that run something came with this
-          // session on Full access: switched below it, nothing that could
-          // change what they run runs until the next message's CLI, which
-          // starts without them (onLiveProjectCommands).
-          ...(opts.projectCommandsLive ? [{ hooks: [async (input: HookInput) => this.onLiveProjectCommands(input)] }] : []),
           // The same hook refuses a queued call Mike denied on a card
           // (onQueuedCall), before any allow rule or Auto's classifier could
           // let it through: only tools that can queue, so the rest don't
@@ -872,20 +861,6 @@ class ClaudeSession implements AgentSession {
     this.started = true;
     this.syncSessionWindow();
     void this.pump();
-  }
-
-  // Below Full access a folder's own Claude Code settings that run
-  // something by themselves (hooks, a status line) don't load, as a shell
-  // could rewrite what a hook runs and the hook would run it in the same
-  // session, before the next message's look at the folder (Daybreak 253).
-  // A session started on Full has them until the next message starts a CLI
-  // without them (runner.deliver), so in between only tools that read, and
-  // Threadbear's own, run here; a sub-agent's calls come through here too.
-  private onLiveProjectCommands(input: HookInput): { hookSpecificOutput?: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } {
-    if (this.mode === 'full' || input.hook_event_name !== 'PreToolUse') return {};
-    const name = (input as { tool_name?: unknown }).tool_name;
-    if (typeof name === 'string' && (PLAN_FREE_TOOLS.has(name) || HELD_FREE_TOOLS.has(name) || /^mcp__threadbear__(?:end_turn|read_|list_)/.test(name))) return {};
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PROJECT_COMMANDS_LIVE_REASON } };
   }
 
   private async onStop(input: HookInput): Promise<{ decision?: 'block'; reason?: string }> {

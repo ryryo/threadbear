@@ -194,6 +194,18 @@ pub(crate) struct MenuItem {
     pub action: Option<MenuAction>,
     pub checked: bool,
     pub children: Vec<MenuItem>,
+    /// Drawn as a Chrome window's row: its profile over its tabs' icons.
+    pub chrome_window: Option<ChromeWindowRow>,
+}
+
+/// What a Chrome window's row in "Open in Chrome ›" shows
+/// (`reply_links::chrome_window_row`).
+#[derive(Clone)]
+pub(crate) struct ChromeWindowRow {
+    pub profile: String,
+    pub icons: Vec<(Option<String>, bool)>,
+    pub more: usize,
+    pub pictures: std::sync::Arc<std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
 impl MenuItem {
@@ -208,6 +220,7 @@ impl MenuItem {
             action: Some(action),
             checked: false,
             children: vec![],
+            chrome_window: None,
         }
     }
     pub(crate) fn separator() -> Self {
@@ -217,6 +230,7 @@ impl MenuItem {
             action: None,
             checked: false,
             children: vec![],
+            chrome_window: None,
         }
     }
     pub(crate) fn submenu(
@@ -230,17 +244,7 @@ impl MenuItem {
             action: None,
             checked: false,
             children,
-        }
-    }
-    /// Shown, greyed: a heading, such as a Chrome profile's name over its
-    /// windows.
-    pub(crate) fn disabled(title: impl Into<String>, symbol: &'static str) -> Self {
-        Self {
-            title: title.into(),
-            symbol: Some(symbol),
-            action: None,
-            checked: false,
-            children: vec![],
+            chrome_window: None,
         }
     }
     pub(crate) fn picture_copy() -> Self {
@@ -280,7 +284,17 @@ fn fill_menu(
         }
         let action = item.action.clone();
         let target = entity.clone();
-        let mut row = PopupMenuItem::new(item.title.clone())
+        let row = match &item.chrome_window {
+            Some(w) => crate::reply_links::chrome_window_row(
+                &item.title,
+                &w.profile,
+                &w.icons,
+                w.more,
+                &w.pictures,
+            ),
+            None => PopupMenuItem::new(item.title.clone()),
+        };
+        let mut row = row
             .checked(item.checked)
             .disabled(action.is_none())
             .on_click(move |_, window, cx| {
@@ -398,7 +412,8 @@ pub(crate) enum MenuAction {
     },
     OpenInWindow {
         url: String,
-        window: String,
+        profile: String,
+        window: i64,
     },
     SetWebClick {
         action: threadbear_core::reply_links::WebLinkAction,
@@ -1292,9 +1307,11 @@ impl SidePane {
             MenuAction::OpenInProfile { url, directory } => {
                 crate::open_gate::open_in_chrome_profile(&url, &directory, cx)
             }
-            MenuAction::OpenInWindow { url, window } => {
-                crate::open_gate::open_in_chrome_window(&url, &window, cx)
-            }
+            MenuAction::OpenInWindow {
+                url,
+                profile,
+                window,
+            } => crate::open_gate::open_in_chrome_window(&url, &profile, window, cx),
             MenuAction::SetWebClick { action } => crate::reply_links::set_web_click(action),
             MenuAction::OpenFolderRow { key, entry } => {
                 self.run_folder_row_action(&key, entry, thread, cx)
@@ -1559,24 +1576,33 @@ impl SidePane {
                 ));
             }
             if let ChromeOffer::Windows(windows) = &chrome {
+                let pictures = std::sync::Arc::new(windows.icons.clone());
                 let children = threadbear_core::reply_links::chrome_window_entries(windows)
                     .into_iter()
                     .filter_map(|entry| match entry {
-                        LinkMenuEntry::Note { title, symbol } => {
-                            Some(MenuItem::disabled(title, symbol))
-                        }
-                        LinkMenuEntry::Item {
+                        LinkMenuEntry::Window {
                             title,
-                            symbol,
+                            profile,
+                            icons,
+                            more,
                             choice: LinkChoice::OpenInWindow(index),
-                        } => Some(MenuItem::action(
-                            title,
-                            symbol,
-                            MenuAction::OpenInWindow {
-                                url: url.to_owned(),
-                                window: windows[index].id.clone(),
-                            },
-                        )),
+                        } => Some(MenuItem {
+                            chrome_window: Some(ChromeWindowRow {
+                                profile,
+                                icons,
+                                more,
+                                pictures: pictures.clone(),
+                            }),
+                            ..MenuItem::action(
+                                title,
+                                "person.crop.circle",
+                                MenuAction::OpenInWindow {
+                                    url: url.to_owned(),
+                                    profile: windows.windows[index].profile_id.clone(),
+                                    window: windows.windows[index].window_id,
+                                },
+                            )
+                        }),
                         _ => None,
                     })
                     .collect();
@@ -1626,6 +1652,7 @@ impl SidePane {
                     action: Some(MenuAction::SetWebClick { action }),
                     checked: action == click,
                     children: vec![],
+                    chrome_window: None,
                 })
                 .collect();
             items.push(MenuItem::submenu(

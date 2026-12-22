@@ -1,6 +1,6 @@
 // A runner opts in on its heartbeat. Everything here talks to Convex, even
 // while the runner is asleep. Saving a thought never queues an agent turn.
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { msg, T, useMessages } from 'gt-react';
 import { useConvex, useMutation } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
@@ -16,8 +16,17 @@ import { MenuChoice, Pop } from './menu';
 import { useClock } from './clock';
 import { threadPath } from './route';
 import * as Icon from './icons';
+import { ActivityTimeline } from './task-activity-view';
+import { applySavedView, findSavedView, getViewChoice, getViewClock, isObject, matchesView, readTaskViews, resolveFilter } from './task-views';
+import { deleteView, describeView, duplicateView, findBadgeHolder, getBadge, getCurrent, makeEmptyView, makeViewFromDraft, makeViewId, renameView, setBadge, setOrder, takeChange, updateView, VIEWS_MAX, type ParsedDraft, type ViewsEdit } from './task-view-edit';
+import { findReading, makeConvexParser, type ReaderRunner } from './view-parse';
+import { ConditionLine, OrderTools, useOpen, useViewEditing, ViewMore, ViewTitle, type SavedViews, type ViewBadge } from './view-top';
+import { BADGE_COLORS, type BadgeColor } from './task-views';
+import { ViewDialog } from './view-dialog';
 
 type Runner = { token: string; runnerId: string };
+// The open tasks an agent says it finished (phone:runners agentFinished, API 161).
+type Finished = { taskId: string; threadId: string }[];
 type Projects = Map<string, string>;
 type HistoryPage = FunctionReturnType<typeof api.phone.taskActivity>;
 
@@ -44,78 +53,317 @@ export function TaskWorkspace({ token }: { token: string }) {
           {enabled.map((r) => <option key={r.runnerId} value={r.runnerId}>{r.name}</option>)}
         </select>
       ) : null}
-      <RunnerTasks key={runner.runnerId} token={token} runnerId={runner.runnerId} />
+      <RunnerTasks key={runner.runnerId} token={token} runner={runner} />
     </main>
   );
 }
 
-function RunnerTasks({ token, runnerId }: Runner) {
+function RunnerTasks({ token, runner }: { token: string; runner: ReaderRunner & { agentFinished?: Finished } }) {
+  const { runnerId } = runner;
   const live = useLiveQuery(api.phone.allTasks, { token, runnerId });
   const projects = useLiveQuery(api.phone.projects, { token });
+  const prefs = useLiveQuery(api.phone.userPrefs, { token });
   const threads = (useInbox() ?? []).filter((t) => t.runnerId === runnerId);
-  if (!live || !projects) return <div className="muted pad"><T>Loading…</T></div>;
+  const convex = useConvex();
+  const setPrefs = useMutation(api.phone.setUserPrefs);
+  // The Mac's saved views, once it has synced any (an empty list too): the
+  // list as it's kept, saved back whole on every change, and the runner
+  // that reads a sentence into one.
+  const now = useClock();
+  const reading = findReading(runner, now);
+  const saved = useMemo((): SavedViews | undefined => {
+    if (prefs?.taskViews === undefined) return undefined;
+    return {
+      list: prefs.taskViews,
+      rev: prefs.revs.taskViews ?? 0,
+      save: async (list) => (await setPrefs({ token, patch: { taskViews: list } })).revs.taskViews ?? 0,
+      parser: makeConvexParser(convex, token, runnerId, reading),
+    };
+  }, [prefs, setPrefs, convex, token, runnerId, reading]);
+  if (!live || !projects || prefs === undefined) return <div className="muted pad"><T>Loading…</T></div>;
   const names = new Map(projects.filter((p) => p.runnerId === runnerId).map((p) => [p.id, p.title]));
-  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} />;
+  return <TasksPage token={token} runnerId={runnerId} live={live} names={names} threads={threads} saved={saved} finished={runner.agentFinished} />;
 }
 
+const NEW_VIEW = 'new-view';
+let seeds = 0;
+const makeSeed = () => Date.now() * 31 + (seeds += 1);
+
 // The page itself, given the runner's tasks (web/tasks-fixture.html shows it
-// on sample ones).
-export function TasksPage({ token, runnerId, live, names, threads }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[] }) {
+// on sample ones). With the synced saved views, the select offers them in
+// place of No project and the tags, and a picked one gets the Mac's compact
+// top (view-top.tsx) to change it from.
+export function TasksPage({ token, runnerId, live, names, threads, saved: source, finished }: Runner & { live: ProjectTask[]; names: Projects; threads: ThreadRow[]; saved?: SavedViews; finished?: Finished }) {
   const translate = useMessages();
   const [selected, select] = useState<string>();
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
   const [view, keepView] = useState(loadView);
+  const [renaming, setRenaming] = useState<string>();
+  const [dialog, setDialog] = useState<{ changing?: string }>();
+  // A view a Tasks badge counts, waiting on Delete's question.
+  const [deleting, setDeleting] = useState<{ id: string; name: string; color: BadgeColor }>();
+  // The open view's ⋯ menu, which a right-click on its name opens too.
+  const more = useOpen();
+  const editing = useViewEditing(source);
   const now = useClock();
   const setView = (v: View) => {
     keepView(v);
     saveView(v);
   };
+  const list = editing.edit.list;
+  const views = source ? readTaskViews(list) : undefined;
   const tags = [...new Set(live.flatMap((t) => t.tags ?? []))].sort();
   const task = live.find((t) => t.id === selected);
   const query = search.trim().toLowerCase();
-  const shown = live.filter((t) => {
-    if (query && ![t.title, t.details, labels(t, names, translate), '#' + t.number].join(' ').toLowerCase().includes(query)) return false;
-    if (!filter) return true;
-    if (filter === 'unfiled') return !memberships(t).length;
-    if (filter.startsWith('tag:')) return t.tags?.includes(filter.slice(4));
-    return memberships(t).includes(filter);
-  });
   const byId = new Map(threads.map((t) => [t.threadId, t]));
   const status = (t: ProjectTask) => statusOf(t, (id) => {
     const row = byId.get(id);
     return row ? threadLive(row) : undefined;
   });
+  const choice = resolveFilter(filter, views);
+  const saved = findSavedView(choice, views);
+  const raw = saved ? (list.find((v) => isObject(v) && v.id === saved.id) as Record<string, unknown> | undefined) : undefined;
+  const clock = getViewClock(now);
+  const shown = live.filter((t) => {
+    if (query && ![t.title, t.details, labels(t, names, translate), '#' + t.number].join(' ').toLowerCase().includes(query)) return false;
+    if (!choice) return true;
+    if (saved) return matchesView(saved, t, status(t), clock);
+    if (choice === 'unfiled') return !memberships(t).length;
+    if (choice.startsWith('tag:')) return t.tags?.includes(choice.slice(4));
+    return memberships(t).includes(choice);
+  });
   const c = counts(shown.map((t) => [t, status(t)]), now);
+  const full = list.length >= VIEWS_MAX;
+
+  // A change from the page's top, picking `show` after it (the open view by default).
+  const change = (next: unknown[], show = choice, note?: string) => {
+    setRenaming(undefined);
+    editing.change(next, choice, show, note);
+    setFilter(show);
+  };
+  const changeOpen = (next: Record<string, unknown>) => saved && change(updateView(list, saved.id, () => next));
+  const undo = () => {
+    setRenaming(undefined);
+    const back = editing.undo();
+    if (back !== undefined) setFilter(back);
+  };
+  const undoHere = editing.edit.undo?.shownOn === choice ? undo : undefined;
+  const note = editing.edit.note?.on === choice ? editing.edit.note.text : undefined;
+  const pick = (value: string) => {
+    editing.clearProblem();
+    setRenaming(undefined);
+    if (value !== NEW_VIEW) setFilter(value);
+    else if (full) editing.setProblem(`There’s room for ${VIEWS_MAX} views. Delete one to make another.`);
+    else setDialog({});
+  };
+  const closeDialog = useCallback(() => setDialog(undefined), []);
+  const madeBy = (draft: ParsedDraft, said: string, note?: string) => {
+    const changing = dialog?.changing;
+    setDialog(undefined);
+    if (changing) {
+      change(updateView(list, changing, (v) => takeChange(v, draft)), 'view:' + changing, note);
+      return;
+    }
+    const made = makeViewFromDraft(draft, said, makeViewId(makeSeed(), list), list);
+    change([...list, made], 'view:' + String(made.id), note);
+  };
+  const byHand = () => {
+    setDialog(undefined);
+    const made = makeEmptyView(makeViewId(makeSeed(), list), list);
+    change([...list, made], 'view:' + String(made.id));
+    setRenaming(String(made.id));
+  };
+  const changingView = dialog?.changing ? views?.find((v) => v.id === dialog.changing) : undefined;
+  const changingRaw = changingView ? (list.find((v) => isObject(v) && v.id === changingView.id) as Record<string, unknown> | undefined) : undefined;
+
+  const picker = (
+    <select title={views ? translate(msg('Filter by view or project')) : translate(msg('Filter by project or tag'))} aria-label={translate(msg('Filter tasks'))} value={choice} onChange={(e) => pick(e.target.value)}>
+      <option value="">{translate(msg('All tasks'))}</option>
+      {views ? (
+        views.map((v) => <option key={v.id} value={getViewChoice(v)}>{v.name}</option>)
+      ) : <option value="unfiled">{translate(msg('No project'))}</option>}
+      {views ? <option value={NEW_VIEW}>{translate(msg('＋ New view'))}</option> : null}
+      <optgroup label={translate(msg('Projects'))}>{[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</optgroup>
+      {views ? null : <optgroup label={translate(msg('Tags'))}>{tags.map((tag) => <option key={tag} value={'tag:' + tag}>{tag}</option>)}</optgroup>}
+    </select>
+  );
+  const finder = <input type="search" title={translate(msg('Search by title, number, details, project or tag'))} aria-label={translate(msg('Search tasks'))} value={search} onChange={(e) => setSearch(e.target.value)} placeholder={translate(msg('Search tasks'))} />;
+  const problem = editing.problem ? (
+    <p className="tasks-problem" role="alert">
+      {editing.problem}
+      <button className="clear" title={translate(msg('Dismiss this note'))} aria-label={translate(msg('Dismiss this note'))} onClick={editing.clearProblem}><Icon.Close /></button>
+    </p>
+  ) : null;
+  const applied = applySavedView(view, saved);
+  // What the view asks for, which the Show switches can't turn off here.
+  const forced = saved ? applySavedView({ ...view, show: { closed: false, subtaskRows: false, agentAdded: false } }, saved).show : VIEW_DEFAULT.show;
+  const pressing = saved?.builtin === 'pressing';
+  // The open view's Tasks badge: the colour it holds, and which other view
+  // holds each of the rest, for the More menu's Tasks badge.
+  const holds = raw ? getBadge(raw) : undefined;
+  const badge: ViewBadge | undefined = saved
+    ? {
+        color: holds,
+        holders: Object.fromEntries(BADGE_COLORS.flatMap((color) => {
+          const holder = findBadgeHolder(list, color);
+          return holder && holder.id !== saved.id ? [[color, holder.name]] : [];
+        })),
+        pick: (color) => change(setBadge(list, saved.id, color)),
+      }
+    : undefined;
+  // A view a badge counts asks before it goes; any other goes at once, with Undo.
+  const remove = () => {
+    if (!saved) return;
+    if (holds) setDeleting({ id: saved.id, name: saved.name, color: holds });
+    else change(deleteView(list, saved.id), '');
+  };
   return (
     <div className={'workspace-panes' + (task ? ' has-detail' : '')}>
       <section className="workspace-list">
-        <header>
-          <h1><T>Tasks</T></h1>
-          <span className="muted task-counts">
-            <span title={translate(msg("Tasks here that aren't done or dropped"))}>{translate(msg('{count} open'), { count: c.open })}</span>
-            {c.needsYou ? <span title={translate(msg('Open tasks here waiting on you'))}>{translate(c.needsYou === 1 ? msg('{count} needs you') : msg('{count} need you'), { count: c.needsYou })}</span> : null}
-            {c.addedThisWeek ? <span title={translate(msg('Tasks here added in the last 7 days'))}>{translate(msg('{count} added this week'), { count: c.addedThisWeek })}</span> : null}
-          </span>
-          <select title={translate(msg('Filter by project or tag'))} aria-label={translate(msg('Filter tasks'))} value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">{translate(msg('All tasks'))}</option>
-            <option value="unfiled">{translate(msg('No project'))}</option>
-            <optgroup label={translate(msg('Projects'))}>{[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}</optgroup>
-            <optgroup label={translate(msg('Tags'))}>{tags.map((tag) => <option key={tag} value={'tag:' + tag}>{tag}</option>)}</optgroup>
-          </select>
-          <input type="search" title={translate(msg('Search by title, number, details, project or tag'))} aria-label={translate(msg('Search tasks'))} value={search} onChange={(e) => setSearch(e.target.value)} placeholder={translate(msg('Search tasks'))} />
-        </header>
+        {saved && raw ? (
+          <header className="view-top">
+            <div className="view-top-line">
+              <div
+                className="view-top-name"
+                onContextMenu={(e) => {
+                  if (renaming === saved.id) return;
+                  e.preventDefault();
+                  if (!more.open) more.toggle();
+                }}
+              >
+                <ViewTitle
+                  name={saved.name}
+                  renaming={renaming === saved.id}
+                  canRename={!pressing}
+                  start={() => setRenaming(saved.id)}
+                  commit={(name) => {
+                    setRenaming(undefined);
+                    const next = renameView(list, saved.id, name);
+                    if (next !== list) change(next);
+                  }}
+                  cancel={() => setRenaming(undefined)}
+                />
+                <ViewMore
+                  name={saved.name}
+                  full={full}
+                  rename={() => setRenaming(saved.id)}
+                  duplicate={() => {
+                    const id = makeViewId(makeSeed(), list);
+                    change(duplicateView(list, saved.id, id), 'view:' + id);
+                  }}
+                  remove={remove}
+                  badge={badge!}
+                  menu={more}
+                />
+                <span className="view-counts" title={translate(msg('Open tasks here, and those waiting on you'))}>{c.needsYou === 1 ? translate(msg('{open} open · {count} needs you'), { open: c.open, count: c.needsYou }) : translate(msg('{open} open · {count} need you'), { open: c.open, count: c.needsYou })}</span>
+              </div>
+              <OrderTools
+                shown={applied}
+                switches={view.show}
+                forced={forced}
+                setShow={(show) => setView({ ...view, show })}
+                sort={(sort) => changeOpen(setOrder(raw, { sort }))}
+                group={(group) => changeOpen(setOrder(raw, { group }))}
+              />
+              <div className="view-top-find">{picker}{finder}</div>
+            </div>
+            {pressing ? (
+              <p className="view-pressing"><T>What the Tasks badge counts: overdue, due today or urgent.</T></p>
+            ) : (
+              <ConditionLine key={`${saved.id}:${editing.resets}`} view={raw} tasks={live} projects={names} change={changeOpen} edit={() => { setRenaming(undefined); setDialog({ changing: saved.id }); }} undo={undoHere} />
+            )}
+            {note ? <p className="view-note">{note}</p> : null}
+            {problem}
+          </header>
+        ) : (
+          <>
+            <header>
+              <h1><T>Tasks</T></h1>
+              <span className="muted task-counts">
+                <span title={translate(msg('Tasks here that aren\'t done or dropped'))}>{translate(msg('{count} open'), { count: c.open })}</span>
+                {c.needsYou ? <span title={translate(msg('Open tasks here waiting on you'))}>{c.needsYou === 1 ? translate(msg('{count} needs you'), { count: c.needsYou }) : translate(msg('{count} need you'), { count: c.needsYou })}</span> : null}
+                {c.addedThisWeek ? <span title={translate(msg('Tasks here added in the last 7 days'))}>{translate(msg('{count} added this week'), { count: c.addedThisWeek })}</span> : null}
+              </span>
+              {picker}
+              {finder}
+            </header>
+            {undoHere ? (
+              <p className="view-gone muted">
+                {describeUndone(editing.edit.undo, list)}
+                <button type="button" className="view-undo" title={translate(msg('Put the views back as they were before that change'))} onClick={undoHere}>{translate(msg('Undo'))}</button>
+              </p>
+            ) : null}
+            {problem}
+          </>
+        )}
         <div className="task-capture-row">
           <Capture token={token} runnerId={runnerId} projects={names} saved={(id) => { setFilter(''); setSearch(''); select(id); }} />
-          <ViewMenus view={view} setView={setView} />
+          {saved ? null : <ViewMenus view={view} setView={setView} />}
         </div>
         {shown.length ? (
-          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={view} setView={setView} projects={names} selected={selected} select={select} />
+          <WorkspaceList token={token} runnerId={runnerId} now={now} all={live} shown={shown} status={status} view={applied} showClosed={() => setView({ ...view, show: { ...view.show, closed: true } })} projects={names} selected={selected} select={select} finished={new Set(finished?.map((f) => f.taskId))} />
         ) : <p className="muted">{live.length ? translate(msg('No matching tasks.')) : translate(msg('Add a task to come back to later.'))}</p>}
       </section>
       {task ? <TaskHistory key={task.id} token={token} runnerId={runnerId} task={task} projects={names} close={() => select(undefined)} /> : null}
+      {deleting ? (
+        <DeleteBadgeView
+          name={deleting.name}
+          color={deleting.color}
+          cancel={() => setDeleting(undefined)}
+          remove={() => {
+            setDeleting(undefined);
+            change(deleteView(list, deleting.id), '');
+          }}
+        />
+      ) : null}
+      {dialog && source && (!dialog.changing || changingView) ? (
+        <ViewDialog
+          key={dialog.changing ?? NEW_VIEW}
+          changing={changingView && changingRaw ? { name: changingView.name, now: describeView(changingRaw, names) } : undefined}
+          reading={source.parser.reading}
+          parse={(text) => source.parser.parse(text, changingRaw ? getCurrent(changingRaw) : undefined)}
+          take={madeBy}
+          byHand={byHand}
+          close={closeDialog}
+        />
+      ) : null}
     </div>
   );
+}
+
+// Deleting a view a Tasks badge counts asks first, in the Mac's words.
+function DeleteBadgeView({ name, color, cancel, remove }: { name: string; color: BadgeColor; cancel: () => void; remove: () => void }) {
+  const translate = useMessages();
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    keep.current?.focus();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && cancel();
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [cancel]);
+  return (
+    <div className="confirm-back" onClick={cancel}>
+      <div className="confirm" role="alertdialog" aria-modal="true" aria-labelledby="delete-view-title" onClick={(e) => e.stopPropagation()}>
+        <h2 id="delete-view-title">{translate(msg('Delete “{name}”?'), { name })}</h2>
+        <p className="muted">{translate(msg('The {color} Tasks badge counts this view. Delete it and that badge goes until you give another view its colour.'), { color })}</p>
+        <div className="confirm-buttons">
+          <button ref={keep} className="btn" title={translate(msg('Keep this view'))} onClick={cancel}>
+            <T>Cancel</T>
+          </button>
+          <button className="btn primary" title={translate(msg('Delete this view and its Tasks badge'))} onClick={remove}>
+            <T>Delete</T>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// What the Undo on a page with no view open puts back: a view deleted.
+function describeUndone(undo: ViewsEdit['undo'], list: unknown[]): string {
+  const gone = undo?.list.find((v) => isObject(v) && typeof v.name === 'string' && !list.some((w) => isObject(w) && w.id === v.id));
+  return isObject(gone) ? `Deleted “${String(gone.name)}”` : 'Changed.';
 }
 
 const SWITCHES: { key: keyof Show; label: string }[] = [
@@ -124,8 +372,9 @@ const SWITCHES: { key: keyof Show; label: string }[] = [
   { key: 'agentAdded', label: 'Tasks agents added' },
 ];
 
-// The three small menus beside the add box, as on the Mac: which tasks show,
-// their order, and their headings. Each is blue while it's off its default.
+// The three small menus beside the add box: which tasks show, their order,
+// and their headings. Each is blue while it's off its default. A saved view
+// has the Mac's named ones in its top instead (view-top.tsx).
 function ViewMenus({ view, setView }: { view: View; setView: (v: View) => void }) {
   const translate = useMessages();
   const showing = SWITCHES.some(({ key }) => view.show[key] !== VIEW_DEFAULT.show[key]);
@@ -134,21 +383,21 @@ function ViewMenus({ view, setView }: { view: View; setView: (v: View) => void }
       <Pop title={translate(msg('Choose which tasks show'))} icon={<Icon.Filter />} lit={showing}>
         {() =>
           SWITCHES.map(({ key, label }) => (
-            <MenuChoice key={key} toggle icon={<Icon.Check />} label={label} on={view.show[key]} pick={() => setView({ ...view, show: { ...view.show, [key]: !view.show[key] } })} />
+            <MenuChoice key={key} toggle icon={<Icon.Check />} label={translate(label)} on={view.show[key]} pick={() => setView({ ...view, show: { ...view.show, [key]: !view.show[key] } })} />
           ))
         }
       </Pop>
-      <Pop title={`Sort tasks: ${SORTS.find((s) => s.sort === view.sort)?.label}`} icon={<Icon.Sort />} lit={view.sort !== VIEW_DEFAULT.sort}>
+      <Pop title={translate(msg('Sort tasks: {sort}'), { sort: translate(SORTS.find((s) => s.sort === view.sort)?.label ?? '') })} icon={<Icon.Sort />} lit={view.sort !== VIEW_DEFAULT.sort}>
         {(close) =>
           SORTS.map(({ sort, label }) => (
-            <MenuChoice key={sort} icon={<Icon.Sort />} label={label} on={view.sort === sort} pick={() => { setView({ ...view, sort }); close(); }} />
+            <MenuChoice key={sort} icon={<Icon.Sort />} label={translate(label)} on={view.sort === sort} pick={() => { setView({ ...view, sort }); close(); }} />
           ))
         }
       </Pop>
-      <Pop title={`Group tasks: ${GROUPS.find((g) => g.group === view.group)?.label}`} icon={<Icon.Stack />} lit={view.group !== VIEW_DEFAULT.group}>
+      <Pop title={translate(msg('Group tasks: {group}'), { group: translate(GROUPS.find((g) => g.group === view.group)?.label ?? '') })} icon={<Icon.Stack />} lit={view.group !== VIEW_DEFAULT.group}>
         {(close) =>
           GROUPS.map(({ group, label }) => (
-            <MenuChoice key={group} icon={<Icon.Stack />} label={label} on={view.group === group} pick={() => { setView({ ...view, group }); close(); }} />
+            <MenuChoice key={group} icon={<Icon.Stack />} label={translate(label)} on={view.group === group} pick={() => { setView({ ...view, group }); close(); }} />
           ))
         }
       </Pop>
@@ -162,16 +411,17 @@ type ListProps = Runner & {
   shown: ProjectTask[];
   status: (t: ProjectTask) => Status;
   view: View;
-  setView: (v: View) => void;
+  showClosed: () => void;
   projects: Projects;
   selected?: string;
   select: (id: string) => void;
+  finished: ReadonlySet<string>;
 };
 
 // The one list: newest added first with no headings, until the menus say
 // otherwise. A row with subtasks folds them, with a count, and opens them in
 // place; agent subtasks nobody has touched for two weeks sink into one dim line.
-function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView, projects, selected, select }: ListProps) {
+function WorkspaceList({ token, runnerId, now, all, shown, status, view, showClosed, projects, selected, select, finished }: ListProps) {
   const translate = useMessages();
   const { ticks, sending, problem, setProblem, tick } = useTicks(token, runnerId);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
@@ -197,19 +447,19 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
     const secondary: string[] = [];
     if (depth > 0) {
       secondary.push(workspaceGroup(t, line.status));
-      if (note) secondary.push(t.by && t.by !== 'you' ? `Why: ${note.replace(/^Why:\s*/, '')}` : note);
+      if (note) secondary.push(t.by && t.by !== 'you' ? translate(msg('Why: {note}'), { note: note.replace(/^Why:\s*/, '') }) : note);
     } else {
       secondary.push(labels(t, projects, translate));
       if (!byStatus) secondary.push(workspaceGroup(t, line.status));
       const parent = parentOf(t);
-      if (parent) secondary.push(`Subtask of ${parent.title}`);
+      if (parent) secondary.push(translate(msg('Subtask of {title}'), { title: parent.title }));
       else if (note) secondary.push(note);
     }
     return (
       <li key={`${section}:${depth}:${t.id}`} className={`task-row ${selected === t.id ? 'chosen' : ''} ${quiet ? 'quiet' : ''}`} style={{ paddingLeft: 4 + 18 * depth }}>
         <span className="task-fold">
           {open === undefined ? null : (
-            <button title={`${open ? 'Hide' : 'Show'} subtasks of ${t.title}`} aria-label={`${open ? 'Hide' : 'Show'} subtasks of ${t.title}`} aria-expanded={open} onClick={() => setUnfolded(flip(unfolded, t.id))}>
+            <button title={translate(open ? msg('Hide subtasks of {title}') : msg('Show subtasks of {title}'), { title: t.title })} aria-label={translate(open ? msg('Hide subtasks of {title}') : msg('Show subtasks of {title}'), { title: t.title })} aria-expanded={open} onClick={() => setUnfolded(flip(unfolded, t.id))}>
               <Icon.Chevron className={open ? 'open' : ''} />
             </button>
           )}
@@ -217,19 +467,20 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
         <button
           className="task-tick"
           disabled={busy}
-          aria-label={isClosed(t.state) ? `Open #${t.number} again` : t.type === 'question' ? `Mark #${t.number} settled` : `Mark #${t.number} done`}
-          title={busy ? 'Saving it' : isClosed(t.state) ? 'Open it again' : t.type === 'question' ? 'Mark it settled' : 'Mark it done'}
+          aria-label={isClosed(t.state) ? translate(msg('Open #{number} again'), { number: t.number }) : t.type === 'question' ? translate(msg('Mark #{number} settled'), { number: t.number }) : translate(msg('Mark #{number} done'), { number: t.number })}
+          title={busy ? translate(msg('Saving it')) : isClosed(t.state) ? translate(msg('Open it again')) : t.type === 'question' ? translate(msg('Mark it settled')) : translate(msg('Mark it done'))}
           onClick={() => tick(t)}
         >
           {busy ? <span className="spinner" /> : <Mark status={line.status} question={t.type === 'question'} />}
         </button>
-        <button className="task-body" onClick={() => select(t.id)} title={`Open task ${t.title}`}>
+        <button className="task-body" onClick={() => select(t.id)} title={translate(msg('Open task {title}'), { title: t.title })}>
           <span className="task-text">
             <span className={`task-title ${isClosed(t.state) ? 'closed' : ''}`}>{t.title}</span>
             <span className="task-labels">{secondary.filter(Boolean).join(' · ')}</span>
           </span>
-          {line.subtasks ? <span className="task-chip" title={`${line.subtasks[0]} of ${line.subtasks[1]} subtasks done`}><Icon.TurnDownRight />{translate(msg('{done} of {total}'), { done: line.subtasks[0], total: line.subtasks[1] })}</span> : null}
-          {t.threadIds.length ? <span className="task-chip" title={`${t.threadIds.length} linked ${t.threadIds.length === 1 ? 'thread' : 'threads'}`}><Icon.Bubbles />{t.threadIds.length}</span> : null}
+          {line.subtasks ? <span className="task-chip" title={translate(msg('{done} of {total} subtasks done'), { done: line.subtasks[0], total: line.subtasks[1] })}><Icon.TurnDownRight />{translate(msg('{done} of {total}'), { done: line.subtasks[0], total: line.subtasks[1] })}</span> : null}
+          {t.threadIds.length ? <span className="task-chip" title={t.threadIds.length === 1 ? translate(msg('1 linked thread')) : translate(msg('{count} linked threads'), { count: t.threadIds.length })}><Icon.Bubbles />{t.threadIds.length}</span> : null}
+          {finished.has(t.id) && !isClosed(t.state) ? <span className="task-agent-finished" title={translate(msg('An agent says this is finished. Tick it to mark it done'))}>{translate(msg('Agent finished'))}</span> : null}
           <span className="task-when">{when(t, view.sort, now)}</span>
         </button>
       </li>
@@ -251,7 +502,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
         return (
           <div key={section.key} className="task-group">
             {section.title ? (
-              <button className="task-group-head" aria-expanded={!folded} title={`${folded ? 'Show' : 'Hide'} ${section.title} tasks`} onClick={() => setCollapsed(flip(collapsed, section.key))}>
+              <button className="task-group-head" aria-expanded={!folded} title={translate(folded ? msg('Show {title} tasks') : msg('Hide {title} tasks'), { title: section.title })} onClick={() => setCollapsed(flip(collapsed, section.key))}>
                 <span className="tasks-heading">{section.title}</span>
                 <span className="count">{section.lines.length}</span>
                 <Icon.ChevronDown />
@@ -267,7 +518,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
                       <button
                         className="task-quiet"
                         aria-expanded={row.open}
-                        title={`${row.open ? 'Hide' : 'Show'} ${row.count} quiet ${row.count === 1 ? 'subtask' : 'subtasks'} of ${row.parent.title}`}
+                        title={translate(row.open ? msg('Hide {count} quiet subtasks of {title}') : msg('Show {count} quiet subtasks of {title}'), { count: row.count, title: row.parent.title })}
                         onClick={() => setUnfolded(flip(unfolded, quietKey(row.parent.id)))}
                       >
                         <Icon.Chevron className={row.open ? 'open' : ''} />
@@ -282,7 +533,7 @@ function WorkspaceList({ token, runnerId, now, all, shown, status, view, setView
         );
       })}
       {hidden ? (
-        <button className="task-more" title={translate(msg('Show done and dropped tasks'))} onClick={() => setView({ ...view, show: { ...view.show, closed: true } })}>
+        <button className="task-more" title={translate(msg('Show done and dropped tasks'))} onClick={showClosed}>
           {translate(msg('{count} done or dropped'), { count: hidden })}
         </button>
       ) : null}
@@ -396,14 +647,7 @@ function TaskHistory({ token, runnerId, task, projects, close }: Runner & { task
       </header>
       {before ? <button title={translate(msg('Load older activity'))} disabled={!!busy} onClick={() => void load()}>{busy === 'loading' ? <span className="spinner" /> : translate(msg('Show older'))}</button> : null}
       {!latest ? <span className="spinner" /> : null}
-      {items.filter((item) => !comments || item.kind === 'comment').map((item) => (
-        <article key={item.id} className={item.kind}>
-          <strong>{item.by === 'you' ? translate(msg('You')) : item.by === 'agent' ? translate(msg('Agent')) : translate(msg('Librarian'))}</strong>
-          <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
-          {item.threadId ? <a href={threadPath(item.threadId)} title={translate(msg('Open the source thread'))}> ↗</a> : null}
-          <p>{item.body}</p>
-        </article>
-      ))}
+      <ActivityTimeline items={items.filter((item) => !comments || item.kind === 'comment')} />
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <textarea rows={3} maxLength={2000} disabled={busy === 'saving'} title={translate(msg('Leave a comment without starting a thread'))} aria-label={translate(msg('Comment'))} placeholder={translate(msg('Write a comment…'))} value={body} onChange={(e) => setBody(e.target.value)} />
         <button className="save-task" disabled={!body.trim() || !!busy} title={translate(msg('Add comment'))}>{busy === 'saving' ? <span className="spinner" /> : translate(msg('Comment'))}</button>

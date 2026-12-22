@@ -12,18 +12,22 @@
 // read from its sentence by core's `note_view`.
 use super::row_wrap;
 use super::work::gap_tip;
+use crate::composer_chips::{refresh_picker_models, ModelPickerView};
 use crate::style::px;
 use crate::style::{self, size};
 use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::f32::consts::PI;
 use std::rc::Rc;
 use threadbear_core::reducer::{
-    gap_view, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row, RowContent, TurnGap,
+    gap_view, is_out_of_note, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row,
+    RowContent, TurnGap, UserMessage,
 };
 
 /// The pill's height; the line runs through its middle.
@@ -45,11 +49,19 @@ struct NoteButton {
     label: &'static str,
     tip: &'static str,
     press: Press,
+    /// Opens the composer's model picker under it, `press` as it opens.
+    picker: Option<PickerOpen>,
 }
 
-/// The icon a kind of note shows.
+/// The thread's model picker, as a note's Move to… opens it.
+type PickerOpen = Rc<dyn Fn(&mut Window, &mut App) -> Option<Entity<ModelPickerView>>>;
+
+/// The icon a kind of note shows. A warning keeps its own icon (the amber
+/// says it's a warning), so "Worktree setup failed" still shows the branch;
+/// only a warning with nothing more specific gets the triangle (Mike picked
+/// this set on 19 Dec 2026).
 fn symbol(view: &NoteView) -> &'static str {
-    if view.tone == NoteTone::Warning {
+    if view.tone == NoteTone::Warning && view.kind == NoteKind::Other {
         return "exclamationmark.triangle";
     }
     match view.kind {
@@ -63,12 +75,20 @@ fn symbol(view: &NoteView) -> &'static str {
         NoteKind::Folder => "folder",
         NoteKind::Worktree => "arrow.triangle.branch",
         NoteKind::Patch => "wrench.and.screwdriver",
-        NoteKind::Review => "checklist",
-        NoteKind::Model => "bolt",
+        NoteKind::Review => "checkmark.shield",
+        NoteKind::Model => "cpu",
         NoteKind::Session => "arrow.clockwise",
-        NoteKind::Network => "cloud.bolt",
-        NoteKind::Outside => "envelope",
-        NoteKind::Saved => "doc.on.doc",
+        NoteKind::Compact => "arrow.down.right.and.arrow.up.left",
+        NoteKind::Resume => "play",
+        NoteKind::Clear => "eraser",
+        NoteKind::NewSession => "plus.bubble",
+        NoteKind::Stopped => "stop.circle",
+        NoteKind::Instructions => "doc.badge.pencil",
+        NoteKind::Network => "wifi.slash",
+        NoteKind::Outside => "exclamationmark.shield",
+        NoteKind::Lifted => "lock.open",
+        NoteKind::Saved => "bookmark",
+        NoteKind::Message => "envelope",
         NoteKind::Other => "info.circle",
     }
 }
@@ -159,17 +179,19 @@ impl ThreadPane {
                     label: "Wake now",
                     tip: "Bring this thread back to the inbox now",
                     press: on_app(Rc::new(move |t, cx| t.wake_row(&id, cx))),
+                    picker: None,
                 });
             }
             _ => {}
         }
-        if view.kind == NoteKind::Schedule {
+        if matches!(view.kind, NoteKind::Schedule | NoteKind::Message) {
             buttons.push(NoteButton {
                 label: "Show schedules",
                 tip: "Open the Scheduled list",
                 press: on_app(Rc::new(|t, cx| {
                     t.set_mode(crate::shell::SidebarMode::Scheduled, cx)
                 })),
+                picker: None,
             });
         }
         if view.kind == NoteKind::Archive
@@ -180,13 +202,40 @@ impl ThreadPane {
                 label: "Should've shown me",
                 tip: "Bring it back, and teach Quiet inbox to show threads like this",
                 press: on_app(Rc::new(move |t, cx| t.should_have_shown(&id, cx))),
+                picker: None,
             });
         }
-        if view.kind == NoteKind::Login {
+        let out_of = is_out_of_note(view);
+        if out_of && self.subagent_id.is_none() {
+            // A usage limit moved it: the composer's own model picker, to
+            // put it on another login, pool or model (Mike, 21 Dec 2026:
+            // "it allows you to pick from a model, pick and choose a
+            // different one"). A pick moves it as the chip's does.
+            let (composer, opened) = (self.composer.downgrade(), self.composer.downgrade());
+            let app = app.clone();
+            buttons.push(NoteButton {
+                label: "Move to…",
+                tip: "Pick a login, pool or model to move this thread to",
+                press: Rc::new(move |_, cx: &mut App| {
+                    if let Some(c) = opened.upgrade() {
+                        let runner = c.read(cx).chip_data(cx).runner;
+                        refresh_picker_models(&app, runner, cx);
+                    }
+                }),
+                picker: Some(Rc::new(move |window, cx| {
+                    composer
+                        .upgrade()
+                        .map(|c| c.update(cx, |c, cx| c.picker_state(window, cx)))
+                })),
+            });
+        }
+        if out_of || (view.kind == NoteKind::Login && view.detail.as_deref() != Some("by an agent"))
+        {
             buttons.push(NoteButton {
                 label: "Open Usage",
                 tip: "See how much room each login has left",
                 press: on_app(Rc::new(|t, cx| t.show_usage_panel(cx))),
+                picker: None,
             });
         }
         if matches!(view.kind, NoteKind::Patch)
@@ -196,6 +245,7 @@ impl ThreadPane {
                 label: "Open Patches",
                 tip: "See this folder's patches and trust them",
                 press: on_app(Rc::new(|t, cx| t.show_pane(crate::shell::PATCHES, cx))),
+                picker: None,
             });
         }
         if let Some(folder) = view.folder.as_deref().filter(|_| !self.summary.is_remote()) {
@@ -206,6 +256,7 @@ impl ThreadPane {
                 press: Rc::new(move |_, cx: &mut App| {
                     crate::open_gate::reveal(&path, crate::open_gate::Origin::ThisMac, cx)
                 }),
+                picker: None,
             });
         }
         buttons
@@ -230,7 +281,7 @@ impl ThreadPane {
             note_time(row.at.as_deref()),
             row.content.note_tip().map(SharedString::from),
         );
-        self.pill_row(row, view, time, tip, buttons, None, cx)
+        self.pill_row(row, view, time, tip, buttons, None, None, cx)
     }
 
     /// `GapRowCell`, as a pill: how long the agent waited before it picked up
@@ -248,57 +299,34 @@ impl ThreadPane {
         let probe = Some(self.gap_probe(&row.id));
         #[cfg(not(feature = "automation"))]
         let probe = None;
-        self.pill_row(row, gap_view(gap), time, tip, vec![], probe, cx)
+        self.pill_row(row, gap_view(gap), time, tip, vec![], probe, None, cx)
     }
 
-    /// A schedule's message, folded: its pill on the line, which opens the
-    /// whole message in its place (`message_card`), as the old line did.
-    pub(crate) fn schedule_pill_row(
+    /// A schedule's message to the thread: a blue pill on the line that
+    /// opens into a note's box, the message in it as a reply's words.
+    pub(crate) fn schedule_message_pill(
         &mut self,
+        ix: usize,
         row: &Row,
-        title: &str,
-        gist: &str,
+        message: &UserMessage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let view = schedule_view(title, gist);
-        let paint = Paint::new(&view, cx);
-        let parts = PillParts {
-            row_id: row.id.clone(),
-            time: note_time(row.at.as_deref()),
-            tip: Some("Show the whole message".into()),
-            probe: None,
-            open: false,
-            toggle: Some({
-                let (pane, row) = (cx.entity().downgrade(), row.clone());
-                Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = pane.update(cx, |this, cx| this.toggle_row(&row, cx));
-                }) as Press
-            }),
+        let header = message.scheduled_header().unwrap_or_default();
+        let view = schedule_view(
+            &header.title,
+            &header.when_text,
+            message.check_found().as_deref(),
+        );
+        let buttons = self.note_buttons(ix, &view);
+        // Only an open box draws the message, so a closed pill doesn't lay
+        // out its markdown.
+        let body = if self.row_open(row) {
+            self.message_text(ix, row, &header.body, cx)
+        } else {
+            None
         };
-        let body = div()
-            .relative()
-            .w_full()
-            .pt(px(PILL_HEIGHT / 2.))
-            .pb(px(ROW_SPACE + PILL_HEIGHT / 2.))
-            .child(div().w_full().h(px(1.)).bg(paint.hairline))
-            .child(
-                h_flex()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(PILL_HEIGHT))
-                    .justify_center()
-                    .child(
-                        h_flex()
-                            .max_w(relative(0.9))
-                            .min_w_0()
-                            .rounded_full()
-                            .bg(paint.page)
-                            .child(note_pill(&view, &parts, &paint, 0.)),
-                    ),
-            );
-        row_wrap(row, div().pt(px(ROW_SPACE)).child(body))
+        let time = note_time(row.at.as_deref());
+        self.pill_row(row, view, time, None, buttons, None, body, cx)
     }
 
     /// The pill on its line, and the box it opens into.
@@ -314,10 +342,19 @@ impl ThreadPane {
         tip: Option<SharedString>,
         buttons: Vec<NoteButton>,
         probe: Option<Probe>,
+        body: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = Rc::new(view);
-        let opens = view.opens();
+        // A follow-up started in a new thread: its pill opens that thread
+        // rather than a box.
+        let link = row.started_thread.clone().map(|id| {
+            let (pane, url) = (cx.entity().downgrade(), format!("thread:{id}"));
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = pane.update(cx, |this, cx| this.link_clicked(&url, "", window, cx));
+            }) as Press
+        });
+        let opens = view.opens() && link.is_none();
         let open = opens && self.row_open(row);
         let paint = Paint::new(&view, cx);
         let buttons = Rc::new(buttons);
@@ -327,6 +364,7 @@ impl ThreadPane {
             tip,
             probe,
             open,
+            link,
             toggle: opens.then(|| {
                 let (pane, row) = (cx.entity().downgrade(), row.clone());
                 Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -364,7 +402,14 @@ impl ThreadPane {
                             .w_full()
                             .overflow_hidden()
                             .h(gpui_kit::px(height.get() * shown))
-                            .child(note_box(&view, &buttons, &paint, shown, height.clone())),
+                            .child(note_box(
+                                &view,
+                                body,
+                                &buttons,
+                                &paint,
+                                shown,
+                                height.clone(),
+                            )),
                     );
                 }
                 // Closed, the pill hangs half its height below the line:
@@ -377,12 +422,15 @@ impl ThreadPane {
                     // The line across the column, drawn on its own as
                     // well: a frame with only a top border (closed, its
                     // sides at zero) drew no line at all on Tinker Desk.
+                    // It draws in from each end as the box's corners round,
+                    // or a straight stub pokes out past each curve (Mike,
+                    // 19 Dec 2026).
                     .child(
                         div()
                             .absolute()
                             .top(px(PILL_HEIGHT / 2.))
-                            .left_0()
-                            .right_0()
+                            .left(px(BOX_RADIUS * settled))
+                            .right(px(BOX_RADIUS * settled))
                             .h(px(1.))
                             .bg(mix(paint.hairline, paint.tint.opacity(0.32), settled)),
                     )
@@ -458,6 +506,9 @@ struct PillParts {
     /// Marks where the words were drawn, for the scripted app's checks.
     probe: Option<Probe>,
     open: bool,
+    /// Opens what the note names (the thread a follow-up started) in place
+    /// of a box.
+    link: Option<Press>,
     toggle: Option<Press>,
 }
 
@@ -536,7 +587,34 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
                     .child(format!("· {time}")),
             )
         })
-        .when(opens, |p| p.child(div().flex_none().child(chevron)));
+        .when(opens, |p| p.child(div().flex_none().child(chevron)))
+        .when(parts.link.is_some(), |p| {
+            p.child(
+                div().flex_none().child(
+                    crate::icons::symbol("arrow.up.forward")
+                        .with_size(px(11.))
+                        .text_color(paint.faint),
+                ),
+            )
+        });
+    if let Some(link) = parts.link.clone() {
+        let hover = paint.hover;
+        // Registered for the scripted app, which finds it to click it.
+        return pill
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .tip(
+                parts
+                    .tip
+                    .clone()
+                    .unwrap_or("Open the thread it started".into()),
+            )
+            .test_support()
+            .role(Role::Link)
+            .aria_label(view.pill_text())
+            .on_click(move |_, window, cx| link(window, cx))
+            .into_any_element();
+    }
     if let Some(toggle) = parts.toggle.clone() {
         let hover = paint.hover;
         pill = pill
@@ -566,6 +644,7 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
 /// to fit.
 fn note_box(
     view: &NoteView,
+    body: Option<AnyElement>,
     buttons: &[NoteButton],
     paint: &Paint,
     shown: f32,
@@ -593,27 +672,35 @@ fn note_box(
             )
     });
     let buttons_row = buttons.iter().enumerate().map(|(i, b)| {
-        let press = b.press.clone();
-        div()
-            .id(("note-button", i))
-            .role(Role::Button)
-            .aria_label(b.label)
-            .flex_none()
-            .px(px(10.))
-            .py(px(3.))
-            .rounded(px(7.))
-            .text_size(px(size::DETAIL))
-            .text_color(paint.label)
-            .bg(if i == 0 {
+        let face = NoteButtonFace {
+            index: i,
+            label: b.label,
+            tip: b.tip,
+            text: paint.label,
+            fill: if i == 0 {
                 paint.tint.opacity(0.22)
             } else {
                 paint.button_fill
+            },
+            press: b.picker.is_none().then(|| b.press.clone()),
+        };
+        let Some(picker) = b.picker.clone() else {
+            return face.into_any_element();
+        };
+        // The composer's own picker, under the button (Move to…).
+        let opened = b.press.clone();
+        // Above it, right-aligned: the newest notes sit just over the
+        // composer, with no room below.
+        Popover::new(("note-picker", i))
+            .anchor(Anchor::BottomRight)
+            .on_open_change(move |open, window, cx| {
+                if *open {
+                    opened(window, cx);
+                }
             })
-            .cursor_pointer()
-            .hover(move |s| s.opacity(0.85))
-            .on_click(move |_, window, cx| press(window, cx))
-            .tip(b.tip)
-            .child(b.label)
+            .trigger(face)
+            .content(move |_, window, cx| div().m(gpui_kit::px(-12.)).children(picker(window, cx)))
+            .into_any_element()
     });
     let has_below = !view.facts.is_empty() || !buttons.is_empty();
     v_flex()
@@ -622,14 +709,17 @@ fn note_box(
         .pt(px(PILL_HEIGHT / 2. + 10.))
         .px(px(20.))
         .pb(px(14.))
-        .child(
-            div()
+        .child(match body {
+            // A message: its own words, as a reply's.
+            Some(body) => div().opacity(words).child(body),
+            None if view.full.is_empty() => div(),
+            None => div()
                 .opacity(words)
                 .text_size(px(size::LABEL))
                 .line_height(px(19.))
                 .text_color(paint.secondary)
                 .child(view.full.clone()),
-        )
+        })
         .when(has_below, |c| {
             c.child(
                 h_flex()
@@ -660,4 +750,51 @@ fn note_box(
             .left_0()
             .size_full(),
         )
+}
+
+/// A button in a note's box: the first tinted in the note's colour. With
+/// no `press` it's a popover's trigger, which opens it.
+#[derive(IntoElement)]
+struct NoteButtonFace {
+    index: usize,
+    label: &'static str,
+    tip: &'static str,
+    text: Hsla,
+    fill: Hsla,
+    press: Option<Press>,
+}
+
+impl Selectable for NoteButtonFace {
+    fn selected(self, _selected: bool) -> Self {
+        self
+    }
+    fn is_selected(&self) -> bool {
+        false
+    }
+}
+
+impl RenderOnce for NoteButtonFace {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let press = self.press;
+        div()
+            .id(("note-button", self.index))
+            .role(Role::Button)
+            .aria_label(self.label)
+            .flex_none()
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(7.))
+            .text_size(px(size::DETAIL))
+            .text_color(self.text)
+            .bg(self.fill)
+            .cursor_pointer()
+            .hover(move |s| s.opacity(0.85))
+            .when_some(press, |d, press| {
+                d.on_click(move |_, window, cx| press(window, cx))
+            })
+            .tip(self.tip)
+            .child(self.label)
+            // Found by its label, as a person reads it (a spec's click).
+            .test_support()
+    }
 }

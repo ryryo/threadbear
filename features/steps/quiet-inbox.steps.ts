@@ -66,7 +66,20 @@ Given('a thread its PR watch woke, called {string}', async function (this: Threa
 });
 
 Then('the folded schedule message shows the pill {string}', async function (this: ThreadbearWorld, pill: string) {
-  const row = await this.until(`a folded schedule message with the pill "${pill}"`, (d) => d.transcript.rows.find((r) => r.kind === 'user' && r.note?.kind === 'Schedule' && r.note.pill === pill));
+  const row = await this.until(`a folded schedule message with the pill "${pill}"`, (d) => d.transcript.rows.find((r) => r.kind === 'user' && r.note?.kind === 'Message' && r.note.pill === pill));
   assert.equal(row.expanded, false);
+});
+
+When('I open the folded schedule message', async function (this: ThreadbearWorld) {
+  const row = await this.until('a schedule message', (d) => d.transcript.rows.find((r) => r.kind === 'user' && r.note?.kind === 'Message'));
+  await this.app.do({ cmd: 'expand', row: row.id });
+});
+
+// Open, it's a note's box: the message, what it names, and a height past the pill's.
+Then('the schedule message is open and lists {string}', async function (this: ThreadbearWorld, label: string) {
+  await this.until(`the schedule message open, listing "${label}"`, (d) => {
+    const row = d.transcript.rows.find((r) => r.kind === 'user' && r.note?.kind === 'Message');
+    return Boolean(row?.expanded && row.note?.facts.some(([l]) => l === label) && (row.height ?? 0) > 60);
+  });
 });
 

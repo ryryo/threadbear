@@ -3,7 +3,7 @@
 // sidebar under Active, Paused and Done headings that fold like the inbox's,
 // soonest first in each, and the page beside it (the bear winding its alarm
 // clock, what schedules are, what's next and the numbers). Clicking a row
-// opens the log with scheduleRunLog on, otherwise the editor. Its target opens the thread.
+// opens the run log. Its target opens the thread.
 //
 // Every click shows at once: Pause and Delete change the list before the
 // runner hears and go back if it says no, and Run now, which has nothing to
@@ -719,12 +719,11 @@ impl Threadbear {
 
         let buttons = show_actions
             .then(|| self.render_schedule_actions(schedule, away.as_deref(), running, p, cx));
-        // What it sends, which the row doesn't show. Click to edit it.
+        // Show the message in the tooltip. A click opens the log.
         let tip: String = schedule.text.chars().take(300).collect();
-        let (hover_id, menu_id, edit_id) = (id.clone(), id.clone(), id.clone());
-        let selected = self.shows_home
-            && self.experiment_on("scheduleRunLog")
-            && self.scheduled.detail.as_ref().is_some_and(|d| d.id == id);
+        let (hover_id, menu_id, log_id) = (id.clone(), id.clone(), id.clone());
+        let selected =
+            self.shows_home && self.scheduled.detail.as_ref().is_some_and(|d| d.id == id);
         let hover_bg = if selected { p.selected } else { p.hover };
         v_flex()
             .id(ElementId::Name(format!("schedule-{id}").into()))
@@ -749,12 +748,8 @@ impl Threadbear {
                 }
                 cx.notify();
             }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if this.experiment_on("scheduleRunLog") {
-                    this.show_schedule_log(&edit_id, cx);
-                } else {
-                    this.edit_schedule(&edit_id, window, cx)
-                }
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.show_schedule_log(&log_id, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -811,7 +806,7 @@ impl Threadbear {
             ElementId::Name(format!("schedule-target-{}", schedule.id).into()),
             tip
         )
-        // The row under it opens the editor; this opens the thread instead.
+        // The row under it opens the run log; this opens the thread instead.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -916,10 +911,8 @@ impl Threadbear {
             return detail;
         }
         self.scheduled.watch_thread = None;
-        if self.experiment_on("scheduleRunLog") {
-            if let Some(detail) = self.render_schedule_detail(cx) {
-                return detail;
-            }
+        if let Some(detail) = self.render_schedule_detail(cx) {
+            return detail;
         }
         let now = now_ms();
         let local = Local::now();

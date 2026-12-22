@@ -246,6 +246,16 @@ impl Threadbear {
             cx.notify();
             return;
         }
+        // A draft staged from a task links to it only while its chip is
+        // still in the words: taking the chip out unlinks it.
+        if self
+            .new_thread
+            .task
+            .as_ref()
+            .is_some_and(|(id, _)| !text.contains(&format!("(task:{id})")))
+        {
+            self.new_thread.task = None;
+        }
         let logins = self.draft_logins();
         let runner = self.new_thread.picks.runner.clone();
         let logins_known = runner.is_none()
@@ -1011,28 +1021,6 @@ impl Threadbear {
             .items_center()
             .gap(px(14.))
             .mt(px(-2.))
-            .when_some(self.new_thread.task.clone(), |s, (_, title)| {
-                s.child(
-                    crate::highlights::tipped(
-                        div()
-                            .id("draft-task-link")
-                            .rounded(px(6.))
-                            .bg(style::chip_fill(cx))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .cursor_pointer()
-                            .text_size(px(size::LABEL))
-                            .child(format!("Task · {title}   ×")),
-                        "Remove this task from the draft",
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if !this.new_thread.creating {
-                            this.new_thread.task = None;
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
             .when_some(project, |s, project| {
                 s.child(self.render_project_chip(project, cx))
             })

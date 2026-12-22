@@ -507,3 +507,72 @@ test('ConvexSync lists hosted pages only from an owner backend of API 137, with 
   assert.ok(!old.asked.includes('sync:artifactPreview'));
   old.cs.stop();
 });
+
+test('only a currently public Live page serves its preview, including cached and in-flight images', async () => {
+  const b = await setup();
+  const artifacts = load('artifacts');
+  type Route = { pathPrefix: string; method: string; handler(ctx: unknown, req: Request): Promise<Response> };
+  const route = (load('http').__default.routes as Route[]).find((r) => r.pathPrefix === '/a/' && r.method === 'GET')!;
+  const change = (params: object) => call(b.ctx, sync.manageArtifact, { key: OWNER, source: SOURCE, change: params });
+  const html = '<title>Picnic &amp; lunch</title><meta name="description" content="&quot;&gt;&lt;script&gt;">';
+  const storageId = b.file('picnic', html.length);
+  const { url } = await change({ action: 'sync', title: 'index', storageId, digest: DIGEST_A });
+  let renders = 0;
+  let duringRender = async () => {};
+  const get = (href: string) => route.handler({
+    storage: { get: async (id: string) => id === storageId ? new Blob([html]) : null },
+    runQuery: (fn: unknown, args: Record<string, unknown>) => call(b.ctx, String(fn).includes('.sync.') ? sync.hostedArtifact : artifacts.readPreview, args),
+    runMutation: (_fn: unknown, args: Record<string, unknown>) => call(b.ctx, artifacts.savePreview, args),
+    runAction: async (_fn: unknown, args: Record<string, unknown>) => {
+      assert.deepEqual(args, { title: 'Picnic & lunch', description: '"><script>' });
+      renders++;
+      await duringRender();
+      return new Uint8Array([1, 2, 3]).buffer;
+    },
+  }, new Request(href));
+  const share = (visibility: string) => change({ action: 'setVisibility', visibility, expected: url });
+  const image = (page: string) => {
+    const link = page.match(/property="og:image" content="([^"]+)"/)?.[1];
+    assert.ok(link?.startsWith(url + '/card?v='));
+    return link!;
+  };
+  assert.doesNotMatch(await (await get(url)).text(), /og:|twitter:|Picnic/);
+  await share('public');
+  const page = await (await get(url + '?owner=0')).text();
+  assert.match(page, /property="og:title" content="Picnic &amp; lunch"/);
+  assert.match(page, /property="og:description" content="&quot;&gt;&lt;script&gt;"/);
+  assert.match(page, /name="twitter:card" content="summary_large_image"/);
+  assert.ok(page.includes('property="og:url" content="' + url + '"'));
+  assert.match(page, /property="og:image:type" content="image\/png"/);
+  const link = image(page);
+  const oldLink = link.replace('/card?', '/card.png?');
+  const redirect = await get(oldLink);
+  assert.equal(redirect.status, 302);
+  assert.equal(new URL(redirect.headers.get('Location')!, oldLink).href, link);
+  const response = await get(link);
+  assert.equal(response.headers.get('Content-Type'), 'image/png');
+  assert.match(response.headers.get('Cache-Control')!, /no-store/);
+  assert.deepEqual(new Uint8Array(await (await get(link)).arrayBuffer()), new Uint8Array([1, 2, 3]));
+  assert.equal(renders, 1);
+  await share('private');
+  assert.equal((await get(link)).status, 404);
+  assert.equal((await get(oldLink)).status, 404);
+  assert.equal(b.rows('artifactCards').length, 0);
+  await share('public');
+  const next = image(await (await get(url)).text());
+  assert.notEqual(next, link);
+  assert.equal((await get(link)).status, 404);
+  duringRender = () => share('private');
+  assert.equal((await get(next)).status, 404);
+  assert.equal(b.rows('artifactCards').length, 0);
+  await share('public');
+  duringRender = async () => {};
+  const again = image(await (await get(url)).text());
+  assert.equal((await get(again)).status, 200);
+  await change({ action: 'sync', title: 'index', html: '<h1>Revised</h1>', expected: url });
+  assert.equal((await get(again)).status, 404);
+  assert.equal(b.rows('artifactCards').length, 0);
+  assert.match(await (await get(url)).text(), /property="og:title" content="Revised"/);
+  await change({ action: 'unpublish', expected: url });
+  assert.equal((await get(again)).status, 404);
+});

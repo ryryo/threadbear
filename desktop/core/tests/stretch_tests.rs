@@ -257,6 +257,20 @@ fn testAJoinedFooterOmitsItsRateWhenAnyTurnsCoverageIsIncomplete() {
     }
 }
 
+/// A footer says how long ago its reply was sent, so it keeps the time its
+/// turn ended, the summed one too (Mike, 19 Dec 2026).
+#[test]
+fn testTheFooterKeepsWhenItsTurnEnded() {
+    let mut events = restart_check();
+    let last = events.pop().expect("the last turn's end");
+    events.push(at(last, "09:15:00"));
+    let model = from_events(events);
+    assert_eq!(
+        model.row("f:t2").and_then(|r| r.at.as_deref()),
+        Some("2026-11-03T09:15:00Z")
+    );
+}
+
 /// A background job ended after the agent had replied, and the CLI woke it
 /// on its own: no message from anyone, so nothing replaced the reply.
 #[test]

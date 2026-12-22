@@ -41,7 +41,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [events.md](protocol/events.md) | Events, Design reviews, Marks: the canvas, Reviews on the phone, Reply buttons |
 | [needs-you.md](protocol/needs-you.md) | Needs you, The reply phase, Wait state, Event watches (eventWatches desktop experiment) |
 | [updates.md](protocol/updates.md) | Runner updates, Mike's releases, Your changes to the old app, Restarts, App restarts, Handovers, Stopped background work, Stuck background jobs, Background wait loops, Waiting on its own shells, A thread's CLI, Frozen CLIs, A dialog on a Mac's screen |
-| [settings.md](protocol/settings.md) | ACP agents, Settings and models, Auto model routing, Standing instructions, Shared memory, Explain, Usage history, Pools |
+| [settings.md](protocol/settings.md) | ACP agents, Settings and models, Auto model routing, Standing instructions, Shared memory, Memory vault, Explain, Usage history, Pools |
 | [hibernation.md](protocol/hibernation.md) | Hibernate in words, Or if inbox empties |
 | [threads.md](protocol/threads.md) | New threads from a disconnected phone, Pictures in a message, Videos from the phone, Send fast once, Queued calls, Plan first, Slash commands, A council, Context breakdown, Editing a message, Who started a thread, Who archived a thread, Search, Asking for a thread, Searching Agent Archive, What Mike last asked, What Mike first asked (taken out), Loose ends, Nested threads, A quiet inbox, Inbox guess, Secrets |
 | [patches.md](protocol/patches.md) | Patches, The Convex panel |
@@ -56,7 +56,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [bots.md](protocol/bots.md) | Bot conversations, Memory in a Bot or Group conversation, Bot memory update notifications, Creation with an initial conversation, Bot memory review and visibility, Requests between Bot conversations, Background Bot tasks, Teams and Chiefs, Groups and rounds, Scheduled Bot work, Connected devices, Managed note backups |
 | [browser-control.md](protocol/browser-control.md) | Direct control of embedded Browser tabs, Browser site and OS permissions, Browser HTTP authentication, Transient highlight and ref legend (OBS-06 draft), Page comments in a message, Page annotation drawings in drafts |
 | [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
-| [task-workspace.md](protocol/task-workspace.md) | Ready tasks (taskReady experiment, desktop), Who adds what, Closing an agent's subtask, No task offers, Closing with the thread, On the phone and the website, The Tasks badge, Task management by agents, Follow-up suggestions |
+| [task-workspace.md](protocol/task-workspace.md) | Ready tasks (taskReady experiment, desktop), Who adds what, Said aloud, Closing an agent's subtask, No task offers, Closing on the done card, On the phone and the website, The Tasks badge, Task management by agents, Follow-up suggestions, Saved views (desktop), Saved views on the website |
 | [trust-shared.md](protocol/trust-shared.md) | What a trusted patch shares |
 <!-- /sections -->
 

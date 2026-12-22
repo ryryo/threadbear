@@ -40,7 +40,7 @@ struct InboxView: View {
         .overlay(alignment: .bottom) { BottomToasts() }
         // Reserve space for the last row and keep Undo above the bar.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if path.isEmpty && !settingsOpen && !searchFocused && query.isEmpty {
+            if path.isEmpty && !settingsOpen && !tasksShown && !searchFocused && query.isEmpty {
                 InboxActionBar(
                     settings: { settingsOpen = true },
                     tasks: { tasksShown = true },
@@ -168,7 +168,8 @@ struct InboxView: View {
                         settingsOpen = true
                     }
                 }
-                .sheet(isPresented: $tasksShown) { TaskWorkspaceSheet() }
+                // A page of its own, as Settings is, with its own bar at the bottom.
+                .navigationDestination(isPresented: $tasksShown) { TasksPage() }
                 .sheet(isPresented: $newTaskShown) { NewTaskSheet() }
                 .sheet(isPresented: $projectsShown) {
                     ProjectsList { id in path.append(id) }
@@ -182,7 +183,7 @@ struct InboxView: View {
                     if projectShown == nil, let i = args.firstIndex(of: "-ThreadbearProject"), i + 1 < args.count {
                         projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
                     }
-                    // `-ThreadbearTasks`: start with the Tasks sheet open, for screenshots.
+                    // `-ThreadbearTasks`: start on the Tasks page, for screenshots.
                     if args.contains("-ThreadbearTasks") { tasksShown = true }
                     // `-ThreadbearNewTask`: start with New task open (`-ThreadbearNewTaskText <text>` fills it).
                     if args.contains("-ThreadbearNewTask") { newTaskShown = true }

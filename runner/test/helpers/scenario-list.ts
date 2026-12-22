@@ -236,6 +236,27 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    // Each row's why, the muted line under it (weekly step back, 21 Dec
+    // 2026), and a bare string from a session on the older schema beside it.
+    name: 'a done card with follow-ups and why each is suggested',
+    shows: ['Fixed the jump.', 'Ship the iPhone build with the fix', 'Fixed on the Mac; the phone still runs last week\'s build'],
+    play: (p) => {
+      p.say('Fixed the jump.');
+      p.endTurn({ needs: 'nothing', next: [{ text: 'Ship the iPhone build with the fix', why: 'Fixed on the Mac; the phone still runs last week\'s build' }, 'Look at the website too'] });
+    },
+  },
+  {
+    // The row's ⋯ menu's "Start it in a new thread" (21 Dec 2026): the card
+    // stays as it was, and a note says a thread was started from it.
+    name: 'a done card whose follow-up was started in a new thread',
+    shows: ['Fixed the jump.', 'Ship the iPhone build with the fix', 'Started a new thread from a follow-up'],
+    play: async (p) => {
+      p.say('Fixed the jump.');
+      p.endTurn({ needs: 'nothing', next: [{ text: 'Ship the iPhone build with the fix', why: "Fixed on the Mac; the phone still runs last week's build" }, 'Look at the website too'] });
+      await p.carryOn(0, 'Ship the iPhone build with the fix');
+    },
+  },
+  {
     name: 'a done card with pick-one follow-ups and a recommendation',
     shows: ['Ready for the next move.', 'Ship the quick fix now', 'Refactor the store first'],
     play: (p) => {
@@ -373,13 +394,27 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     // /council (experiment `council`): the runner writes the answer into
-    // the thread as a reply, in a turn of its own with no CLI.
-    name: "a council's answer arrives as a reply the runner wrote",
-    shows: ["Council's answer", 'Answer A is the base.'],
+    // the thread as a reply, in a turn of its own with no CLI, and ends
+    // that turn with a card of its own: what the thread's agent does with
+    // the answer is the user's pick.
+    name: "a council's answer arrives as a reply the runner wrote, with a card under it",
+    shows: ["Council's answer", 'Answer A is the base.', 'Write the plan', 'Test the disputed point'],
     play: (p) => {
       p.say('Two ways to do it.');
       p.endTurn({ needs: 'nothing' });
       p.councilAnswered('### Decision\nAnswer A is the base.\n\n### Dissent\nB would keep the index on the phone.');
+    },
+  },
+  {
+    // While a council runs, every app draws its stage bar from the thread's
+    // row (ThreadSummary.council): the stage it's at, a line per model, and
+    // Finish now and Stop (Mike, 20 Dec 2026).
+    name: "a running council's stage bar shows where it is and what each model is doing",
+    shows: ['Measuring', 'Codex answered', 'Grok running Evidence 1', 'Finish now'],
+    play: (p) => {
+      p.say('Asking the council.');
+      p.endTurn({ needs: 'nothing' });
+      p.councilMeasuring();
     },
   },
   {

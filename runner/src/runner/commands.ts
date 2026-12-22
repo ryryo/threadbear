@@ -36,7 +36,10 @@ export const commandsPart = {
   runLocalCommand(this: Runner, st: ThreadState, msg: QueuedSend): boolean | Promise<boolean> {
     // The runner's own message for a council's answer: it writes the
     // answer as this turn's reply (runner/council.ts).
-    if (this.isCouncilAnswer(msg)) return this.councilAnswerTurn(st);
+    if (this.isCouncilAnswer(msg)) return this.councilAnswerTurn(st, msg);
+    // The user's words while a council works are a fact for it, not a
+    // message for this thread's agent (runner/council.ts).
+    if (this.councilTakesMessage(st, msg)) return this.councilFactTurn(st, msg);
     const plan = this.commandPlan(st, msg.text);
     if (!plan) return false;
     const { rec, rt } = st;
@@ -188,11 +191,8 @@ export const commandsPart = {
     const look = provider === 'claude' && this.offThread && this.patchTrust.lookClaude ? await this.patchTrust.lookClaude(cwd, opts, 'urgent') : undefined;
     const claude = provider === 'claude' ? this.patchTrust.checkClaude(cwd, opts, look) : undefined;
     const skipped = claude && !claude.trusted ? claude.hash : undefined;
-    // Settings that run something load only on Full (Daybreak 253): the list
-    // for a thread below it is made without them, as its CLI starts.
-    const held = Boolean(claude?.trusted && claude.runs && opts.grants);
-    const untrusted = skipped || held ? claudeSettingsWithoutCommands(cwd) : undefined;
-    const key = `${accountId}\0${cwd}\0${skipped ?? (held ? 'held' : 'trusted')}`;
+    const untrusted = skipped ? claudeSettingsWithoutCommands(cwd) : undefined;
+    const key = `${accountId}\0${cwd}\0${skipped ?? 'trusted'}`;
     const cached = this.commandCache.get(key);
     if (cached && this.clock.now() - cached.at < LIST_TTL_MS) cli = cached.commands;
     else {

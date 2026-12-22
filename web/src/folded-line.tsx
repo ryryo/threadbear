@@ -2,18 +2,14 @@ import type { Folded } from './folded-message';
 import { go, threadPath } from './route';
 import { msg, useMessages } from 'gt-react';
 import * as Icon from './icons';
-import { noteTime, scheduleTitle } from './note-card';
-import { SchedulePill } from './note-pill';
 
-// A schedule's or another thread's message as one line (folded-message.ts).
-// A schedule's is a pill on a line, as Threadbear's notes are: its calendar,
-// title, the gist and the time. Another thread's is its arrow, the sending
-// thread's chip (opening that thread when it's one of Mike's here), the gist
-// and a chevron. A click shows the whole card. fullId: the whole id for an
-// id's start, if it's known; at: when it came.
-export function FoldedLine({ folded, onOpen, fullId, at }: { folded: Folded; onOpen: () => void; fullId: (id: string) => string | undefined; at?: string }) {
+// Another thread's message as one line (folded-message.ts): its arrow, the
+// sending thread's chip (opening that thread when it's one of Mike's here),
+// the gist and a chevron. A click shows the whole card. A schedule's message
+// is a note's pill and box instead (transcript-rows.tsx, note-card.ts
+// `scheduleView`). fullId: the whole id for an id's start, if it's known.
+export function FoldedLine({ folded, onOpen, fullId }: { folded: Extract<Folded, { kind: 'agent' }>; onOpen: () => void; fullId: (id: string) => string | undefined }) {
   const translate = useMessages();
-  if (folded.kind === 'schedule') return <SchedulePill title={scheduleTitle(folded.title)} gist={folded.gist} time={noteTime(at)} onOpen={onOpen} />;
   const id = fullId(folded.threadId);
   const name = folded.title || folded.threadId;
   return (

@@ -177,7 +177,8 @@ pub fn added_ms(task: &ProjectTask) -> i64 {
         .unwrap_or(0)
 }
 
-fn changed_ms(task: &ProjectTask) -> i64 {
+/// When it last changed, or when it was added if it never has.
+pub fn changed_ms(task: &ProjectTask) -> i64 {
     task.updated_at
         .as_deref()
         .and_then(parse_ms)

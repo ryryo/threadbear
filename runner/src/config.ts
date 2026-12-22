@@ -248,6 +248,10 @@ export type RunnerJson = {
   // Main checkouts whose main tb land pushes to origin after landing,
   // folding GitHub's in first when it has moved (follow-origin.ts).
   pushAfterLanding?: string[];
+  // Schedules (by id) whose check hears the user's own voice: the words it
+  // says he said count as his for update_tasks' asked (owner-said.ts). His
+  // alone to list: read from the file each time, set by no tool or request.
+  ownerVoiceSchedules?: string[];
   // The ssh host that ./check.sh sends the repo's checks to, so suites and
   // the app's test windows stay off this Mac (scripts/check-remote.sh), or
   // checkHosts, several tried in order, which wins (a check.sh from before
@@ -312,12 +316,6 @@ export type RunnerJson = {
   archivedMediaDays?: number;
   // Features still being tried out, each off unless it says (experiments.ts).
   experiments?: Record<string, boolean>;
-  // Runner screens (experiment runnerScreens, runner-screens.ts): a web
-  // address for a runner's screen, by its name or id, for Settings > Runners.
-  screens?: Record<string, string>;
-  // This Mac's own screen (experiment runnerScreens, screen.ts): the Runners
-  // panel's Screen switch, and the port it's served on (6901 if left out).
-  screen?: { on?: boolean; port?: number };
   // The gateway, when it isn't the `connectors` MCP server in
   // ~/.claude.json; url "" or enabled: false turns the panel's polling off.
   connectors?: { url?: string; enabled?: boolean };
@@ -327,13 +325,17 @@ export type RunnerJson = {
   mailWatch?: MailWatchSettings;
   // Agent Archive through Threadbear (agent-archive.ts): its repo and the machines its sync is pushed to.
   archive?: ArchiveSettings;
-  // The memory vault (experiment memoryVault, memory-vault.ts): renamed
+  // The memory vault (memory-vault.ts): renamed
   // repos, old path to new ({"~/dev/old-name": "~/dev/new-name"}), whose
   // memory under the old name is merged into the new one's.
   memoryVaultAliases?: Record<string, string>;
   // Recipes (recipes.ts): where the user's own recipes
   // and set-up recipes' working files go. Default ~/ThreadbearThreads/recipes.
   recipes?: { folder?: string };
+  // Tasks (task-autofill.ts): alwaysDue: true gives every personal (unfiled)
+  // task saved with its due date on automatic a date, the words' or the
+  // coming weekend, except ideas. Off unless true; Mike's runners set it.
+  tasks?: { alwaysDue?: boolean };
 };
 
 // What defaults.permissionMode may be. Not Plan first: that waits for Mike

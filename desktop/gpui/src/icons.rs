@@ -118,6 +118,8 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
     let lucide = match name {
         "star" => IconName::Star,
         "star.fill" => return Some(Icon::default().data(STAR_FILLED)),
+        // A Tasks badge's colour in its menus, tinted by the menu.
+        "circle.fill" => return Some(Icon::default().data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="black"/></svg>"#)),
         "bear.plus" => return Some(Icon::default().data(BEAR_PLUS)),
         "bubble.left.fill" => return Some(Icon::default().data(BUBBLE_FILLED)),
         "star.slash" => IconName::StarOff,
@@ -173,7 +175,6 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "arrow.turn.down.right" => IconName::CornerDownRight,
         "plus" => IconName::Plus,
         "desktopcomputer" => IconName::Monitor,
-        "display" => IconName::ScreenShare,
         "macmini" => IconName::Server,
         // The symbols a runner can name for itself (`RunnerInfo.icon`).
         "laptopcomputer" => IconName::Laptop,
@@ -245,6 +246,14 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "lock.open" => return Some(Icon::default().data(LOCK_OPEN)),
         "envelope" => return Some(Icon::default().data(ENVELOPE)),
         "cpu" => IconName::Cpu,
+        "checkmark.shield" => IconName::ShieldCheck,
+        "exclamationmark.shield" => IconName::ShieldAlert,
+        "wifi.slash" => IconName::WifiOff,
+        "arrow.down.right.and.arrow.up.left" => IconName::FoldVertical,
+        "eraser" => IconName::Eraser,
+        "plus.bubble" => IconName::MessageSquarePlus,
+        "stop.circle" => IconName::CircleStop,
+        "doc.badge.pencil" => IconName::FilePen,
         // The trust chip over the composer, and the origin badges' marks.
         "lock.shield" | "lock.shield.fill" => IconName::ShieldLock,
         "shippingbox" | "shippingbox.fill" => IconName::Box,

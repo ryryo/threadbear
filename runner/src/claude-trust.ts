@@ -157,10 +157,6 @@ export type ClaudeCommands = {
   // own: project settings stay off (like home) without a Patches card or
   // thread note.
   silent?: true;
-  // Set when something in them runs by itself or sets what runs (hooks, a
-  // status line, a helper, an MCP server, `env`), not only grants: those
-  // load only on Full access (Daybreak 253, runner.sessionOptions).
-  runs?: true;
 };
 
 export type ClaudeOptions = {
@@ -281,9 +277,6 @@ function commandsOf(cwd: string, home: string, opts: ClaudeOptions, findMarkdown
   // folder's Claude settings again for nothing.)
   const hash = sha256(['threadbear-claude-1', stableJson(parts), ...lines].join('\n'));
   const words = grants ? grantWords(parts) : [];
-  // An agent's, skill's or command's are under `frontmatter`.
-  const keysOf = (p: Record<string, unknown>) => Object.keys(isObject(p.frontmatter) ? p.frontmatter : p);
-  const runs = Object.values(parts).some((p) => !isObject(p) || keysOf(p).some((k) => !GRANT_PARTS.has(k.toLowerCase().replace(/[-_]/g, ''))));
   return {
     files,
     named: follow.files.map((f) => shown(f, real, dir)),
@@ -292,13 +285,8 @@ function commandsOf(cwd: string, home: string, opts: ClaudeOptions, findMarkdown
     read: shas,
     ...(words.length ? { grants: words } : {}),
     ...(incomplete ? { incomplete } : {}),
-    ...(runs ? { runs: true as const } : {}),
   };
 }
-
-// The parts of a settings or agent file that only let tools run unasked
-// (the rest runs something, or sets what runs: ClaudeCommands.runs).
-const GRANT_PARTS = new Set(['permissions', 'sandbox', ...FRONTMATTER_GRANTS]);
 
 // The folder's project and local settings merged, keeping only what can't
 // run anything or widen access (UNTRUSTED_KEEP, and the narrowing parts of

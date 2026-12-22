@@ -4,7 +4,7 @@ import { startedByFlags } from './started-by-flags.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig, runnerUrl, RunnerJsonError } from './config.ts';
+import { loadConfig, peekRunnerJson, runnerUrl, RunnerJsonError } from './config.ts';
 import { connectTb, onDisk, ownerOnly } from './tb-connect.ts';
 import { RpcClientError, RunnerClient } from './client.ts';
 import { poolLine, sameEmailWarnings } from './pools.ts';
@@ -19,10 +19,11 @@ import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
 import { findWorktreePatch, isInside } from './patches.ts';
 import { patchCheckCommand } from './patch-check.ts';
 import { TRUST_ALL } from './patch-trust.ts';
-import { checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
+import { checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
+import { refreshMainHooks } from './main-hooks.ts';
 import { gateCacheDir, gh } from './land-gate.ts';
 import { sayRedOnLanding, sendParams, watchRed, type FixThreads } from './red-watch.ts';
 import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-detach.ts';
@@ -30,6 +31,7 @@ import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
 import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-limits.ts';
+import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
 import { untrustedGit } from './safe-git.ts';
@@ -88,6 +90,9 @@ const OPTIONS = {
   last: { type: 'string' },
   tools: { type: 'boolean' },
   out: { type: 'string' },
+  // tb archive build
+  period: { type: 'string' },
+  keep: { type: 'string' },
   now: { type: 'boolean' },
   force: { type: 'boolean' },
   resume: { type: 'string' },
@@ -135,6 +140,10 @@ const HELP = `tb: talk to the Threadbear runner
   tb snooze <threadId> <ISO time or 30m, 2h, 1d, or restart>
   tb archive <threadId>      tb unarchive <threadId> [--wrong-hide]
   tb archive limits [<size>|default]  the archive's text limit in Convex (the main Mac's to set, e.g. 10G)
+  tb archive build [--period <date>] [--keep <dir>]
+                                  a trial build of the archive's index segments (every period with a change, or
+                                  the one holding the date): sizes and timings, never the text. Nothing is
+                                  uploaded; --keep keeps the files in that folder
   tb move <threadId> <folder>
   tb move <threadId> --to <runner> [--cwd DIR] [--account ID] [--preview]
                                   moves the thread whole to another of your machines
@@ -237,7 +246,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   approve: [],
   answer: [],
   snooze: [],
-  archive: [],
+  archive: ['period', 'keep'],
   unarchive: ['wrong-hide'],
   move: ['to', 'cwd', 'account', 'preview', 'json'],
   delete: [],
@@ -620,6 +629,8 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
       await sayRedOnLanding(root, files, (line) => console.log(line), gh, dir ? { dir } : undefined, saidRed);
       return undefined;
     },
+    // No check host: the check runs here, one landing at a time.
+    checkHere: !checkHostSet(process.env, peekRunnerJson(cfg.home)),
     // Main goes to GitHub once it has landed, on the owner's Mac only.
     push: !dryRun && pushAfterLanding(cfg.home, target.mainCheckout),
     // Stopped while it waits, it says it's out of the line, then exits.
@@ -635,6 +646,11 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
   if (before && after && after !== before) {
     await refreshMainInstalls(target.mainCheckout, { onlyLinked: true, home: cfg.home, log: (line) => console.log(line) }).catch((e: unknown) => {
       console.log(`Landed, but the main checkout's node_modules couldn't be brought up to its lock: ${(e as Error).message}`);
+    });
+    // And the repo's shared git hooks to main's copies (main-hooks.ts), so
+    // a landed hook change is in place now, not at the next setup.
+    await refreshMainHooks(target.mainCheckout, { log: (line) => console.log(line) }).catch((e: unknown) => {
+      console.log(`Landed, but the repo's git hooks couldn't be brought up to main's: ${(e as Error).message}`);
     });
   }
   return code;
@@ -879,6 +895,15 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         console.log(formatArchiveLimits(r.limits));
         return 0;
       }
+      if (cmd === 'archive' && args[0] === 'build') {
+        const at = typeof f.period === 'string' ? Date.parse(f.period) : undefined;
+        if (args[1] !== undefined || (at !== undefined && !Number.isFinite(at))) throw new Error('usage: tb archive build [--period <date, e.g. 2026-11-03>] [--keep <dir>]');
+        const keep = typeof f.keep === 'string' ? path.resolve(f.keep) : undefined;
+        const r = await client.call<{ build: BuildResult }>('archive.build', { ...(at !== undefined ? { at } : {}), ...(keep ? { keep } : {}) });
+        console.log(formatBuild(r.build));
+        return buildExit(r.build);
+      }
+      if ((f.period !== undefined || f.keep !== undefined) && cmd === 'archive') throw new Error('--period and --keep go with tb archive build');
       const id = await resolveId(client, args[0]);
       if (cmd === 'archive') notSelf(id, STOPS_SELF);
       // Run from a thread (its agent), it's the agent archiving or bringing

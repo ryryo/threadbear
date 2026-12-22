@@ -23,18 +23,31 @@ extension PhoneMessage {
         } else {
             text
         }
-        let found = "Its check found this:"
-        if let at = body.range(of: found, options: .backwards) {
-            if let line = FoldedMessage.firstLine(FoldedMessage.words(String(body[at.upperBound...]))) {
-                return FoldedMessage.clip(FoldedMessage.foundWords(line))
-            }
-            return FoldedMessage.firstSentence(String(body[..<at.lowerBound]))
+        if let at = body.range(of: FoldedMessage.found, options: .backwards) {
+            return FoldedMessage.checkFound(String(body[at.upperBound...]))
+                ?? FoldedMessage.firstSentence(String(body[..<at.lowerBound]))
         }
         return FoldedMessage.firstSentence(body)
+    }
+
+    /// What a schedule's check found, when it found something: the first
+    /// line after "Its check found this:", clipped as the gist is (the
+    /// Mac's `UserMessage::check_found`).
+    public var checkFound: String? {
+        guard isFromSchedule, let body = ScheduledHeader(text)?.body,
+              let at = body.range(of: FoldedMessage.found, options: .backwards) else { return nil }
+        return FoldedMessage.checkFound(String(body[at.upperBound...]))
     }
 }
 
 public enum FoldedMessage {
+    static let found = "Its check found this:"
+
+    /// The first line of words in what follows "Its check found this:".
+    static func checkFound(_ after: String) -> String? {
+        firstLine(words(after)).map { clip(foundWords($0)) }
+    }
+
     /// The message the thread started with, once the transcript reaches back
     /// that far: a schedule's or another thread's message there sets the
     /// thread up, so it stays open where later ones fold

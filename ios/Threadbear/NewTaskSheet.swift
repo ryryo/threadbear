@@ -7,7 +7,7 @@ import ThreadbearKit
 // in from the words after the save (`phone:createTask`'s `autoFields`,
 // backend API 153). Picking anything in a chip's menu, even "No priority",
 // makes it yours; its menu's Automatic hands it back. From New in the Inbox's
-// bar and the Tasks sheet. The save goes straight to Convex, so a sleeping Mac
+// bar and the Tasks page. The save goes straight to Convex, so a sleeping Mac
 // still gets it.
 
 struct NewTaskSheet: View {

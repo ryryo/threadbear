@@ -39,6 +39,19 @@ Feature: The rails down the window's edges
     When I click "Updates" at the foot of the activity bar
     Then the Updates panel is closed
 
+  # Mike asked to choose which buttons show, and when, on 19 Dec 2026, and
+  # picked a small right-click menu per button plus one Edit left bar
+  # popover of switches (B of three). Threads and Settings always show, and
+  # their right-click opens the popover straight away.
+  @rail.activity
+  Scenario: A button's right-click hides it, and Edit left bar brings it back
+    When I right-click "Recipes" in the activity bar
+    And I choose "Hide" in the menu
+    Then the activity bar has no "Recipes" button
+    When I right-click "Threads" in the activity bar
+    And I press the control "Always show Recipes"
+    Then the activity bar has a "Recipes" button
+
   # Connectors and Runners were buttons here until 11 Dec 2026: Mike rarely
   # opened them, so they are sections of Settings.
   @rail.activity

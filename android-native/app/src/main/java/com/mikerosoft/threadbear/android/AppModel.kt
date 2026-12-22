@@ -1246,7 +1246,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
             is ThreadChange.Star -> Triple(CommandKey.Star(threadId), if (change.on) "on" else "off", if (change.on) "star" else "unstar")
             ThreadChange.Wake -> Triple(CommandKey.Wake(threadId), null, "wake")
             ThreadChange.MarkSeen -> Triple(CommandKey.MarkSeen(threadId), null, "mark as read")
-            ThreadChange.Unarchive -> Triple(CommandKey.Unarchive(threadId), null, "bring back")
+            ThreadChange.Unarchive, is ThreadChange.UnarchiveWithVerdict -> Triple(CommandKey.Unarchive(threadId), null, "bring back")
         }
         val b = _backend.value ?: return
         // Brought back: an archive of it from here that's done but not yet let go mustn't hide it.

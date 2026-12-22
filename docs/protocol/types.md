@@ -749,39 +749,6 @@ type RunnerInfo = {
   release?: string      // the release it runs (release.ts), when it runs one
   startedAt?: string    // when that runner process started
   draining?: boolean    // an old release finishing its threads in a handover
-  screenUrl?: string    // experiment runnerScreens: a web address for its
-                        // screen (a Voxl stream, say) from the answering
-                        // runner's runner.json `screens`, by name or id.
-                        // Only https, or http on loopback, and without its
-                        // query or fragment (a sign-in like `?token=` stays
-                        // out of a list any thread may read): screen.open
-                        // gives the app the whole address. Wins over `screen`
-                        // when both are there
-  screen?: RunnerScreen // experiment runnerScreens: the screen Threadbear
-                        // sets up on that Mac (runner/src/screen.ts). Only
-                        // while the answering runner has the experiment
-                        // on, and only for a runner that can have one (a
-                        // Mac, on a runner and backend new enough, API 132)
-}
-
-// A runner's own screen (experiment runnerScreens): Voxl on that Mac behind
-// `tailscale serve`, set up by runner/src/screen.ts.
-type RunnerScreen = {
-  state: "off" | "starting" | "needs-permission" | "on" | "failed"
-  // What macOS hasn't allowed yet. "screen" (Screen Recording) makes the
-  // state needs-permission; "input" (Accessibility) alone leaves it "on",
-  // view only: clicks and keys are ignored.
-  needs?: ("screen" | "input")[]
-  message?: string      // failed: why, one short sentence
-  host?: string         // its tailnet name (MagicDNS, no trailing dot), once
-                        // known: where the screen is, and what screen.approve's
-                        // thread reaches over VNC and ssh. Another runner's
-                        // is used only when the main Mac's own Tailscale
-                        // lists it as a peer
-  port?: number         // the port it's served on there, once known (from a
-                        // backend of API 133; 6901 when left out). A changed
-                        // screen.port in runner.json takes effect at the next
-                        // off and on
 }
 
 // The runner's settings, as the Settings window shows them. Everything here

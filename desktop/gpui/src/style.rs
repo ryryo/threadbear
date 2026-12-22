@@ -5,6 +5,7 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use threadbear_core::task_views::BadgeColor;
 
 // The window's zoom (TextZoom in Theme.swift): ⌘= and ⌘- scale everything
 // together, like a browser's zoom. Every point size in the window goes through
@@ -1358,6 +1359,30 @@ pub fn needs_you_text(cx: &App) -> Hsla {
     pick(cx, srgb(1., 0.62, 0.04, 1.), srgb(0.7, 0.33, 0., 1.))
 }
 
+/// The blue Tasks badge's, NSColor.systemBlue: fixed, never the accent
+/// (which can be any colour, red or orange included).
+pub fn badge_blue(cx: &App) -> Hsla {
+    pick(cx, rgb_hsla(0x0a84ff), rgb_hsla(0x007aff))
+}
+
+/// A Tasks badge's fill: red and amber as a task row's overdue and due today, and
+/// a fixed blue, not the accent.
+pub fn badge_fill(color: BadgeColor, cx: &App) -> Hsla {
+    match color {
+        BadgeColor::Red => failed_text(cx),
+        BadgeColor::Amber => needs_you_text(cx),
+        BadgeColor::Blue => badge_blue(cx),
+    }
+}
+
+/// The count's colour on that fill.
+pub fn badge_ink(color: BadgeColor) -> Hsla {
+    match color {
+        BadgeColor::Amber => gpui_kit::black(),
+        BadgeColor::Red | BadgeColor::Blue => gpui_kit::white(),
+    }
+}
+
 /// `Theme.errorBackground`: behind a failed turn's message.
 pub fn error_background(cx: &App) -> Hsla {
     pick(cx, srgb(0.7, 0.2, 0.2, 0.18), srgb(1., 0.94, 0.94, 1.))
@@ -1407,17 +1432,25 @@ pub fn note_tint(kind: threadbear_core::reducer::NoteKind, warning: bool, cx: &A
     match kind {
         K::Hibernate | K::Schedule => pick(cx, rgb_hsla(0xa594ff), rgb_hsla(0x6b5bd6)),
         K::Wake => pick(cx, rgb_hsla(0xffd04d), rgb_hsla(0xa57c00)),
-        K::Inbox => pick(cx, rgb_hsla(0x64b5ff), rgb_hsla(0x1f6fd1)),
+        K::Inbox | K::Message => pick(cx, rgb_hsla(0x64b5ff), rgb_hsla(0x1f6fd1)),
         K::Login => pick(cx, rgb_hsla(0x30d158), rgb_hsla(0x248a3d)),
         K::Folder | K::Worktree => pick(cx, rgb_hsla(0x4cc9f0), rgb_hsla(0x0b7fa3)),
         K::Patch => pick(cx, rgb_hsla(0x63e6be), rgb_hsla(0x0f8a6b)),
         K::Review => pick(cx, rgb_hsla(0x8fb3ff), rgb_hsla(0x3d5fc4)),
         K::Model => pick(cx, rgb_hsla(0xff6fb5), rgb_hsla(0xc2307a)),
-        K::Outside => pick(cx, rgb_hsla(0xffa36c), rgb_hsla(0xb35a1f)),
+        K::Outside | K::Lifted => pick(cx, rgb_hsla(0xffa36c), rgb_hsla(0xb35a1f)),
         K::Network => pick(cx, rgb_hsla(0xffb340), rgb_hsla(0xb06d00)),
-        K::Later | K::Archive | K::Session | K::Saved | K::Other => {
-            pick(cx, rgb_hsla(0xa1a1a6), rgb_hsla(0x6e6e73))
-        }
+        K::Later
+        | K::Archive
+        | K::Session
+        | K::Compact
+        | K::Resume
+        | K::Clear
+        | K::NewSession
+        | K::Stopped
+        | K::Instructions
+        | K::Saved
+        | K::Other => pick(cx, rgb_hsla(0xa1a1a6), rgb_hsla(0x6e6e73)),
     }
 }
 

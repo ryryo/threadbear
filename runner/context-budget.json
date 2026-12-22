@@ -1,13 +1,13 @@
 {
   "claude": {
     "instructions": 3895,
-    "tools": 42248,
-    "total": 46143
+    "tools": 44728,
+    "total": 48623
   },
   "codex": {
     "instructions": 2267,
-    "tools": 42353,
-    "total": 44620
+    "tools": 44833,
+    "total": 47100
   },
   "worktreeInstructions": 654,
   "perTool": {
@@ -17,7 +17,7 @@
     "create_thread": 2636,
     "delete_schedule": 267,
     "delete_thread": 445,
-    "end_turn": 10602,
+    "end_turn": 10920,
     "interrupt_thread": 335,
     "join_project": 524,
     "leave_project": 460,
@@ -27,8 +27,10 @@
     "list_threads": 734,
     "move_thread": 1544,
     "pin": 1120,
+    "propose_rule": 745,
     "read_project": 379,
     "read_thread": 520,
+    "remember": 1263,
     "schedule_message": 3654,
     "send_message": 677,
     "show_options": 3692,
@@ -36,7 +38,7 @@
     "unpin": 300,
     "update_project": 2813,
     "update_schedule": 1756,
-    "update_thread": 1720,
+    "update_thread": 1874,
     "wait_for_app_restart": 764
   }
 }

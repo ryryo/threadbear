@@ -542,6 +542,14 @@ export function reviewPicker(runner: Runner, rec: ThreadRecord, exclude: string[
   };
 }
 
+// Whether a thread's folder is kept for one pool's logins (as a Convex
+// folder is for the Convex logins): what is in it then stays on them
+// (council.ts's fresh-eyes call, which would go to another pool's login).
+export function keptForPool(runner: Runner, rec: ThreadRecord): boolean {
+  const pools = runner.pools();
+  return Boolean(poolForFolder(pools, rec.cwd) ?? (rec.poolId ? pools.find((p) => p.id === rec.poolId && p.folders?.length) : undefined));
+}
+
 // A reviewer billed for every token it reads (OpenCode: Mike's Zen balance,
 // or the Gemini API key Convex pays for) rather than a subscription's week.
 // An agent sends all it has read again on every step, so a review that

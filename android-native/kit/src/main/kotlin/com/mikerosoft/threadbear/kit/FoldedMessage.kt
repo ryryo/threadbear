@@ -58,13 +58,25 @@ object FoldedMessage {
     fun gist(m: PhoneMessage): String {
         val body = (if (m.isFromSchedule) ScheduledHeader.parse(m.text)?.body else m.agentHeader?.body) ?: m.text
         val at = body.lastIndexOf(FOUND)
-        if (at >= 0) {
-            val line = firstLine(markdownWords(body.substring(at + FOUND.length)))?.let(::firstField)
-            if (!line.isNullOrEmpty()) return clip(line)
-            return firstSentence(body.substring(0, at))
-        }
+        if (at >= 0) return found(body.substring(at)) ?: firstSentence(body.substring(0, at))
         return firstSentence(body)
     }
+
+    /**
+     * What a schedule's check found, when it found something: the first
+     * line after "Its check found this:", cut as the gist is (the Mac's
+     * `check_found`). The pill says it in place of the schedule's name.
+     */
+    fun checkFound(m: PhoneMessage): String? {
+        if (!m.isFromSchedule) return null
+        val body = ScheduledHeader.parse(m.text)?.body ?: m.text
+        val at = body.lastIndexOf(FOUND)
+        return if (at >= 0) found(body.substring(at)) else null
+    }
+
+    /** The first line of words after [FOUND], which `from` starts with. */
+    private fun found(from: String): String? =
+        firstLine(markdownWords(from.substring(FOUND.length)))?.let(::firstField)?.ifEmpty { null }?.let(::clip)
 
     /**
      * The seq of the message the thread started with, once the transcript

@@ -145,7 +145,9 @@ fun MessageView(m: PhoneMessage, pinned: List<MessageImage> = emptyList()) {
 @Composable
 fun LoginNoteView(m: PhoneMessage) {
     val view = remember(m) { NoteView.of(m) }
-    NoteLine(view, m.at, "note-${m.seq}")
+    val actions = LocalNoteActions.current
+    val buttons = actions?.buttons?.invoke(m, view).orEmpty()
+    NoteLine(view, m.at, "note-${m.seq}", buttons = buttons, press = { actions?.press?.invoke(it) })
 }
 
 /**
@@ -422,6 +424,8 @@ private fun UserMessageView(m: PhoneMessage) {
     val schedule = m.scheduledCard
     val header = m.agentHeader
     when {
+        // A schedule's is a note's pill and box, open or not.
+        folds && m.isFromSchedule -> ScheduledMessagePill(m)
         folds && !open -> FoldedMessageLine(m) { open = true }
         schedule != null -> ScheduledMessageCard(schedule.first, schedule.second, m.seq, fold)
         header != null -> AgentMessageCard(header, m.seq, fold)
@@ -430,23 +434,32 @@ private fun UserMessageView(m: PhoneMessage) {
 }
 
 /**
- * A schedule's or another thread's message folded to one line, as the Mac
- * draws it (rows/folded_message.rs). A schedule's is a calendar pill on its
- * line, like a note's: the schedule's name, the gist (what its check found,
- * or the first sentence) and the time. Another thread's is that thread's
- * chip, the gist and a chevron; its name keeps its width up to 40% of the line.
+ * A schedule's message to the thread: a blue "Scheduled message" pill on its
+ * line that opens into a note's box, the message in it as a reply's words
+ * and the schedule and when it runs under that (the Mac's
+ * `schedule_message_pill`). Mike picked option A of review 8e97aa7f on 19
+ * Dec 2026: the old calendar pill read like a change to the thread, and
+ * opened into the old message card. An older runner's with no header line
+ * has no name, so it says Untitled over its whole text.
+ */
+@Composable
+private fun ScheduledMessagePill(m: PhoneMessage) {
+    val header = remember(m.text) { ScheduledHeader.parse(m.text) }
+    val view = remember(m.text) { NoteView.schedule(header?.title.orEmpty(), header?.whenText.orEmpty(), FoldedMessage.checkFound(m)) }
+    val words = (header?.body ?: m.text).trim()
+    NoteLine(view, m.at, "schedule-${m.seq}", body = if (words.isEmpty()) null else ({ MarkdownText(words, Modifier.fillMaxWidth(), seq = m.seq) }))
+}
+
+/**
+ * Another thread's message folded to one line, as the Mac draws it
+ * (rows/folded_message.rs): that thread's chip, the gist (its first
+ * sentence) and a chevron; its name keeps its width up to 40% of the line.
  */
 @Composable
 private fun FoldedMessageLine(m: PhoneMessage, open: () -> Unit) {
     val signals = LocalSignals.current
     val gist = remember(m.text) { FoldedMessage.gist(m) }
-    val header = m.agentHeader
-    if (m.isFromSchedule || header == null) {
-        // An older runner's with no header line has no name: it says Scheduled.
-        val view = remember(m.text, gist) { NoteView.schedule(ScheduledHeader.parse(m.text)?.title ?: "Scheduled", gist) }
-        NoteLine(view, m.at, "schedule-${m.seq}", openMessage = open)
-        return
-    }
+    val header = m.agentHeader ?: return
     val style = MaterialTheme.typography.bodyMedium
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val most = maxWidth * 0.4f

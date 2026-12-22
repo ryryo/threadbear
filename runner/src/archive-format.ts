@@ -360,3 +360,13 @@ export function inflateRaw(src: Uint8Array, maxOut = MAX_TEXT_BYTES): Uint8Array
     if (last) return out.subarray(0, n);
   }
 }
+
+/**
+ * The first seq of a thread this runner may send or build from: a thread
+ * moved here starts at its move-in note (`moved_in`, -1 for none); what
+ * came before was the other runner's to scrub and upload (the upload's
+ * firstToSend and the build both go by this).
+ */
+export function firstOwnSeq(movedIn: number): number {
+  return Math.max(0, movedIn);
+}

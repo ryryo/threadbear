@@ -1,5 +1,5 @@
 // The # menu shares arrow navigation and selection between tasks and threads.
-// Tab confirms a task number. Return still sends a plain number as typed.
+// Return or Tab puts the highlighted one in; Esc then Return sends a plain #27.
 use crate::composer::Composer;
 use crate::style::{self, size};
 use crate::tips::Tip as _;
@@ -157,17 +157,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((typed, found)) = self.thread_picker_open(cx) else {
+        let Some((_, found)) = self.thread_picker_open(cx) else {
             return false;
         };
-        if matches!(key, PaletteKey::Enter)
-            && self.thread_picker.selected.is_none()
-            && !typed.query.is_empty()
-            && typed.query.bytes().all(|b| b.is_ascii_digit())
-            && found[0].status.is_some()
-        {
-            return false;
-        }
         let text = self.input.read(cx).value().to_string();
         if let Some(thread) = mentions::handle_key(key, &found, &mut self.thread_picker, &text) {
             self.pick_reference(&thread, window, cx);
@@ -276,7 +268,7 @@ impl Composer {
         );
         let text = if on { style::on_accent_text(cx) } else { fg };
         let tip: SharedString = if thread.status.is_some() {
-            format!("Insert task {title} (Tab)").into()
+            format!("Insert task {title} (Return)").into()
         } else {
             format!("Put a link to \"{title}\" in the message (Return)").into()
         };
@@ -333,16 +325,6 @@ impl Composer {
                             .child(place),
                     ),
             )
-            .when(on && thread.status.is_some(), |row| {
-                row.child(
-                    div()
-                        .text_size(px(12.))
-                        .px(px(5.))
-                        .rounded(px(4.))
-                        .bg(style::hover_fill(cx))
-                        .child("Tab"),
-                )
-            })
     }
 
     /// `dump`'s # picker, while it's open.

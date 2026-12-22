@@ -50,14 +50,21 @@ shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
 shot notes -ThreadbearNotes -ThreadbearOpen notes
 shot notes-open -ThreadbearNotes -ThreadbearOpen notes -ThreadbearNotesOpen
+shot notes-wake -ThreadbearNotes -ThreadbearOpen nap -ThreadbearNotesOpen
 shot done-tasks -ThreadbearOpen a4
 shot save-task-row -ThreadbearOpen a4 -ThreadbearTaskWorkspace
 shot save-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSaveTask
 shot saved-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSavedTask
 shot project -ThreadbearProject p_garden
-shot tasks -ThreadbearTasks
+shot tasks -ThreadbearTasks -ThreadbearTasksLayout list
+shot tasks-board -ThreadbearTasks -ThreadbearTasksLayout board
+shot tasks-month -ThreadbearTasks -ThreadbearTasksLayout month
+shot tasks-month-undated -ThreadbearTasks -ThreadbearTasksLayout month -ThreadbearTasksUndated
+shot task-open -ThreadbearTasks -ThreadbearTasksLayout list -ThreadbearTaskOpen t_work3
+shot task-due -ThreadbearTasks -ThreadbearTasksLayout list -ThreadbearTaskDue t_work1
 shot new-task -ThreadbearTaskWorkspace -ThreadbearNewTask -ThreadbearNewTaskText "Get the bike brakes fixed this weekend, they're rubbing on the back wheel. Pretty urgent"
-shot tasks-grouped -ThreadbearTasks -taskGroup status -taskShowClosed YES
+shot tasks-grouped -ThreadbearTasks -ThreadbearTasksLayout list -taskGroup status -taskShowClosed YES
+shot tasks-views -ThreadbearTasks -ThreadbearTaskViews -ThreadbearTasksLayout list -ThreadbearTasksFilter view:v_garden
 shot december -ThreadbearOpen a5 -ThreadbearBearDate 2026-12-24T12:00
 shot dictating -ThreadbearOpen a3 -ThreadbearDictating
 shot typing-out -ThreadbearOpen a3 -ThreadbearTypingOut

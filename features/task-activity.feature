@@ -30,8 +30,9 @@ Feature: Task activity inside a thread
     Then the thread has 1 task control named "Open #6 Compare SQLite and plain files · To do"
     When I press the control "Open #6 Compare SQLite and plain files · To do"
     Then the thread has 1 task control named "Close task details (Esc)"
-    When I comment "Keep the files readable" in the task drawer
-    Then the comparison task has one comment from me saying "Keep the files readable"
+    # Return posts, as in the message box; Shift-Return starts a new line.
+    When I comment "Keep the files" then "readable" on a new line in the task drawer, posting with Return
+    Then the comparison task has one comment from me saying "Keep the files" then "readable" on a new line
     # Creation, a minor edit, two status changes, and the reopen with the
     # comment written with it, as one entry.
     And the task drawer has 5 timeline entries linking to their thread
@@ -101,10 +102,35 @@ Feature: Task activity inside a thread
     And the thread picker lists "Make uploads resume after a crash"
 
   @composer.threadpicker @task-workspace
-  Scenario: Return sends a typed number without accepting a suggestion
+  Scenario: Return puts in the highlighted task instead of sending
+    When I open the thread "Compare SQLite and plain files for the runner"
+    Then the thread has 1 task control named "Open #6 Compare SQLite and plain files · To do"
+    When I type "see #6" in the composer
+    Then the thread picker's pick is "#6  Compare SQLite and plain files"
+    When I press Return
+    Then the thread picker is closed
+    And the composer says "see [#6 Compare SQLite and plain files](task:t_demo0006) "
+
+  @composer.threadpicker @task-workspace
+  Scenario: The arrows move the highlight and Return takes the one they land on
+    When I open the thread "Compare SQLite and plain files for the runner"
+    Then the thread has 1 task control named "Open #6 Compare SQLite and plain files · To do"
+    When I type "see #upload" in the composer
+    Then the thread picker's pick is "#2  Make uploads resume after a crash"
+    When I press the down arrow
+    Then the thread picker's pick isn't "#2  Make uploads resume after a crash"
+    When I press the up arrow
+    Then the thread picker's pick is "#2  Make uploads resume after a crash"
+    When I press Return
+    Then the composer's chips are "task: #2 Make uploads resume after a crash"
+
+  @composer.threadpicker @task-workspace
+  Scenario: Esc then Return sends a plain number
     When I open the thread "Compare SQLite and plain files for the runner"
     Then the thread has 1 task control named "Open #6 Compare SQLite and plain files · To do"
     When I type "see #6" in the composer
     Then the thread picker lists "#6  Compare SQLite and plain files"
+    When I press Escape
+    Then the thread picker is closed
     When I press Return
     Then the transcript shows my message "see #6"

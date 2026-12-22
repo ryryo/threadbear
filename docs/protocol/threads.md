@@ -225,9 +225,10 @@ was typed, and the runner decides (`runner/src/slash-commands.ts`):
   choices.
 - **`/council <question>`, both providers, while the `council` experiment
   is on** (off, the name goes to the CLI like any other). The runner
-  starts a council from the thread (below, "A council"). `/council stop`
-  ends one, and `/council` alone gets a `system.note` saying how to use
-  it.
+  starts a council from the thread (below, "A council"). `/council
+  finish` has its chair decide on what there is, `/council stop` ends
+  one with no answer, and `/council` alone gets a `system.note` saying
+  how to use it.
 - **Claude.** Everything else goes to the CLI as typed, which runs its own
   commands and skills and answers the ones it can't ("isn't available in
   this environment"). `/help`, `/rewind`, `/resume`, `/login`, `/logout`,
@@ -249,6 +250,10 @@ no needs). Settings it changes don't get "applies from the next turn". A
 command sent during a turn waits in the queue rather than steering into
 it, and nothing goes in front of its text (the phone's line, project news
 wait for the next message).
+
+A picker that offers commands partway through a message offers only
+what does something there: skills the agent can run when it reads one
+named, and `/council` (the agent reads it and calls `ask_council`).
 
 `threads.commands` lists what the picker shows: Threadbear's (`/model`,
 `/effort`, `/council` while its experiment is on, and Codex's mapped ones), then the CLI's for the thread's login
@@ -296,40 +301,144 @@ looks for the file: `skills/<name>/SKILL.md`, then `commands/<name>.md`
 `/council <question>` (experiment `council`, docs/council-plan.md "What is
 built") is a command the runner answers, whose turn stays open for the
 few seconds it takes to copy the thread's folder for each seat: a
-`system.note` "Council · starting", then one naming who sits ("Council ·
-round 1: ..."), then `turn.completed`. Nothing goes to the thread's own
-agent.
+`system.note` "Council · starting", then one naming who sits and saying a
+message written meanwhile goes to them as a fact ("Council · round 1:
+Claude, Codex and Gemini are working on it alone, ..."), then
+`turn.completed`. Nothing goes to the thread's own agent.
 
-- **The seats and the chair are threads.** Each is an ordinary thread
-  with `startedBy: { kind: 'thread', label: 'Council', threadId: <the
-  asking thread> }`, titled `Council · seat A · <lab>` or `Council ·
-  chair`, so a client lists them under the thread that asked as it does
-  any thread another started. A seat's folder is its own copy of the
-  asking thread's folder (`<data dir>/folder-copies/<id>`); the chair's is
-  the asking thread's.
+- **Everyone working is a thread.** Each is an ordinary thread with
+  `startedBy: { kind: 'thread', label: 'Council', threadId: <the asking
+  thread> }`, so a client lists them under the thread that asked as it
+  does any thread another started. Their titles are `Council · seat A ·
+  <lab>`, `Council · chair · the measurement` (the chair session that
+  picks what to measure), `Council · Evidence 1 · run by seat A` (the
+  thread that runs a measurement) and `Council · chair`. A seat's folder
+  is its own copy of the asking thread's folder (`<data
+  dir>/folder-copies/<id>`), a measurement's thread has a fresh copy,
+  and both chairs' is the asking thread's. A seat's thread takes more
+  than one message: the script it is asked to write and each attack
+  round arrive as `user.message`s with `origin: 'runner'`.
 - **The asking thread waits under Running.** It is snoozed with one
-  `waitingOn` entry per working seat (then one for the chair), each
+  `waitingOn` entry per thread the current stage is waiting for, each
   marked `council: true`, so `waitState` is `onThreads`. Unlike other
-  waits, a seat finishing wakes nobody: the runner reads the seats'
-  replies itself. A `system.note` says when the chair starts ("Council ·
-  the chair is deciding: ...").
-- **The answer is a turn the runner writes.** When the council ends, the
-  thread gets `user.message` with `origin: 'runner'` and `wakeReason: 'The
-  council answered'` (text "The council has answered.", "The council ran
-  short." or "The council gave no answer."), then `turn.started`, one
-  `assistant.text` with `final: true` holding the answer as markdown (it
+  waits, one of them finishing wakes nobody: the runner reads the
+  replies itself. No note opens each stage (until 20 Dec 2026 one did):
+  the summary's `council` says where it is (below).
+- **A message from the user meanwhile is a fact.** Until the chair is
+  deciding, `threads.send` to the asking thread is answered by the
+  runner: `user.message`, `turn.started`, a `system.note` ("Council ·
+  round 1: your message is a fact for the council, ..."), and
+  `turn.completed`. No CLI turn runs, the thread goes back to its wait,
+  and the text reaches the seats in their next round's message. Once
+  the chair is deciding, a message starts an ordinary turn there with a
+  `system.note` that the council is still going, and the answer's turn
+  follows whatever the thread is doing when it arrives.
+- **The answer is two turns the runner writes, the second with a card
+  of its own.** When the council got as far as an answer, the thread
+  first gets `user.message` with `origin: 'runner'` and `wakeReason:
+  "The council's work"`, then `turn.started`, one `assistant.text`
+  (`final: true`) and `turn.completed`. That text opens `### What the
+  council did` and holds the long part: each measurement's pass mark
+  and output in a fenced block under `**Evidence N**`, the fresh-eyes
+  note, and what wasn't done. Straight after it, and alone for a
+  council that gave no answer, comes `user.message` with `origin:
+  'runner'` and `wakeReason: 'The council answered'`, whose text is the
+  run in one line ("Council worked for 9 minutes: 2 models, 2 rounds, 1
+  measurement.", or "The council gave no answer."), then `turn.started`
+  and one `assistant.text` with `final: true` and `summary: true`. It
   opens `## Council's answer`, `## The council ran short` or `## The
-  council gave no answer`, and links each seat's thread as
-  `thread:<id>`), and `turn.completed` (outcome `completed`). No CLI turn
-  runs. The thread is marked unread. A client that shows a wake reason
-  for a runner's message needs nothing new.
+  council gave no answer`, then the one line again, who sat under each
+  letter and each thread as `thread:<id>`. Being the summary of a turn
+  the runner started, it is the one reply of the stretch back to the
+  user's `/council` (needs-you.md, "The summary"): a client that folds
+  finished work shows it and the card, with the first turn, the runner's
+  two messages and the stage notes inside the line of work above them. A
+  split into two texts of one turn showed both as the reply, the long
+  one over the decision (19 Dec 2026). Last, `turn.completed` (outcome `completed`, and `durationMs` the
+  council's whole run, so a client's "Worked for 9m" over the answer is its time) with
+  `needs: 'you'` and one ask, as an agent's `end_turn` gives: "What
+  should this thread do with the council's answer?" with the options
+  "Write the plan" and "Test the disputed point" and a note for each.
+  An answer to it is an ordinary message to the thread's agent, which is
+  handed the council's answer with it (and what each button asks of it).
+  The ask has no options when the agent can't be told (a seat had less
+  access than the thread has now) or the council gave no answer, and
+  only "Write the plan" when it ran short. No CLI turn runs. A client
+  that draws an agent's card and a runner's wake reason needs nothing new.
+- **A stage bar while it runs.** The asking thread's summary carries
+  `council` from the start until the council ends (and never on an
+  archived thread), on the backend's thread row from API 157 and on a
+  watched remote thread's summary through the relay:
+  `{ stage, startedAt, round?, finishing?, canFinish?, models }`.
+  `stage` is `alone` (round 1), `measuring` (picking a measurement,
+  writing its script and running it), `attacks` (the seats reading each
+  other) or `chair`; a client draws four dots on a line, Alone,
+  Measuring, Attacks and Chair, with that one lit, and lights none for a
+  stage it doesn't know. `startedAt` is ISO: a client counts "16 min so
+  far" itself. `round` is there from round 3, which goes back through
+  Measuring and Attacks. `finishing: true` once Finish now was taken.
+  `canFinish: true` while Finish now would do something (before the
+  chair, not yet taken). `models` is a line per seat, in seat order, and
+  one for the chair (or the session picking the measurement) while it
+  works: `{ name, status, active?, out? }`, `status` the runner's own
+  words ("Grok running Evidence 1", "Codex held its position"),
+  `active: true` while it works, `out: true` for one that dropped out,
+  ran short or gave no reply. The bar has Finish now (while
+  `canFinish`) and Stop, which send `/council finish` and `/council
+  stop` as ordinary messages, as typing them would; a press shows at
+  once (the button off, the bar saying "Finishing early…" or
+  "Stopping…") until the summary shows it took. There are no action
+  chips for these (until 20 Dec 2026 the Mac had `council.finish` and
+  `council.stop`). Mike picked the bar over a live chat of the models
+  and over a note per stage (docs/council-plan.md).
+- **Asked by the thread's own agent.** While the experiment is on, a
+  thread's agent has an `ask_council` tool (`question`, optional `facts`
+  it has checked, and `why` in one line; never its own preferred answer).
+  A council's own threads and a review thread aren't offered it, and it
+  only works during the agent's own turn. It starts the same run in that
+  turn: a `system.note` "Council · starting, asked by this thread's
+  agent: <why>" (or "... agent on its own: <why>"), then the note naming
+  who sits, and the tool's result tells the agent to end its turn. When
+  that turn ends the thread waits as it does after `/council`. The
+  runner reads what the user said last from the thread's events: their
+  latest message and any others of its turn, since the thread's previous
+  "Council · starting" note (or since it began), so a turn the agent's
+  own work started (a move's `then`, a wake-up) still counts the user's
+  request before it. Messages from the agent or another thread
+  (`sentByAgent`), and the runner's and schedules' (`origin`, save a
+  schedule's line in the user's own voice), are never the user's. If one of theirs names a council (the word, `/council`
+  partway through a message, the chip's message below), the council is
+  the user's.
+  Otherwise it is the agent's own, and the runner allows one of those
+  between two of the user's messages (`runner.json` `councilOwnLimit`
+  raises it), refusing the next with words for the agent to pass on.
+  When it ends, the work and the answer arrive as the same two turns,
+  but the answer's turn has no card: a third message follows it,
+  `origin: 'runner'` with `wakeReason: 'The council it asked answered'`,
+  which hands the answer to the agent and starts its turn, and what the
+  thread needs after that is that turn's `end_turn`. If a seat had less
+  access than the thread has by then, the agent isn't woken and the
+  answer ends on the user's card, as after `/council`.
+- **A chip that asks for one.** While a thread waits on the user with a
+  card that has a choice of two or more (and no council runs there, and
+  the card isn't the council's own), its `actions` gain `council.ask`
+  ("Ask the council"), `kind: 'prompt'` with `patch: 'council'`. Its
+  prompt is a message to the thread's agent, in the user's name, asking
+  it to put the open question to the council with `ask_council`.
+- **Finishing early.** `/council finish` is answered by the runner with
+  a `system.note` ("Council · finishing early: ..."). Whatever was
+  working is interrupted, a seat's reply that was already a whole answer
+  counts, and the chair starts at once on what there is, with no
+  measurement or attack round still to come. Its stage note starts
+  "Council · finishing early", and the answer says "You finished it
+  early, during round 1, so ..." with the stages that were left out.
+  With one answer in, it ends as "The council ran short". Once the chair
+  is deciding the command changes nothing and a note says so.
 - **Stopping.** `/council stop`, `threads.interrupt` on the asking thread
-  while it has no turn, archiving it or deleting it all end the council:
-  a `system.note` "The council stopped: ..." and the thread leaves its
-  wait. The seats' turns are interrupted and their threads archived.
-- A message the user sends the asking thread meanwhile starts an ordinary
-  turn there, with a `system.note` that the council is still going; the
-  answer's turn follows whatever the thread is doing when it arrives.
+  while it has no turn, archiving it or deleting it all end the council
+  at any stage: a `system.note` "The council stopped: ..." and the
+  thread leaves its wait. Its threads' turns are interrupted and the
+  threads archived.
 
 ## Context breakdown
 

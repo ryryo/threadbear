@@ -1,6 +1,6 @@
 // Drag-to-reorder for a sidebar's section headings (Option A: fold
 // open sections on pickup + live-sliding headings). The Threads sidebar's
-// sections, and the Tasks sidebar's Projects and Tags (`DragSurface`):
+// sections (`DragSurface`):
 // - A short click on a heading folds or unfolds it as before.
 // - Dragging past DRAG_THRESHOLD folds open sections temporarily into a
 //   compact stack with counts, lifts a floating heading pill under the
@@ -9,8 +9,8 @@
 // - Dropping commits the new section order, saves it in desktop-settings.json,
 //   and unfolds the previously-open sections in their new order.
 // - Escape or losing window focus cancels the drag and restores everything.
-// The Tasks sidebar has no fold animation: its sections draw folded while a
-// drag is under way, and its order is saved as `taskSectionOrder`.
+// The Tasks sidebar had its Projects and Tags here until Tags became saved
+// views (task_views.rs), leaving it one section.
 use crate::app::Threadbear;
 use crate::now_ms;
 use crate::sidebar::{icon, Palette};
@@ -28,7 +28,6 @@ use threadbear_core::section_drag::{SlotTracker, DRAG_THRESHOLD};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DragSurface {
     Threads,
-    Tasks,
 }
 
 /// A draggable heading: its sidebar, section key, and what its lifted pill
@@ -122,8 +121,7 @@ impl SectionDragState {
     }
 
     /// Marker placed on the sidebar's scroll container to note where slot 0
-    /// sits in window coordinates (on the Tasks sidebar, on the block of
-    /// sections itself, as its fixed views sit above them).
+    /// sits in window coordinates.
     pub(crate) fn viewport_marker(&self) -> impl IntoElement {
         let viewport = self.list_viewport.clone();
         canvas(move |bounds, _, _| viewport.set(bounds), |_, _, _, _| {})
@@ -172,7 +170,6 @@ impl Threadbear {
                 .filter(|s| !s.rows.is_empty() || s.key == "inbox")
                 .map(|s| s.key)
                 .collect(),
-            DragSurface::Tasks => self.task_sections_shown(),
         }
     }
 
@@ -180,7 +177,6 @@ impl Threadbear {
     fn section_order_on(&self, surface: DragSurface) -> Vec<&'static str> {
         match surface {
             DragSurface::Threads => self.sidebar.section_order.clone(),
-            DragSurface::Tasks => self.settings.task_section_order(),
         }
     }
 
@@ -351,10 +347,6 @@ impl Threadbear {
                 DragSurface::Threads => {
                     self.sidebar.section_order = new_order;
                     self.sidebar_settings_changed(cx);
-                }
-                DragSurface::Tasks => {
-                    self.settings.set_task_section_order(&new_order);
-                    self.save_settings_soon(cx);
                 }
             }
         } else if active.heading.surface == DragSurface::Threads {
@@ -585,19 +577,10 @@ pub(crate) async fn section_drag_command(
     let from_raw = cmd["from"]
         .as_str()
         .ok_or("from must name a sidebar section")?;
-    // A Threads section's name, or the Tasks sidebar's Projects or Tags.
-    let (surface, key_by_name): (DragSurface, fn(&str) -> Option<&'static str>) =
-        if threadbear_core::section_drag::section_key_by_name(from_raw).is_some() {
-            (
-                DragSurface::Threads,
-                threadbear_core::section_drag::section_key_by_name,
-            )
-        } else {
-            (
-                DragSurface::Tasks,
-                threadbear_core::section_drag::task_section_key_by_name,
-            )
-        };
+    let (surface, key_by_name): (DragSurface, fn(&str) -> Option<&'static str>) = (
+        DragSurface::Threads,
+        threadbear_core::section_drag::section_key_by_name,
+    );
     let from_key = key_by_name(from_raw).ok_or_else(|| format!("unknown section {from_raw:?}"))?;
 
     cx.update_window(window, |_, window, cx| window.render_frame(cx))

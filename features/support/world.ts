@@ -236,11 +236,11 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_ASK;
   if (pickle.tags.some((t) => t.name === '@slow-ask')) process.env.TB_MOCK_ASK_MS = '2500';
   else delete process.env.TB_MOCK_ASK_MS;
-  // Made-up Chrome windows for a web link's "Open in Chrome" submenu,
-  // front to back, as "profile: title" (reply-links.feature).
+  // Chrome taken as the browser in use and running, so a web link's menu
+  // asks the stand-in BrowserBear for its windows (reply-links.feature).
   if (pickle.tags.some((t) => t.name === '@chrome-windows')) {
-    process.env.THREADBEAR_TEST_CHROME_WINDOWS = 'Alex: PR #12 · alex/app | Work: Studio | Alex: Slack';
-  } else delete process.env.THREADBEAR_TEST_CHROME_WINDOWS;
+    process.env.THREADBEAR_TEST_CHROME_RUNNING = '1';
+  } else delete process.env.THREADBEAR_TEST_CHROME_RUNNING;
   // A stand-in BrowserBear, its folder handed to the app. Without the tag the
   // app has none: a scripted app never reaches the real one.
   if (pickle.tags.some((t) => t.name === '@browserbear')) {

@@ -55,8 +55,12 @@ Feature: Quietly archived threads
   # Thread 9390dd2c (18 Dec 2026): a schedule's message, folded, drew as the
   # old grey line beside the new pills, with its check's tab-separated fields
   # as wide gaps and a commit's whole hash. Now it's a pill with the words.
+  # Thread 1d853227 (19 Dec 2026): it says it's a scheduled message, so it
+  # can't pass for a change to the thread, and opens into a note's box.
   @transcript.schedulepill
   Scenario: A schedule's message folds to a pill with its check's words
     Given a thread its PR watch woke, called "Watch the docs PR"
     When I open the thread "Watch the docs PR"
-    Then the folded schedule message shows the pill "Watch Cascade Delete docs PR #65178 PR #65178 changed: OPEN"
+    Then the folded schedule message shows the pill "Scheduled message PR #65178 changed: OPEN"
+    When I open the folded schedule message
+    Then the schedule message is open and lists "Runs"

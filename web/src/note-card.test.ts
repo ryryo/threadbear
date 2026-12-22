@@ -1,7 +1,7 @@
 // node --test web/src/note-card.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clip, gapView, noteTime, noteView, scheduleTitle } from './note-card.ts';
+import { clip, gapView, isOutOfNote, isSleepNote, lastSleepNoteSeq, noteButtons, noteTime, noteView, scheduleView, type NoteThreadNow } from './note-card.ts';
 
 test('a note with a card draws what the runner read', () => {
   const v = noteView('Hibernating until the "Stanley interview recording ready" check fires, or 11:37 am at the latest.', {
@@ -95,6 +95,125 @@ test("a pill's time", () => {
 test('titles and details clip on a word', () => {
   assert.equal(clip('Short.', 36), 'Short');
   assert.equal(clip('Watch the docs PR for the Convex components launch', 36), 'Watch the docs PR for the Convex…');
-  assert.equal(scheduleTitle(''), 'Scheduled');
-  assert.equal(scheduleTitle('Email doorbell'), 'Email doorbell');
+});
+
+// Option A of the icon set (Mike, 19 Dec 2026): a lifted hold gets its own kind,
+// and so its own icon, though the runner sends it as 'outside'.
+test('a lifted hold is its own kind', () => {
+  assert.equal(noteView("You've written here, so its agent is back.", { kind: 'outside', headline: 'Hold lifted' }).kind, 'lifted');
+  assert.equal(noteView('An email started this, so it is read-only.', { kind: 'outside', headline: 'Held after an email' }).kind, 'outside');
+});
+
+// Option A of review 8e97aa7f (Mike, 19 Dec 2026), the Mac's
+// note_view.rs `a_schedules_message_says_what_it_is`.
+test("a schedule's message says what it is", () => {
+  const v = scheduleView('Check librarian icon sweep', 'Once, Fri 18 Dec at 18:47', undefined, 'Look at the sweep.');
+  assert.equal(v.kind, 'message');
+  assert.equal(v.headline, 'Scheduled message');
+  assert.equal(v.detail, 'Check librarian icon sweep');
+  assert.ok(v.opens);
+  assert.deepEqual(v.facts, [
+    { label: 'Schedule', value: 'Check librarian icon sweep' },
+    { label: 'Runs', value: 'Once, Fri 18 Dec at 18:47' },
+  ]);
+
+  const found = scheduleView('Email doorbell', ' ', '2 new replies from Seth', '');
+  assert.equal(found.detail, '2 new replies from Seth', 'what its check found says more than the name, run to run');
+  assert.deepEqual(found.facts, [{ label: 'Schedule', value: 'Email doorbell' }], 'no Runs when the header has no time');
+  assert.ok(found.opens, 'its box holds the message even with nothing more to say');
+
+  const untitled = scheduleView(' ', '', undefined, 'Hi.');
+  assert.equal(untitled.detail, 'Untitled');
+  assert.deepEqual(untitled.facts, [{ label: 'Schedule', value: 'Untitled' }]);
+  assert.ok(scheduleView('T', '', 'x'.repeat(80), '').detail!.endsWith('…'), 'a long find is cut on the pill');
+
+  // As the Mac's schedule_view: what the check found keeps its full stop
+  // (the parity run's "The live runner now has the doorbell."), and a
+  // message with no "[Scheduled: ...]" line says its own first words, not
+  // "Untitled" (the parity run's "Latest check-in", 20 Dec 2026).
+  assert.equal(scheduleView('Email doorbell', '', 'The live runner now has the doorbell.', '').detail, 'The live runner now has the doorbell.');
+  assert.equal(scheduleView('', '', undefined, 'Latest check-in', 'Latest check-in').detail, 'Latest check-in');
+  assert.equal(scheduleView('Named', '', undefined, 'Hi.', 'Hi.').detail, 'Named', 'a name still beats the words');
+
+  // The runner never sends this kind, so a card saying it draws as "other".
+  assert.equal(noteView('Hi.', { kind: 'message' as never, headline: 'Scheduled message' }).kind, 'other');
+});
+
+// The Mac's note_buttons (desktop/gpui/src/rows/note.rs).
+const asleep: NoteThreadNow = { asleep: true, archived: false, canSayShouldHaveShown: true };
+const ids = (text: string, card: Parameters<typeof noteView>[1], seq: number, now: NoteThreadNow) => noteButtons(noteView(text, card), seq, now).map((b) => b.id);
+const hibernated = ['Hibernated by you on Fri 18 Dec, 9:02 am, until 11:37 am.', { kind: 'hibernate', headline: 'Hibernated', detail: 'until 11:37 am', facts: [{ label: 'Asked by', value: 'you' }] }] as const;
+
+test('Wake now: on a sleep or schedule note while the thread sleeps, and nothing later woke it or put it to sleep again', () => {
+  assert.deepEqual(ids(...hibernated, 5, asleep), ['wake']);
+  assert.deepEqual(ids(...hibernated, 5, { ...asleep, lastSleepSeq: 5 }), ['wake'], 'it is the last one');
+  assert.deepEqual(ids(...hibernated, 5, { ...asleep, lastSleepSeq: 9 }), [], 'a later one has it');
+  assert.deepEqual(ids(...hibernated, 5, { ...asleep, asleep: false }), [], 'awake already');
+  const warn = noteView("Couldn't hibernate it: the time had passed.", { kind: 'hibernate', warning: true, headline: "Couldn't hibernate", facts: [{ label: 'Until', value: '9 am' }] });
+  assert.deepEqual(noteButtons(warn, 5, asleep), [], 'not on a warning');
+  const sched = noteButtons(noteView('Hibernating until "Check CI" runs at 9 am.', { kind: 'schedule', headline: 'Hibernating', detail: 'until Check CI runs', facts: [{ label: 'Schedule', value: 'Check CI' }] }), 5, asleep);
+  assert.deepEqual(sched.map((b) => b.id), ['wake', 'schedules'], 'a schedule note also shows the schedules');
+  assert.ok(sched[0]!.sends, 'Wake now sends a command');
+  assert.ok(!sched[1]!.sends, 'Show schedules only opens a page');
+});
+
+test("Should've shown me: on Quiet inbox's archive note while the thread is archived and the backend takes the verdict", () => {
+  const card = { kind: 'archive', headline: 'Archived by Quiet inbox', detail: 'nothing for you', facts: [{ label: 'Judged by', value: 'Opus' }] } as const;
+  const text = "Archived by Quiet inbox on Fri 18 Dec, 10:31 am: it finished with nothing for you, and Opus judged you didn't need to see it.";
+  const archived: NoteThreadNow = { asleep: false, archived: true, canSayShouldHaveShown: true };
+  const b = noteButtons(noteView(text, card), 3, archived);
+  assert.deepEqual(b.map((x) => [x.id, x.label]), [['shouldHaveShown', "Should've shown me"]]);
+  assert.ok(b.every((x) => x.tip && !x.tip.includes('—') && !x.label.includes('—')), 'a tooltip each, no em dashes');
+  assert.deepEqual(ids(text, card, 3, { ...archived, archived: false }), [], 'already back');
+  assert.deepEqual(ids(text, card, 3, { ...archived, canSayShouldHaveShown: false }), [], 'a backend before API 156');
+  assert.deepEqual(ids('Archived by you on Fri 18 Dec, 10:31 am: done.', { kind: 'archive', headline: 'Archived by you', detail: 'done', facts: [{ label: 'When', value: '10:31 am' }] }, 3, archived), [], 'not one Mike archived');
+});
+
+test("Open Usage on a login note, Show schedules on a schedule's message, nothing on the rest, and none on a note that has no box", () => {
+  const login = ['Moved to claude-3: claude-1 hit its 5-hour limit.', { kind: 'login', headline: 'Switched login', detail: 'now claude-3', facts: [{ label: 'To', value: 'claude-3' }] }] as const;
+  assert.deepEqual(ids(...login, 1, asleep), ['usage']);
+  assert.deepEqual(ids('Compacted the conversation', { kind: 'login', headline: 'Compacted the conversation' }, 1, asleep), [], 'nothing to open');
+  assert.deepEqual(ids('Moved to /x: the folder.', { kind: 'folder', headline: 'Moved folder', detail: '/x', facts: [{ label: 'To', value: '/x' }] }, 1, asleep), []);
+  assert.deepEqual(noteButtons(scheduleView('Check CI', 'Every 30 minutes', undefined, 'Look again.'), 9, asleep).map((b) => b.id), ['schedules'], "a schedule's message shows the schedules, never Wake now");
+  assert.deepEqual(noteButtons(gapView({ seq: 1, from: '2026-12-18T10:00:00Z', to: '2026-12-18T10:06:00Z', wokeBy: [{ kind: 'agent', description: 'A' }, { kind: 'shell', description: 'B' }] }), 1, asleep), []);
+});
+
+test("a usage limit's switch: amber, its sentence in the box, Open Usage", () => {
+  const text = "Out of Claude: now on Gemini Neon.\nYour Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.\nModel: Claude Opus 5.5 → Gemini Neon.\nClaude back: Thu 24 Dec, 2:36 pm.";
+  const said = "Your Google login ran out of its Claude allowance (Google keeps it separate from Gemini's). The pool carried on with Gemini Neon on the same login.";
+  const card = {
+    kind: 'model',
+    warning: true,
+    headline: 'Out of Claude',
+    detail: 'now on Gemini Neon',
+    facts: [
+      { label: 'From', value: 'Claude Opus 5.5' },
+      { label: 'To', value: 'Gemini Neon' },
+      { label: 'Claude back', value: 'Thu 24 Dec, 2:36 pm' },
+    ],
+    full: said,
+  } as const;
+  const v = noteView(text, card);
+  assert.equal(v.kind, 'model');
+  assert.equal(v.warning, true);
+  assert.equal(v.full, said, 'the box says the sentence, not the raw note');
+  assert.ok(isOutOfNote(v));
+  assert.deepEqual(ids(text, card, 1, asleep), ['usage']);
+  assert.equal(noteView('Model changed by the pool.', { kind: 'model', headline: 'Model changed', full: '' }).full, '', 'an empty full keeps the box to its facts');
+  assert.equal(isOutOfNote(noteView('Model changed by the pool.', { kind: 'model', headline: 'Model changed' })), false);
+});
+
+test('the last note that put the thread to sleep or woke it, read from its words as the Mac does', () => {
+  assert.ok(isSleepNote('Hibernated by you on Fri, until 9 am.'));
+  assert.ok(isSleepNote('Woken by an agent on Fri.'));
+  assert.ok(isSleepNote('Moved to Hibernating: nothing to do.'));
+  assert.ok(!isSleepNote('Archived by you on Fri.'));
+  const rows = [
+    { seq: 1, role: 'note', text: 'Hibernating until 9 am.' },
+    { seq: 4, role: 'note', text: 'Woken by you on Fri.' },
+    { seq: 6, role: 'assistant', text: 'Woke up and checked.' },
+    { seq: 7, role: 'note', text: 'Archived by you on Fri.' },
+  ];
+  assert.equal(lastSleepNoteSeq(rows), 4, "a reply's words don't count");
+  assert.equal(lastSleepNoteSeq([]), undefined);
 });

@@ -41,6 +41,20 @@ test("commandArgs keeps an agent's mark, ceiling and outside source on a send, n
   assert.throws(() => commandArgs('send', { text: 'hi', by: 'agent', ceiling: 'root' }), /ceiling must be one of/);
 });
 
+test("commandArgs keeps an archive or unarchive's why, cut to 300 characters, and no other update's", () => {
+  assert.deepEqual(commandArgs('update', { unarchive: true, by: 'agent', why: ' from "Check-in" ' }), { unarchive: true, by: 'agent', why: 'from "Check-in"' });
+  assert.deepEqual(commandArgs('update', { archive: true, why: 'x'.repeat(400) }), { archive: true, why: 'x'.repeat(300) });
+  assert.deepEqual(commandArgs('update', { star: true, why: 'x' }), { star: true });
+  assert.deepEqual(commandArgs('update', { unarchive: true, why: 42 }), { unarchive: true });
+});
+
+test("commandArgs keeps Quiet inbox's shouldHaveShown verdict on an unarchive (API 156), and an archive's verdicts only on an archive", () => {
+  assert.deepEqual(commandArgs('update', { unarchive: true, verdict: 'shouldHaveShown' }), { unarchive: true, verdict: 'shouldHaveShown' });
+  assert.deepEqual(commandArgs('update', { unarchive: true, verdict: 'worked' }), { unarchive: true });
+  assert.deepEqual(commandArgs('update', { archive: true, verdict: 'shouldHaveShown' }), { archive: true });
+  assert.deepEqual(commandArgs('update', { archive: true, verdict: 'worked' }), { archive: true, verdict: 'worked' });
+});
+
 test('commandArgs accepts effort (and null) on update commands and rejects invalid or mixed ones', () => {
   for (const level of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
     assert.deepEqual(commandArgs('update', { effort: level }), { effort: level });

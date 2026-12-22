@@ -54,9 +54,11 @@ the open page and this browser remembers it.
   Nov; `web/src/new-thread-choices.ts`, a port of the iPhone's
   `NewThreadChoices`) listing the models its runner has logins for. And a
   thread whose finished turns fold to "Worked for 4m 12s" and the reply
-  (`web/src/turns.ts`, a port of the iPhone's `Turns.fold`), a schedule's
-  or another thread's message folded to one line until it's clicked
-  (`web/src/folded-message.ts`, a port of the Mac's `UserMessage::gist`), with the
+  (`web/src/turns.ts`, a port of the iPhone's `Turns.fold`), another
+  thread's message folded to one line until it's clicked
+  (`web/src/folded-message.ts`, a port of the Mac's `UserMessage::gist`), a
+  schedule's message a blue "Scheduled message" pill that opens into a
+  note's box holding the message (`scheduleView` in `web/src/note-card.ts`), with the
   pending approval, the end_turn card of asks or the done card's
   follow-ups joined to the composer. Return sends; Shift-Return is a new
   line. The header's Share button and ... menu (Copy link, Star,
@@ -83,6 +85,40 @@ the open page and this browser remembers it.
   to Backlog with optional projects and tags, or select a row for its
   history and comments. These go directly to Convex even if the runner
   is asleep. Saving or commenting leaves threads alone.
+- With the Mac's saved views synced (`userPrefs.taskViews`), the filter
+  menu lists All tasks, the views, **＋ New view**, then the projects. A
+  picked view gets the Mac's compact top (`web/src/view-top.tsx`): its
+  name as the title (click to rename; Return saves, Escape cancels), a ⋯
+  menu (Rename, Duplicate, Delete), its counts and the Mac's named Sort,
+  Group and Show tools, then its conditions as chips, edited as on the Mac
+  (docs/protocol/task-workspace.md, "Saved views (desktop)", editing by hand): the op ▾ for the
+  field's ops (is, is not, contains, is empty...), the values for a menu
+  to tick several (with Or…, And… on an "or" line, for another condition
+  beside it as a group), × to take one away, ＋ for a field (a dashed chip
+  saved once a value is ticked) or a Group, the first and ▾ / or ▾ between
+  chips to switch the line, **Edit** to say what to change, and **Undo**
+  (one level) for the last change. Dashed chips and unfinished groups
+  live only on the page. Every change goes
+  up at once as the whole list through `phone:setUserPrefs`, rolled back
+  with a note if it's refused; a list from the Mac replaces what's shown
+  and clears Undo. The moves are `web/src/task-view-edit.ts` (tested):
+  they work on the list as it came, so a view, clause or field the
+  website can't read is saved back exactly as it was. Edit and New view
+  open the Mac's dialog (`web/src/view-dialog.tsx`); the sentence goes to
+  the runner Tasks shows as a `parseView` command (`web/src/view-parse.ts`,
+  `phone:parseView`, answered on `phone:command`'s `result`), offered only
+  when that runner's row says `parseView` and it's online, and waited on
+  for at most a minute. Without it, chips, rename, delete, Undo and Pick
+  filters by hand still work. Reordering views stays on the Mac, and the
+  website writes no list while the Mac hasn't synced one.
+- `web/tasks-fixture.html` shows the Tasks page on sample tasks with no
+  backend (`npm run web:dev`, then `/tasks-fixture.html`): `?dark=1`,
+  `?views=1` for saved views with a pretend save and a pretend Mac that
+  reads a few sentences (the dialog's examples, and "not in the backlog by
+  friday" for the amber line), `?reading=offline` or `old` for one that
+  can't, `?savefail=1` for a refused save. What it would have saved is in
+  `window.__viewsSaved`. Pictures come from it in headless Chrome
+  (`taskpolicy -c utility`), driven through the DOM, never the real pointer.
 - The Mac app's thread `...` menu has **Open on the web**. It takes the site
   from `runner.status`'s `sync.site` (configured in runner.json), falling
   back to `sync.url` (`.convex.cloud` → `.convex.site`), so
@@ -106,6 +142,14 @@ and title to Convex through the signed-in Convex CLI. Opening or editing the
 local file leaves the published version alone. Update keeps the link, and
 unpublish takes it down. The slug is the last part of the published URL.
 
+When you paste a public Live page link into chat, Threadbear offers the
+page title, a short description and a 1200 × 630 image. Give the page a
+`<title>` and a `<meta name="description">` to choose the wording. Open Graph
+tags take priority. Otherwise Threadbear looks for the first heading and a
+paragraph in the uploaded HTML. It never runs the page or reads its tables
+to make the card. Updates replace the card and making a page private takes
+it down. Chat apps may keep copies they already fetched.
+
 Hosted artifacts take one UTF-8 HTML file up to 10 MB, stored in Convex file
 storage (`_storage`). Opening a local HTML preview in the desktop app uploads
 it automatically as **Private** (viewable only when signed in to Threadbear in
@@ -124,6 +168,14 @@ and gate send `Cross-Origin-Opener-Policy: same-origin`, so a page opened from
 another site has no opener to post to.
 `runner/test/unit/artifact-sandbox-browser.test.ts` tries all of it in
 Chromium, WebKit and Firefox when playwright-core is around.
+The page cannot download directly. The iframe sandbox omits
+`allow-downloads`, while the response CSP keeps it for the outer viewer's
+**Save** button. The frame sends a blob and a suggested name for each local
+export. The viewer checks the size, file type and name before showing it in
+the bottom tray. Each file needs a separate click. These checks don't verify
+the contents. See `findDownloadName` in `convex/artifactPage.ts` for supported
+formats. The tray holds eight files up to 32 MiB each and 64 MiB in total.
+
 An external link appears in the viewer for a separate **Open link** click, so an
 app interaction cannot send the browser elsewhere by itself. A `#section` in
 the link scrolls the page there, and in-page `#links` move the address bar's

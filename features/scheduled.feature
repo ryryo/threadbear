@@ -135,7 +135,7 @@ Feature: Scheduled messages
     Then the "Watching" section lists "Ian’s reply"
 
   @schedule.page
-  Scenario: A schedule opens its run log and its editor in the main pane
+  Scenario: Clicking a schedule opens the run log and Settings in the main pane by default
     Given I open the thread "Morning brief"
     When "Morning brief" is watching for Ian’s reply
     And I click "Scheduled" in the activity bar

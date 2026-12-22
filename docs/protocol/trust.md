@@ -790,44 +790,11 @@ patch trust's store and rules.
 - What a command reaches is hashed up to the top of the repo, or of the
   outer repo when an `.mcp.json` or `.claude` folder above the thread's
   folder is in one (a thread in a submodule).
-- They load only on Full access (Daybreak 253). Their hooks run in the
-  session as soon as they fire, before the next message's look at the
-  folder, and below Full the shell could
-  rewrite what a hook runs (a helper, a module it imports, a link, a
-  helper not there yet), so the hook would run bytes nobody trusted. So
-  a thread in Ask, Auto or Plan first starts without a folder's settings
-  that run something by themselves or set what runs (hooks, a status
-  line, a key or auth helper, an `.mcp.json` server, an agent's or
-  skill's hooks or servers, `env`: `ClaudeCommands.runs`), as an
-  untrusted folder's CLI starts (`claudeHeld` in `src/runner.ts`: the
-  SDK leaves a folder's settings out only whole, so its skills, agents
-  and commands too, with CLAUDE.md still read), and says so once; a
-  folder whose settings only allow tools, or whose skills, agents and
-  commands have no hooks or servers of their own, loads as before in
-  every mode. Moving
-  into or out of Full starts the next message on a CLI with or without
-  them (`deliver`). A session that loaded them on Full and is switched
-  below it mid-turn (an email held, the mode changed) takes nothing more
-  (not even a steered message) and refuses every tool but those that
-  read, a sub-agent and Threadbear's own that read or end the turn until
-  then (`onLiveProjectCommands` in `src/adapters/claude/adapter.ts`); one
-  started on Full before the folder ran anything gets a fresh CLI with
-  that hold once trusted settings that do arrive. The slash-command list
-  for a thread below Full is made without them too. Whatever
-  a shell below Full changed is in the next look at the folder before a
-  Full session loads them, so a changed or new helper waits to be trusted
-  again. This holds on every platform, as it doesn't rest on confining
-  the shell.
-  A folder trusted whatever it holds (Threadbear's own checkout) is
-  looked at for this too, and held the same way. Not covered: your own
-  login's hooks and plugins
-  load in every mode; and a shell below Full in another thread, or a
-  process a shell below Full left running, can still write a folder after
-  the look a Full session started from (as it can write your shell's
-  startup files: nothing confines it). A CLI started without the project source
-  still names the folder as an extra directory, for its CLAUDE.md, and
-  loads none of its skills, agents or commands from there (CLI 2.1.346,
-  13 Dec).
+- Once trusted they load in every mode, as in Claude Code (Mike, 19 Dec
+  2026). From 13 to 19 Dec they loaded only on Full access (Daybreak
+  253: a hook runs in the session as soon as it fires, so below Full a
+  shell could rewrite what it runs before the next message's look). That
+  is now an accepted gap under SECURITY.md's same-user boundary.
 - An agent's Edit or Write to one of the settings files trusts them as it
   leaves them; to a script they name, only when an earlier version was
   trusted, as with a patch's helpers. Either only with the file as that
@@ -939,6 +906,7 @@ access none of this changes anything.
 | `convex` | a folder with `convex/` and a `package.json` or `convex.json` beside it (a bare folder called `convex` isn't enough) | `convex.dashboard`, a `url` panel: `https://dashboard.convex.dev/d/<name>` for the `CONVEX_DEPLOYMENT` in `.env.local` (then `.env`), `http://127.0.0.1:6790` for an anonymous local deployment, the dashboard's front page with no deployment yet. A cloud deployment's panel also has `convex`, with the deployment's URL from the `.env.local` (then `.env`) line ending `CONVEX_URL` (`CONVEX_URL`, `VITE_CONVEX_URL`, ...). Only those lines of the file are read, and a file over 64 KB is skipped as if it weren't there |
 | `xcode` | a folder with an `.xcodeproj` or `.xcworkspace` | `xcode.simulator`, an `image` panel drawn by `panels.render` |
 | `worktree` | a thread with a worktree of its own (see Worktrees) | no panel: the action `worktree.land`, "Land", which runs `tb land` |
+| `council` | a thread waiting on the user with a choice while the `council` experiment is on, with no council running (threads.md, "A council") | no panel: on a card with a choice, `council.ask`, "Ask the council", whose message asks the thread's agent to put the open question to the council |
 
 A client shows what it can: a `url` panel in a web view, an `image` panel
 by asking `panels.render` now and then while it's on screen, a `list`

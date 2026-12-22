@@ -44,6 +44,16 @@ class FoldedMessageTest {
         assertFalse(FoldedMessage.folds(user("[Sent by the agent in the thread \"x\" (abc)]\n\nHi.", origin = "phone")), "Mike typing the header is still Mike")
     }
 
+    @Test fun aSchedulesCheckFoundIsItsFirstLine() {
+        val check = scheduled(
+            "[Scheduled: \"Watch PR\", Every hour]\nSay if it changed.\n\nIts check found this:\n\n```\nPR #65178 changed: OPEN\t2\t893d05f9\nMore\n```",
+        )
+        assertEquals("PR #65178 changed: OPEN", FoldedMessage.checkFound(check), "up to the first tab")
+        assertNull(FoldedMessage.checkFound(scheduled("[Scheduled: \"T\", Every hour]\nJust the brief.")), "nothing found")
+        assertNull(FoldedMessage.checkFound(scheduled("[Scheduled: \"T\", Every hour]\nBrief.\n\nIts check found this:\n\n")), "found nothing to say")
+        assertNull(FoldedMessage.checkFound(user("[Sent by the agent in the thread \"T\" (12345678)]\n\nIts check found this: x")), "only a schedule's")
+    }
+
     @Test fun theOpeningMessageIsKnownOnceTheStartIsLoaded() {
         val reply = PhoneMessage(seq = 14, role = Role.ASSISTANT, text = "b", at = Instant.ofEpochSecond(0))
         val messages = listOf(user("a", seq = 13), reply, user("c", seq = 15))

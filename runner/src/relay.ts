@@ -51,7 +51,7 @@ import type { Notification } from './runner.ts';
 import type { RemoteThread, RemoteThreads } from './thread-index.ts';
 import type { Download, Post, Subscribe, Upload } from './sync.ts';
 import { picturesSaid, withoutCountLine } from './pictures.ts';
-import { EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
+import { CARRY_ON_API_VERSION, CARRY_ON_GONE, CARRY_ON_TEXT_MAX, EFFORT_LEVELS, ErrorCode, MISSING_LOGIN_PREFIX, RpcError, isEffortLevel, isPermissionMode, remoteCreateMode, type Account, type AgentMark, type AskAnswer, type CouncilProgress, type DesignReview, type ImageRef, type LabReviewLedger, type ReviewDraft, type ReviewShot } from './protocol.ts';
 import { PUT_AWAY, RelayOverrides, UNTIL_RESTART, type OverrideKey, type OverridePatch } from './relay-overrides.ts';
 import { seal } from './secrets.ts';
 
@@ -146,6 +146,10 @@ const SETTINGS_API = 77;
 // An effort change for a thread there (convex/relay.ts commandArgs,
 // convex/sync.ts finishCommand, version.ts 112).
 const EFFORT_API = 112;
+// From this one relay:queueCommand keeps an unarchive's `verdict:
+// "shouldHaveShown"` (Quiet inbox's "Should've shown me"); before it the
+// backend drops it, so it isn't sent, and the thread just comes back.
+const SHOULD_HAVE_SHOWN_API = 156;
 // Deleting an archived thread on a virtual runner (convex/boxes.ts
 // deleteThread, version.ts 119).
 const DELETE_BOX_THREAD_API = 119;
@@ -311,6 +315,8 @@ export type RelayThreadRow = {
   asks?: { action: string; why?: string; reply?: string; options?: string[]; optionNotes?: string[]; rule?: { title: string; remove?: string[]; add?: string[] }; suggested?: number; links?: { title: string; url: string }[]; ticked?: boolean }[];
   asksSeq?: number;
   next?: string[];
+  // Why each of next is suggested (backend API 163), "" for a row without one.
+  nextNotes?: string[];
   nextPick?: 'one';
   nextSuggested?: number;
   // The done card's loose ends (backend API 73), while that card stands.
@@ -321,6 +327,8 @@ export type RelayThreadRow = {
   cardTurn?: string;
   // Pending design reviews waiting on this thread (API 15; surfaced in relay summary).
   pendingReviews?: number;
+  // A running council's stage bar (API 157), gone once it ends.
+  council?: CouncilProgress;
   lastActivityAt?: string;
   // Whether it's shared (the threads row's `share`; the sidebar's table has none).
   share?: { access?: string; slug?: unknown };
@@ -368,6 +376,8 @@ type Watch = {
   settingsSaid?: string;
   // Pending design reviews count last told to the app (notePendingReviews).
   pendingReviewsSaid?: number;
+  // The council stage bar last told to the app (noteCouncil), as JSON.
+  councilSaid?: string;
   // A recheckPlans read under way.
   rechecking?: boolean;
   // Pictures pasted into its messages, by row seq, in order (readPictures).
@@ -598,6 +608,7 @@ export function relayEvents(threadId: string, rows: RelayRow[], row: RelayThread
           ...(last && row?.needs === 'nothing' && row.next?.length
             ? {
                 next: row.next,
+                ...nextNotesFor(row.next, row.nextNotes),
                 ...(row.nextPick === 'one' && row.next.length > 1 ? { nextPick: 'one' as const } : {}),
                 ...(row.nextPick === 'one' && row.next.length > 1 && typeof row.nextSuggested === 'number' && Number.isInteger(row.nextSuggested) && row.nextSuggested >= 0 && row.nextSuggested < row.next.length
                   ? { nextSuggested: row.nextSuggested }
@@ -932,6 +943,7 @@ export class Relay {
     if (ends) thread.looseEnds = ends;
     const pendingReviews = pendingReviewsOf(w?.row);
     if (pendingReviews) thread.pendingReviews = pendingReviews;
+    if (w?.row?.council) thread.council = w.row.council;
     return thread;
   }
 
@@ -1011,6 +1023,18 @@ export class Relay {
     this.deps.publish({ method: 'thread.updated', params: { thread: { ...this.summary(w.threadId), ...(share ? { share } : {}) } } } as unknown as Notification);
   }
 
+  /** A watched thread's council stage bar, said to the app as it changes. */
+  private noteCouncil(w: Watch): void {
+    if (!this.active(w) || !this.find(w.threadId) || !w.row) return;
+    const said = JSON.stringify(w.row.council ?? null);
+    if (said === w.councilSaid) return;
+    const first = w.councilSaid === undefined;
+    w.councilSaid = said;
+    if (first && !w.row.council) return;
+    const share = toShare(w.row.share);
+    this.deps.publish({ method: 'thread.updated', params: { thread: { ...this.summary(w.threadId), ...(share ? { share } : {}) } } } as unknown as Notification);
+  }
+
   /** The row with active pending/settling overrides from here (`overrides`). */
   private withChanges<T extends Partial<RemoteThread>>(threadId: string, row: T, listed = true): T & RowSettings {
     const w = this.watches.get(threadId);
@@ -1036,6 +1060,7 @@ export class Relay {
     // summary from that row, so without them here the next list took them off.
     const ends = new Map<string, unknown>();
     const pendingReviews = new Map<string, number>();
+    const councils = new Map<string, CouncilProgress>();
     const watchedSettings = new Set<string>();
     for (const w of this.watches.values()) {
       if (w.shareDeferred && remote.threads.some((t) => t.threadId === w.threadId)) this.noteShare(w);
@@ -1043,16 +1068,18 @@ export class Relay {
       if (e) ends.set(w.threadId, e);
       const pr = pendingReviewsOf(w.row);
       if (pr) pendingReviews.set(w.threadId, pr);
+      if (w.row?.council) councils.set(w.threadId, w.row.council);
       const rs = this.rowSettingsOf(w);
       if (rs.modelInUse || rs.effort || rs.effortInUse) watchedSettings.add(w.threadId);
     }
-    if (!this.overrides.size && !ends.size && !pendingReviews.size && !watchedSettings.size) return remote;
+    if (!this.overrides.size && !ends.size && !pendingReviews.size && !councils.size && !watchedSettings.size) return remote;
     return {
       ...remote,
       threads: remote.threads.map((t) => {
         let row: Record<string, unknown> = this.overrides.has(t.threadId) || watchedSettings.has(t.threadId) ? this.withChanges(t.threadId, t) : t;
         if (ends.has(t.threadId)) row = { ...row, looseEnds: ends.get(t.threadId) };
         if (pendingReviews.has(t.threadId)) row = { ...row, pendingReviews: pendingReviews.get(t.threadId) };
+        if (councils.has(t.threadId)) row = { ...row, council: councils.get(t.threadId) };
         return row as RemoteThread;
       }),
     };
@@ -1266,6 +1293,7 @@ export class Relay {
     this.noteLooseEnds(w);
     this.noteSettings(w);
     this.notePendingReviews(w);
+    this.noteCouncil(w);
     const running = row ? RUNNING.has(row.status) : true;
     // Ends its turn once its last messages have had a moment to arrive.
     if (!running && wasRunning && live) this.settle(w);
@@ -2037,6 +2065,7 @@ export class Relay {
         const said = w.shareSaid;
         const settingsSaid = w.settingsSaid;
         const pendingReviewsSaid = w.pendingReviewsSaid;
+        const councilSaid = w.councilSaid;
         await this.load(w);
         this.assertActive(w);
         this.retryGap(w);
@@ -2070,6 +2099,10 @@ export class Relay {
         if (w.pendingReviewsSaid === pendingReviewsSaid) {
           w.pendingReviewsSaid = undefined;
           this.notePendingReviews(w);
+        }
+        if (w.councilSaid === councilSaid) {
+          w.councilSaid = undefined;
+          this.noteCouncil(w);
         }
         return { events, inProgress: [] };
       }
@@ -2170,7 +2203,9 @@ export class Relay {
         const changes: [Record<string, unknown>, Partial<RemoteThread>][] = [];
         if (typeof p.title === 'string') changes.push([{ title: p.title }, { title: p.title }]);
         if (typeof p.archived === 'boolean') {
-          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}) }, { archivedAt: now }] : [{ unarchive: true }, { archivedAt: undefined }]);
+          // `why` for the note it leaves there (from 19 Dec 2026; an older backend drops it).
+          const why = typeof p.why === 'string' && p.why ? { why: p.why } : {};
+          changes.push(p.archived ? [{ archive: true, ...(typeof p.verdict === 'string' ? { verdict: p.verdict } : {}), ...(p.archivedBy === 'agent' ? { by: 'agent' } : {}), ...why }, { archivedAt: now }] : [{ unarchive: true, ...(p.verdict === 'shouldHaveShown' && (this.src().apiVersion ?? 0) >= SHOULD_HAVE_SHOWN_API ? { verdict: 'shouldHaveShown' } : {}), ...why }, { archivedAt: undefined }]);
         }
         if (typeof p.starred === 'boolean') changes.push([{ star: p.starred }, { starredAt: p.starred ? (t?.starredAt ?? now) : undefined }]);
         if ('snoozedUntil' in p) {
@@ -2182,7 +2217,9 @@ export class Relay {
         // runner's threads.update takes them together. A folder, pool or mode
         // change still isn't possible this way.
         const settings = ['accountId', 'model', 'effort', 'carryOn'] as const;
-        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'unconfine']);
+        // A local handover can name the agent's thread. The backend
+        // carries just the source (by: 'agent') to a different machine.
+        const known = new Set(['threadId', 'title', 'archived', 'verdict', 'archivedBy', 'starred', 'snoozedUntil', ...settings, 'byAgent', 'agentThreadId', 'unconfine', 'why']);
         // The backend's snooze command has no "or if inbox empties" yet: the app offers it only for this Mac's threads.
         if (p.wakeOnEmptyInbox === true) this.unsupported(w, 'Waking it when the Inbox empties');
         if (Object.keys(p).some((k) => !known.has(k) && p[k] !== undefined)) this.unsupported(w, 'Changing its folder, pool or mode');
@@ -2444,6 +2481,23 @@ export class Relay {
         this.remoteReviews.set(key, answered);
         return { review: structuredClone(answered) };
       }
+      // The Done card's "Start it in a new thread" (backend API 166): a
+      // `create` naming the source thread, so it goes to the runner that has
+      // it, which checks the row and picks everything from that thread. The
+      // row's text sits in `carryOn`, so a runner from before refuses the
+      // create ("nothing to send") rather than starting a plain thread.
+      case 'threads.carryOn': {
+        const index = num(p.index);
+        const text = typeof p.text === 'string' ? p.text : '';
+        if (index === undefined || !Number.isInteger(index) || index < 0 || !text.trim() || text.length > CARRY_ON_TEXT_MAX) throw new RpcError(ErrorCode.badParams, CARRY_ON_GONE);
+        this.needsBackend(w, CARRY_ON_API_VERSION, 'Starting a follow-up in a new thread');
+        const to = w.runnerId;
+        // A box runs its one thread, so it starts no other (the backend refuses it too).
+        if (this.runner(to)?.box) throw new RpcError(ErrorCode.other, `${this.runnerName(to)} is one thread's box on a virtual runner, so it can't start another thread. Start it from this Mac instead.`);
+        const t = this.find(threadId);
+        const done = await this.command(to, threadId, 'create', { text: '', carryOn: { threadId, index, text } }, { done: true, ms: CALL_MS });
+        return this.madeThread(to, done.threadId, { ...(t ? { cwd: t.cwd, accountId: t.accountId, provider: t.provider } : {}) });
+      }
       case 'threads.subagent':
         return this.unsupported(w, "Reading a sub-agent's work");
       case 'threads.delete': {
@@ -2521,7 +2575,15 @@ export class Relay {
       beforeSend?.();
       return this.command(runnerId, undefined, 'create', { ...args, ...(images.length ? { images } : {}) }, { done: true, ms: REPLY_BUDGET_MS, settleBy: started + REPLY_BUDGET_MS });
     });
-    if (!done.threadId) throw new RpcError(ErrorCode.other, `${this.runnerName(runnerId)} didn't say which thread it made.`);
+    return this.madeThread(runnerId, done.threadId, p);
+  }
+
+  // The new thread a `create` on another runner made, answered for until
+  // the sidebar's list has its row (opened at once). `p`: what it was asked
+  // to start on, as far as this runner knows.
+  private madeThread(runnerId: string, threadId: string | undefined, p: Record<string, unknown>): { thread: Record<string, unknown> } {
+    if (!threadId) throw new RpcError(ErrorCode.other, `${this.runnerName(runnerId)} didn't say which thread it made.`);
+    const done = { threadId };
     const now = new Date(this.deps.clock.now()).toISOString();
     // Opened at once, before the sidebar's list has its row.
     this.made.set(done.threadId, {
@@ -2800,22 +2862,6 @@ export class Relay {
     return key;
   }
 
-  /**
-   * Runner screens (screen.ts): Settings > Runners' Screen switch for
-   * another runner, and its password sealed to this runner's key with
-   * where the screen is. Both are `call`s the backend lets only the owner
-   * key queue; the password never goes in the clear.
-   */
-  async screenSet(runnerId: string, on: boolean): Promise<unknown> {
-    const done = await this.command(runnerId, undefined, 'call', { method: 'screen.set', params: { on } }, { done: true, ms: CALL_MS });
-    return done.result;
-  }
-
-  async screenToken(runnerId: string, key: string): Promise<unknown> {
-    const done = await this.command(runnerId, undefined, 'call', { method: 'screen.token', params: { key } }, { done: true, ms: CALL_MS });
-    return done.result;
-  }
-
   async shareLogins(runnerId: string, logins: { email: string; box: string }[]): Promise<unknown> {
     const done = await this.command(runnerId, undefined, 'call', { method: 'logins.share', params: { logins } }, { done: true, ms: CALL_MS, anyway: true });
     return done.result;
@@ -3027,4 +3073,12 @@ function buttonsOf(rows: RelayRow[]): Record<string, unknown>[] {
     }
   }
   return [...out.values()];
+}
+
+// A row's nextNotes, one per follow-up ("" for none), only when one has a
+// why: anything past the rows, or not a string, goes.
+function nextNotesFor(next: string[], notes: unknown): { nextNotes?: string[] } {
+  if (!Array.isArray(notes)) return {};
+  const out = next.map((_, i) => (typeof notes[i] === 'string' ? (notes[i] as string) : ''));
+  return out.some((n) => n) ? { nextNotes: out } : {};
 }

@@ -312,6 +312,8 @@ pub(crate) struct MenuRow {
     shortcut: Option<String>,
     /// Status text read with the title and kept visible on the right.
     detail: Option<&'static str>,
+    /// Its icon's own colour (a Tasks badge's dot).
+    tint: Option<Hsla>,
 }
 
 impl MenuRow {
@@ -327,6 +329,14 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
+        }
+    }
+    /// A line with no icon, only its words and tick (a chip's op menu).
+    pub(crate) fn plain(title: impl Into<String>, action: MenuAction) -> Self {
+        Self {
+            symbol: None,
+            ..Self::item(title, "", action)
         }
     }
     pub(crate) fn checked(mut self, checked: bool) -> Self {
@@ -347,6 +357,7 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
         }
     }
     fn is_heading(&self) -> bool {
@@ -367,6 +378,7 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
         }
     }
     pub(crate) fn with_shortcut(mut self, shortcut: Option<String>) -> Self {
@@ -390,6 +402,10 @@ impl MenuRow {
         self.enabled = false;
         self
     }
+    pub(crate) fn with_tint(mut self, tint: Hsla) -> Self {
+        self.tint = Some(tint);
+        self
+    }
     pub(crate) fn submenu(
         title: impl Into<String>,
         symbol: &'static str,
@@ -406,6 +422,7 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
         }
     }
     /// A line of the new-thread box's Runs on menu: `star` marks the default
@@ -434,6 +451,7 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
         }
     }
     /// A folder on the runner a new thread will start on (Runs on's Folder).
@@ -449,6 +467,7 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
         }
     }
     /// Other… under it, to type a path on that Mac.
@@ -464,6 +483,7 @@ impl MenuRow {
             trailing: None,
             shortcut: None,
             detail: None,
+            tint: None,
         }
     }
 }
@@ -535,6 +555,12 @@ pub(crate) enum MenuAction {
     DeleteSchedule(String),
     /// A page's row menu on the Live pages list (live_pages_list.rs).
     LivePage(crate::live_pages_list::PageAction),
+    /// A left-bar button's rule, and Edit Left Bar… (left_bar.rs).
+    LeftBar(
+        threadbear_core::left_bar::Button,
+        threadbear_core::left_bar::Show,
+    ),
+    EditLeftBar,
 }
 
 /// The sidebar's own state; the app holds one of these (`Threadbear::sidebar`).
@@ -1268,6 +1294,34 @@ impl Threadbear {
         );
     }
 
+    pub(crate) fn hibernate_preset(
+        &mut self,
+        id: String,
+        preset: &str,
+        or_empty_inbox: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = rows::local_now();
+        let until = if preset == "custom" {
+            // A menu or a busy-thread confirmation can outlast the shortcut.
+            // Never give an expired calendar time the one-hour fallback.
+            let Some(ms) = self
+                .settings
+                .saved
+                .last_hibernate_at_ms
+                .filter(|&ms| ms > now.timestamp_millis())
+            else {
+                self.open_pick_time(id, window, cx);
+                return;
+            };
+            ms
+        } else {
+            rows::snooze_date(preset, &now)
+        };
+        self.snooze_row(id, until, or_empty_inbox, window, cx);
+    }
+
     /// Snooze until a moment, moving off it if it's open (`AppModel.snooze`).
     pub(crate) fn snooze_row(
         &mut self,
@@ -1582,6 +1636,9 @@ impl Threadbear {
             }
             MenuAction::DeleteSchedule(id) => return self.delete_schedule(id, window, cx),
             MenuAction::LivePage(action) => return self.run_live_page_action(action, window, cx),
+            MenuAction::LeftBar(..) | MenuAction::EditLeftBar => {
+                return self.run_left_bar_menu(action, window, cx)
+            }
             MenuAction::Project(action) => return self.run_project_action(action, window, cx),
             MenuAction::DuplicateBot(bot, revision) => {
                 return self.duplicate_bot(bot, revision, window, cx)
@@ -1628,12 +1685,10 @@ impl Threadbear {
             MenuAction::ShouldHaveShown => self.should_have_shown(&id, cx),
             MenuAction::Wake => self.wake_row(&id, cx),
             MenuAction::Hibernate(preset) => {
-                let until = rows::snooze_date(preset, &rows::local_now());
-                self.snooze_row(id, until, false, window, cx);
+                self.hibernate_preset(id, preset, false, window, cx);
             }
             MenuAction::HibernateOrEmptyInbox(preset) => {
-                let until = rows::snooze_date(preset, &rows::local_now());
-                self.snooze_row(id, until, true, window, cx);
+                self.hibernate_preset(id, preset, true, window, cx);
             }
             MenuAction::HibernateUntilRestart => self.snooze_until_restart(id, window, cx),
             MenuAction::PickTime => self.open_pick_time(id, window, cx),
@@ -1690,6 +1745,8 @@ impl Threadbear {
             | MenuAction::PauseSchedule(..)
             | MenuAction::DeleteSchedule(_)
             | MenuAction::LivePage(_)
+            | MenuAction::LeftBar(..)
+            | MenuAction::EditLeftBar
             | MenuAction::Project(_)
             | MenuAction::DuplicateBot(..)
             | MenuAction::RosterFlags(..)
@@ -1849,21 +1906,23 @@ impl Threadbear {
     /// Inbox empties (another runner's can't yet: hibernation.md, "Or if inbox empties").
     fn snooze_menu_rows(&self, local: bool) -> Vec<MenuRow> {
         let now = rows::local_now();
-        let mut items: Vec<MenuRow> = rows::snooze_presets(&now)
-            .into_iter()
-            .map(|p| {
-                let row = MenuRow::item(p.title, p.symbol(), MenuAction::Hibernate(p.id));
-                if local {
-                    row.with_trailing(
-                        "tray",
-                        rows::OR_EMPTY_INBOX_TIP,
-                        MenuAction::HibernateOrEmptyInbox(p.id),
-                    )
-                } else {
-                    row
-                }
-            })
-            .collect();
+        let mut items: Vec<MenuRow> =
+            rows::snooze_presets(&now, self.settings.saved.last_hibernate_at_ms)
+                .into_iter()
+                .map(|p| {
+                    let row =
+                        MenuRow::item(p.title.as_ref(), p.symbol(), MenuAction::Hibernate(p.id));
+                    if local {
+                        row.with_trailing(
+                            "tray",
+                            rows::OR_EMPTY_INBOX_TIP,
+                            MenuAction::HibernateOrEmptyInbox(p.id),
+                        )
+                    } else {
+                        row
+                    }
+                })
+                .collect();
         // Only while a restart is waiting, so a thread holding it up can go
         // away now and come back after (`app.restartPending`).
         if self.client.restart().is_pending() {
@@ -2127,6 +2186,12 @@ impl Threadbear {
         cx.notify();
     }
 
+    /// The popup menu open now, for a caller that wants to hear it close
+    /// (a Tasks view's unfinished chip goes with its menu).
+    pub(crate) fn find_open_menu_view(&self) -> Option<Entity<PopupMenu>> {
+        self.sidebar.menu.as_ref().map(|m| m.view.clone())
+    }
+
     pub(crate) fn open_row_menu(
         &mut self,
         id: String,
@@ -2286,7 +2351,11 @@ impl Threadbear {
                     };
                     let id = id.clone();
                     entity
-                        .update(cx, |this, cx| this.snooze_row(id, ms, false, window, cx))
+                        .update(cx, |this, cx| {
+                            this.settings.saved.last_hibernate_at_ms = Some(ms);
+                            this.settings.save();
+                            this.snooze_row(id, ms, false, window, cx);
+                        })
                         .ok();
                     true
                 })
@@ -2757,7 +2826,7 @@ impl Threadbear {
         self.sidebar.menu.as_ref().map(|m| {
             deferred(
                 anchored()
-                    .position(m.position)
+                    .position(self.dashed_menu_at().unwrap_or(m.position))
                     .snap_to_window_with_margin(px(8.))
                     .child(div().occlude().child(m.view.clone())),
             )
@@ -5310,6 +5379,9 @@ pub(crate) fn fill_menu(
                     fill_menu(sub, &children, entity2.clone(), thread2.clone(), window, cx)
                 },
             );
+            if let Some(tint) = row.tint {
+                menu = menu.last_icon_color(tint);
+            }
             continue;
         }
         let action = row.action.clone();
@@ -5329,6 +5401,9 @@ pub(crate) fn fill_menu(
             });
         if let Some(symbol) = symbol {
             item = item.icon(symbol);
+        }
+        if let Some(tint) = row.tint {
+            item = item.icon_color(tint);
         }
         if let Some(detail) = row.detail {
             item = item.detail(detail);

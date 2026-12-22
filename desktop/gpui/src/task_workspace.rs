@@ -5,7 +5,7 @@ mod list;
 use crate::app::Threadbear;
 use crate::highlights::{tipped, tipped_as};
 use crate::project_tasks::{status_or_filling, TaskMenuAction};
-use crate::section_drag::{DragSurface, HeadingDrag};
+use crate::section_drag::HeadingDrag;
 use crate::sidebar::{MenuAction, MenuRow};
 use crate::style::{self, px};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -16,9 +16,9 @@ use serde_json::{json, Map};
 use std::collections::BTreeSet;
 use threadbear_core::inbox::parse_ms;
 use threadbear_core::project_tasks::{ProjectTask, Status};
-use threadbear_core::task_badge::Rules as BadgeRules;
 use threadbear_core::task_calendar::TaskLayout;
 use threadbear_core::task_view::{self, Counts, Line, Row, Show, TaskGroup, TaskSort};
+use threadbear_core::task_views::{BadgeColor, TaskView};
 
 /// A switch in the Tasks page's filter menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,72 +42,92 @@ const BOARD_ORDER: [&str; 8] = [
 
 const TASKS_MORE: &str = "Save work for later and see what your threads are doing about it. Saving a task never starts a thread.";
 
+/// What the left bar has picked. Matching goes through `Threadbear::task_lens`
+/// (task_views.rs), which knows the views.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Filter {
     #[default]
     All,
-    NeedsYou,
-    /// What the Tasks button's badge counts (`task_badge::Rules`).
-    Pressing,
-    Next,
-    Backlog,
-    Unfiled,
+    /// A saved view, by id. One since deleted shows All tasks.
+    View(String),
     Project(String),
-    Tag(String),
-}
-
-impl Workspace {
-    pub(crate) fn matches(
-        &self,
-        task: &ProjectTask,
-        status: Status,
-        pressing: &BadgeRules,
-    ) -> bool {
-        self.filter.matches(task, status, pressing)
-    }
 }
 
 impl Filter {
-    pub(crate) fn matches(
-        &self,
-        task: &ProjectTask,
-        status: Status,
-        pressing: &BadgeRules,
-    ) -> bool {
-        match self {
-            Self::All => true,
-            Self::NeedsYou => status == Status::NeedsYou,
-            Self::Pressing => {
-                pressing.matches(task, status, threadbear_core::task_capture::today())
-            }
-            Self::Next => task.workspace_group(status) == "Up next",
-            Self::Backlog => task.workspace_group(status) == "Backlog",
-            Self::Unfiled => task.memberships().is_empty(),
-            Self::Project(id) => task.memberships().contains(id),
-            Self::Tag(tag) => task.tags.contains(tag),
-        }
-    }
-
-    fn label(&self, app: &Threadbear) -> String {
+    pub(crate) fn label(&self, app: &Threadbear) -> String {
         match self {
             Self::All => "All tasks",
-            Self::NeedsYou => "Needs you",
-            Self::Pressing => "Pressing",
-            Self::Next => "Up next",
-            Self::Backlog => "Backlog",
-            Self::Unfiled => "No project",
+            Self::View(id) => app.find_task_view(id).map_or("All tasks", |v| &v.name),
             Self::Project(id) => app.project(id).map_or(id.as_str(), |p| &p.title),
-            Self::Tag(tag) => tag,
         }
         .to_owned()
     }
+}
+
+/// A row of the Tasks page's left bar: its icon, name and count, the count
+/// a pill in its colour when the view holds a Tasks badge, as the rail
+/// draws it. The caller adds its tip (`Show <name> in Tasks`) and what a
+/// click does.
+pub(crate) fn render_filter_row(
+    id: &str,
+    icon: AnyElement,
+    label: &str,
+    count: usize,
+    badge: Option<BadgeColor>,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let hover = style::hover_fill(cx);
+    let count = match badge {
+        Some(color) => div()
+            .flex_none()
+            .min_w(px(18.))
+            .h(px(16.))
+            .px(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(style::badge_fill(color, cx))
+            .text_size(px(style::size::DETAIL - 1.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::badge_ink(color))
+            .child(count.to_string()),
+        None => div()
+            .text_size(px(style::size::DETAIL))
+            .text_color(style::secondary_text(cx))
+            .child(count.to_string()),
+    };
+    h_flex()
+        .id(SharedString::from(id.to_owned()))
+        .w_full()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .px(px(8.))
+        .py(px(6.))
+        .text_size(px(style::size::SIDEBAR_TITLE))
+        .cursor_pointer()
+        .when(active, |el| el.bg(style::sidebar_selected(cx)))
+        .when(!active, |el| el.hover(move |s| s.bg(hover)))
+        .child(icon)
+        .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
+        .child(count)
 }
 
 #[derive(Default)]
 pub(crate) struct Workspace {
     pub(crate) filter: Filter,
     projects_folded: bool,
-    tags_folded: bool,
+    /// Saying a view or renaming one (task_views.rs).
+    pub(crate) edit: crate::task_views::ViewEdit,
+    /// The last change to the views, to undo (task_views.rs).
+    pub(crate) undo: Option<crate::task_views::ViewUndo>,
+    /// Chips and a group on the open view's line not saved yet (task_views.rs).
+    pub(crate) pending: crate::task_views::Pending,
+    /// What the last change in words couldn't use, and the pick it's shown on.
+    pub(crate) view_note: Option<(Filter, String)>,
+    pub(crate) next_parse: u64,
+    pub(crate) next_view_seed: u64,
     /// The month the calendar shows, as its first day. None is this month.
     month: Option<threadbear_core::task_capture::NaiveDate>,
     /// The calendar's tasks with no due date, and those due before the
@@ -204,7 +224,7 @@ impl Threadbear {
         }
         let filter = self.settings.saved.task_project_filter.unwrap_or_default();
         let sort = self.settings.saved.task_project_sort.unwrap_or_default();
-        let closed = self.task_show().closed;
+        let closed = self.task_show_switches().closed;
         let empty = ProjectStats::default();
         let mut projects: Vec<_> = self
             .projects
@@ -280,26 +300,19 @@ impl Threadbear {
         rows
     }
 
-    /// The Projects heading, with its filter and sort buttons (hidden while
-    /// a heading is being dragged).
-    fn task_project_heading(
-        &mut self,
-        count: usize,
-        drag: Option<HeadingDrag>,
-        dragging: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The Projects heading, with its filter and sort buttons.
+    fn task_project_heading(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = crate::sidebar::palette(cx);
-        let actions = (!dragging).then(|| self.task_project_actions(&p, cx));
+        let actions = Some(self.task_project_actions(&p, cx));
         self.section_heading_inner(
             "task-projects",
             "Projects",
             "folder",
             count,
-            self.tasks.page.projects_folded || dragging,
+            self.tasks.page.projects_folded,
             true,
             actions,
-            drag,
+            None::<HeadingDrag>,
             &p,
             |this, cx| {
                 this.tasks.page.projects_folded = !this.tasks.page.projects_folded;
@@ -307,48 +320,6 @@ impl Threadbear {
             },
             cx,
         )
-    }
-
-    fn task_tag_heading(
-        &mut self,
-        count: usize,
-        drag: Option<HeadingDrag>,
-        dragging: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = crate::sidebar::palette(cx);
-        self.section_heading_inner(
-            "task-tags",
-            "Tags",
-            "tag",
-            count,
-            self.tasks.page.tags_folded || dragging,
-            true,
-            None,
-            drag,
-            &p,
-            |this, cx| {
-                this.tasks.page.tags_folded = !this.tasks.page.tags_folded;
-                cx.notify();
-            },
-            cx,
-        )
-    }
-
-    /// The Tasks sidebar's sections below its fixed views, in Mike's order:
-    /// Projects always, Tags once a task has one.
-    pub(crate) fn task_sections_shown(&self) -> Vec<&'static str> {
-        let any_tags = self
-            .tasks
-            .by_project
-            .values()
-            .flatten()
-            .any(|t| !t.tags.is_empty());
-        self.settings
-            .task_section_order()
-            .into_iter()
-            .filter(|key| *key != "tags" || any_tags)
-            .collect()
     }
 
     fn task_project_actions(
@@ -412,141 +383,54 @@ impl Threadbear {
     }
 
     pub(crate) fn render_task_filters(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.settle_task_filter();
         let projects = self.task_project_rows();
-        let tags = self
-            .tasks
-            .by_project
-            .values()
-            .flatten()
-            .flat_map(|t| t.tags.iter().cloned())
-            .collect::<BTreeSet<_>>();
-        // Projects and Tags, in the order their headings were dragged into
-        // (section_drag.rs). While one is dragged they all fold, and its
-        // place is the dashed slot.
-        let drag = &self.sidebar.section_drag;
-        let dragging = drag.active_on(DragSurface::Tasks);
-        let dragged = drag.dragged_key(DragSurface::Tasks);
-        let order = drag
-            .preview_order(DragSurface::Tasks)
-            .unwrap_or_else(|| self.settings.task_section_order());
-        let shown = self.task_sections_shown();
-        let draggable = shown.len() > 1;
-        let p = crate::sidebar::palette(cx);
-        let mut headings = Vec::new();
-        for key in order.into_iter().filter(|k| shown.contains(k)) {
-            let (title, symbol, count) = match key {
-                "projects" => ("Projects", "folder", projects.len()),
-                _ => ("Tags", "tag", tags.len()),
-            };
-            let heading_drag = draggable.then_some(HeadingDrag {
-                surface: DragSurface::Tasks,
-                key,
-                title,
-                symbol,
-                count,
-            });
-            let heading = if dragged == Some(key) {
-                self.render_section_drag_slot(&p)
-            } else if key == "projects" {
-                self.task_project_heading(count, heading_drag, dragging, cx)
-            } else {
-                self.task_tag_heading(count, heading_drag, dragging, cx)
-            };
-            headings.push((key, heading));
-        }
-        let pressing = self.task_badge_rules();
-        let tasks = self
-            .tasks
-            .by_project
-            .values()
-            .flatten()
-            .map(|t| (t, self.task_status(t)))
-            .collect::<Vec<_>>();
-        let mut rows = v_flex().w_full().p(px(10.)).gap(px(3.));
-        let counted_row = |filter: Filter, icon: &'static str, count: usize| {
+        let (all_count, view_counts) = self.count_task_filters();
+        let heading = self.task_project_heading(projects.len(), cx);
+        let view_rows = self.render_task_view_rows(
+            &|view| view_counts.get(&view.id).copied().unwrap_or_default(),
+            cx,
+        );
+        let counted_row = |filter: Filter, icon: &'static str, total: usize| {
             let label = filter.label(self);
-            let hover = style::hover_fill(cx);
             let active = filter == self.tasks.page.filter;
-            tipped(
-                h_flex()
-                    .id(SharedString::from(format!("task-filter-{filter:?}")))
-                    .w_full()
-                    .gap(px(8.))
-                    .rounded(px(6.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .text_size(px(style::size::SIDEBAR_TITLE))
-                    .cursor_pointer()
-                    .when(active, |el| el.bg(style::sidebar_selected(cx)))
-                    .when(!active, |el| el.hover(move |s| s.bg(hover)))
-                    .child(if let Filter::Project(id) = &filter {
-                        crate::projects::project_icon(self.project(id), &label, 14., cx)
+            let icon = if let Filter::Project(id) = &filter {
+                crate::projects::project_icon(self.project(id), &label, 14., cx)
+            } else {
+                crate::icons::symbol(icon)
+                    .with_size(px(14.))
+                    .text_color(if active {
+                        style::link_text(cx)
                     } else {
-                        crate::icons::symbol(icon)
-                            .with_size(px(14.))
-                            .text_color(if active {
-                                style::link_text(cx)
-                            } else {
-                                style::secondary_text(cx)
-                            })
-                            .into_any_element()
+                        style::secondary_text(cx)
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                    .child(
-                        div()
-                            .text_size(px(style::size::DETAIL))
-                            .text_color(style::secondary_text(cx))
-                            .child(count.to_string()),
-                    ),
+                    .into_any_element()
+            };
+            let id = format!("task-filter-{filter:?}");
+            tipped(
+                render_filter_row(&id, icon, &label, total, None, active, cx),
                 format!("Show {label} in Tasks"),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.tasks.page.filter = filter.clone();
+                this.cancel_view_edit(cx);
                 this.set_mode(crate::shell::SidebarMode::Tasks, cx);
             }))
+            .into_any_element()
         };
-        let closed = self.task_show().closed;
-        let row = |filter: Filter, icon: &'static str| {
-            let count = tasks
-                .iter()
-                .filter(|(task, status)| filter.matches(task, *status, &pressing))
-                .filter(|(task, _)| closed || !task.state.closed())
-                .count();
-            counted_row(filter, icon, count)
-        };
-        rows = rows
-            .child(row(Filter::All, "checklist"))
-            .child(row(Filter::NeedsYou, "questionmark.circle"))
-            .child(row(Filter::Pressing, "flame"))
-            .child(row(Filter::Next, "arrow.right.circle"))
-            .child(row(Filter::Backlog, "tray"))
-            .child(row(Filter::Unfiled, "square"));
-        let mut sections = v_flex()
-            .relative()
-            .w_full()
-            .child(self.sidebar.section_drag.viewport_marker());
-        for (key, heading) in headings {
-            let mut section = v_flex().w_full().gap(px(3.)).child(heading);
-            if dragging {
-                // Folded into the compact stack the drag moves through.
-            } else if key == "projects" {
-                if !self.tasks.page.projects_folded {
-                    for (id, total) in &projects {
-                        section = section.child(counted_row(
-                            Filter::Project(id.clone()),
-                            "folder",
-                            *total,
-                        ));
-                    }
-                }
-            } else if !self.tasks.page.tags_folded {
-                for tag in &tags {
-                    section = section.child(row(Filter::Tag(tag.clone()), "tag"));
-                }
+        let mut rows = v_flex().w_full().p(px(10.)).gap(px(3.)).child(counted_row(
+            Filter::All,
+            "checklist",
+            all_count,
+        ));
+        rows = rows.children(view_rows);
+        let mut section = v_flex().w_full().gap(px(3.)).child(heading);
+        if !self.tasks.page.projects_folded {
+            for (id, total) in &projects {
+                section = section.child(counted_row(Filter::Project(id.clone()), "folder", *total));
             }
-            sections = sections.child(section);
         }
-        rows = rows.child(sections);
+        rows = rows.child(section);
         v_flex()
             .size_full()
             .child(
@@ -567,6 +451,36 @@ impl Threadbear {
             .into_any_element()
     }
 
+    /// The left bar's numbers: All tasks, and each view's, by id. Open
+    /// tasks, unless done ones show (by the switch, or because the view asks
+    /// for them).
+    fn count_task_filters(&self) -> (usize, std::collections::HashMap<String, usize>) {
+        use crate::task_views::Lens;
+        let clock = threadbear_core::task_views::Clock::local(crate::now_ms());
+        let switches = self.task_show_switches();
+        let tasks: Vec<_> = self
+            .tasks
+            .by_project
+            .values()
+            .flatten()
+            .map(|t| (t, self.task_status(t)))
+            .collect();
+        let count = |lens: &Lens| {
+            let closed = lens.show(switches).closed;
+            tasks
+                .iter()
+                .filter(|(task, status)| lens.matches(task, *status, &clock))
+                .filter(|(task, _)| closed || !task.state.closed())
+                .count()
+        };
+        let views = self
+            .list_task_views()
+            .iter()
+            .map(|v| (v.id.clone(), count(&Lens::View(Box::new(v.clone())))))
+            .collect();
+        (count(&Lens::All), views)
+    }
+
     pub(crate) fn task_projects_label(&self, task: &ProjectTask) -> String {
         if task.memberships().is_empty() {
             return "No project".into();
@@ -578,7 +492,8 @@ impl Threadbear {
             .join(" + ")
     }
 
-    fn task_show(&self) -> Show {
+    /// The filter menu's switches as they're set.
+    fn task_show_switches(&self) -> Show {
         let saved = &self.settings.saved;
         Show {
             closed: saved.task_show_closed.unwrap_or(false),
@@ -587,30 +502,36 @@ impl Threadbear {
         }
     }
 
+    /// The switches as they apply to the list: a view never hides what it
+    /// asks for.
+    fn task_show(&self) -> Show {
+        self.task_lens().show(self.task_show_switches())
+    }
+
+    /// The open view's own sort, else the app's.
     fn task_sort(&self) -> TaskSort {
-        self.settings.saved.task_sort.unwrap_or_default()
+        self.task_lens()
+            .view()
+            .and_then(|v| v.sort)
+            .or(self.settings.saved.task_sort)
+            .unwrap_or_default()
     }
 
     fn task_group(&self) -> TaskGroup {
-        self.settings.saved.task_group.unwrap_or_default()
+        self.task_lens()
+            .view()
+            .and_then(|v| v.group)
+            .or(self.settings.saved.task_group)
+            .unwrap_or_default()
     }
 
+    /// The open view's own layout, else the app's.
     fn task_layout(&self) -> TaskLayout {
-        self.settings.saved.task_layout.unwrap_or_default()
-    }
-
-    fn task_layout_menu(&self) -> Vec<MenuRow> {
-        let selected = self.task_layout();
-        std::iter::once(MenuRow::heading("Lay tasks out as"))
-            .chain(TaskLayout::ALL.into_iter().map(|layout| {
-                MenuRow::item(
-                    layout.title(),
-                    layout.symbol(),
-                    MenuAction::ProjectTask(TaskMenuAction::LayTasksOut(layout)),
-                )
-                .checked(layout == selected)
-            }))
-            .collect()
+        self.task_lens()
+            .view()
+            .and_then(TaskView::layout)
+            .or(self.settings.saved.task_layout)
+            .unwrap_or_default()
     }
 
     fn task_sort_menu(&self) -> Vec<MenuRow> {
@@ -641,145 +562,223 @@ impl Threadbear {
             .collect()
     }
 
+    /// The Show menu: the switches as set, but one the open view asks for
+    /// (done tasks, or ones agents added, in an or-group too) is ticked and
+    /// can't be turned off here.
     fn task_shown_menu(&self) -> Vec<MenuRow> {
-        let show = self.task_show();
-        let row = |title: &'static str, symbol: &'static str, shown: Shown, on: bool| {
-            MenuRow::item(
-                title,
-                symbol,
-                MenuAction::ProjectTask(TaskMenuAction::ToggleShown(shown)),
-            )
-            .checked(on)
+        let set = self.task_show_switches();
+        let none = Show {
+            closed: false,
+            subtask_rows: false,
+            agent_added: false,
         };
+        let forced = self.task_lens().view().map(|v| v.show(none));
+        let row =
+            |title: &'static str, symbol: &'static str, shown: Shown, on: bool, asks: bool| {
+                let row = MenuRow::item(
+                    title,
+                    symbol,
+                    MenuAction::ProjectTask(TaskMenuAction::ToggleShown(shown)),
+                )
+                .checked(on || asks);
+                if asks {
+                    row.disabled().with_detail("This view asks for it")
+                } else {
+                    row
+                }
+            };
+        let asks = |pick: fn(Show) -> bool| forced.is_some_and(pick);
         vec![
             MenuRow::heading("Show"),
             row(
                 "Done and dropped",
                 "checkmark.circle.fill",
                 Shown::Closed,
-                show.closed,
+                set.closed,
+                asks(|s| s.closed),
             ),
             row(
                 "Subtasks as their own rows",
                 "arrow.turn.down.right",
                 Shown::SubtaskRows,
-                show.subtask_rows,
+                set.subtask_rows,
+                false,
             ),
             row(
                 "Tasks agents added",
                 "sparkle",
                 Shown::AgentAdded,
-                show.agent_added,
+                set.agent_added,
+                asks(|s| s.agent_added),
             ),
         ]
     }
 
-    /// One of the small icons beside the add box. Blue once it's off its
-    /// default, as the Inbox's sort and group icons brighten.
-    fn render_task_tool(
-        &self,
-        id: &'static str,
-        symbol: &'static str,
-        tip: String,
-        changed: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
-        let hover = style::hover_fill(cx);
-        let color = if changed {
-            style::link_text(cx)
-        } else {
-            style::secondary_text(cx)
-        };
-        tipped(
-            div()
-                .id(id)
-                .relative()
-                .flex_none()
-                .size(px(28.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(color)
-                .hover(move |s| s.bg(hover)),
-            tip,
-        )
-        .child(crate::icons::symbol(symbol).with_size(px(15.)))
-    }
-
-    /// A tool that opens a menu hung under it.
+    /// A named tool that opens a menu hung under it: a dim label and what
+    /// it's set to ("Sort Due date"), or only its name (Show), in blue once
+    /// it's off its default.
     fn render_task_menu_tool(
         &self,
-        id: &'static str,
-        symbol: &'static str,
-        tip: String,
+        label: &'static str,
+        value: Option<&'static str>,
+        tip: &'static str,
         changed: bool,
         rows: fn(&Self) -> Vec<MenuRow>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let placed: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
         let anchor = placed.clone();
-        self.render_task_tool(id, symbol, tip, changed, cx)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let button = anchor.get();
-                let at = point(button.left(), button.bottom() + px(6.));
-                this.open_menu(None, rows(this), at, false, window, cx);
-            }))
-            .child(
-                canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            )
-            .into_any_element()
+        let hover = style::hover_fill(cx);
+        let secondary = style::secondary_text(cx);
+        let label_color = if changed && value.is_none() {
+            style::link_text(cx)
+        } else {
+            secondary
+        };
+        tipped(
+            h_flex()
+                .id(SharedString::from(format!("task-{}", label.to_lowercase())))
+                .relative()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .h(px(26.))
+                .px(px(9.))
+                .rounded(px(6.))
+                .text_size(px(style::size::DETAIL))
+                .when(value.is_some(), |el| {
+                    el.border_1()
+                        .border_color(style::hairline(cx))
+                        .bg(style::chip_fill(cx))
+                })
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(div().text_color(label_color).child(label))
+                .children(value.map(|v| {
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(changed, |el| el.text_color(style::link_text(cx)))
+                        .child(v)
+                }))
+                .child(
+                    crate::icons::symbol("chevron.down")
+                        .with_size(px(9.))
+                        .text_color(secondary),
+                ),
+            tip,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            let button = anchor.get();
+            let at = point(button.left(), button.bottom() + px(6.));
+            this.open_menu(None, rows(this), at, false, window, cx);
+        }))
+        .child(
+            canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .into_any_element()
     }
 
-    /// The icons beside the add box: what shows, the sort, the grouping (the
-    /// list's own: columns go by status and the calendar by day), and the
-    /// layout.
+    /// List | Columns | Calendar, the one in use lit.
+    fn render_layout_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.task_layout();
+        let hover = style::hover_fill(cx);
+        let mut switch = h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(style::hairline(cx))
+            .bg(style::chip_fill(cx));
+        for layout in TaskLayout::ALL {
+            let on = layout == current;
+            let tip = match layout {
+                TaskLayout::List => "Show as a list",
+                TaskLayout::Columns => "Show in columns",
+                TaskLayout::Calendar => "Show on a calendar",
+            };
+            switch = switch.child(
+                tipped(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "task-layout-{}",
+                            layout.title()
+                        )))
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(5.))
+                        .text_size(px(style::size::DETAIL))
+                        .when(on, |el| {
+                            el.bg(style::sidebar_selected(cx))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!on, |el| {
+                            el.text_color(style::secondary_text(cx))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                        })
+                        .child(crate::icons::symbol(layout.symbol()).with_size(px(12.)))
+                        .child(layout.title()),
+                    tip,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.choose_task_layout(layout, cx);
+                })),
+            );
+        }
+        switch.into_any_element()
+    }
+
+    /// Sort, Group (the list's own: columns go by status and the calendar
+    /// by day), Show, and the layout switch. They wrap in a narrow pane.
     fn render_task_tools(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (show, sort, group) = (self.task_show(), self.task_sort(), self.task_group());
-        let layout = self.task_layout();
-        let grouping = (layout == TaskLayout::List).then(|| {
+        let (show, sort, group) = (
+            self.task_show_switches(),
+            self.task_sort(),
+            self.task_group(),
+        );
+        let grouping = (self.task_layout() == TaskLayout::List).then(|| {
             self.render_task_menu_tool(
-                "task-group",
-                "rectangle.3.group",
-                "Group tasks".into(),
+                "Group",
+                Some(match group {
+                    TaskGroup::None => "None",
+                    group => group.title(),
+                }),
+                "Group tasks",
                 group != TaskGroup::default(),
                 Self::task_group_menu,
                 cx,
             )
         });
         h_flex()
-            .flex_none()
-            .gap(px(2.))
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
             .child(self.render_task_menu_tool(
-                "task-shown",
-                "line.3.horizontal.decrease",
-                "Choose which tasks show".into(),
-                show != Show::default(),
-                Self::task_shown_menu,
-                cx,
-            ))
-            .child(self.render_task_menu_tool(
-                "task-sort",
-                "arrow.up.arrow.down",
-                "Sort tasks".into(),
+                "Sort",
+                Some(sort.title()),
+                "Sort tasks",
                 sort != TaskSort::default(),
                 Self::task_sort_menu,
                 cx,
             ))
             .children(grouping)
             .child(self.render_task_menu_tool(
-                "task-layout",
-                layout.symbol(),
-                "Lay tasks out as a list, columns or a calendar".into(),
-                layout != TaskLayout::default(),
-                Self::task_layout_menu,
+                "Show",
+                None,
+                "Choose which tasks show",
+                show != Show::default(),
+                Self::task_shown_menu,
                 cx,
             ))
+            .child(self.render_layout_switch(cx))
             .into_any_element()
     }
 
@@ -959,6 +958,11 @@ impl Threadbear {
                 };
                 end.min_w(px(56. + extra))
             });
+        // An agent says it finished this task of the user's: the row says so
+        // at its right-hand end, until they close it or set a state.
+        if task.agent_finished() {
+            end = end.child(crate::project_tasks::agent_finished_mark(task, cx));
+        }
         if let Some((done, total)) = line.subtasks {
             end = end.child(faint("arrow.turn.down.right", format!("{done} of {total}")));
         }
@@ -1130,14 +1134,158 @@ impl Threadbear {
         }
     }
 
-    /// The top of the page: the bear, the view's name and its numbers.
+    /// The top of the page for what's picked (task #167): All tasks keeps
+    /// the bear and its tiles, with the tools under them; a saved view and
+    /// a project get a compact top: their name, counts and tools on one
+    /// line, then a saved view's chips. Then the add box, at full width.
+    fn render_task_top(
+        &mut self,
+        counts: Counts,
+        quick: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tools = self.render_task_tools(cx);
+        if self.tasks.page.filter == Filter::All {
+            let band = self.render_tasks_band(counts, cx);
+            return v_flex()
+                .flex_none()
+                .w_full()
+                .child(band)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .px(px(16.))
+                        .pb(px(10.))
+                        .child(tools),
+                )
+                .child(div().w_full().px(px(16.)).pb(px(10.)).child(quick))
+                .into_any_element();
+        }
+        let open = self.find_open_view().cloned();
+        let line = self.render_top_line(open.as_ref(), counts, tools, cx);
+        let under = open
+            .as_ref()
+            .map(|view| self.render_view_conditions(view, cx));
+        let note = self.render_view_note(cx);
+        v_flex()
+            .flex_none()
+            .w_full()
+            .gap(px(10.))
+            .px(px(16.))
+            .pt(px(18.))
+            .pb(px(10.))
+            .child(line)
+            .children(under)
+            .children(note)
+            .child(quick)
+            .into_any_element()
+    }
+
+    /// Line 1 of the compact top: the name (a saved view's renames in place
+    /// when clicked), its counts, and the tools, which wrap under them when
+    /// the pane is narrow.
+    fn render_top_line(
+        &self,
+        open: Option<&TaskView>,
+        counts: Counts,
+        tools: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = self.tasks.page.filter.label(self);
+        let title_text = |el: Stateful<Div>| {
+            el.min_w_0()
+                .truncate()
+                .text_size(px(24.))
+                .line_height(px(30.))
+                .font_weight(FontWeight::SEMIBOLD)
+        };
+        let renaming = open.and_then(|v| self.tasks.page.edit.find_rename_input(&v.id));
+        let title = match (renaming, open) {
+            (Some(input), _) => tipped_as(
+                title_text(div().id("task-view-rename"))
+                    .w(px(300.))
+                    // Escape puts it back: captured so the box doesn't keep it.
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        if ev.keystroke.key == "escape" {
+                            this.cancel_view_edit(cx);
+                            cx.stop_propagation();
+                        }
+                    })),
+                "Type a name and press Return",
+                Role::GenericContainer,
+            )
+            .child(Input::new(input).appearance(false).pl(px(0.)))
+            .into_any_element(),
+            (None, Some(view)) => {
+                let id = view.id.clone();
+                tipped(
+                    title_text(div().id("task-view-title")).cursor_text(),
+                    "Rename this view",
+                )
+                .child(name.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.start_renaming_view(&id, window, cx);
+                }))
+                .into_any_element()
+            }
+            _ => title_text(div().id("task-page-title"))
+                .child(name.clone())
+                .into_any_element(),
+        };
+        let icon = match &self.tasks.page.filter {
+            Filter::Project(id) => Some(crate::projects::project_icon(
+                self.project(id),
+                &name,
+                22.,
+                cx,
+            )),
+            _ => None,
+        };
+        let needs = if counts.needs_you == 1 {
+            "needs you"
+        } else {
+            "need you"
+        };
+        let numbers = tipped_as(
+            div()
+                .id("task-top-counts")
+                .flex_none()
+                .text_size(px(style::size::LABEL))
+                .text_color(style::secondary_text(cx)),
+            "Open tasks here, and those waiting on you",
+            Role::GenericContainer,
+        )
+        .child(format!(
+            "{} open \u{b7} {} {needs}",
+            counts.open, counts.needs_you
+        ));
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(px(16.))
+            .gap_y(px(8.))
+            .child(
+                h_flex()
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(icon)
+                    .child(title)
+                    .child(numbers),
+            )
+            .child(tools)
+            .into_any_element()
+    }
+
+    /// All tasks' top: the bear, the page's name and its numbers.
     fn render_tasks_band(&mut self, counts: Counts, cx: &mut Context<Self>) -> AnyElement {
         // The picture a home page shows, at six sevenths: 240 by 180.
         let picture = self.render_home_picture(crate::home_page::Art::Tasks, 6. / 7., cx);
-        let title = match &self.tasks.page.filter {
-            Filter::All => "Tasks".to_owned(),
-            filter => filter.label(self),
-        };
+        let title = "Tasks";
         let count = |id: &'static str, value: usize, label: &'static str, tip: &'static str| {
             tipped_as(
                 h_flex()
@@ -1226,6 +1374,34 @@ impl Threadbear {
             .into_any_element()
     }
 
+    /// Finished work stays out of a newest-first list until it's asked for.
+    fn render_show_closed(&self, hidden: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (hidden > 0)
+            .then(|| {
+                let hover = cx.theme().foreground;
+                tipped(
+                    div()
+                        .id("task-show-closed")
+                        .px(px(9.))
+                        .py(px(12.))
+                        .cursor_pointer()
+                        .text_size(px(style::size::LABEL))
+                        .text_color(style::secondary_text(cx))
+                        .hover(move |s| s.text_color(hover))
+                        .child(format!("{hidden} done or dropped")),
+                    "Show done and dropped tasks",
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.run_project_task_menu(
+                        TaskMenuAction::ToggleShown(Shown::Closed),
+                        window,
+                        cx,
+                    );
+                }))
+            })
+            .map(IntoElement::into_any_element)
+    }
+
     pub(crate) fn render_all_tasks(
         &mut self,
         window: &mut Window,
@@ -1234,6 +1410,7 @@ impl Threadbear {
         if !self.task_workspace_on() {
             return div().into_any_element();
         }
+        self.settle_task_filter();
         let layout = self.task_layout();
         let board = layout == TaskLayout::Columns;
         let (show, sort) = (self.task_show(), self.task_sort());
@@ -1251,8 +1428,30 @@ impl Threadbear {
                 cx.new(|cx| crate::task_capture::TaskCapture::new(app, false, window, cx))
             })
             .clone();
+        // The Undo and the amber line from a change go once another list is
+        // picked.
+        let filter = self.tasks.page.filter.clone();
+        if self
+            .tasks
+            .page
+            .undo
+            .as_ref()
+            .is_some_and(|u| u.shown_on != filter)
+        {
+            self.tasks.page.undo = None;
+        }
+        if self
+            .tasks
+            .page
+            .view_note
+            .as_ref()
+            .is_some_and(|(on, _)| *on != filter)
+        {
+            self.tasks.page.view_note = None;
+        }
         let ready = self.render_ready_tasks(cx);
-        let pressing = self.task_badge_rules();
+        let lens = self.task_lens();
+        let clock = threadbear_core::task_views::Clock::local(crate::now_ms());
         let counts = {
             let here: Vec<_> = self
                 .tasks
@@ -1260,11 +1459,11 @@ impl Threadbear {
                 .values()
                 .flatten()
                 .map(|t| (t, self.task_status(t)))
-                .filter(|(t, s)| self.tasks.page.matches(t, *s, &pressing))
+                .filter(|(t, s)| lens.matches(t, *s, &clock))
                 .collect();
             task_view::counts(&here, crate::now_ms())
         };
-        let band = self.render_tasks_band(counts, cx);
+        let top = self.render_task_top(counts, quick.into_any_element(), cx);
         // A drop from a row's menu or the drawer, on any project, can be put
         // back from here as on a project's own page.
         let undo = self
@@ -1272,7 +1471,6 @@ impl Threadbear {
             .last_undo
             .clone()
             .map(|undo| self.render_page_task_undo(&undo, cx));
-        let tools = self.render_task_tools(cx);
         let all: Vec<_> = self
             .tasks
             .by_project
@@ -1283,7 +1481,7 @@ impl Threadbear {
         let matching: Vec<_> = all
             .iter()
             .copied()
-            .filter(|(t, s)| self.tasks.page.matches(t, *s, &pressing) && !self.is_ready_task(t))
+            .filter(|(t, s)| lens.matches(t, *s, &clock) && !self.is_ready_task(t))
             .collect();
         let hidden = if show.closed {
             0
@@ -1384,40 +1582,11 @@ impl Threadbear {
             }
             rows = rows.child(column);
         }
-        // Finished work stays out of a newest-first list until it's asked for.
-        let closed = (hidden > 0).then(|| {
-            let hover = cx.theme().foreground;
-            tipped(
-                div()
-                    .id("task-show-closed")
-                    .px(px(9.))
-                    .py(px(12.))
-                    .cursor_pointer()
-                    .text_size(px(style::size::LABEL))
-                    .text_color(style::secondary_text(cx))
-                    .hover(move |s| s.text_color(hover))
-                    .child(format!("{hidden} done or dropped")),
-                "Show done and dropped tasks",
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.run_project_task_menu(TaskMenuAction::ToggleShown(Shown::Closed), window, cx);
-            }))
-        });
+        let closed = self.render_show_closed(hidden, cx);
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(band)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .w_full()
-                    .items_start()
-                    .gap(px(8.))
-                    .px(px(16.))
-                    .pb(px(10.))
-                    .child(div().min_w_0().flex_1().child(quick))
-                    .child(tools),
-            )
+            .child(top)
             .child(
                 div()
                     .id("workspace-list")
@@ -1540,23 +1709,27 @@ impl Threadbear {
             );
             return;
         }
-        let mut words = task.title.clone();
-        if let Some(details) = &task.details {
-            words.push_str(&format!("\n\n{details}"));
-        }
-        for child in self
-            .storage_tasks_for(&task.project_id)
-            .iter()
-            .filter(|t| t.parent_id.as_deref() == Some(task.id.as_str()) && !t.state.closed())
-        {
-            words.push_str(&format!("\n• {}", child.title));
-        }
         let project = task
             .memberships()
             .iter()
             .find_map(|id| self.project(id))
             .cloned();
-        self.start_thread_about(words, window, cx);
+        // The task's chip, not a copy of its words (Mike, 19 Dec): the
+        // agent reads the rest, comments included, with list_tasks.
+        self.start_thread_about(String::new(), window, cx);
+        let chip = threadbear_core::inline_chips::task_reference(
+            &task.id,
+            task.number.into(),
+            &task.title,
+        ) + " ";
+        composer.update(cx, |c, cx| {
+            c.insert_pieces(
+                threadbear_core::inline_chips::draft_pieces(&chip, 0),
+                &[],
+                window,
+                cx,
+            );
+        });
         self.choose_new_thread_runner(None, true, cx);
         self.new_thread.picks.project = project.as_ref().map(|p| p.id.clone());
         self.new_thread.picks.cwd = project.as_ref().and_then(|p| p.folders.first().cloned());
@@ -1599,37 +1772,24 @@ impl Threadbear {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tags, BadgeRules, Filter, ProjectFilter, ProjectStats};
+    use super::{parse_tags, ProjectFilter, ProjectStats};
+    use crate::task_views::Lens;
     use serde_json::json;
     use threadbear_core::project_tasks::decode_list;
     use threadbear_core::project_tasks::Status;
+    use threadbear_core::task_views::Clock;
 
     #[test]
-    fn filters_use_live_status_and_all_memberships() {
+    fn a_project_row_shows_every_task_in_it() {
         let tasks = decode_list(&json!([{
             "id":"t","number":1,"projectId":"old","projectIds":["new","also"],
             "title":"Test","state":"todo","tags":["Design"],"list":"Up next"
         }]));
-        let task = &tasks[0];
-        assert!(Filter::Next.matches(task, Status::Todo, &BadgeRules::default()));
-        assert!(!Filter::Next.matches(task, Status::Doing, &BadgeRules::default()));
-        assert!(Filter::NeedsYou.matches(task, Status::NeedsYou, &BadgeRules::default()));
-        assert!(Filter::Project("also".to_owned()).matches(
-            task,
-            Status::Todo,
-            &BadgeRules::default()
-        ));
-        assert!(!Filter::Project("old".to_owned()).matches(
-            task,
-            Status::Todo,
-            &BadgeRules::default()
-        ));
-        assert!(Filter::Tag("Design".to_owned()).matches(
-            task,
-            Status::Todo,
-            &BadgeRules::default()
-        ));
-        assert!(!Filter::Unfiled.matches(task, Status::Todo, &BadgeRules::default()));
+        let clock = Clock::local(0);
+        let in_project =
+            |id: &str| Lens::Project(id.to_owned()).matches(&tasks[0], Status::Todo, &clock);
+        assert!(in_project("also"));
+        assert!(!in_project("old"));
     }
 
     #[test]

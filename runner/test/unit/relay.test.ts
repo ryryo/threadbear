@@ -427,6 +427,32 @@ test('a thread made from here waits past the ordinary call timeout while the oth
   assert.equal(((await made) as { thread: { id: string } }).thread.id, 'fresh-after-probe');
 });
 
+// The Done card's "Start it in a new thread" on another runner's thread
+// (API 166): a create naming that thread, with the row inside carryOn, so
+// only the runner with the thread starts it, and one from before refuses it.
+test("a follow-up started in a new thread goes to the thread's runner as a create with carryOn, once the backend takes it, and opens before the sidebar lists it", async () => {
+  const old = harness({ apiVersion: 165 });
+  await assert.rejects(old.relay.call(T, 'threads.carryOn', { threadId: T, index: 0, text: 'Ship it' }), /once your Convex backend is updated/);
+  assert.ok(!old.calls.some((c) => c.fn === 'relay:queueCommand'), 'nothing queued for a backend that would drop carryOn');
+  const h = harness({ apiVersion: 166 });
+  for (const bad of [{ index: -1, text: 'Ship it' }, { index: 1.5, text: 'Ship it' }, { index: 0, text: ' ' }, { index: 0 }]) {
+    await assert.rejects(h.relay.call(T, 'threads.carryOn', { threadId: T, ...bad }), /isn't on the card any more/);
+  }
+  const made = h.relay.call(T, 'threads.carryOn', { threadId: T, index: 1, text: 'Ship it' });
+  await new Promise((r) => setImmediate(r));
+  const queued = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
+  assert.deepEqual(queued.args, { key: 'owner', runnerId: 'mac-mini', threadId: T, kind: 'create', args: { text: '', carryOn: { threadId: T, index: 1, text: 'Ship it' } } });
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  const { thread } = (await made) as { thread: { id: string; cwd: string; accountId: string; runnerId: string } };
+  assert.deepEqual([thread.id, thread.cwd, thread.accountId, thread.runnerId], ['fresh', '/Users/b/x', 'claude-main', 'mac-mini']);
+  assert.equal(h.relay.owns('fresh'), true);
+  // A box runs its one thread: refused here, before anything is queued.
+  const box = harness({ apiVersion: 166 });
+  box.remote.runners[0]!.box = { service: 'svc' } as never;
+  await assert.rejects(box.relay.call(T, 'threads.carryOn', { threadId: T, index: 0, text: 'Ship it' }), /virtual runner/);
+  assert.ok(!box.calls.some((c) => c.fn === 'relay:queueCommand'));
+});
+
 test('the watch stops a minute after nobody is subscribed', async () => {
   const h = harness();
   await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 0 });
@@ -475,7 +501,7 @@ test("a login or model change goes to the thread's runner as one update, once th
   assert.equal(thread.poolId, undefined, 'a login pick pins it before its sidebar row catches up');
   assert.equal(thread.model, 'claude-sonnet-5-5', 'and the model that runner applied, not the one asked for');
   // An agent's goes as one, so that runner keeps a sandboxed thread in.
-  const agent = h.relay.call(T, 'threads.update', { threadId: T, model: 'haiku', byAgent: true });
+  const agent = h.relay.call(T, 'threads.update', { threadId: T, model: 'haiku', byAgent: true, agentThreadId: '8a30a7b3' });
   await new Promise((r) => setImmediate(r));
   h.subs.get('relay:commandState')![1]!.onUpdate({ state: 'done' });
   await agent;
@@ -1275,6 +1301,22 @@ test("an agent's archive goes to that runner with by: agent", async () => {
   await done;
   const q = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
   assert.deepEqual(q.args.args, { archive: true, by: 'agent' });
+});
+
+test("Should've shown me on another runner's thread goes with its verdict to a backend of 156, and without to an older one", async () => {
+  for (const [apiVersion, args] of [
+    [156, { unarchive: true, verdict: 'shouldHaveShown' }],
+    [155, { unarchive: true }],
+  ] as const) {
+    const h = harness({ apiVersion });
+    h.subscribed.add(T);
+    const done = h.relay.call(T, 'threads.update', { threadId: T, archived: false, verdict: 'shouldHaveShown' });
+    await new Promise((r) => setImmediate(r));
+    for (const s of h.subs.get('relay:commandState') ?? []) s.onUpdate({ state: 'done' });
+    await done;
+    const q = h.calls.find((c) => c.fn === 'relay:queueCommand')!;
+    assert.deepEqual(q.args.args, args);
+  }
 });
 
 // Daybreak, 7 Nov 2026 ("Remote Plan first threads silently start with full
@@ -2331,4 +2373,22 @@ test('the Mac still hears a slow cloud wake succeed or fail after a normal send 
   }
   await Promise.all([failure, success]);
   assert.equal(subs.length, 2);
+});
+
+test("a watched remote thread's council stage bar reaches the app as it changes, and goes when it ends", async () => {
+  const h = harness();
+  await h.relay.call(T, 'threads.subscribe', { threadId: T, afterSeq: 119 });
+  const watch = h.subs.get('relay:remoteThread')![0]!;
+  const updates = () => h.published.filter((event) => (event as { method: string }).method === 'thread.updated') as unknown as { params: { thread: { council?: { stage: string } } } }[];
+  const council = { stage: 'alone', startedAt: '2026-12-20T10:00:00.000Z', canFinish: true as const, models: [{ name: 'Claude', status: 'Claude working alone', active: true as const }] };
+  watch.onUpdate({ ...idle, council });
+  assert.equal(updates().at(-1)?.params.thread.council?.stage, 'alone');
+  assert.equal((h.relay.overlay(h.remote).threads[0] as unknown as { council?: unknown }).council, council, 'the sidebar list keeps it');
+  const before = updates().length;
+  watch.onUpdate({ ...idle, council });
+  assert.equal(updates().length, before, 'said once');
+  watch.onUpdate({ ...idle, council: { ...council, stage: 'chair' } });
+  assert.equal(updates().at(-1)?.params.thread.council?.stage, 'chair');
+  watch.onUpdate({ ...idle });
+  assert.equal(updates().at(-1)?.params.thread.council, undefined);
 });

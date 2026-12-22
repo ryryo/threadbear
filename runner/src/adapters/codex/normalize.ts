@@ -115,7 +115,7 @@ type OpenTool = {
 };
 
 // Streamed text with no completed item yet.
-type OpenText = { type: 'assistant.text' | 'reasoning'; text: string; parts: number };
+type OpenText = { type: 'assistant.text' | 'reasoning'; text: string; parts: number; holdDeltas?: boolean };
 
 type Totals = {
   totalTokens: number;
@@ -142,6 +142,10 @@ export class CodexNormalizer {
   private turnId?: string; // the Codex turn running now, ours or its own
   private open = new Map<string, OpenTool>();
   private texts = new Map<string, OpenText>();
+  // A final answer can arrive with older tools or partial text still open.
+  // Their synthetic completions must precede the answer, or the apps fold
+  // the draft into work when Codex supplies its card on a follow-up turn.
+  private pendingAnswers: AdapterOutput[] = [];
   // Commands still running after the turn that started them completed
   // (Codex yielded with them going), and subagents likewise.
   private background = new Map<string, OpenTool>();
@@ -230,6 +234,7 @@ export class CodexNormalizer {
     }
     this.open.clear();
     this.background.clear();
+    this.flushAnswers(out);
     if (hadBackground) out.push({ kind: 'tasks', tasks: [] });
     this.turnId = undefined;
     return out;
@@ -249,6 +254,7 @@ export class CodexNormalizer {
       this.child(method, p, from.childThreadId, out);
       return out;
     }
+    if (method === 'turn/started' || (method === 'item/started' && p.item?.type === 'userMessage')) this.flushAnswers(out);
     switch (method) {
       case 'turn/started':
         this.turnStarted(p, out);
@@ -339,6 +345,11 @@ export class CodexNormalizer {
         }
         break;
     }
+    // A genuine new step or result keeps its original place. Only
+    // synthetic cleanup at turn end moves ahead of the answer.
+    if (this.pendingAnswers.length && out.some(o => o.kind === 'event' && (o.event.type === 'tool.call' || o.event.type === 'tool.result'))) {
+      return this.pendingAnswers.splice(0).concat(out);
+    }
     return out;
   }
 
@@ -396,6 +407,7 @@ export class CodexNormalizer {
     }
     this.open.clear();
     if (tasksChanged) out.push(this.tasks());
+    this.flushAnswers(out);
 
     const id = typeof turn.id === 'string' ? turn.id : this.turnId;
     const own = !id || !this.ours.has(id);
@@ -485,6 +497,12 @@ export class CodexNormalizer {
     const t = this.texts.get(itemId) ?? { type, text: '', parts: 0 };
     t.text += text;
     this.texts.set(itemId, t);
+    // The live app fixes a row's position on its first delta. Keep text
+    // local while an unfinished tool could still need a synthetic result.
+    // Decide once per item, so a tool finishing mid-sentence can't leave
+    // the live app showing only the second half of a message.
+    t.holdDeltas ??= type === 'assistant.text' && this.hasUnfinishedTool();
+    if (t.holdDeltas) return;
     out.push({ kind: 'delta', delta: { type: type === 'assistant.text' ? 'assistant.text.delta' : 'reasoning.delta', itemId, text } });
   }
 
@@ -498,6 +516,18 @@ export class CodexNormalizer {
     this.texts.clear();
   }
 
+  private hasUnfinishedTool(): boolean {
+    for (const item of this.open.values()) {
+      if (item.tooLarge || (item.type !== 'commandExecution' && item.type !== 'subAgentActivity')) return true;
+    }
+    return false;
+  }
+
+  private flushAnswers(out: AdapterOutput[]): void {
+    for (const answer of this.pendingAnswers) out.push(answer);
+    this.pendingAnswers.length = 0;
+  }
+
   private itemStarted(item: AnyMsg, out: AdapterOutput[], prefix: string): void {
     const type = String(item.type ?? '');
     const id = prefix + String(item.id ?? '');
@@ -508,6 +538,8 @@ export class CodexNormalizer {
     };
     switch (type) {
       case 'agentMessage':
+        if (item.phase === 'commentary' && !this.texts.has(id)) this.texts.set(id, { type: 'assistant.text', text: '', parts: 0, holdDeltas: false });
+        break;
       case 'reasoning':
         // Text comes through deltas and the completed item. Reasoning shows
         // nothing until it has words: an item can start seconds before its
@@ -591,7 +623,8 @@ export class CodexNormalizer {
       case 'agentMessage': {
         this.texts.delete(id);
         const text = typeof item.text === 'string' ? stripLeakedToolCall(item.text) : '';
-        if (text) out.push(ev({ type: 'assistant.text', itemId: id, text }));
+        const pending = item.phase === 'final_answer' && (this.hasUnfinishedTool() || this.texts.size || this.pendingAnswers.length);
+        if (text) (pending ? this.pendingAnswers : out).push(ev({ type: 'assistant.text', itemId: id, text }));
         return;
       }
       case 'reasoning': {

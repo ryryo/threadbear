@@ -545,6 +545,129 @@ fn testFollowUpsAskedAboutGoWithTheTicks() {
     );
 }
 
+/// Start it in a new thread (`threads.carryOn`) leaves a note on this
+/// thread naming the one it made. The card stays open as it was, with the
+/// rows Mike ticked or asked about, as he may start two or three (the
+/// phones and the website once keyed the card to the very last message,
+/// and the note wiped his ticks).
+#[test]
+fn testAStartedThreadsNoteKeepsTheDoneCardAndItsTicks() {
+    let mut model = from_events(vec![needs_nothing(
+        1,
+        "t1",
+        json!([
+            "Turn on the lint rule",
+            "Run the end-to-end test",
+            "Drop lodash"
+        ]),
+    )]);
+    model.set_next_picks(1, ticks(&[0]), ticks(&[2]));
+    model.apply(vec![event_no_turn(
+        2,
+        "system.note",
+        json!({"text": "Started a new thread from a follow-up: \"Run the end-to-end test\".",
+            "startedThreadId": "th_new"}),
+    )]);
+    let Some(row) = model.open_card() else {
+        panic!("the done card is still open")
+    };
+    assert_eq!(row.id, "ak:1");
+    let RowContent::Asks(open) = &row.content else {
+        panic!("a card")
+    };
+    assert!(open.is_open);
+    assert_eq!(open.source_seq, 1);
+    assert_eq!(open.picked_next, ticks(&[0]));
+    assert_eq!(open.explain_next, ticks(&[2]));
+    // And the note is on show, not folded into the turn's work.
+    assert!(model.row("n:2").is_some(), "{:?}", ids(&model));
+}
+
+/// The runner's note names the thread a follow-up started: the note's pill
+/// opens it, and the row it names links to it, read back from the events
+/// alone, so after a restart too. A row the runner cut short still matches.
+#[test]
+fn testAStartedThreadsNoteLinksTheNoteAndItsRow() {
+    let long = format!(
+        "Run the end-to-end test {}",
+        "and check every upload ".repeat(6)
+    );
+    let cut = format!("{}...", long[..117].trim_end());
+    let mut model = from_events(vec![needs_nothing(
+        1,
+        "t1",
+        json!(["Turn on the lint rule", "Run the end-to-end test", long]),
+    )]);
+    model.apply(vec![
+        event_no_turn(
+            2,
+            "system.note",
+            json!({"text": "Started a new thread from a follow-up: \"Run the end-to-end test\".",
+                "startedThreadId": "th_new"}),
+        ),
+        event_no_turn(
+            3,
+            "system.note",
+            json!({"text": format!("Started a new thread from a follow-up: \"{cut}\"."),
+                "startedThreadId": "th_long"}),
+        ),
+        // Another runner's note comes through the backend with no id: no link.
+        event_no_turn(
+            4,
+            "system.note",
+            json!({"text": "Started a new thread from a follow-up: \"Turn on the lint rule\"."}),
+        ),
+    ]);
+    let started = |id: &str| model.item(id).and_then(|r| r.started_thread.clone());
+    assert_eq!(started("n:2").as_deref(), Some("th_new"));
+    assert_eq!(started("n:3").as_deref(), Some("th_long"));
+    assert_eq!(started("n:4"), None);
+    let Some(RowContent::Asks(card)) = model.open_card().map(|r| &r.content) else {
+        panic!("the done card is still open")
+    };
+    assert_eq!(
+        card.started_next,
+        [(1, "th_new".to_owned()), (2, "th_long".to_owned())]
+            .into_iter()
+            .collect()
+    );
+}
+
+/// A note names the row its words are, even when an earlier row starts
+/// with them; words the runner cut short name a row only when just one
+/// row starts with them.
+#[test]
+fn testAStartedThreadsNotePrefersTheExactRowAndSkipsAnAmbiguousCut() {
+    let note = |seq: i64, words: &str, id: &str| {
+        event_no_turn(
+            seq,
+            "system.note",
+            json!({"text": format!("Started a new thread from a follow-up: \"{words}\"."),
+                "startedThreadId": id}),
+        )
+    };
+    let mut model = from_events(vec![needs_nothing(
+        1,
+        "t1",
+        json!([
+            "Run the tests on CI and locally",
+            "Run the tests",
+            "Run the tests locally"
+        ]),
+    )]);
+    model.apply(vec![
+        note(2, "Run the tests", "th_exact"),
+        note(3, "Run the tests...", "th_either"),
+    ]);
+    let Some(RowContent::Asks(card)) = model.open_card().map(|r| &r.content) else {
+        panic!("the done card is still open")
+    };
+    assert_eq!(
+        card.started_next,
+        [(1, "th_exact".to_owned())].into_iter().collect()
+    );
+}
+
 /// The open card is what the composer draws at its top, with its picks;
 /// Mike's reply takes it out of the composer as well.
 #[test]
@@ -1178,6 +1301,64 @@ fn testDoneCardPickOneFollowUpsAndRecommendation() {
     );
 }
 
+/// Each follow-up's reason (`nextNotes`, docs/protocol/needs-you.md): on the
+/// card by position, "" where the agent gave none, and kept in step with
+/// `next` whatever length the runner sends.
+#[test]
+fn done_card_follow_ups_carry_their_reasons() {
+    let done = |notes: Option<Value>| {
+        let mut fields = json!({
+            "turnId": "t1",
+            "outcome": "completed",
+            "durationMs": 1000,
+            "needs": "nothing",
+            "next": ["Turn on the lint rule", "Tidy the tests too"],
+        });
+        if let Some(notes) = notes {
+            fields["nextNotes"] = notes;
+        }
+        from_events(vec![
+            event_turn(1, "turn.started", json!({"turnId": "t1"}), Some("t1")),
+            event_turn(2, "turn.completed", fields, Some("t1")),
+        ])
+    };
+
+    // Present: one reason, one row without.
+    let model = done(Some(json!(["Nothing stops the mess coming back", ""])));
+    let c = card(&model, "ak:2").expect("done card");
+    assert_eq!(c.next_note(0), Some("Nothing stops the mess coming back"));
+    assert_eq!(c.next_note(1), None);
+    assert_eq!(
+        RowDebug::text(model.row("ak:2").unwrap()),
+        "open, nothing needed, next: Turn on the lint rule (why: Nothing stops the mess coming back); Tidy the tests too"
+    );
+
+    // Absent, as an old runner sends it: no reasons, the row as before.
+    let model = done(None);
+    let c = card(&model, "ak:2").expect("done card");
+    assert_eq!(c.next_notes, vec![String::new(), String::new()]);
+    assert_eq!(
+        RowDebug::text(model.row("ak:2").unwrap()),
+        "open, nothing needed, next: Turn on the lint rule; Tidy the tests too"
+    );
+
+    // Too short: the missing one is "".
+    let model = done(Some(json!(["Only the first"])));
+    let c = card(&model, "ak:2").expect("done card");
+    assert_eq!(c.next_note(0), Some("Only the first"));
+    assert_eq!(c.next_note(1), None);
+    assert_eq!(c.next_notes.len(), 2);
+
+    // Too long, or not strings: extras dropped, odd ones "".
+    let model = done(Some(json!([42, "Second", "Extra"])));
+    let c = card(&model, "ak:2").expect("done card");
+    assert_eq!(c.next_notes, vec![String::new(), "Second".to_owned()]);
+
+    // Not a list at all: no reasons.
+    let model = done(Some(json!("not a list")));
+    assert_eq!(card(&model, "ak:2").unwrap().next_note(0), None);
+}
+
 /// Option A (Mike, 30 Nov 2026): quiet code-review rounds fold their
 /// hibernation/wake lines, checklists, tools, and fix replies into
 /// `Worked for …`, leaving only `Reviewed by …` and the initial reply at top
@@ -1749,5 +1930,118 @@ fn review_round_fallback_and_handled_limit_fold_cleanly() {
     assert!(
         limit_ids.iter().any(|id| id == "a:m1"),
         "initial reply stays visible: {limit_ids:?}"
+    );
+}
+
+// A council's answer (runner/src/runner/council.ts, councilAnswerTurn): a
+// turn the runner starts and answers itself, with two texts (what the
+// council did, then the answer) and the runner's own card. What it did, the
+// stage notes and the /council command's turn fold into one line of work;
+// the answer is the reply; the card under it is the open Needs you card.
+#[test]
+fn a_councils_answer_folds_what_it_did_into_the_work_and_ends_with_its_card() {
+    let asks = json!([{
+        "action": "What should this thread do with the council's answer?",
+        "options": ["Write the plan", "Test the disputed point"],
+        "optionNotes": ["It writes a plan.", "It runs the first check."]
+    }]);
+    let note = |seq: i64, words: &str, turn: Option<&str>| {
+        event_turn(seq, "system.note", json!({"text": words}), turn)
+    };
+    let mut model = from_events(vec![
+        event_turn(
+            1,
+            "user.message",
+            json!({"text": "/council where should the index live?", "images": []}),
+            Some("t1"),
+        ),
+        event_turn(2, "turn.started", json!({"turnId": "t1"}), Some("t1")),
+        note(
+            3,
+            "Council · round 1: Codex and Grok are working on it alone.",
+            Some("t1"),
+        ),
+        event_turn(
+            4,
+            "turn.completed",
+            json!({"turnId": "t1", "outcome": "completed", "durationMs": 4000}),
+            Some("t1"),
+        ),
+        note(5, "Council · measuring: Codex is running Evidence 1.", None),
+        note(
+            6,
+            "Council · the chair is deciding: Claude is picking one design.",
+            None,
+        ),
+        event_turn(
+            7,
+            "user.message",
+            json!({"text": "What the council did, before its answer.",
+                "images": [], "origin": "runner", "wakeReason": "The council's work"}),
+            Some("t2"),
+        ),
+        event_turn(8, "turn.started", json!({"turnId": "t2"}), Some("t2")),
+        event_turn(
+            9,
+            "assistant.text",
+            json!({"itemId": "did", "text": "### What the council did\n\n**Evidence 1**, script by B, run by A.\n\n```text\nregex_ns_per_call 292.4\none_pass_ns_per_call 191.4\n```", "final": true}),
+            Some("t2"),
+        ),
+        event_turn(
+            10,
+            "turn.completed",
+            json!({"turnId": "t2", "outcome": "completed", "durationMs": 0}),
+            Some("t2"),
+        ),
+        event_turn(
+            11,
+            "user.message",
+            json!({"text": "Council worked for 9 minutes: 2 models, 2 rounds, 1 measurement.",
+                "images": [], "origin": "runner", "wakeReason": "The council answered"}),
+            Some("t3"),
+        ),
+        event_turn(12, "turn.started", json!({"turnId": "t3"}), Some("t3")),
+        event_turn(
+            13,
+            "assistant.text",
+            json!({"itemId": "ans", "text": "## Council's answer\n\n### Decision\nAnswer A is the base.", "final": true, "summary": true}),
+            Some("t3"),
+        ),
+        needs_you(14, "t3", asks),
+    ]);
+    // Outside the line of work: his command, then the answer, then the
+    // card. The longer text of the turn before, what the council did, is
+    // not a second reply over the decision.
+    let top: Vec<String> = model
+        .rows()
+        .iter()
+        .filter(|r| !r.in_group)
+        .map(|r| r.id.clone())
+        .filter(|id| id.starts_with("u:") || id.starts_with("a:") || id.starts_with("ak:"))
+        .collect();
+    assert_eq!(
+        top,
+        ["u:1", "a:ans", "ak:14"],
+        "his command, the answer, the card: {:?}",
+        ids(&model)
+    );
+    let open = card(&model, "ak:14").expect("the runner's card");
+    assert!(open.is_open);
+    assert_eq!(
+        open.asks[0].options,
+        ["Write the plan", "Test the disputed point"]
+    );
+    // What the council did is one click away, inside the work.
+    let group = model
+        .rows()
+        .iter()
+        .find_map(|r| matches!(r.content, RowContent::Group(_)).then(|| r.id.clone()))
+        .expect("a Worked for … group");
+    model.set_expanded(&group, true);
+    let inside = ids(&model);
+    assert!(inside.iter().any(|id| id == "a:did"), "{inside:?}");
+    assert!(
+        model.row("a:did").is_some_and(|r| r.in_group),
+        "what the council did sits inside the work"
     );
 }

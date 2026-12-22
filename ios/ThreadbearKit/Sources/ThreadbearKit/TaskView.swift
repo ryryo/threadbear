@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Tasks sheet's one list, as the Mac's Tasks page has it
+/// The Tasks page's one list, as the Mac's Tasks page has it
 /// (desktop/core/src/task_view.rs, and web/src/task-view.ts for the website):
 /// which tasks show, in what order, under which headings, and how subtasks
 /// fold under their parent. Newest added first with no headings until the
