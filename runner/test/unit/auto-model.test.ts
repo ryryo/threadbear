@@ -164,26 +164,30 @@ test('auto-model score: four tier boundaries are exact', () => {
   assert.equal(at(0), 'lite');
   assert.equal(at(0.69), 'lite');
   assert.equal(at(0.7), 'standard');
-  assert.equal(at(1.54), 'standard');
-  assert.equal(at(1.55), 'heavy');
-  assert.equal(at(2.34), 'heavy');
-  assert.equal(at(2.35), 'max');
+  assert.equal(at(1.74), 'standard');
+  assert.equal(at(1.75), 'heavy');
+  assert.equal(at(2.59), 'heavy');
+  assert.equal(at(2.6), 'max');
 });
 
 test('auto-model score: context, architecture, clamps, and presets apply independently of reasoning depth', () => {
   const deepButLocal = scoreDecision(makeAnswers({ score: 1.4, reasoning: 1.4, deep: 0.8, kind: 'debugging' }));
   assert.equal(deepButLocal.tier, 'standard');
   assert.equal(deepButLocal.effortTier, 'high');
-  assert.equal(scoreDecision(makeAnswers({ score: 1.2, broad: 0.8 })).tier, 'heavy');
-  assert.equal(scoreDecision(makeAnswers({ score: 1.4, kind: 'architecture' })).tier, 'heavy');
+  const modestDesign = scoreDecision(makeAnswers({ score: 1.4, reasoning: 1.3, broad: 0.8, deep: 0.8, kind: 'architecture' }));
+  assert.equal(modestDesign.effectiveScore, 1.7);
+  assert.equal(modestDesign.tier, 'standard');
+  assert.equal(modestDesign.effortTier, 'high');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.55, broad: 0.8 })).tier, 'heavy');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.65, kind: 'architecture' })).tier, 'heavy');
   assert.equal(scoreDecision(makeAnswers({ score: 2.9, deep: 0.8, broad: 0.8 })).effectiveScore, 3);
   assert.equal(scoreDecision(makeAnswers({ score: 0.8 }), { preset: 'save_quota' }).tier, 'lite');
-  assert.equal(scoreDecision(makeAnswers({ score: 1.4 }), { preset: 'quality_first' }).tier, 'heavy');
-  assert.equal(scoreDecision(makeAnswers({ score: 1.4 }), { preset: 'balanced' }).tier, 'standard');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.5 }), { preset: 'quality_first' }).tier, 'heavy');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.5 }), { preset: 'balanced' }).tier, 'standard');
 });
 
 test('auto-model score: reasoning depth drives effort independently of model scope', () => {
-  const shallowHard = scoreDecision(makeAnswers({ score: 2.4, reasoning: 0.2 }));
+  const shallowHard = scoreDecision(makeAnswers({ score: 2.65, reasoning: 0.2 }));
   assert.equal(shallowHard.tier, 'max');
   assert.equal(shallowHard.effortTier, 'high');
   assert.equal(shallowHard.effortGuardedBy, 'tier_bounds');
@@ -197,11 +201,11 @@ test('auto-model score: effort tier boundaries are exact where the coherence env
   const at = (reasoning: number, score: number) => scoreDecision(makeAnswers({ score, reasoning })).effortTier;
   assert.equal(at(0, 1), 'low');
   assert.equal(at(0.69, 1), 'low');
-  assert.equal(at(0.7, 1.6), 'medium');
-  assert.equal(at(1.54, 1.6), 'medium');
-  assert.equal(at(1.55, 1.6), 'high');
-  assert.equal(at(2.34, 1.6), 'high');
-  assert.equal(at(2.35, 1.6), 'max');
+  assert.equal(at(0.7, 1.8), 'medium');
+  assert.equal(at(1.54, 1.8), 'medium');
+  assert.equal(at(1.55, 1.8), 'high');
+  assert.equal(at(2.34, 1.8), 'high');
+  assert.equal(at(2.35, 1.8), 'max');
 });
 
 test('auto-model score: effort continuation, low-confidence, and hysteresis guards apply on their own axis', () => {
@@ -233,12 +237,12 @@ test('auto-model score: coherence envelope clamps effort inside each model band'
   assert.equal(standard.effortTier, 'high');
   assert.equal(standard.effortGuardedBy, 'tier_bounds');
 
-  const heavy = scoreDecision(makeAnswers({ score: 1.6, reasoning: 0.1 }));
+  const heavy = scoreDecision(makeAnswers({ score: 1.8, reasoning: 0.1 }));
   assert.equal(heavy.tier, 'heavy');
   assert.equal(heavy.effortTier, 'medium');
   assert.equal(heavy.effortGuardedBy, 'tier_bounds');
 
-  const max = scoreDecision(makeAnswers({ score: 2.4, reasoning: 0.1 }));
+  const max = scoreDecision(makeAnswers({ score: 2.65, reasoning: 0.1 }));
   assert.equal(max.tier, 'max');
   assert.equal(max.effortTier, 'high');
   assert.equal(max.effortGuardedBy, 'tier_bounds');
@@ -283,9 +287,9 @@ test('auto-model score: guards compose and hysteresis never reverses a multi-tie
   const continued = scoreDecision(makeAnswers({ score: 0.1, confidence: 0.4, continuation: 0.9 }), { turnIndex: 1, prevTier: 'heavy' });
   assert.equal(continued.tier, 'heavy');
   assert.equal(continued.guardedBy, 'continuation');
-  assert.equal(scoreDecision(makeAnswers({ score: 2.4 }), { turnIndex: 1, prevTier: 'lite' }).tier, 'max');
-  assert.equal(scoreDecision(makeAnswers({ score: 1.6 }), { turnIndex: 1, prevTier: 'lite' }).tier, 'heavy');
-  assert.equal(scoreDecision(makeAnswers({ score: 2.4 }), { turnIndex: 1, prevTier: 'standard' }).tier, 'max');
+  assert.equal(scoreDecision(makeAnswers({ score: 2.65 }), { turnIndex: 1, prevTier: 'lite' }).tier, 'max');
+  assert.equal(scoreDecision(makeAnswers({ score: 1.8 }), { turnIndex: 1, prevTier: 'lite' }).tier, 'heavy');
+  assert.equal(scoreDecision(makeAnswers({ score: 2.65 }), { turnIndex: 1, prevTier: 'standard' }).tier, 'max');
 });
 
 // ------------------------------------------------------------- input build

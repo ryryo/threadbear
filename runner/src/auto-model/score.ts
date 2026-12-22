@@ -43,12 +43,12 @@ export type DecisionAnswers = {
 export const AUTO_DECISION_QUESTIONS = {
   complexity: {
     type: 'score',
-    instructions: 'Rate the model capability, knowledge breadth, and cross-file/module scope difficulty needed for this user request. Score scope and model-band difficulty only, not the depth of thinking the answer needs.',
+    instructions: 'Rate the model capability, knowledge breadth, and architectural scope difficulty needed for this user request. Score scope and model-band difficulty only, not the depth of thinking the answer needs.',
     criteria: [
-      '0 — Trivial/quick: typo fix, simple Q&A, short translation/summary, one-line command, simple lookup, or a localized mechanical change.',
-      '1 — Standard localized: routine single-file or small localized edit, ordinary bug fix, straightforward doc or test update within one narrow area.',
-      '2 — Complex multi-module: multi-file design or refactor, deep codebase investigation, cross-module coordination, nuanced comparison or spec writing.',
-      '3 — Extreme system-wide/frontier: system-wide architecture, frontier knowledge or capability demands, large multi-stage planning, subtle cross-system invariants, or high-stakes review.',
+      '0 — Trivial/quick: typo fix, simple Q&A, short translation/summary, one-line command, simple lookup, or a tiny mechanical edit with no logic changes.',
+      '1 — Standard development: routine single-file or small multi-file edit, ordinary bug fix, test/doc update, or straightforward design/refactoring for a small-to-medium feature across a few related files (e.g. adding a UI toggle, export flow, API field, or tidying one module).',
+      '2 — Complex multi-subsystem: major cross-subsystem redesign, deep codebase-wide investigation, complex protocol or state-machine design, tricky architectural tradeoffs across many interacting modules, or high-risk refactor.',
+      '3 — Extreme system-wide/frontier: system-wide architecture from scratch, frontier capability demands, distributed consistency/security/cryptography invariants, or massive multi-stage migration.',
     ],
   },
   reasoning_depth: {
@@ -71,10 +71,10 @@ export const AUTO_DECISION_QUESTIONS = {
   },
   needs_broad_context: {
     type: 'noul',
-    instructions: 'Does this request require coordinating changes or understanding across many files, modules, or architectural boundaries?',
+    instructions: 'Does this request require coordinating changes or understanding across many independent subsystems, architectural boundaries, or a large portion of the codebase?',
     criteria: {
-      true_description: 'Touches multiple subsystems, protocols, or requires cross-cutting planning.',
-      false_description: 'Localized to one spot, a standalone question, or a simple tweak.',
+      true_description: 'Requires deep coordination across many distinct subsystems, protocols, or codebase-wide architecture.',
+      false_description: 'Standalone question, small tweak, or a normal feature spanning only a few related files in one flow.',
     },
   },
   is_continuation_reply: {
@@ -91,9 +91,9 @@ export const AUTO_DECISION_QUESTIONS = {
     criteria: {
       chat_qa: 'General question, explanation, translation, or brainstorming.',
       quick_edit: 'Small localized edit, formatting, renaming, or quick command.',
-      standard_dev: 'Ordinary feature implementation, test writing, or routine fix.',
+      standard_dev: 'Ordinary feature design or implementation, small-to-medium refactor, test writing, or routine fix.',
       debugging: 'Investigating failures, logs, flaky behavior, or root causes.',
-      architecture: 'System design, multi-file refactor, security/protocol design, or deep review.',
+      architecture: 'Major system-wide architecture, cross-subsystem redesign, security/protocol design, or high-stakes deep review.',
     },
   },
 } satisfies Record<keyof DecisionAnswers, DecisionQuestion>;
@@ -250,7 +250,7 @@ export type ScoreDecisionResult = {
 };
 
 const TIER_ORDER: readonly AutoTier[] = ['lite', 'standard', 'heavy', 'max'];
-const TIER_MINIMUM: Record<AutoTier, number> = { lite: 0, standard: 0.7, heavy: 1.55, max: 2.35 };
+const TIER_MINIMUM: Record<AutoTier, number> = { lite: 0, standard: 0.7, heavy: 1.75, max: 2.6 };
 const EFFORT_ORDER: readonly AutoEffortTier[] = ['low', 'medium', 'high', 'max'];
 const EFFORT_MINIMUM: Record<AutoEffortTier, number> = { low: 0, medium: 0.7, high: 1.55, max: 2.35 };
 const EFFORT_BOUNDS: Record<AutoTier, readonly [AutoEffortTier, AutoEffortTier]> = {
@@ -306,8 +306,8 @@ export function scoreDecision(answers: DecisionAnswers, opts: ScoreDecisionOptio
   const preset = opts.preset ?? 'balanced';
 
   let rawScore = answers.complexity.score;
-  if (answers.needs_broad_context.noul >= 0.75) rawScore += 0.35;
-  if (answers.task_kind.choice === 'architecture') rawScore += 0.15;
+  if (answers.needs_broad_context.noul >= 0.75) rawScore += 0.2;
+  if (answers.task_kind.choice === 'architecture') rawScore += 0.1;
   if (preset === 'save_quota') rawScore -= 0.25;
   if (preset === 'quality_first') rawScore += 0.25;
   const effectiveScore = clamped(rawScore);
