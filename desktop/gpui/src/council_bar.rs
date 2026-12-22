@@ -16,8 +16,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use threadbear_core::council_bar::{
-    CouncilPress, CouncilProgress, StageMark, FINISH_TIP, STAGES, STOP_TIP,
+    finish_tip, stop_tip, CouncilPress, CouncilProgress, StageMark, STAGES,
 };
+use threadbear_core::tr;
 
 // A press the runner hasn't shown yet: past this, a send that never went
 // (the box says why) gives the buttons back.
@@ -57,9 +58,9 @@ impl Composer {
         let marks = bar.marks();
         let mut buttons = Vec::new();
         if bar.finish_button(pressed).is_some() {
-            buttons.push("Finish now");
+            buttons.push(tr!("Finish now"));
         }
-        buttons.push("Stop");
+        buttons.push(tr!("Stop"));
         serde_json::json!({
             "stages": (0..STAGES.len()).map(|i| bar.label(i)).collect::<Vec<_>>(),
             "now": marks.iter().position(|m| *m == StageMark::Now).map(|i| bar.label(i)),
@@ -160,8 +161,8 @@ impl Composer {
         let finish = bar.finish_button(pressed).map(|live| {
             self.council_button(
                 "council-finish",
-                "Finish now",
-                FINISH_TIP,
+                tr!("Finish now"),
+                finish_tip(),
                 CouncilPress::Finish,
                 live,
                 &thread,
@@ -171,8 +172,8 @@ impl Composer {
         });
         let stop = self.council_button(
             "council-stop",
-            "Stop",
-            STOP_TIP,
+            tr!("Stop"),
+            stop_tip(),
             CouncilPress::Stop,
             pressed.is_none(),
             &thread,
@@ -195,7 +196,7 @@ impl Composer {
                 .text_size(px(style::size::LABEL))
                 .test_support()
                 .role(Role::Group)
-                .aria_label("Council progress")
+                .aria_label(tr!("Council progress"))
                 .child(steps)
                 .child(models)
                 // The minutes on the left and the buttons on the right, a row of their own.

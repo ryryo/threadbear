@@ -78,9 +78,13 @@ impl CouncilPress {
     }
 }
 
-pub const FINISH_TIP: &str =
-    "Stop what's still working and have the chair decide on what there is so far.";
-pub const STOP_TIP: &str = "End the council now, with no answer.";
+pub fn finish_tip() -> &'static str {
+    crate::tr!("Stop what's still working and have the chair decide on what there is so far.")
+}
+
+pub fn stop_tip() -> &'static str {
+    crate::tr!("End the council now, with no answer.")
+}
 
 impl CouncilProgress {
     /// Each stage's mark, in STAGES order.
@@ -95,9 +99,17 @@ impl CouncilProgress {
 
     /// The label under a stage: Attacks says which round from round 3.
     pub fn label(&self, i: usize) -> String {
-        let (key, label) = STAGES[i];
+        let key = STAGES[i].0;
+        let label = match key {
+            "alone" => crate::tr!("Alone"),
+            "measuring" => crate::tr!("Measuring"),
+            "attacks" => crate::tr!("Attacks"),
+            _ => crate::tr!("Chair"),
+        };
         match self.round {
-            Some(r) if key == "attacks" && r >= 3 => format!("{label} (round {r})"),
+            Some(round) if key == "attacks" && round >= 3 => {
+                crate::trf!("Attacks (round {round})", round = round)
+            }
             _ => label.to_owned(),
         }
     }
@@ -109,9 +121,19 @@ impl CouncilProgress {
         };
         let mins = ((now_ms - start).max(0) / 60_000).max(1);
         if mins < 60 {
-            format!("{mins} min so far")
+            if mins == 1 {
+                crate::tr!("1 min so far").to_owned()
+            } else {
+                crate::trf!("{mins} min so far", mins = mins)
+            }
         } else {
-            format!("{} h {} min so far", mins / 60, mins % 60)
+            let hours = mins / 60;
+            let minutes = mins % 60;
+            crate::trf!(
+                "{hours} h {minutes} min so far",
+                hours = hours,
+                minutes = minutes
+            )
         }
     }
 
@@ -119,9 +141,9 @@ impl CouncilProgress {
     /// Finish now once it has.
     pub fn pending_words(&self, pressed: Option<CouncilPress>) -> Option<&'static str> {
         match pressed {
-            Some(CouncilPress::Stop) => Some("Stopping…"),
-            Some(CouncilPress::Finish) => Some("Finishing early…"),
-            None if self.finishing => Some("Finishing early"),
+            Some(CouncilPress::Stop) => Some(crate::tr!("Stopping…")),
+            Some(CouncilPress::Finish) => Some(crate::tr!("Finishing early…")),
+            None if self.finishing => Some(crate::tr!("Finishing early")),
             None => None,
         }
     }

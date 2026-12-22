@@ -29,6 +29,7 @@ use threadbear_core::reducer::{
     gap_view, is_out_of_note, note_view, schedule_view, NoteKind, NoteTone, NoteView, Row,
     RowContent, TurnGap, UserMessage,
 };
+use threadbear_core::tr;
 
 /// The pill's height; the line runs through its middle.
 const PILL_HEIGHT: f32 = 26.;
@@ -607,7 +608,7 @@ fn note_pill(view: &NoteView, parts: &PillParts, paint: &Paint, settled: f32) ->
                 parts
                     .tip
                     .clone()
-                    .unwrap_or("Open the thread it started".into()),
+                    .unwrap_or(tr!("Open the thread it started").into()),
             )
             .test_support()
             .role(Role::Link)

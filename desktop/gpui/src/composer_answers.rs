@@ -12,13 +12,7 @@ use gpui_kit::*;
 use crate::style::px;
 use crate::tips::Tip as _;
 use threadbear_core::composer::{picked_answer_label, OWN_ANSWER};
-
-/// What the × on an answer chip says, and is called.
-const TAKE_BACK: &str = "Take this answer back";
-/// What the × on a follow-up chip says, and is called.
-const REMOVE_FOLLOW_UP: &str = "Remove this follow-up";
-/// What the × on a "what does this mean" chip says, and is called.
-const REMOVE_EXPLAIN: &str = "Don't ask about this follow-up";
+use threadbear_core::{tr, trf};
 
 enum PickChip {
     Ask {
@@ -158,14 +152,14 @@ impl Composer {
                                 .id(("answer-chip-remove", index))
                                 .test_support()
                                 .role(Role::Button)
-                                .aria_label(TAKE_BACK)
+                                .aria_label(tr!("Take this answer back"))
                                 .cursor_pointer()
                                 .child(
                                     Icon::from(gpui_kit::assets::IconName::X)
                                         .with_size(px(10.))
                                         .text_color(secondary),
                                 )
-                                .tip(TAKE_BACK)
+                                .tip(tr!("Take this answer back"))
                                 .on_click(take_back),
                         )
                 }
@@ -204,14 +198,14 @@ impl Composer {
                                 .id(("follow-up-chip-remove", index))
                                 .test_support()
                                 .role(Role::Button)
-                                .aria_label(REMOVE_FOLLOW_UP)
+                                .aria_label(tr!("Remove this follow-up"))
                                 .cursor_pointer()
                                 .child(
                                     Icon::from(gpui_kit::assets::IconName::X)
                                         .with_size(px(10.))
                                         .text_color(secondary),
                                 )
-                                .tip(REMOVE_FOLLOW_UP)
+                                .tip(tr!("Remove this follow-up"))
                                 .on_click(remove),
                         )
                 }
@@ -232,7 +226,7 @@ impl Composer {
                         .border_color(accent.opacity(0.45))
                         .text_size(px(size::CHIP))
                         .line_height(px(style::natural_line(size::CHIP)))
-                        .tip(format!("Ask what this means: {label}"))
+                        .tip(trf!("Ask what this means: {label}", label = label))
                         .child(
                             Icon::from(gpui_kit::assets::IconName::CircleQuestionMark)
                                 .with_size(px(11.))
@@ -250,14 +244,14 @@ impl Composer {
                                 .id(("explain-chip-remove", index))
                                 .test_support()
                                 .role(Role::Button)
-                                .aria_label(REMOVE_EXPLAIN)
+                                .aria_label(tr!("Don't ask about this follow-up"))
                                 .cursor_pointer()
                                 .child(
                                     Icon::from(gpui_kit::assets::IconName::X)
                                         .with_size(px(10.))
                                         .text_color(secondary),
                                 )
-                                .tip(REMOVE_EXPLAIN)
+                                .tip(tr!("Don't ask about this follow-up"))
                                 .on_click(remove),
                         )
                 }

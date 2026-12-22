@@ -1900,7 +1900,6 @@ impl Composer {
         this: &gpui::WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
-        const TIP: &str = "More for this follow-up";
         let id = SharedString::from(format!("follow-up-more-{index}"));
         let slot = || {
             div()
@@ -1923,7 +1922,7 @@ impl Composer {
                             .flex()
                             .items_center()
                             .justify_center(),
-                        "Starting it in a new thread",
+                        tr!("Starting it in a new thread"),
                         Role::Image,
                     )
                     .child(
@@ -1967,7 +1966,7 @@ impl Composer {
                     }
                 };
                 let mut menu = menu.min_w(px(FOLLOW_UP_MENU_WIDTH)).item(
-                    PopupMenuItem::new("Add to my next message")
+                    PopupMenuItem::new(tr!("Add to my next message"))
                         .icon(crate::icons::symbol("text.bubble"))
                         .checked(ticked)
                         .on_click(run(std::rc::Rc::new(move |c, window, cx| {
@@ -1978,7 +1977,7 @@ impl Composer {
                     Some(Ok(source)) => {
                         let text = text.clone();
                         menu = menu.item(
-                            PopupMenuItem::new("Start it in a new thread")
+                            PopupMenuItem::new(tr!("Start it in a new thread"))
                                 .icon(crate::icons::symbol("square.and.pencil"))
                                 .on_click(run(std::rc::Rc::new(move |c, _, cx| {
                                     c.carry_on_follow_up(index, text.clone(), source, cx)
@@ -1988,7 +1987,7 @@ impl Composer {
                     Some(Err(id)) => {
                         let target = format!("thread:{id}");
                         menu = menu.item(
-                            PopupMenuItem::new("Open the new thread")
+                            PopupMenuItem::new(tr!("Open the new thread"))
                                 .icon(crate::icons::symbol("arrow.up.forward"))
                                 .on_click(run(std::rc::Rc::new(move |c, window, cx| {
                                     c.open_ask_link(&target, window, cx)
@@ -2000,7 +1999,7 @@ impl Composer {
                 if let Some((app, thread_id)) = save.clone() {
                     let (text, why) = (text.clone(), why.clone());
                     menu = menu.item(
-                        PopupMenuItem::new("Save as a task")
+                        PopupMenuItem::new(tr!("Save as a task"))
                             .icon(crate::icons::symbol("checklist"))
                             .on_click(run(std::rc::Rc::new(move |_, window, cx| {
                                 app.update(cx, |app, cx| {
@@ -2017,7 +2016,7 @@ impl Composer {
                     );
                 }
                 menu.separator().item(
-                    PopupMenuItem::new("Ask what this means")
+                    PopupMenuItem::new(tr!("Ask what this means"))
                         .icon(crate::icons::symbol("questionmark.circle"))
                         .checked(explained)
                         .on_click(run(std::rc::Rc::new(move |c, window, cx| {
@@ -2037,38 +2036,41 @@ impl Composer {
             let capture = bounds_cell.clone();
             let tag = SharedString::from(format!("follow-up-more-{index}"));
             let open = crate::popup_host::is_open_for(&tag);
-            let trigger = crate::highlights::tipped(dots(id, open).into_inner(), TIP)
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    let mut at = bounds_cell.get();
-                    if at.is_empty() {
-                        at = Bounds::new(event.position(), size(px(1.), px(1.)));
-                    }
-                    // Its right edge under the ⋯'s, as the mockup has it:
-                    // the popup lines its left edge up with the anchor's.
-                    let width = px(FOLLOW_UP_MENU_WIDTH);
-                    let anchor = Bounds::new(
-                        point(at.right() - width, at.origin.y),
-                        size(width, at.size.height),
-                    );
-                    let owner = window.window_handle();
-                    let build = build.clone();
-                    crate::popup_host::open_menu(
-                        tag.clone(),
-                        true,
-                        anchor,
-                        width,
-                        window,
-                        cx,
-                        move |menu, popup_window, cx| build(menu, owner, popup_window, cx),
-                    );
-                    window.refresh();
-                })
-                .child(
-                    canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
-                        .absolute()
-                        .inset_0(),
+            let trigger = crate::highlights::tipped(
+                dots(id, open).into_inner(),
+                tr!("More for this follow-up"),
+            )
+            .on_click(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let mut at = bounds_cell.get();
+                if at.is_empty() {
+                    at = Bounds::new(event.position(), size(px(1.), px(1.)));
+                }
+                // Its right edge under the ⋯'s, as the mockup has it:
+                // the popup lines its left edge up with the anchor's.
+                let width = px(FOLLOW_UP_MENU_WIDTH);
+                let anchor = Bounds::new(
+                    point(at.right() - width, at.origin.y),
+                    size(width, at.size.height),
                 );
+                let owner = window.window_handle();
+                let build = build.clone();
+                crate::popup_host::open_menu(
+                    tag.clone(),
+                    true,
+                    anchor,
+                    width,
+                    window,
+                    cx,
+                    move |menu, popup_window, cx| build(menu, owner, popup_window, cx),
+                );
+                window.refresh();
+            })
+            .child(
+                canvas(move |bounds, _, _| capture.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            );
             return own_press(slot()).child(trigger).into_any_element();
         }
         use gpui_kit::component::menu::DropdownMenu as _;
@@ -2113,13 +2115,13 @@ impl Composer {
                 .text_size(px(style::size::LABEL))
                 .line_height(px(17.))
                 .text_color(accent)
-                .child("Started in a new thread")
+                .child(tr!("Started in a new thread"))
                 .child(
                     crate::icons::symbol("arrow.up.forward")
                         .with_size(px(11.))
                         .text_color(accent),
                 ),
-            "Open the thread it started",
+            tr!("Open the thread it started"),
         )
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
