@@ -87,6 +87,7 @@ import com.mikerosoft.threadbear.kit.RowStatus
 import com.mikerosoft.threadbear.kit.RunnerOrder
 import com.mikerosoft.threadbear.kit.ScheduleWake
 import com.mikerosoft.threadbear.kit.StartingThread
+import com.mikerosoft.threadbear.kit.TasksButton
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadSearch
 import com.mikerosoft.threadbear.kit.changedHeadings
@@ -121,6 +122,7 @@ fun InboxScreen(
     open: (String) -> Unit,
     newThread: () -> Unit = {},
     settings: () -> Unit = {},
+    openTasks: () -> Unit = {},
 ) {
     val model = LocalModel.current
     val shell = model.shell
@@ -141,6 +143,7 @@ fun InboxScreen(
     val starting by shell.starting.collectAsStateWithLifecycle()
     val cached by shell.cachedTargets.collectAsStateWithLifecycle()
     val targets = runners.ifEmpty { cached }
+    val tasks = remember(runners) { TasksButton.of(runners) }
     val now = rememberNow()
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     var menu by remember { mutableStateOf(false) }
@@ -209,6 +212,7 @@ fun InboxScreen(
                                 Icon(Line.CloudOff, stringResource(R.string.not_connected), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                        if (tasks != null) TasksAction(tasks, openTasks)
                         IconButton(onClick = newThread) { Icon(Line.SquarePen, stringResource(R.string.new_thread), Modifier.size(21.dp)) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -745,7 +749,7 @@ fun ThreadRow(
                 val (text, color) = when (kind) {
                     // The gutter dot says it, as on the Mac; the time stays.
                     RowStatus.Kind.NEEDS_YOU -> RelativeTime.short(t.lastActivityAt, now) to faint
-                    RowStatus.Kind.WORKING -> RowStatus.workingLabel(t.lastActivityAt, now).let { if (underRunning) it else "Working $it" } to signals.accent
+                    RowStatus.Kind.WORKING -> RowStatus.workingLabel(t.workingSince(now), now).let { if (underRunning) it else "Working $it" } to signals.accent
                     RowStatus.Kind.FAILED -> "Failed" to signals.failed
                     // Its turn lost the internet; it carries on by itself.
                     RowStatus.Kind.WAITING_FOR_CONNECTION -> RowStatus.text(t, now) to faint

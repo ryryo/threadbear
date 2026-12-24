@@ -576,7 +576,8 @@ impl Threadbear {
                     SidebarMode::Inbox
                     | SidebarMode::Tasks
                     | SidebarMode::Bots
-                    | SidebarMode::LivePages => {}
+                    | SidebarMode::LivePages
+                    | SidebarMode::Plugins => {}
                 }
             }
             for (on, w, intro) in [(now.1, was.1, Intro::Usage), (now.2, was.2, Intro::Updates)] {

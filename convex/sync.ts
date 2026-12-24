@@ -12,14 +12,14 @@ import { botWorkspaceProjection } from './botWorkspaceValues';
 import { botConversationStart, visibleStartedConversation } from './botWorkspaceAuthority';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { readGrant, type CloudGrant } from './cloudControl';
+import { cloudPlace, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
-import { messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
+import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
 import { FORK_CAPABILITIES } from './forkCapabilities';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
-import { artifactAccessRequest, clear, command, machines } from './machines';
+import { artifactAccessRequest, clear, cloudHost, command, machines } from './machines';
 import { senderGone } from './commandSender';
 import { CLEAR_RETRY_MS, clearStateFrom } from './clearStates';
 import { steppingFor } from './stepping';
@@ -34,6 +34,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { archiveSoon } from './boxHooks';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import { cleanReply, shownWords } from '../runner/src/mail-reply';
 import { clearArchiveAllowed, discardTextUpload, dropNum, dropTextFile, expireIndexParts, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, purgeSegment, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
@@ -58,7 +59,8 @@ import {
   readArtifactDataHttp,
   readArtifactTables,
   readArtifactVisibility,
-  readPublished as readPublishedArtifact,
+  openHostedPage,
+  readOwnerPreview,
   requestArtifactAccess as createArtifactAccessRequest,
   resolveArtifactAccessRequest as settleArtifactAccessRequest,
   runArtifactData,
@@ -100,20 +102,22 @@ export const artifactDataWatch = query({
   },
 });
 
-export const hostedArtifact = internalQuery({
-  args: { slug: v.string() },
+export const hostedArtifact = internalMutation({
+  args: { slug: v.string(), ticket: v.optional(v.string()), owner: v.optional(v.boolean()) },
   returns: v.union(
     v.null(),
+    v.object({ gate: artifactVisibility }),
     v.object({
       title: v.string(),
       html: v.optional(v.string()),
+      dataToken: v.optional(v.string()),
       storageId: v.optional(v.id('_storage')),
       visibility: artifactVisibility,
       previewVersion: v.optional(v.number()),
       hasTables: v.optional(v.boolean()),
     }),
   ),
-  handler: (ctx, { slug }) => readPublishedArtifact(ctx, slug),
+  handler: (ctx, { slug, ticket, owner }) => openHostedPage(ctx, slug, ticket, owner),
 });
 
 export const artifactTablesForViewer = internalQuery({
@@ -206,12 +210,7 @@ export const artifactPreview = query({
   returns: v.union(v.null(), v.object({ html: v.string() }), v.object({ download: v.string() })),
   handler: async (ctx, { key, slug }) => {
     await runnerAuth(ctx, key, 'artifactPreview');
-    const page = await readPublishedArtifact(ctx, slug);
-    if (page?.storageId) {
-      const download = await ctx.storage.getUrl(page.storageId);
-      return download ? { download } : null;
-    }
-    return page?.html ? { html: page.html } : null;
+    return readOwnerPreview(ctx, slug);
   },
 });
 
@@ -967,13 +966,8 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
   if (docBytes(out) > CAP.threadDoc && withRule.some((a) => a?.rule)) {
     out.asks = withRule.map(({ rule: _rule, ...a }) => a);
   }
-  // Why each follow-up is suggested goes before the whole card too: the rows
-  // still work without it. And it only stands beside rows it can sit under.
-  if (Array.isArray(out.next) && Array.isArray(out.nextNotes)) {
-    const notes: unknown[] = out.nextNotes;
-    out.nextNotes = out.next.map((_: unknown, i: number) => (typeof notes[i] === 'string' ? notes[i] : ''));
-  } else delete out.nextNotes;
-  if (!Array.isArray(out.nextNotes) || !out.nextNotes.some((n: string) => n) || docBytes(out) > CAP.threadDoc) delete out.nextNotes;
+  // An older runner's reasons for its follow-ups (retired 23 Dec 2026) are left off.
+  delete out.nextNotes;
   // Keep nextPick/nextSuggested coherent with next (runner-key hygiene).
   if (!Array.isArray(out.next) || out.next.length < 2 || out.nextPick !== 'one') {
     delete out.nextPick;
@@ -993,7 +987,6 @@ function fitThread<T extends Record<string, any>>(t: T): T | undefined {
     if (f === 'next') {
       delete out.nextPick;
       delete out.nextSuggested;
-      delete out.nextNotes;
       delete out.doneTasks;
     }
   }
@@ -1101,11 +1094,60 @@ function fitNoteCard(out: Record<string, unknown>): void {
   };
 }
 
+// The thread a note's follow-up was started in (API 167) only on a note row,
+// and only an id: the apps open it as a link.
+function fitStartedThread(out: Record<string, unknown>): void {
+  if (out.role !== 'note' || !isThreadId(out.startedThreadId)) delete out.startedThreadId;
+}
+
+// The most a wake's id is (a UUID).
+const WAKE_ID_MAX = 64;
+const REPLY_BYTES = { from: 200, app: 60, subject: 1500, text: 8000 } as const;
+const cutReply = (text: string, part: keyof typeof REPLY_BYTES) => cutBytes(text, REPLY_BYTES[part]);
+
+// The reply that woke a thread (API 173) only on the runner's own message or
+// a note, cleaned as the runner cleans it (runner/src/mail-reply.ts): from
+// any key, as another Mac draws it and opens its link.
+function fitReply(out: Record<string, unknown>): void {
+  if (out.reply === undefined) return;
+  const raw = out.reply && typeof out.reply === 'object' ? (out.reply as Record<string, unknown>) : {};
+  const reply = cleanReply(raw, cutReply);
+  const id = isWakeId(raw.id) ? raw.id : undefined;
+  if (!((out.role === 'user' && out.origin === 'runner') || out.role === 'note') || !id || !reply.from) delete out.reply;
+  else out.reply = { id, ...reply };
+}
+
+function isWakeId(id: unknown): id is string {
+  return typeof id === 'string' && id.length <= WAKE_ID_MAX && /^[\w-]+$/.test(id);
+}
+
+// Whose reply woke a thread and whom one waits for (API 173), the same.
+function fitWaits<T extends { keepWaiting?: Doc<'threads'>['keepWaiting']; wakeWhen?: Doc<'threads'>['wakeWhen'] }>(t: T): T {
+  if (t.keepWaiting === undefined && t.wakeWhen === undefined) return t;
+  const out = { ...t };
+  const k = t.keepWaiting;
+  if (k) {
+    const { from, app } = cleanReply(k, cutReply);
+    if (isWakeId(k.id) && from) out.keepWaiting = { id: k.id, from, ...(app ? { app } : {}) };
+    else delete out.keepWaiting;
+  }
+  const w = t.wakeWhen;
+  if (w) {
+    const part = (x: string | undefined, n: number) => (x ? cutBytes(shownWords(x), n) : '');
+    const [said, topic, person] = [part(w.said, 1200), part(w.topic, 400), part(w.person, 500)];
+    if (said && person) out.wakeWhen = { said, ...(topic ? { topic } : {}), person, ...(w.agent ? { agent: true } : {}), ...(w.watched ? { watched: true } : {}) };
+    else delete out.wakeWhen;
+  }
+  return out;
+}
+
 function ownerMessage<T extends Record<string, unknown>>(m: T): T {
-  if (m.wakeReason === undefined && m.noteCard === undefined) return m;
+  if (m.wakeReason === undefined && m.noteCard === undefined && m.startedThreadId === undefined && m.reply === undefined) return m;
   const out: Record<string, unknown> = { ...m };
   fitWakeReason(out);
   fitNoteCard(out);
+  fitStartedThread(out);
+  fitReply(out);
   return out as T;
 }
 
@@ -1123,6 +1165,8 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   if (Array.isArray(out.buttons)) out.buttons = out.buttons.slice(0, MESSAGE_BUTTONS).map((b: any) => fitButton(b));
   fitWakeReason(out);
   fitNoteCard(out);
+  fitStartedThread(out);
+  fitReply(out);
   // Only a user's message answers asks; a card has at most a handful.
   const cap = plan ? CAP.planDoc : CAP.messageDoc;
   // They repeat the start of the text, so they're what goes when the row
@@ -1131,6 +1175,7 @@ function fitMessage<T extends Record<string, any>>(m: T): T | undefined {
   if (out.pageComments && (out.text !== m.text || docBytes(out) > cap)) delete out.pageComments;
   if (out.answers && docBytes(out) > cap) delete out.answers;
   if (out.noteCard && docBytes(out) > cap) delete out.noteCard;
+  if (out.reply && docBytes(out) > cap) delete out.reply;
   return docBytes(out) <= cap ? (out as T) : undefined;
 }
 
@@ -1159,6 +1204,7 @@ function fitIndexRow<T extends Record<string, any>>(r: T): T | undefined {
   if (typeof out.permissionMode === 'string') out.permissionMode = cutBytes(out.permissionMode, 16);
   // A state's name: anything longer is nothing an app draws.
   if (typeof out.waitState === 'string') out.waitState = cutBytes(out.waitState, 32);
+  if (out.turnStartedAt !== undefined && !isIsoTime(out.turnStartedAt)) delete out.turnStartedAt;
   if (out.startedBy) out.startedBy = { ...out.startedBy, label: cutBytes(String(out.startedBy.label ?? ''), 100), ...(out.startedBy.why !== undefined ? { why: cutBytes(String(out.startedBy.why), 300) } : {}), ...(out.startedBy.threadTitle !== undefined ? { threadTitle: cutBytes(String(out.startedBy.threadTitle), 200) } : {}) };
   return docBytes(out) <= CAP.indexRow ? (out as T) : undefined;
 }
@@ -1350,7 +1396,8 @@ export const upsertThreads = mutation({
     for (const given of threads) {
       checkRunnerId(given.runnerId);
       // Every runner's links are held to web pages, the main Mac's too (webLinksOnly).
-      let t = caller.owner ? webLinksOnly(given) : fitThread(webLinksOnly(given));
+      const sent = fitWaits(webLinksOnly(given));
+      let t = caller.owner ? sent : fitThread(sent);
       if (!t) {
         skipped.push(given.threadId);
         continue;
@@ -1986,6 +2033,10 @@ export const heartbeat = mutation({
       taskBadges: v.optional(taskBadgesValidator),
       // API 159: it answers the website's parseView commands.
       parseView: v.optional(v.boolean()),
+      // API 175: it answers the phones' and website's prStates commands.
+      prStates: v.optional(v.boolean()),
+      // API 177: it answers the phones' and website's askTask commands.
+      askTask: v.optional(v.boolean()),
       // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
       agentFinished: v.optional(agentFinishedValidator),
     }),
@@ -2071,7 +2122,7 @@ export const heartbeat = mutation({
     const { machineId, ...sent } = runner;
     runner = sent;
     if (caller.box) {
-      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, agentFinished: _finished, ...rest } = runner;
+      const { rpcUrl: _rpcUrl, taskWorkspace: _workspace, taskBadge: _badge, taskBadges: _badges, parseView: _parse, askTask: _ask, agentFinished: _finished, ...rest } = runner;
       runner = rest;
     }
     // The Tasks badge (API 148) only with Tasks on and a sane count: one
@@ -2091,6 +2142,11 @@ export const heartbeat = mutation({
       const { parseView: _dropped, ...rest } = runner;
       runner = rest;
     }
+    // And answering a task's Ask librarian box (API 177).
+    if (runner.askTask && !runner.taskWorkspace) {
+      const { askTask: _dropped, ...rest } = runner;
+      runner = rest;
+    }
     // The same for "Agent finished" (API 161): kept only with Tasks on, and
     // cut to the first AGENT_FINISHED_MAX with sane ids, never refused.
     if (runner.agentFinished) {
@@ -2106,7 +2162,10 @@ export const heartbeat = mutation({
     }
     const box = boxRow ? { box: { serviceId: boxRow.serviceId } } : existing?.box ? { box: existing.box } : {};
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}), ...box };
-    const grant = readGrant();
+    // A new cloud runner's first heartbeat: it's up (cloudHostMachine.ts).
+    const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
+    if (!caller.owner && booting?.hostState.kind === 'booting' && booting.keyId === caller.keyId) await cloudHost.send(ctx, booting._id, { type: 'READY' });
+    const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
     const cloudIdle = !caller.owner && !caller.box && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
@@ -2136,10 +2195,14 @@ export const heartbeat = mutation({
     if (!existing?.wakesSeeded) await seedWakes(ctx, runner.runnerId);
     // A runner from before view counts gets its count within a minute of
     // this backend, without waiting for a thread to change.
-    if (!(await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique())) await recountViews(ctx, runner.runnerId);
+    const readCounts = () => ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
+    let counted = await readCounts();
+    if (!counted) {
+      await recountViews(ctx, runner.runnerId);
+      counted = await readCounts();
+    }
     // API 40: link the threads it had before projectThreads, once. Marked
     // before it runs, so the next heartbeat doesn't start a second pass.
-    const counted = await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runner.runnerId)).unique();
     if (counted && !counted.projectsLinked) {
       await ctx.db.patch(counted._id, { projectsLinked: true });
       await ctx.scheduler.runAfter(0, internal.sync.linkProjects, { runnerId: runner.runnerId, cursor: null });
@@ -2147,14 +2210,15 @@ export const heartbeat = mutation({
     // API 48: every project from before projectHeads, once.
     await seedHeads(ctx);
     // 7 Nov 2026: rows from before the backend's limits, once (limitsMigration).
-    await startLimitsMigration(ctx);
+    const limitsReady = await markSet(ctx, LIMITS_DONE);
+    if (!limitsReady) await startLimitsMigration(ctx);
     // 16 Nov 2026: shared pictures' storage URLs from before /share/image
     // ended, once (shareRekey.ts).
     // Only once limitsMigration is done: before, a file's check can say in
     // use when it isn't, and a page of old rows can be too big to read whole.
     // A run that has got no further for SHARE_REKEY_STALE_MS (a failure ends
     // it) goes on from where it got to; it goes on until one gets to the end.
-    if ((await markSet(ctx, LIMITS_DONE)) && !(await markSet(ctx, SHARE_REKEY_DONE))) {
+    if (limitsReady && !(await markSet(ctx, SHARE_REKEY_DONE))) {
       const started = await ctx.db.query('backendMarks').withIndex('by_name', (q) => q.eq('name', SHARE_REKEY_STARTED)).first();
       if (!started || (started.at ?? 0) < Date.now() - SHARE_REKEY_STALE_MS) {
         if (started) await ctx.db.patch(started._id, { at: Date.now() });
@@ -2186,7 +2250,11 @@ export const heartbeat = mutation({
 async function uniqueName(ctx: MutationCtx, runnerId: string, raw: string): Promise<string> {
   const name = normalName(raw) || runnerId;
   const taken = new Set<string>();
-  for await (const r of ctx.db.query('runners')) if (r.runnerId !== runnerId) taken.add(nameSkeleton(r.name));
+  // A cloud runner that's been deleted keeps its row, for its threads, but not
+  // its name: the next one is Cloud again. There's one at a time (cloudHost.ts).
+  const cloud = (await ctx.db.query('cloudHosts').first())?.runnerId;
+  const deleted = (id: string) => id !== cloud && /^cloud-[0-9a-f]{8}$/.test(id);
+  for await (const r of ctx.db.query('runners')) if (r.runnerId !== runnerId && !deleted(r.runnerId)) taken.add(nameSkeleton(r.name));
   // The base is cut so the suffix always fits; a few tries, then the id alone
   // (unique among runners by itself), so this always ends.
   const base = (suffix: string) => `${name.slice(0, Math.max(1, NAME_CHARS - suffix.length)).trim()}${suffix}`;
@@ -2284,7 +2352,7 @@ export const bye = mutation({
       .query('runners')
       .withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))
       .unique();
-    const grant = readGrant();
+    const grant = await cloudPlace(ctx);
     if (existing?.lastSeenAt && !caller.owner && grant?.runnerId === runnerId && grant.keyId === caller.keyId && await canWake(ctx, grant)) {
       // The runner still has to exit before Fly reports the stop.
       await ctx.scheduler.runAfter(20_000, internal.cloudRunner.sample, { machineId: grant.machineId, keyId: grant.keyId });
@@ -2441,6 +2509,8 @@ const messageDoc = v.object({
   answers: v.optional(v.array(v.object({ action: v.string(), answer: v.string() }))), // API 89: the asks a user's message answered
   wakeReason: v.optional(v.string()), // API 98: why the runner sent its own message
   noteCard: v.optional(noteCardSent), // API 149: what a note's pill shows (fitNoteCard)
+  startedThreadId: v.optional(v.string()), // API 167: the thread a note's follow-up was started in
+  reply: v.optional(mailReply), // API 173: the email or message that woke the thread (fitReply)
   at: v.string(),
   pagedAt: v.optional(v.number()), // an old phone asked for it (loadEarlier): phone:thread shows it for a day
 });
@@ -3292,6 +3362,7 @@ const ownedScheduleDoc = v.object({
   botTiming: v.optional(botScheduleInterval),
   botCeiling: v.optional(v.string()),
   modelFallback: v.optional(v.boolean()),
+  waitingFor: v.optional(v.string()),
 });
 
 function verifyScheduleInterval(schedule: { botTiming?: { everySeconds: number; firstRunAt: string }; botTarget?: unknown; at?: string; cron?: string; timezone?: string }) {
@@ -3758,7 +3829,7 @@ export const requestScheduleRun = mutation({
 // ------------------------------------------------------------ pools (API 38)
 
 const poolMemberDoc = v.object({ provider: v.string(), email: v.optional(v.string()), runnerId: v.optional(v.string()), accountId: v.optional(v.string()), backup: v.optional(v.boolean()) });
-const sharedPoolDoc = v.object({ id: v.string(), title: v.string(), members: v.array(poolMemberDoc), folders: v.optional(v.array(v.string())), icon: v.optional(v.string()) });
+const sharedPoolDoc = v.object({ id: v.string(), title: v.string(), members: v.array(poolMemberDoc), folders: v.optional(v.array(v.string())), keepThreads: v.optional(v.boolean()), icon: v.optional(v.string()) });
 
 // Every runner subscribes to this and works out its own pools from it.
 export const pools = query({
@@ -3776,7 +3847,7 @@ export const pools = query({
     const mine = (m: { runnerId?: string }) => caller.owner || m.runnerId === undefined || m.runnerId === caller.runnerId;
     const forCaller = (members: { provider: string; email?: string; runnerId?: string; accountId?: string; backup?: boolean }[]) =>
       members.flatMap((m) => (mine(m) ? [m] : m.email ? [{ provider: m.provider, email: m.email, ...(m.backup !== undefined ? { backup: m.backup } : {}) }] : []));
-    return rows.map(({ id, title, members, folders, icon }) => ({ id, title, members: forCaller(members), ...(folders ? { folders } : {}), ...(icon ? { icon } : {}) }));
+    return rows.map(({ id, title, members, folders, keepThreads, icon }) => ({ id, title, members: forCaller(members), ...(folders ? { folders } : {}), ...(keepThreads ? { keepThreads } : {}), ...(icon ? { icon } : {}) }));
   },
 });
 
@@ -3809,7 +3880,7 @@ export const adoptPools = mutation({
   },
 });
 
-async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pools: { id: string; title: string; members: { provider: string; email?: string; runnerId?: string; accountId?: string; backup?: boolean }[]; folders?: string[]; icon?: string }[]): Promise<void> {
+async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pools: { id: string; title: string; members: { provider: string; email?: string; runnerId?: string; accountId?: string; backup?: boolean }[]; folders?: string[]; keepThreads?: boolean; icon?: string }[]): Promise<void> {
   const ids = new Set<string>();
   for (const p of pools) {
     if (!p.id.trim() || ids.has(p.id)) throw new ConvexError(`Pool ids must be unique and not empty: "${p.id}"`);
@@ -3820,12 +3891,14 @@ async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pool
   const now = new Date().toISOString();
   for (const [order, p] of pools.entries()) {
     const row = existing.find((r) => r.id === p.id);
-    const doc = { id: p.id, title: p.title, members: keepBackupChoices(p.members, row?.members ?? []), ...(p.folders?.length ? { folders: p.folders } : {}), ...(p.icon ? { icon: p.icon } : {}), order };
+    // Left out by a runner from before 171, which didn't mean to turn it off.
+    const keepThreads = Boolean(p.folders?.length && (p.keepThreads ?? row?.keepThreads));
+    const doc = { id: p.id, title: p.title, members: keepBackupChoices(p.members, row?.members ?? []), ...(p.folders?.length ? { folders: p.folders } : {}), ...(keepThreads ? { keepThreads } : {}), ...(p.icon ? { icon: p.icon } : {}), order };
     if (!row) {
       await ctx.db.insert('pools', { ...doc, updatedAt: now, updatedBy: runnerId });
       continue;
     }
-    const same = JSON.stringify({ title: row.title, members: row.members, folders: row.folders, icon: row.icon, order: row.order }) === JSON.stringify({ title: doc.title, members: doc.members, folders: doc.folders, icon: doc.icon, order });
+    const same = JSON.stringify({ title: row.title, members: row.members, folders: row.folders, keepThreads: row.keepThreads, icon: row.icon, order: row.order }) === JSON.stringify({ title: doc.title, members: doc.members, folders: doc.folders, keepThreads: doc.keepThreads, icon: doc.icon, order });
     if (!same) await ctx.db.replace(row._id, { ...doc, updatedAt: now, updatedBy: runnerId });
   }
 }
@@ -4124,7 +4197,9 @@ export const upsertAccounts = mutation({
     await actAs(ctx, caller, runnerId);
     const one = (id: string) => ctx.db.query('accounts').withIndex('by_runner_id', (q) => q.eq('runnerId', runnerId).eq('id', id)).unique();
     // A runner key's, as setAccounts: fitted, ones too big left out, at most CAP.accounts.
-    let count = caller.owner ? 0 : (await ctx.db.query('accounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).take(CAP.accounts + 1)).length;
+    // Only a new login needs a free slot. Usage updates can leave the other
+    // logins and their model lists unread.
+    let slotsLeft: number | undefined;
     const now = Date.now();
     await fillReadings(ctx);
     for (const given of accounts) {
@@ -4132,10 +4207,17 @@ export const upsertAccounts = mutation({
       if (!a) continue;
       const existing = await one(a.id);
       if (existing) await ctx.db.replace(existing._id, { ...a, runnerId });
-      else if (caller.owner || count < CAP.accounts) {
+      else {
+        if (!caller.owner) {
+          if (slotsLeft === undefined) {
+            const current = await ctx.db.query('accounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).take(CAP.accounts + 1);
+            slotsLeft = Math.max(0, CAP.accounts - current.length);
+          }
+          if (!slotsLeft) continue;
+          slotsLeft--;
+        }
         await ctx.db.insert('accounts', { ...a, runnerId });
-        count++;
-      } else continue;
+      }
       await putReading(ctx, runnerId, a);
     }
     for (const id of removed) {
@@ -4186,7 +4268,7 @@ export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: s
   for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);
 }
 
-export async function canWake(ctx: QueryCtx, grant: CloudGrant): Promise<boolean> {
+export async function canWake(ctx: QueryCtx, grant: CloudPlace): Promise<boolean> {
   if (grant.expiresAt <= Date.now()) return false;
   const id = ctx.db.normalizeId('runnerKeys', grant.keyId);
   const key = id ? await ctx.db.get('runnerKeys', id) : null;
@@ -4402,11 +4484,12 @@ export const finishCommand = mutation({
     const botChat = c.kind === 'botDeviceAction' ? botConversationStart(c.args) : undefined;
     if (botChat && caller.box) throw forbidden('finish starting a Bot conversation');
     // A call's answer, a slashCommands list (API 62), a design review (API 86)
-    // or a saved view read in words (API 159).
+    // a saved view read in words (API 159), PRs' states (API 175) or the
+    // librarian's answer about a task (API 177).
     // And (API 77; effort from API 112) a login, model or effort change's:
     // what that runner applied, which may not be what was asked for.
     const settings = c.kind === 'update' && (c.args?.accountId !== undefined || c.args?.model !== undefined || c.args?.effort !== undefined);
-    let kept = ok && !botChat && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'parseView' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
+    let kept = ok && !botChat && (c.kind === 'call' || c.kind === 'slashCommands' || c.kind === 'designReviews' || c.kind === 'parseView' || c.kind === 'prStates' || c.kind === 'askTask' || c.kind === 'botProfileEdit' || c.kind === 'botDeviceAction' || settings) && result !== undefined && utf8Bytes(result) <= RESULT_MAX_BYTES ? cleanResult(result) : undefined;
     if (kept !== undefined && c.kind === 'designReviews') {
       try { if (!boundedReviewResult(JSON.parse(kept))) kept = undefined; }
       catch { kept = undefined; }
@@ -5049,8 +5132,8 @@ async function markSet(ctx: QueryCtx | MutationCtx, name: string): Promise<boole
 // step is safe to run twice.
 const LIMITS_STALE_MS = 10 * 60_000;
 const limitsAt = (step: number, cursor: string | null) => JSON.stringify({ step, cursor });
+// Called by heartbeat and pruneFiles only while the completion mark is absent.
 async function startLimitsMigration(ctx: MutationCtx): Promise<void> {
-  if (await markSet(ctx, LIMITS_DONE)) return;
   const started = await ctx.db.query('backendMarks').withIndex('by_name', (q) => q.eq('name', LIMITS_STARTED)).first();
   if (started && (started.at ?? 0) > Date.now() - LIMITS_STALE_MS) return;
   // Anything but a position limitsAt wrote: from the beginning.
@@ -5155,6 +5238,7 @@ const indexDoc = v.object({
   keywords: v.optional(v.string()), // since API 74
   permissionMode: v.optional(v.string()), // since API 88
   waitState: v.optional(v.string()), // since API 99
+  turnStartedAt: v.optional(v.string()), // since API 170
 });
 
 // Rows made or changed, and threads gone. With `keep`, every row of the
@@ -5255,7 +5339,7 @@ export const setThreadIndex = mutation({
 const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.number()), name: v.string(), icon: v.optional(v.string()), lastSeenAt: v.number(), rpcUrl: v.optional(v.string()), followProblem: v.optional(v.string()), updateFailed: v.optional(updateFailedValidator), box: v.optional(v.object({ state: v.string(), waiting: v.optional(v.boolean()), unreachable: v.optional(v.boolean()), unsure: v.optional(v.boolean()), service: v.optional(v.string()), token: v.optional(v.union(v.literal('none'), v.literal('dead'))), login: v.optional(v.string()) })) });
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
-  const grant = readGrant();
+  const grant = await cloudPlace(ctx);
   const runners = [];
   for await (const r of ctx.db.query('runners')) {
     if (r.runnerId === runnerId) continue;
@@ -5436,6 +5520,22 @@ const runnerKeyInfo = v.object({ runnerId: v.string(), name: v.string(), created
 // it after showing which runner that is, so a Mac claiming another's id
 // can't quietly take its place.
 async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, ownerRunnerId: string, replace: boolean): Promise<{ runnerId: string; key: string }> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const key = 'tbr_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  await putRunnerKey(ctx, runnerId, name, ownerRunnerId, replace, await sha256(key));
+  return { runnerId, key };
+}
+
+/** Every place for a runner key is taken. */
+export async function runnerKeysFull(ctx: QueryCtx): Promise<boolean> {
+  let live = 0;
+  for await (const k of ctx.db.query('runnerKeys')) if (!k.revokedAt) live++;
+  return live >= MAX_RUNNER_KEYS;
+}
+
+/** A runner's key, by its hash: a cloud runner makes its own and sends only that (cloudHost.ts exchange). */
+export async function putRunnerKey(ctx: MutationCtx, runnerId: string, name: string, ownerRunnerId: string, replace: boolean, keyHash: string): Promise<Id<'runnerKeys'>> {
   checkRunnerId(runnerId);
   if (runnerId === ownerRunnerId) throw new ConvexError({ kind: 'badArgs', message: "That's the main Mac's own runner id: a runner key is for another Mac." });
   if (!replace && (await hasLiveKey(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} already has a live key. To replace it, ask again with replace.` });
@@ -5449,9 +5549,6 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
   if (live >= MAX_RUNNER_KEYS) throw new ConvexError({ kind: 'tooMany', message: `At most ${MAX_RUNNER_KEYS} runner keys: revoke one first.` });
   const label = name.trim().slice(0, 80);
   if (!label) throw new ConvexError({ kind: 'badArgs', message: 'name must not be blank' });
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const key = 'tbr_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const now = Date.now();
   // One live key per runner: a new one is how a key is rotated.
   for await (const row of ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
@@ -5463,12 +5560,12 @@ async function makeRunnerKey(ctx: MutationCtx, runnerId: string, name: string, o
   await clearMemoryAccess(ctx, runnerId);
   // Nor may it upload archive text until the owner allows it again.
   await clearArchiveAllowed(ctx, runnerId);
-  await ctx.db.insert('runnerKeys', { runnerId, keyHash: await sha256(key), name: label, createdAt: now });
+  const id = await ctx.db.insert('runnerKeys', { runnerId, keyHash, name: label, createdAt: now });
   // It's no longer the main key's runner: off the phone's default at once,
   // not when it next heartbeats (phone.ts mainRunner).
   const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (row?.byOwner) await ctx.db.patch(row._id, { byOwner: undefined });
-  return { runnerId, key };
+  return id;
 }
 
 export const addRunnerKey = mutation({
@@ -5476,6 +5573,7 @@ export const addRunnerKey = mutation({
   returns: v.object({ runnerId: v.string(), key: v.string() }),
   handler: async (ctx, { key, runnerId, name, ownerRunnerId, replace }) => {
     await runnerAuth(ctx, key, 'addRunnerKey');
+    await notTheCloudRunner(ctx, runnerId);
     // runner-keys.ts posts straight to the backend, not through ConvexSync's
     // scrubbing wrapper, so this pass is the only one its name gets.
     return makeRunnerKey(ctx, runnerId, clean(name), ownerRunnerId, Boolean(replace));
@@ -5502,19 +5600,34 @@ export const revokeRunnerKey = mutation({
   handler: async (ctx, { key, runnerId }) => {
     await runnerAuth(ctx, key, 'revokeRunnerKey');
     checkRunnerId(runnerId);
-    let n = 0;
-    for await (const row of ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
-      if (row.revokedAt) continue;
-      await ctx.db.patch(row._id, { revokedAt: Date.now() });
-      n++;
-    }
-    // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
-    await dropRunnerLogins(ctx, runnerId);
-    await clearMemoryAccess(ctx, runnerId);
-    await clearArchiveAllowed(ctx, runnerId);
-    return n;
+    await notTheCloudRunner(ctx, runnerId);
+    return endRunnerKey(ctx, runnerId);
   },
 });
+
+// Without its key the owner's cloud runner couldn't ask whether it may sleep,
+// so it would stay awake, and be paid for. Deleting it ends the key too.
+async function notTheCloudRunner(ctx: MutationCtx, runnerId: string): Promise<void> {
+  const row = await ctx.db.query('cloudHosts').first();
+  if (row?.runnerId === runnerId && row.url === process.env.CONVEX_CLOUD_URL && ['creating', 'booting', 'ready'].includes(row.hostState.kind)) {
+    throw new ConvexError({ kind: 'conflict', message: "That's your cloud runner. Delete it instead: its key stops working at once, and so does its machine." });
+  }
+}
+
+/** A runner's keys stop working, and what it was given goes. How many were live. */
+export async function endRunnerKey(ctx: MutationCtx, runnerId: string): Promise<number> {
+  let n = 0;
+  for await (const row of ctx.db.query('runnerKeys').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
+    if (row.revokedAt) continue;
+    await ctx.db.patch(row._id, { revokedAt: Date.now() });
+    n++;
+  }
+  // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
+  await dropRunnerLogins(ctx, runnerId);
+  await clearMemoryAccess(ctx, runnerId);
+  await clearArchiveAllowed(ctx, runnerId);
+  return n;
+}
 
 // ------------------------------------------------------------ shared logins (API 53)
 // Which logins a runner key's runner shares with the main Mac, as the owner
@@ -5686,6 +5799,7 @@ export const auditRemove = mutation({
         if (r.kind === 'token') {
           if (await revokeOne(ctx, r.id)) n++;
         } else if (r.kind === 'key') {
+          await notTheCloudRunner(ctx, row.runnerId);
           await ctx.db.patch(row._id, { revokedAt: Date.now() });
           await dropRunnerLogins(ctx, row.runnerId);
           // As revokeRunnerKey does: a key made for that id later starts from never chosen.

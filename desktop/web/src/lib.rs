@@ -17,6 +17,8 @@ pub use download::Progress;
 #[cfg(target_os = "macos")]
 pub use cef::MouseButtonType;
 #[cfg(target_os = "macos")]
+pub use mac::early_zone::reserve_malloc_zone;
+#[cfg(target_os = "macos")]
 pub use mac::host::{
     after_shutdown, bundle_identifier, initialize_called, retry, shutting_down, start, status,
     Launch, Status,

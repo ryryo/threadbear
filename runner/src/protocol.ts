@@ -215,6 +215,7 @@ export type Pool = {
   accountIds: string[]; // in order; may mix providers
   backup?: Record<string, boolean>; // per-login overrides; Grok/OpenCode default to backup
   folders?: string[]; // ~ allowed; a new thread under one starts here
+  keepThreads?: true; // with folders: their threads run on this pool's logins only
   icon?: string; // an SF Symbol name Mike picked ("leaf"); the app has a fallback
   builtIn?: boolean; // from the code default, not runner.json
 };
@@ -301,6 +302,7 @@ export type CouncilProgress = {
   models: { name: string; status: string; active?: true; out?: true }[];
 };
 
+export type CloudStartStep = 'setup' | 'starting' | 'github' | 'failed';
 export type ThreadSummary = {
   id: string;
   botLink?: { botId: string; conversationId: string; taskId?: string; groupId?: string };
@@ -312,12 +314,15 @@ export type ThreadSummary = {
   accountId: string;
   poolId?: string; // absent: pinned to accountId
   waitingForRoom?: WaitingForRoom;
+  keptPoolId?: string; // the pool its folder keeps its threads on, as last seen
   // Off: a turn that hits its login's limit doesn't wait for room and
   // carry on by itself (Mike turned it off on the limit box). Absent: on.
   carryOnAtReset?: false;
   // Its last turn couldn't reach the API; it carries on by itself once
   // the runner reaches it again (Runner.onNetworkLost).
   waitingForNetwork?: { since: string };
+  // Waiting here to start on Cloud (docs/protocol/cloud-start.md).
+  cloudStart?: { step: CloudStartStep; message?: string; repo?: string };
   provider: Provider;
   model?: string;
   effort?: EffortLevel;
@@ -339,19 +344,26 @@ export type ThreadSummary = {
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;
-  eventWatch?: WatchView;
+  // When the turn under way started: what a working row's timer counts from.
+  // lastActivityAt also moves with each message sent into the turn.
+  turnStartedAt?: string;
   snoozedUntil?: string;
   snoozedUntilRestart?: boolean; // hibernating until the runner next starts
   snoozedUntilRelease?: true; // with snoozedUntilRestart: until it starts on a new release
   wakeOnEmptyInbox?: true; // with snoozedUntil: or until the Inbox empties, if that comes first
   // Hibernated in Mike's words ("Hibernate in words"): what he said, the
   // topic it waits for, and pending while the time is worked out.
-  wakeWhen?: { said: string; topic?: string; pending?: true; agent?: true };
+  // `watched`: an email or direct message can wake it.
+  wakeWhen?: { said: string; topic?: string; person?: string; watched?: true; pending?: true; agent?: true };
   waitingOn?: { threadId: string; title: string; until?: string; done?: true }[]; // hibernating until these finish (or do `until`)
   awaitingAppRestart?: true; // hibernating until the Mac app restarts onto what this thread landed
+  // Its own work outside its CLI, that a schedule it booked watches
+  // (Schedule.waitingFor): what, and a line on when it's next looked at.
+  waitingForWork?: { what: string; line: string };
   awaitingRuns?: true; // hibernating until GitHub workflow runs finish (end_turn's waitForRuns)
   awaitingApp?: { commit?: string; short?: string }; // waiting to hear the app restarted onto this commit (wait_for_app_restart), for the Updates panel
   woke?: { at: string; since?: string }; // woke from hibernating by itself, not looked at yet
+  keepWaiting?: { id: string; from: string; app?: string }; // whose message (its MailReply.id) woke it from a wait in words that threads.keepWaiting can put back
   onOldRunner?: boolean; // finishing a turn on a runner that handed over (Handovers)
   // What it's waiting on, worked out by the runner for every app to draw
   // (docs/protocol/needs-you.md, "Wait state"; runner/src/wait-state.ts).
@@ -449,7 +461,9 @@ export type ThreadSummary = {
 // PR's address), label (the chip's words, "<repo> #59") and after (the
 // words after the chip); text is still the whole line. Not sent to Convex.
 type LooseEndKind = 'unlanded' | 'uncommitted' | 'unpushed' | 'unmerged' | 'thread' | 'running' | 'scheduled';
-export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string };
+// `work`: the scheduled one watching the thread's own work, which its card says
+// instead (ThreadSummary.waitingForWork). Not sent to Convex.
+export type LooseEnd = { kind: LooseEndKind; text: string; threadId?: string; at?: string; url?: string; label?: string; after?: string; work?: true };
 
 export type ShareAccess = 'off' | 'link';
 
@@ -963,6 +977,12 @@ type BotCreationResultEvent = {
   inputSeq: number;
 };
 
+// The email or direct message that woke a thread waiting for it, for the
+// apps to draw (docs/protocol/hibernation.md, "The reply that woke it"):
+// who sent it by name, never by address, and `app` for a chat's. `id` is the
+// wake's own (KeptWait.id), which ThreadSummary.keepWaiting names.
+export type MailReply = { id: string; from: string; app?: string; subject?: string; text?: string; at?: string; url?: string };
+
 // Persisted event bodies, without the envelope.
 export type EventBody =
   | { type: 'bot.kickoff'; stage?: 'dispatch' | 'cancelled' }
@@ -971,7 +991,7 @@ export type EventBody =
   | { type: 'button.updated'; button: ReplyButton }
   // origin is set only on messages the runner sent by itself (the resume
   // after a restart).
-  | { type: 'user.message'; text: string; images: ImageRef[]; videos?: ImageRef[]; pageComments?: import('./page-comments.ts').PageCommentRef[]; origin?: MessageOrigin; notOwner?: true; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; sentAs?: string; botInput?: BotInputRef }
+  | { type: 'user.message'; text: string; images: ImageRef[]; videos?: ImageRef[]; pageComments?: import('./page-comments.ts').PageCommentRef[]; origin?: MessageOrigin; notOwner?: true; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; sentAs?: string; botInput?: BotInputRef }
   // summary: the turn's summary, written by the runner from end_turn
   // givesWay: the turn's summary, with bullet replies off: any message of
   // the turn is the reply over it, however short
@@ -1037,13 +1057,13 @@ export type EventBody =
       error?: string;
       errorKind?: TurnErrorKind;
       botKickoffBlocked?: 'auth' | 'usageLimit' | 'notDispatched';
+      // "Not it, keep waiting" stopped it: the message (its turnId) the user
+      // turned away, which no later session is told of (runner/pools.ts, handoffNote).
+      turnedAway?: string;
       needs?: NeedsWho;
       asks?: OpenAsk[];
       // With needs "nothing": end_turn's suggested follow-ups.
       next?: string[];
-      // Why each of `next` is suggested, the muted line under its row: parallel
-      // to it, "" for a row without one, only when one has a why.
-      nextNotes?: string[];
       // "one" when the follow-ups are mutually exclusive directions to choose between; absent means "any" (multi-pick).
       nextPick?: 'one';
       // Index into `next` of the agent's recommendation when nextPick is "one".
@@ -1067,7 +1087,9 @@ export type EventBody =
   // recovery leaves for queued messages a restart stopped, true when any was
   // someone's own (restart.ts). startedThreadId: a follow-up on the done
   // card was started in this new thread (threads.carryOn), for the app to link.
-  | { type: 'system.note'; text: string; wake?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string }
+  // reply: on the note a Codex thread gets for the message that woke it.
+  // turnedAway: "Back to waiting", with the message as on turn.completed.
+  | { type: 'system.note'; text: string; wake?: true; woke?: true; login?: true; folder?: true; savedMessage?: true; boxLost?: true; outside?: true; elsewhere?: true; supersededReminder?: string; queuedUserInput?: boolean; startedThreadId?: string; reply?: MailReply; turnedAway?: string }
   | { type: 'error'; message: string; loginNotice?: string }
   // A command action that ran (patches.ts): its output, truncated like a
   // tool result. Outside any turn.
@@ -1186,6 +1208,11 @@ export type Schedule = {
   check?: string;
   // How long the check may take, in seconds (at most 300); absent, 60.
   checkTimeoutSecs?: number;
+  // Only for one that messages the thread that booked it: the work that
+  // thread started outside its CLI and is waiting on, in a few words ("the
+  // YouTube upload"). The thread is under Running until then, not
+  // Hibernating (docs/protocol/needs-you.md, "Wait state").
+  waitingFor?: string;
   paused: boolean;
   createdAt: string;
   updatedAt: string;
@@ -1270,18 +1297,4 @@ export const LIMITS = {
   previewChars: 140,
   titleChars: 60,
   defaultEventsLimit: 500,
-};
-
-/** What a thread shows of a watch_for_event wait. Kept here, not in
- * event-watch.ts, so the features typecheck needn't resolve zod. */
-export type WatchView = {
-  id: string;
-  title: string;
-  since: string;
-  until: string;
-  person?: string;
-  photo?: string;
-  sources: { kind: 'slack' | 'email' | 'chat' | 'github' | 'thread'; label: string; url?: string; threadId?: string; status?: string; checkedAt?: string; condition?: string; directMessage?: true }[];
-  stopped?: true;
-  undo?: true;
 };

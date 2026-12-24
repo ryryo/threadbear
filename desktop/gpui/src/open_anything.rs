@@ -544,6 +544,18 @@ impl Threadbear {
                 Some(ShortcutCommand::ShowLivePages),
             ));
         }
+        // The quilt's button is only in the left bar for a new square, so
+        // this is the way to it the rest of the time (quilt.rs).
+        if self.quilt_on() {
+            pages.push(entry(Page::Quilt, "Quilt and achievements", None));
+        }
+        if self.plugins_page.on {
+            pages.push(entry(
+                Page::Plugins,
+                threadbear_core::plugins_page::TITLE,
+                Some(ShortcutCommand::ShowPlugins),
+            ));
+        }
         pages.push(entry(
             Page::Settings(None),
             "Settings",
@@ -657,6 +669,7 @@ impl Threadbear {
             Page::Librarian => Command::ShowLibrarian,
             Page::Recipes => Command::ShowRecipes,
             Page::LivePages => Command::ShowLivePages,
+            Page::Plugins => Command::ShowPlugins,
             Page::Settings(tab) => {
                 self.open_settings(
                     tab.as_deref()
@@ -665,6 +678,7 @@ impl Threadbear {
                 );
                 return;
             }
+            Page::Quilt => return self.show_quilt(cx),
             Page::Usage => return self.show_activity_panel(shell::USAGE, cx),
             Page::Updates => return self.show_activity_panel(shell::UPDATES, cx),
         };

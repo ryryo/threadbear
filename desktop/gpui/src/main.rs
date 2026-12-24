@@ -41,6 +41,7 @@ mod bots;
 mod browser_direct;
 mod browser_notes;
 mod chips;
+mod cloud_card;
 mod code_colours;
 mod colour_space;
 mod composer;
@@ -67,7 +68,7 @@ mod ding;
 mod draft_boxes;
 mod drafts;
 mod due_calendar;
-mod event_watch;
+mod emoji_palette;
 mod explain_pane;
 mod far_rows;
 mod file_drag;
@@ -93,6 +94,7 @@ mod highlights_store;
 mod home_page;
 mod icons;
 mod inbox_priority;
+mod inbox_tasks;
 mod input_probe;
 mod installed;
 mod key_hints;
@@ -120,7 +122,9 @@ mod panel_pins;
 mod patch_icons;
 mod patches;
 mod pinned_panels;
+mod plugins_page;
 mod popup_host;
+mod pr_pills;
 mod pr_view;
 mod prefs;
 mod project_page;
@@ -132,6 +136,7 @@ mod projects_list;
 mod projects_page;
 mod push_button;
 mod quiet_inbox;
+mod quilt;
 mod quit_prompt;
 mod rails;
 mod recipes;
@@ -153,6 +158,7 @@ mod schedule_editor;
 mod scheduled;
 mod scripted;
 mod section_drag;
+mod section_menu;
 mod selection_bar;
 mod settings;
 mod settings_window;
@@ -173,12 +179,14 @@ mod swipe_nav;
 mod task_activity;
 mod task_badge;
 mod task_capture;
+mod task_librarian;
 mod task_pills;
 mod task_ready;
 mod task_receipts;
 mod task_row_menu;
 mod task_view_dialog;
 mod task_views;
+mod task_work_card;
 mod task_workspace;
 mod terminal;
 mod terminal_element;
@@ -400,6 +408,14 @@ fn initial_bounds(settings: &Settings, cx: &App) -> Bounds<Pixels> {
 static ALLOCATOR: svg_worker::Capped = svg_worker::Capped;
 
 fn main() {
+    // Chromium makes its allocator the process's when it loads, which is only
+    // safe with other threads running if its place was kept from the start:
+    // first, while this is the only thread (THREADBEAR-4E).
+    #[cfg(target_os = "macos")]
+    // SAFETY: nothing has started a thread yet.
+    unsafe {
+        threadbear_web::reserve_malloc_zone();
+    }
     // make-bundle.sh asking for the web runtime in a bundle: does that and
     // exits (web_runtime.rs).
     web_runtime::put_in_bundle_if_asked();
