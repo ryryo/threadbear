@@ -310,25 +310,35 @@ function ReviewBoard({
   const [menu, setMenu] = useState(false);
   const [snap, setSnap] = useState<CanvasSnapshot | null>(null);
   const canvasRef = useRef<ReviewCanvasHandle>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const bandRef = useRef<HTMLDivElement>(null);
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const [insets, setInsets] = useState({ top: 0, bottom: 0 });
+  const openRef = useCallback((el: HTMLDivElement | null) => {
+    rootRef.current = el;
+    focusOnOpen(el);
+  }, []);
 
   useLayoutEffect(() => {
     const read = () => {
-      const top = chromeRef.current?.getBoundingClientRect().bottom ?? 0;
-      const bandTop = bandRef.current?.getBoundingClientRect().top ?? window.innerHeight;
-      const bottom = Math.max(0, window.innerHeight - bandTop);
+      const root = rootRef.current?.getBoundingClientRect();
+      const rootTop = root?.top ?? 0;
+      const rootBottom = root?.bottom ?? window.innerHeight;
+      const top = Math.max(0, (chromeRef.current?.getBoundingClientRect().bottom ?? rootTop) - rootTop);
+      const bandTop = bandRef.current?.getBoundingClientRect().top ?? rootBottom;
+      const bottom = Math.max(0, rootBottom - bandTop);
       setInsets((v) => (v.top === top && v.bottom === bottom ? v : { top, bottom }));
     };
     read();
     const ro = new ResizeObserver(read);
-    for (const el of [chromeRef.current, bandRef.current]) if (el) ro.observe(el);
+    for (const el of [rootRef.current, chromeRef.current, bandRef.current]) if (el) ro.observe(el);
     window.addEventListener('resize', read);
+    window.visualViewport?.addEventListener('resize', read);
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', read);
+      window.visualViewport?.removeEventListener('resize', read);
     };
   }, [pending, problem]);
 
@@ -380,7 +390,7 @@ function ReviewBoard({
   const totalStops = snap ? snap.stops : 1;
 
   return (
-    <div className="rb" role="dialog" aria-modal="true" aria-label={review.title} tabIndex={-1} ref={focusOnOpen}>
+    <div className="rb" role="dialog" aria-modal="true" aria-label={review.title} tabIndex={-1} ref={openRef}>
       <ReviewCanvasView
         ref={canvasRef}
         labels={labels}

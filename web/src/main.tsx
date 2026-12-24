@@ -11,6 +11,7 @@ import { applyTheme } from './theme';
 import { I18nProvider } from './i18n/I18nProvider';
 import { startI18n } from './i18n/runtime';
 import { guardDomAgainstPageTranslation } from './lib/pageTranslationGuard';
+import { syncVisualViewport } from './viewport';
 import './styles.css';
 
 // A sign-in link (the Mac's Open signed in, or `npm run web:sign-in`)
@@ -21,6 +22,7 @@ const signIn = takeSignInFromHash();
 applyTheme();
 startI18n();
 guardDomAgainstPageTranslation();
+syncVisualViewport();
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 // A browser that's already signed in asks before swapping (token.ts, startSignIn).
