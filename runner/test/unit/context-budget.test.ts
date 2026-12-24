@@ -19,6 +19,7 @@ import { NAMESPACE_DESCRIPTION, toolGuidance, type ToolDefinition } from '../../
 import { worktreeInstructions } from '../../src/worktrees.ts';
 import { USER_NAME } from '../../src/user-name.ts';
 import { END_TURN_TOOL } from '../../src/needs.ts';
+import type { BotsMcpControls } from '../../src/bots/mcp-tools.ts';
 
 const BUDGET_FILE = path.resolve(import.meta.dirname, '..', '..', 'context-budget.json');
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -38,13 +39,24 @@ const bytes = (s: string) => Buffer.byteLength(norm(s), 'utf8');
 
 // Every optional tool on (schedules, projects, app restarts, secrets, tasks
 // with the Tasks page's own fields, the archive's search, the
-// council, the embedded Browser): the most a thread gets. Nothing is called while
-// building. The memory vault's remember and
+// council, the embedded Browser and the Bot tools): the most a thread gets.
+// Nothing is called while building. The memory vault's remember and
 // propose_rule go to every thread (main.ts, vaultTools).
 function stub<T extends object>(): T {
   return new Proxy({}, { get: () => () => undefined }) as T;
 }
 const control = stub<ThreadControl>();
+const botMemory = Object.assign(
+  async () => ({ revision: 'test' }),
+  { recall: () => '', forget: () => '' },
+) as NonNullable<BotsMcpControls['memory']>;
+const bots: BotsMcpControls = {
+  requests: stub<NonNullable<BotsMcpControls['requests']>>(),
+  tasks: stub<NonNullable<BotsMcpControls['tasks']>>(),
+  teams: stub<NonNullable<BotsMcpControls['teams']>>(),
+  groups: stub<NonNullable<BotsMcpControls['groups']>>(),
+  memory: botMemory,
+};
 function tools(provider: 'claude' | 'codex', oneReply: boolean): ToolDefinition[] {
   const built = buildThreadbearTools(control, SELF, () => 0, stub(), stub(), stub(), {
     provider,
@@ -55,6 +67,7 @@ function tools(provider: 'claude' | 'codex', oneReply: boolean): ToolDefinition[
     archive: () => stub(),
     council: true,
     browser: async () => { throw new Error('unused'); },
+    bots,
   });
   // As threadbearMcpServer hands them to the SDK.
   return (provider === 'claude' ? built.map(settlingNames) : built) as unknown as ToolDefinition[];
@@ -116,9 +129,12 @@ test('the context budget: what agents are handed every turn matches context-budg
 // Five tools behind a switch (update_tasks alone is 5 KB) went uncounted
 // until 22 Dec 2026, as nothing here turned them on.
 test('the context budget counts every threadbear tool there is', () => {
-  const source = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', 'threadbear-mcp.ts'), 'utf8');
-  const written = [...source.matchAll(/\btool\(\s*(?:'([a-z_]+)'|(END_TURN_TOOL)\b)/g)].map((m) => m[1] ?? END_TURN_TOOL);
-  assert.ok(written.length > 30, `only found ${written.length} tools in threadbear-mcp.ts: has how they're written changed?`);
+  const files = ['threadbear-mcp.ts', path.join('bots', 'mcp-tools.ts')];
+  const written = files.flatMap((file) => {
+    const source = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', file), 'utf8');
+    return [...source.matchAll(/\btool\(\s*(?:'([a-z_]+)'|(END_TURN_TOOL)\b)/g)].map((m) => m[1] ?? END_TURN_TOOL);
+  });
+  assert.ok(written.length > 30, `only found ${written.length} tools in the threadbear MCP sources: has how they're written changed?`);
   const counted = new Set(Object.keys(measure().perTool));
   assert.deepEqual([...new Set(written)].filter((name) => !counted.has(name)), [], 'not counted: turn them on in tools() above');
 });
