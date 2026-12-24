@@ -54,7 +54,7 @@ const threads = [
 
 const either = { any: [{ field: 'due', op: 'is', values: ['overdue', 'today'] }, { field: 'priority', op: 'is', values: ['urgent', 'high'] }] };
 const answers: Record<string, () => unknown> = {
-  'phone:me': () => ({ id: 'fixture', apiVersion: 166 }),
+  'phone:me': () => ({ id: 'fixture', apiVersion: 177 }),
   'phone:threadsAt': () => ({ at: Date.now(), rows: threads }),
   'phone:threadsSince': () => ({ rows: [], gone: [] }),
   'phone:counts': () => ({ hibernating: 0, den: 0 }),
