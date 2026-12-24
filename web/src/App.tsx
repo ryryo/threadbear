@@ -339,6 +339,25 @@ function ThreadView({ token, threadId }: { token: string; threadId: string }) {
     keepFromBottom.current = null;
   }, [shown?.messages.length]);
 
+  useEffect(() => {
+    const el = list.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 60;
+    const markNearBottom = () => {
+      nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 60;
+    };
+    const ro = new ResizeObserver(() => {
+      if (nearBottom) bottom.current?.scrollIntoView({ block: 'end' });
+      markNearBottom();
+    });
+    ro.observe(el);
+    el.addEventListener('scroll', markNearBottom, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('scroll', markNearBottom);
+    };
+  }, []);
+
   // Opening a thread here counts as reading it, like opening it on the Mac.
   useEffect(() => {
     if (!t || seen.current) return;
