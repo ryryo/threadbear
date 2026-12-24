@@ -489,7 +489,7 @@ impl ThreadPane {
                         mark_box()
                             .id(("queued", ix))
                             .tip(if self.summary.cloud_start.is_some() {
-                                "Goes once this thread starts on Cloud"
+                                threadbear_core::tr!("Goes once this thread starts on Cloud")
                             } else {
                                 threadbear_core::tr!("Waiting for the current turn to finish")
                             })

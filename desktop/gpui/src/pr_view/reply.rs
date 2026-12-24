@@ -24,6 +24,7 @@ use threadbear_core::pr_reply::{
     self as rules, ActivitySort, EditingComment, KeptReply, Mark, ReplyTo,
 };
 use threadbear_core::pull_requests::{PrTab, PrView};
+use threadbear_core::tr;
 
 /// How long a comment waits with Undo before it goes.
 const HOLD: Duration = Duration::from_secs(5);
@@ -115,7 +116,7 @@ impl SidePane {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder("Comment on GitHub")
+                .placeholder(tr!("Comment on GitHub"))
         });
         let key = url.to_owned();
         let typing = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {

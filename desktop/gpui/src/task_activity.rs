@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use threadbear_core::chrono::{DateTime, Local};
 use threadbear_core::project_tasks::{ProjectTask, Status};
 use threadbear_core::task_activity::{actor, said_by, turns, Entry, Tone, Turn};
+use threadbear_core::tr;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -357,7 +358,7 @@ impl Threadbear {
                 div()
                     .font_semibold()
                     .text_color(style::secondary_text(cx))
-                    .child("Activity"),
+                    .child(tr!("Activity")),
             );
         if state.loading {
             col = col.child(

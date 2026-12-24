@@ -11,6 +11,7 @@ use gpui_kit::*;
 use threadbear_core::pr_code::ActivityFilter;
 use threadbear_core::pr_reply::ActivitySort;
 use threadbear_core::pull_requests::PrView;
+use threadbear_core::tr;
 
 /// What the heading's menus do.
 #[derive(Clone, Copy, Debug)]
@@ -115,7 +116,7 @@ impl SidePane {
                     .text_size(px(style::size::LABEL))
                     .font_semibold()
                     .text_color(p.fg)
-                    .child("Activity"),
+                    .child(tr!("Activity")),
             )
             .child(
                 div()

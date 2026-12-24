@@ -12,6 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use threadbear_core::pr_reply::{self as rules, DraftReads, Mark};
 use threadbear_core::pull_requests::PrView;
+use threadbear_core::tr;
 
 /// The most of the panel the box takes, and what's round its words, in
 /// points, so the words get the rest.
@@ -193,7 +194,7 @@ impl SidePane {
                         .truncate()
                         .text_color(if empty { p.faint } else { p.fg })
                         .child(if empty {
-                            "Comment on GitHub".to_owned()
+                            tr!("Comment on GitHub").to_owned()
                         } else {
                             words
                         }),
@@ -559,7 +560,7 @@ impl SidePane {
             .child(
                 crate::composer::bare_textarea(Textarea::new(input))
                     .role(Role::MultilineTextInput)
-                    .aria_label("Comment on GitHub")
+                    .aria_label(tr!("Comment on GitHub"))
                     .disabled(saving)
                     .text_size(px(style::size::LABEL))
                     .line_height(px(LINE))
