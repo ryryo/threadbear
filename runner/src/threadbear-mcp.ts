@@ -2848,16 +2848,6 @@ export function buildThreadbearTools(
   return [
     endTurn(),
     ...browserTools,
-    ...(control.eventWatchesEnabled?.() && control.stageEventWatch ? [tool(
-      'watch_for_event',
-      'Wake this thread once on the first matching Slack DM (including your own), Slack thread reply, email reply, MessageBear chat message, GitHub Actions run finishing, another thread reporting a condition, or the deadline. Use exact conversations, one person per watch. Replaces a watch requested this turn. Then end_turn needing nothing, without another wait. Asking the user discards the watch.',
-      watchFields,
-      handle(async (input, extra) => {
-        if (appRestarts?.isWatching(selfId)) throw new Error('This thread is already waiting for an app restart.');
-        if (await restricted()) await confirm('watch_for_event', ['Watch for a reply or event on this computer'], input, extra?.signal);
-        return control.stageEventWatch!(selfId, input);
-      }),
-    )] : []),
     ...(appRestarts
       ? [
           tool(
