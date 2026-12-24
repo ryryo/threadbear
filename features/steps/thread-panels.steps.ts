@@ -14,6 +14,13 @@ Then('the Threads panel is showing', async function (this: ThreadbearWorld) {
   await this.until('the Threads panel on screen', (d) => d.threadsShowing === true);
 });
 
+// The shell button at the window's top left corner. Its tooltip says what
+// the click will do, with the key after it.
+When('I click the sidebar corner button', async function (this: ThreadbearWorld) {
+  const folded = (await this.app.dump()).threadsShowing === false;
+  await this.app.do({ cmd: 'click', tipPrefix: folded ? 'Expand Threads' : 'Collapse Threads' });
+});
+
 async function threadId(world: ThreadbearWorld, title: string): Promise<string> {
   const t = await world.until(`a thread called "${title}"`, (d) => world.thread(d, title));
   return t.id;

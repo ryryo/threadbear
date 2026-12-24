@@ -412,6 +412,60 @@ impl DockContent for Panels {
         Some(app.update(cx, |t, cx| t.render_header_buttons(window, cx)))
     }
 
+    fn corner_accessory(&self, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let app = self.app.upgrade()?;
+        let (tip, shortcut, hover, secondary) = {
+            let t = app.read(cx);
+            let title = if t.threads_collapsed() {
+                tr!("Expand Threads")
+            } else {
+                tr!("Collapse Threads")
+            };
+            (
+                t.shortcut_tip(title, ShortcutCommand::CollapseThreads),
+                t.shortcut_display(ShortcutCommand::CollapseThreads),
+                style::sidebar_hover(cx),
+                style::secondary_text(cx),
+            )
+        };
+        let weak = self.app.clone();
+        Some(
+            crate::highlights::tipped(
+                div()
+                    .id("threads-corner-toggle")
+                    .relative()
+                    .flex_none()
+                    .w(px(26.))
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover)),
+                tip,
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                weak.update(cx, |this, cx| {
+                    this.toggle_threads_collapsed(cx);
+                    this.sync_menus(cx);
+                })
+                .ok();
+            })
+            .child(
+                icons::symbol("sidebar.left")
+                    .with_size(px(13.))
+                    .text_color(secondary),
+            )
+            .children(crate::key_hints::hint(
+                shortcut,
+                crate::key_hints::Placement::Below,
+            ))
+            .into_any_element(),
+        )
+    }
+
     fn closable(&self, panel: &str, _cx: &App) -> bool {
         panel != MAIN
     }

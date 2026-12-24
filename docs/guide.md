@@ -1624,12 +1624,13 @@ window stay where you put them.
 The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
 Collapse or Expand Threads (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it
-back at the same width. Updates, Usage and Setup docked under the list
-fold away with it and come back in the same arrangement; one you have
-moved into another group or a window of its own stays where it is.
-Clicking Threads, Scheduled, Projects or Librarian in the bar brings the
-list back too, as does clicking Updates, Usage or Setup there for a panel
-folded away with it. Show or Hide Sidebar Panels (⇧⌘B), which closes
+back at the same width. The button at the window's top left corner does
+the same. Updates, Usage and Setup docked under the list fold away with
+it and come back in the same arrangement; one you have moved into another
+group or a window of its own stays where it is. Clicking Threads,
+Scheduled, Projects or Librarian in the bar brings the list back too, as
+does clicking Updates, Usage or Setup there for a panel folded away with
+it. Show or Hide Sidebar Panels (⇧⌘B), which closes
 whichever of Updates, Usage or Setup are open and
 keeps the list, then brings the same ones back,
 Show or Hide Panels (⌥⌘P) for the panels beside the thread, Show or Hide

@@ -212,9 +212,19 @@ impl Threadbear {
         if stop {
             add(&mut out, "Stop", C::Stop);
         }
-        // Floating HUD items for buttonless shortcuts.
+        // Floating HUD items for buttonless shortcuts. The fold button in
+        // the window's corner carries the Sidebar key itself, so it joins
+        // the dump where the HUD used to report it.
+        let mut sidebar_added = false;
         for (label, key) in self.hud_shortcuts() {
             out.push(format!("{label} {key}"));
+            if label == "Panels" {
+                add(&mut out, "Sidebar", C::CollapseThreads);
+                sidebar_added = true;
+            }
+        }
+        if !sidebar_added {
+            add(&mut out, "Sidebar", C::CollapseThreads);
         }
         out
     }
@@ -241,7 +251,6 @@ impl Threadbear {
                 .or_else(|| self.shortcut_display(C::ToggleTerminalAlso)),
         );
         push("Panels", self.shortcut_display(C::TogglePanels));
-        push("Sidebar", self.shortcut_display(C::CollapseThreads));
         if has_thread {
             push("Copy", self.shortcut_display(C::CopyTranscript));
         }
