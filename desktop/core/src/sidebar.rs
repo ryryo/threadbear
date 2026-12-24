@@ -569,7 +569,7 @@ pub fn wake_menu_title() -> &'static str {
     crate::tr!("Wake when…")
 }
 pub fn wake_placeholder() -> &'static str {
-    crate::tr!("at the weekend, in a few weeks, next time I talk about woodworking")
+    crate::tr!("Friday, Sam replies about the fence, next time I talk about woodworking")
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
