@@ -514,7 +514,7 @@ function Chip({ field, op, values, projects, offered, today, pending, start, set
           ) : dateOp ? (
             <DayCalendar
               key={dateOp}
-              what={`${label} ${opWord}`}
+              what={translate(msg('{field} {op}'), { field: label, op: opWord })}
               days={shownValues}
               today={today}
               between={dateOp === 'between' ? { first, start: setFirst } : undefined}

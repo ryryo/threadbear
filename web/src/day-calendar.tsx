@@ -4,8 +4,9 @@
 // The chip holds the first (`first`), so it can show it. Arrows move the
 // day, Page Up and Page Down the month, Enter picks, Escape closes (the
 // chip's own press-outside does that). The date maths is days.ts.
+import { msg, useMessages } from 'gt-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { addDays, addMonths, describeDay, getMonday, isSameMonth, listQuickDays, listWeeks, nameDay, nameMonth, WEEKDAYS } from './days';
+import { addDays, addMonths, describeDay, getMonday, isSameMonth, listQuickDays, listWeeks, nameDay, nameMonth, WEEKDAYS, WEEKDAYS_SHORT } from './days';
 import * as Icon from './icons';
 
 type DayCalendarProps = {
@@ -36,6 +37,7 @@ const STEPS: Record<string, (day: string) => string> = {
 };
 
 export function DayCalendar({ what, days, today, between, pick, leave, foot }: DayCalendarProps) {
+  const translate = useMessages();
   const first = between?.first;
   // The day the arrows are on, and a day of the month showing. A click on a
   // day of the next month leaves the page where it is, so the same day can
@@ -78,14 +80,14 @@ export function DayCalendar({ what, days, today, between, pick, leave, foot }: D
     moveTo(to);
   };
   const turn = (by: number) => moveTo(addMonths(page, by));
-  const step = first ? 'Pick the last day' : 'Pick the first day';
+  const step = first ? translate(msg('Pick the last day')) : translate(msg('Pick the first day'));
 
   return (
     <div className={`day-cal ${between ? '' : 'with-quick'}`} onKeyDown={(e) => e.key === 'Escape' && leave()}>
       {between ? null : (
         <div className="day-cal-quick">
           {listQuickDays(today).map(({ label, day }) => (
-            <button key={label} type="button" className="menu-choice" title={`${label}: ${what} ${nameDay(day)}`} onClick={() => pick([day])}>
+            <button key={label} type="button" className="menu-choice" title={translate(msg('{label}: {what} {day}'), { label, what, day: nameDay(day) })} onClick={() => pick([day])}>
               <span className="menu-label">{label}</span>
               <span className="menu-note">{describeDay(day, today)}</span>
             </button>
@@ -99,19 +101,19 @@ export function DayCalendar({ what, days, today, between, pick, leave, foot }: D
           </p>
         ) : null}
         <div className="day-cal-head">
-          <button type="button" className="day-cal-turn" title="The month before" aria-label="The month before" onClick={() => turn(-1)}>
+          <button type="button" className="day-cal-turn" title={translate(msg('The month before'))} aria-label={translate(msg('The month before'))} onClick={() => turn(-1)}>
             <Icon.Back />
           </button>
           <b aria-live="polite">{nameMonth(page)}</b>
-          <button type="button" className="day-cal-turn" title="The month after" aria-label="The month after" onClick={() => turn(1)}>
+          <button type="button" className="day-cal-turn" title={translate(msg('The month after'))} aria-label={translate(msg('The month after'))} onClick={() => turn(1)}>
             <Icon.Chevron />
           </button>
         </div>
         <div className="day-cal-grid" role="grid" aria-label={nameMonth(page)} onKeyDown={press} onMouseLeave={() => setOver(undefined)}>
           <div role="row" className="day-cal-row names">
-            {WEEKDAYS.map((name) => (
-              <span key={name} role="columnheader" aria-label={name}>
-                {name.slice(0, 2)}
+            {WEEKDAYS.map((name, at) => (
+              <span key={name} role="columnheader" aria-label={translate(name)}>
+                {translate(WEEKDAYS_SHORT[at]!)}
               </span>
             ))}
           </div>
@@ -133,7 +135,7 @@ export function DayCalendar({ what, days, today, between, pick, leave, foot }: D
                     aria-selected={inside}
                     aria-current={day === today ? 'date' : undefined}
                     aria-label={nameDay(day)}
-                    title={between ? `${step}: ${nameDay(day)}` : `${what} ${nameDay(day)}`}
+                    title={between ? translate(msg('{step}: {day}'), { step, day: nameDay(day) }) : translate(msg('{what} {day}'), { what, day: nameDay(day) })}
                     onMouseEnter={() => setOver(day)}
                     onClick={() => click(day)}
                   >

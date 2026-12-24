@@ -1,6 +1,7 @@
 // How a row shows a task's status (a small mark, and a word when its heading
 // doesn't say it) and, apart from that, that it needs the user, as the Mac's
 // (docs/protocol/task-workspace.md, "Status, and whether it needs you").
+import { msg, T, useMessages } from 'gt-react';
 import type { ReactNode } from 'react';
 import type { Status } from './project-tasks';
 import * as Icon from './icons';
@@ -30,10 +31,11 @@ export function Mark({ status, question = false }: { status: Status; question?: 
 }
 
 export function NeedsYou() {
+  const translate = useMessages();
   return (
-    <span className="task-needs" title="Waiting on you">
+    <span className="task-needs" title={translate(msg('Waiting on you'))}>
       <Icon.Hand />
-      Needs you
+      <T>Needs you</T>
     </span>
   );
 }

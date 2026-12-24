@@ -1,6 +1,7 @@
 // The librarian's box under an open task's bar, as the Mac's
 // (desktop/gpui/src/task_librarian.rs): ask about the task, or say what to
 // change. What it's up to is task-librarian.ts.
+import { msg, T, useMessages } from 'gt-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText } from './command';
 import * as Icon from './icons';
@@ -13,20 +14,22 @@ import { Mark } from './task-mark';
 export type AnswerTasks = { list: ProjectTask[]; show: (t: ProjectTask) => Shown; open: (id: string) => void };
 
 const CANT: Record<'offline' | 'old', string> = {
-  offline: 'Your Mac needs to be online to ask the librarian.',
-  old: 'Your Mac’s Threadbear needs updating to ask the librarian from here.',
+  offline: msg('Your Mac needs to be online to ask the librarian.'),
+  old: msg('Your Mac’s Threadbear needs updating to ask the librarian from here.'),
 };
 
 export function LibrarianButton({ open, toggle }: { open: boolean; toggle: () => void }) {
+  const translate = useMessages();
   return (
-    <button type="button" className={'btn ask-librarian' + (open ? ' on' : '')} aria-expanded={open} title={open ? 'Close the librarian’s box' : 'Ask the librarian about this task'} onClick={toggle}>
+    <button type="button" className={'btn ask-librarian' + (open ? ' on' : '')} aria-expanded={open} title={open ? translate(msg('Close the librarian’s box')) : translate(msg('Ask the librarian about this task'))} onClick={toggle}>
       <Icon.Books />
-      Ask librarian
+      <T>Ask librarian</T>
     </button>
   );
 }
 
 export function LibrarianBox({ taskId, asker, tasks, close }: { taskId: string; asker: LibrarianAsker; tasks: AnswerTasks; close: () => void }) {
+  const translate = useMessages();
   const [talk, setTalk] = useState<Talk>([]);
   const [text, setText] = useState('');
   const field = useRef<HTMLTextAreaElement>(null);
@@ -74,7 +77,7 @@ export function LibrarianBox({ taskId, asker, tasks, close }: { taskId: string; 
   return (
     <section
       className="librarian-box"
-      aria-label="Ask the librarian"
+      aria-label={translate(msg('Ask the librarian'))}
       onKeyDown={onKeyDown}
       onPointerEnter={() => { over.current = true; touch(); }}
       onPointerLeave={() => { over.current = false; touch(); }}
@@ -94,7 +97,7 @@ export function LibrarianBox({ taskId, asker, tasks, close }: { taskId: string; 
           ))}
         </div>
       ) : null}
-      {cant ? <p className="librarian-problem" role="status"><Icon.Warning />{cant}</p> : null}
+      {cant ? <p className="librarian-problem" role="status"><Icon.Warning />{translate(cant)}</p> : null}
       <form className="librarian-line" onSubmit={(e) => { e.preventDefault(); void send(); }}>
         <div className="librarian-field">
           <textarea
@@ -102,9 +105,9 @@ export function LibrarianBox({ taskId, asker, tasks, close }: { taskId: string; 
             rows={1}
             maxLength={ASK_TEXT_MAX}
             value={text}
-            title="Ask about this task, or say what to change"
-            aria-label="Ask about this task, or say what to change"
-            placeholder="Ask, or say what to change"
+            title={translate(msg('Ask about this task, or say what to change'))}
+            aria-label={translate(msg('Ask about this task, or say what to change'))}
+            placeholder={translate(msg('Ask, or say what to change'))}
             onChange={(e) => { setText(e.target.value); touch(); }}
             onKeyDown={(e) => {
               if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -112,9 +115,9 @@ export function LibrarianBox({ taskId, asker, tasks, close }: { taskId: string; 
               void send();
             }}
           />
-          <button type="submit" className="librarian-send" title="Ask the librarian (Return)" aria-label="Ask the librarian (Return)" disabled={!typed || isBusy(talk) || !!cant}><Icon.ArrowUp /></button>
+          <button type="submit" className="librarian-send" title={translate(msg('Ask the librarian (Return)'))} aria-label={translate(msg('Ask the librarian (Return)'))} disabled={!typed || isBusy(talk) || !!cant}><Icon.ArrowUp /></button>
         </div>
-        <button type="button" className="clear" title="Close this (Esc)" aria-label="Close this (Esc)" onClick={close}><Icon.Close /></button>
+        <button type="button" className="clear" title={translate(msg('Close this (Esc)'))} aria-label={translate(msg('Close this (Esc)'))} onClick={close}><Icon.Close /></button>
       </form>
     </section>
   );
@@ -133,13 +136,14 @@ function LibrarianTurn({ turn, newest, tasks, press, undo, leave }: { turn: Turn
 
 // The tasks an answer names, as they are now; one that's gone is only its words.
 function AnswerLine({ line, tasks }: { line: string; tasks: AnswerTasks }) {
+  const translate = useMessages();
   return listPieces(line).map((piece, i) => {
     if ('words' in piece) return piece.words;
     const task = tasks.list.find((t) => t.id === piece.taskId);
     if (!task) return piece.title;
     const { status } = tasks.show(task);
     return (
-      <button key={i} type="button" className="librarian-task" title={`Open #${task.number} ${task.title} · ${STATUS_LABELS[status]}`} onClick={() => tasks.open(task.id)}>
+      <button key={i} type="button" className="librarian-task" title={translate(msg('Open #{number} {title} · {status}'), { number: task.number, title: task.title, status: translate(STATUS_LABELS[status]) })} onClick={() => tasks.open(task.id)}>
         <Mark status={status} question={task.type === 'question'} />
         <span><b>#{task.number}</b> {task.title}</span>
       </button>
@@ -149,10 +153,11 @@ function AnswerLine({ line, tasks }: { line: string; tasks: AnswerTasks }) {
 
 // Under the newest answer: what it's doing, its buttons, or Undo.
 function Presses({ turn: { step }, press, undo, leave }: { turn: Turn; press: (at: number) => void; undo: () => void; leave: () => void }) {
+  const translate = useMessages();
   if (step.kind === 'said') return null;
-  if (step.kind === 'asking') return <p className="librarian-working"><span className="spinner" />Looking…</p>;
-  if (step.kind === 'puttingBack') return <p className="librarian-working"><span className="spinner" />Putting it back…</p>;
-  if (step.kind === 'changed') return <div className="librarian-presses"><button type="button" className="btn" title="Put it back as it was" onClick={undo}>Undo</button></div>;
+  if (step.kind === 'asking') return <p className="librarian-working"><span className="spinner" /><T>Looking…</T></p>;
+  if (step.kind === 'puttingBack') return <p className="librarian-working"><span className="spinner" /><T>Putting it back…</T></p>;
+  if (step.kind === 'changed') return <div className="librarian-presses"><button type="button" className="btn" title={translate(msg('Put it back as it was'))} onClick={undo}><T>Undo</T></button></div>;
   const going = step.kind === 'making' ? step.at : undefined;
   return (
     <div className="librarian-presses">
@@ -162,7 +167,7 @@ function Presses({ turn: { step }, press, undo, leave }: { turn: Turn; press: (a
           {offer.label}
         </button>
       ))}
-      {going === undefined ? <button type="button" className="btn quiet" title="Leave everything as it is" onClick={leave}>Leave it</button> : null}
+      {going === undefined ? <button type="button" className="btn quiet" title={translate(msg('Leave everything as it is'))} onClick={leave}><T>Leave it</T></button> : null}
     </div>
   );
 }

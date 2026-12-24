@@ -3,6 +3,8 @@
 // person_wait.rs, WokenBy). A stranger wrote it: its words are only ever
 // plain text, and its link is one of two kinds or none. The apps' copies run
 // the same cases (shared/cases/woken-by.json).
+import { msg } from 'gt-react';
+import { m } from './i18n/messages.ts';
 import { MAX_ASK_CHARS } from './link-policy.ts';
 
 export type MailReply = { id: string; from: string; app?: string; subject?: string; text?: string; at?: string; url?: string };
@@ -21,7 +23,7 @@ export type WokenBy = {
 };
 
 // For a message that's only a picture, a file or a link.
-export const NO_WORDS = 'No words in this one, only a file, picture or link.';
+export const NO_WORDS = msg('No words in this one, only a file, picture or link.');
 
 export function wokenBy(reply: MailReply | undefined): WokenBy | undefined {
   const from = oneLine(reply?.from, 60);
@@ -91,9 +93,9 @@ const OWN: Record<string, string[]> = {
 // The site's name when it isn't that app's own, so the words never say one
 // place and open another.
 function openLabel(app: string, host: string): string {
-  if (host === SLACK_APP) return 'Open in Slack';
+  if (host === SLACK_APP) return m(msg('Open in Slack'));
   const key = app.toLowerCase();
   const own = Object.hasOwn(OWN, key) ? OWN[key]! : [];
-  if (!own.some((o) => host === o || host.endsWith(`.${o}`))) return `Open on ${host}`;
-  return app ? `Open in ${app}` : 'Open the email';
+  if (!own.some((o) => host === o || host.endsWith(`.${o}`))) return m(msg('Open on {host}'), { host });
+  return app ? m(msg('Open in {app}'), { app }) : m(msg('Open the email'));
 }

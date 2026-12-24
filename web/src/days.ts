@@ -3,6 +3,9 @@
 // moving them, the calendar's weeks and quick picks, and how a chip says
 // them. No clock or time zone in here: "today" is passed in. No React, so
 // the tests run it bare: node --test web/src/days.test.ts
+import { msg } from 'gt-react';
+import { m } from './i18n/messages.ts';
+
 export const DAY_MS = 86_400_000;
 
 // Days since 1970-01-01, a month or day past its end rolling over. (Not
@@ -73,35 +76,44 @@ export function getToday(nowMs: number): string {
 // coming Saturday and Monday, never today.
 export function listQuickDays(today: string): { label: string; day: string }[] {
   const ahead = (weekday: number) => addDays(today, (weekday - countFromMonday(numberOf(today)) + 7) % 7 || 7);
-  const [y, m] = readParts(today);
+  const [year, month] = readParts(today);
   return [
-    { label: 'Today', day: today },
-    { label: 'Tomorrow', day: addDays(today, 1) },
-    { label: 'This weekend', day: ahead(5) },
-    { label: 'Next week', day: ahead(0) },
-    { label: 'In 2 weeks', day: addDays(today, 14) },
-    { label: 'End of month', day: writeDay(dayNumber(y, m + 1, 0)) },
+    { label: m(msg('Today')), day: today },
+    { label: m(msg('Tomorrow')), day: addDays(today, 1) },
+    { label: m(msg('This weekend')), day: ahead(5) },
+    { label: m(msg('Next week')), day: ahead(0) },
+    { label: m(msg('In 2 weeks')), day: addDays(today, 14) },
+    { label: m(msg('End of month')), day: writeDay(dayNumber(year, month + 1, 0)) },
   ];
 }
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const MONTHS = [msg('January'), msg('February'), msg('March'), msg('April'), msg('May'), msg('June'), msg('July'), msg('August'), msg('September'), msg('October'), msg('November'), msg('December')];
+const MONTHS_SHORT = [msg('Jan'), msg('Feb'), msg('Mar'), msg('Apr'), msg('May'), msg('Jun'), msg('Jul'), msg('Aug'), msg('Sep'), msg('Oct'), msg('Nov'), msg('Dec')];
+export const WEEKDAYS = [msg('Monday'), msg('Tuesday'), msg('Wednesday'), msg('Thursday'), msg('Friday'), msg('Saturday'), msg('Sunday')];
+export const WEEKDAYS_SHORT = [msg('Mon'), msg('Tue'), msg('Wed'), msg('Thu'), msg('Fri'), msg('Sat'), msg('Sun')];
 
 // "December 2026", over the calendar.
 export function nameMonth(day: string): string {
-  const [y, m] = readParts(day);
-  return `${MONTHS[m - 1]} ${y}`;
+  const [year, month] = readParts(day);
+  return m(msg('{month} {year}'), { month: m(MONTHS[month - 1]!), year });
 }
 
 // "Friday 25 December 2026", for a day's tooltip.
 export function nameDay(day: string): string {
-  return `${WEEKDAYS[countFromMonday(numberOf(day))]} ${readParts(day)[2]} ${nameMonth(day)}`;
+  const [, month, date] = readParts(day);
+  return m(msg('{weekday} {day} {month} {year}'), {
+    weekday: m(WEEKDAYS[countFromMonday(numberOf(day))]!),
+    day: date,
+    month: m(MONTHS[month - 1]!),
+    year: readParts(day)[0],
+  });
 }
 
 // "25 Dec", with the year when it isn't today's: "25 Dec 2027".
 export function describeDay(day: string, today: string): string {
-  const [y, m, d] = readParts(day);
-  return `${d} ${MONTHS[m - 1].slice(0, 3)}${y === readParts(today)[0] ? '' : ` ${y}`}`;
+  const [year, month, date] = readParts(day);
+  const values = { day: date, month: m(MONTHS_SHORT[month - 1]!), year };
+  return year === readParts(today)[0] ? m(msg('{day} {month}'), values) : m(msg('{day} {month} {year}'), values);
 }
 
 // A date op's days: one, or "25 Dec – 31 Dec" (one when both are the same).

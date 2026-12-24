@@ -9,6 +9,7 @@
 // Tasks button with its badges and their right-click menu. A task's Ask
 // librarian answers a few things: "is this a duplicate?", "put this in
 // ideas", "no room" (?asking=offline or old for a Mac that can't). Dev only.
+import { msg, T, useMessages } from 'gt-react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConvexProvider, ConvexReactClient } from 'convex/react';
@@ -173,23 +174,32 @@ const badgeList = viewList.map((v) => {
   return id === 'v_needsyou' ? { ...(v as object), badge: 'blue' } : id === 'v_duenow' ? { ...(v as object), badge: 'amber' } : id === 'v_garden' ? { ...(v as object), badge: 'red' } : v;
 });
 const railPills: BadgePill[] = [{ color: 'red', count: 2, view: 'garden' }, { color: 'amber', count: 12, view: 'Due now' }, { color: 'blue', count: 5, view: 'Needs you' }];
-const railFixture = (
-  <div className="shell">
-    <nav className="rail" aria-label="Views">
-      <TasksButton
-        pills={railPills}
-        source={{ ...saved, list: badgeList }}
-        link={(pills) => (
-          <a className="rail-btn" href="#tasks" title={describeBadgePills(pills ?? [])} aria-label="Tasks">
-            <Icon.CircleCheck />
-            <span className="word">Tasks</span>
-            <span className="pills" aria-hidden="true">{pills?.map((p) => <b key={p.color} className={p.color}>{p.count}</b>)}</span>
-          </a>
-        )}
-      />
-    </nav>
-  </div>
-);
+
+function RailTaskLink({ pills }: { pills?: BadgePill[] }) {
+  const translate = useMessages();
+  return (
+    <a className="rail-btn" href="#tasks" title={describeBadgePills(pills ?? [])} aria-label={translate(msg('Tasks'))}>
+      <Icon.CircleCheck />
+      <span className="word"><T>Tasks</T></span>
+      <span className="pills" aria-hidden="true">{pills?.map((p) => <b key={p.color} className={p.color}>{p.count}</b>)}</span>
+    </a>
+  );
+}
+function RailFixture() {
+  const translate = useMessages();
+  return (
+    <div className="shell">
+      <nav className="rail" aria-label={translate(msg('Views'))}>
+        <TasksButton
+          pills={railPills}
+          source={{ ...saved, list: badgeList }}
+          link={(pills) => <RailTaskLink pills={pills} />}
+        />
+      </nav>
+    </div>
+  );
+}
+const railFixture = <RailFixture />;
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

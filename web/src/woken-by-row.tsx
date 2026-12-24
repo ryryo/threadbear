@@ -2,6 +2,7 @@
 // initials with the app's mark on the corner, their words in a bubble on the
 // left, and its link under it. The Mac's rows/person_wait.rs (Mike's pick A,
 // 22 Dec 2026). "Not it, keep waiting" is only on the Mac (runner/src/parity.ts).
+import { T, useMessages } from 'gt-react';
 import { OutLink } from './link-confirm';
 import { noteTime } from './note-card';
 import type { TurnMessage } from './turns';
@@ -10,6 +11,7 @@ import * as Icon from './icons';
 
 // unread: its agent (Codex) only starts on it once the user writes.
 export function WokenByRow({ m, unread }: { m: Pick<TurnMessage, 'reply' | 'at'>; unread: boolean }) {
+  const translate = useMessages();
   const by = wokenBy(m.reply);
   if (!by) return null;
   const time = noteTime(m.reply?.at) ?? noteTime(m.at);
@@ -27,14 +29,14 @@ export function WokenByRow({ m, unread }: { m: Pick<TurnMessage, 'reply' | 'at'>
           </div>
           {by.subject ? <div className="woken-subject">{by.subject}</div> : null}
           {by.text ? <div className="woken-text">{by.text}</div> : null}
-          {!by.subject && !by.text ? <div className="woken-text none">{NO_WORDS}</div> : null}
+          {!by.subject && !by.text ? <div className="woken-text none">{translate(NO_WORDS)}</div> : null}
         </div>
         {by.link ? (
           <OutLink className="woken-link" href={by.link.url} title={by.link.url}>
             {by.link.label}
           </OutLink>
         ) : null}
-        {unread ? <div className="woken-unread">Its agent reads this when you write.</div> : null}
+        {unread ? <div className="woken-unread"><T>Its agent reads this when you write.</T></div> : null}
       </div>
     </div>
   );

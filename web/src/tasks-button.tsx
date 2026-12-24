@@ -2,6 +2,7 @@
 // badge"): its pills, and the right-click menu that picks which saved view
 // each colour counts, as on the Mac: Red, Amber and Blue, then that colour's
 // views and None. A pick goes back to the colours, which show it at once.
+import { msg, useMessages } from 'gt-react';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { BADGE_COLORS, listSettledPills, readTaskViews, type BadgeColor, type BadgePill } from './task-views';
 import { BADGE_LABELS, clearBadge, findBadgeHolder, getBadge, isSameList, setBadge } from './task-view-edit';
@@ -14,6 +15,7 @@ type Changed = { resets: number; views: ReadonlyMap<BadgeColor, string | undefin
 // `source`: the synced views; without them (the Mac hasn't sent any, or runs
 // a runner from before the pills) a right-click is the browser's own.
 export function TasksButton({ pills, source, link }: { pills?: BadgePill[]; source?: Pick<SavedViews, 'list' | 'rev' | 'save'>; link: (pills?: BadgePill[]) => ReactNode }) {
+  const translate = useMessages();
   const ref = useRef<HTMLSpanElement>(null);
   const menu = useOpen();
   const [picking, setPicking] = useState<BadgeColor>();
@@ -59,12 +61,12 @@ export function TasksButton({ pills, source, link }: { pills?: BadgePill[]; sour
     >
       {link(pills && listSettledPills(pills, settled))}
       {menu.open && source ? (
-        <div className="pop-panel menu" role="menu" aria-label="Tasks badges">
+        <div className="pop-panel menu" role="menu" aria-label={translate(msg('Tasks badges'))}>
           {picking ? (
             <>
-              <button type="button" className="menu-choice menu-back" title="Back to the badge colours" onClick={() => setPicking(undefined)}>
+              <button type="button" className="menu-choice menu-back" title={translate(msg('Back to the badge colours'))} onClick={() => setPicking(undefined)}>
                 <Icon.Back />
-                <span className="menu-label">{BADGE_LABELS[picking]} badge</span>
+                <span className="menu-label">{translate(msg('{badge} badge'), { badge: translate(BADGE_LABELS[picking]) })}</span>
               </button>
               <hr />
               <div className="menu-scroll">
@@ -73,25 +75,25 @@ export function TasksButton({ pills, source, link }: { pills?: BadgePill[]; sour
                     key={v.id}
                     icon={<span className={`badge-dot ${getBadge(list.find((raw) => (raw as { id?: unknown } | null)?.id === v.id)) ?? ''}`} aria-hidden="true" />}
                     label={v.name}
-                    tip={holder?.id === v.id ? `The ${picking} badge counts ${v.name}` : `Count ${v.name} in the ${picking} badge`}
+                    tip={holder?.id === v.id ? translate(msg('The {color} badge counts {view}'), { color: translate(BADGE_LABELS[picking]), view: v.name }) : translate(msg('Count {view} in the {color} badge'), { color: translate(BADGE_LABELS[picking]), view: v.name })}
                     on={holder?.id === v.id}
                     pick={() => give(setBadge(list, v.id, picking))}
                   />
                 ))}
               </div>
               <hr />
-              <MenuChoice icon={<span className="badge-dot" aria-hidden="true" />} label="None" tip={`Show no ${picking} badge`} on={!holder} pick={() => give(clearBadge(list, picking))} />
+              <MenuChoice icon={<span className="badge-dot" aria-hidden="true" />} label={translate(msg('None'))} tip={translate(msg('Show no {color} badge'), { color: translate(BADGE_LABELS[picking]) })} on={!holder} pick={() => give(clearBadge(list, picking))} />
             </>
           ) : (
             <>
-              <div className="note-line" title="Each colour counts the open tasks in one of your views">Badges</div>
+              <div className="note-line" title={translate(msg('Each colour counts the open tasks in one of your views'))}>{translate(msg('Badges'))}</div>
               {BADGE_COLORS.map((color) => {
                 const held = findBadgeHolder(list, color);
                 return (
-                  <button key={color} type="button" className="menu-choice" aria-haspopup="menu" title={held ? `The ${color} badge counts ${held.name}. Pick another view` : `Pick a view for the ${color} badge`} onClick={() => setPicking(color)}>
+                  <button key={color} type="button" className="menu-choice" aria-haspopup="menu" title={held ? translate(msg('The {color} badge counts {view}. Pick another view'), { color: translate(BADGE_LABELS[color]), view: held.name }) : translate(msg('Pick a view for the {color} badge'), { color: translate(BADGE_LABELS[color]) })} onClick={() => setPicking(color)}>
                     <span className={`badge-dot ${color}`} aria-hidden="true" />
-                    <span className="menu-label">{BADGE_LABELS[color]}</span>
-                    <span className="menu-note">{held?.name ?? 'None'}</span>
+                    <span className="menu-label">{translate(BADGE_LABELS[color])}</span>
+                    <span className="menu-note">{held?.name ?? translate(msg('None'))}</span>
                     <Icon.Chevron />
                   </button>
                 );

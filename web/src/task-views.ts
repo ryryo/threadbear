@@ -11,6 +11,8 @@
 // it doesn't know, a group with no clause it knows, and a group inside a
 // group. A value it doesn't know matches nothing. No React here, so the
 // tests run it bare.
+import { msg } from 'gt-react';
+import { m } from './i18n/messages.ts';
 import { countFromMonday, DAY_MS, dayNumber, findPlainDay } from './days.ts';
 import { isToDo, type ProjectTask, type Shown } from './project-tasks.ts';
 import { GROUPS, SORTS, type TaskGroup, type TaskSort, type View } from './task-view.ts';
@@ -372,6 +374,7 @@ export function listSettledPills(pills: readonly BadgePill[], changed: ReadonlyM
 
 // The Tasks button's tooltip with pills: each count and its view.
 export function describeBadgePills(pills: readonly BadgePill[]): string {
-  const how = 'Right-click to change the badges';
-  return pills.length ? `Tasks: ${pills.map((p) => `${p.count} in ${p.view}`).join(', ')}. ${how}` : `Tasks. ${how}`;
+  const how = m(msg('Right-click to change the badges'));
+  const counts = pills.map((p) => m(msg('{count} in {view}'), { count: p.count, view: p.view })).join(m(msg(', ')));
+  return pills.length ? m(msg('Tasks: {counts}. {how}'), { counts, how }) : m(msg('Tasks. {how}'), { how });
 }

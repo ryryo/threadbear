@@ -5,6 +5,8 @@
 // of desktop/core/src/inbox_tasks.rs and inbox_priority.rs, held to the same
 // cases (shared/cases/inbox-tasks.json) as the iPhone's. No React here, so
 // the tests run it bare.
+import { msg } from 'gt-react';
+import { getActiveLocale, m } from './i18n/messages.ts';
 import { dayNumber, findPlainDay, getToday } from './days.ts';
 import { isClosed, type ProjectTask, type Shown } from './project-tasks.ts';
 import { matchesView, type TaskView, type ViewClock } from './task-views.ts';
@@ -113,12 +115,13 @@ export function describeDue(due: string | undefined, nowMs: number): { text: str
   const day = dueDay(due);
   if (day === undefined) return undefined;
   const now = getToday(nowMs);
-  const [y, m, d] = now.split('-').map(Number) as [number, number, number];
-  const ahead = day - dayNumber(y, m, d);
-  if (ahead < 0) return { text: ahead === -1 ? 'Yesterday' : `${-ahead} days late`, tone: 'late' };
-  if (ahead === 0) return { text: 'Today', tone: 'today' };
+  const [year, month, date] = now.split('-').map(Number) as [number, number, number];
+  const ahead = day - dayNumber(year, month, date);
+  if (ahead < 0) return { text: ahead === -1 ? m(msg('Yesterday')) : m(msg('{count} days late'), { count: -ahead }), tone: 'late' };
+  if (ahead === 0) return { text: m(msg('Today')), tone: 'today' };
   const at = new Date(day * 86_400_000);
-  const say = (options: Intl.DateTimeFormatOptions) => at.toLocaleDateString('en-GB', { timeZone: 'UTC', ...options });
-  if (ahead < 7) return { text: `${say({ weekday: 'short' })} ${at.getUTCDate()}`, tone: '' };
-  return { text: say({ day: 'numeric', month: 'short', ...(at.getUTCFullYear() === y ? {} : { year: 'numeric' }) }), tone: '' };
+  const locale = getActiveLocale() === 'en' ? 'en-GB' : getActiveLocale();
+  const say = (options: Intl.DateTimeFormatOptions) => at.toLocaleDateString(locale, { timeZone: 'UTC', ...options });
+  if (ahead < 7) return { text: say({ weekday: 'short', day: 'numeric' }), tone: '' };
+  return { text: say({ day: 'numeric', month: 'short', ...(at.getUTCFullYear() === year ? {} : { year: 'numeric' }) }), tone: '' };
 }

@@ -3,6 +3,7 @@
 // done and a click opens it on the Tasks page. The Mac says which views: here
 // they're only read. One provider, as the sidebar lists them and the rail's
 // Threads button counts them.
+import { msg, useMessages } from 'gt-react';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../convex/_generated/api';
 import { useClock } from './clock';
@@ -65,24 +66,25 @@ export function InboxTasksProvider({ token, children }: { token: string; childre
 
 // The rows over the Inbox's threads.
 export function InboxTaskRows() {
+  const translate = useMessages();
   const inbox = useContext(Tasks);
   const [all, setAll] = useState(false);
   if (!inbox) return null;
   const { tasks, problem } = inbox;
   const { shown, more } = countShown(tasks.length, all);
-  const words = more > 0 ? `Show ${more} more tasks` : 'Show fewer tasks';
+  const words = more > 0 ? translate(msg('Show {count} more tasks'), { count: more }) : translate(msg('Show fewer tasks'));
   return (
     <>
       {problem ? (
         <div className="tasks-problem" role="alert">
           {problem}
-          <button className="clear" title="Dismiss this note" aria-label="Dismiss this note" onClick={inbox.dismiss}>
+          <button className="clear" title={translate(msg('Dismiss this note'))} aria-label={translate(msg('Dismiss this note'))} onClick={inbox.dismiss}>
             <Icon.Close />
           </button>
         </div>
       ) : null}
       {tasks.length ? (
-        <ul className="list inbox-tasks" aria-label="Tasks">
+        <ul className="list inbox-tasks" aria-label={translate(msg('Tasks'))}>
           {tasks.slice(0, shown).map((t) => (
             <InboxTaskRow key={t.id} task={t} inbox={inbox} />
           ))}
@@ -99,8 +101,9 @@ export function InboxTaskRows() {
 }
 
 function InboxTaskRow({ task: t, inbox }: { task: ProjectTask; inbox: InboxTasks }) {
+  const translate = useMessages();
   const due = describeDue(t.due, inbox.now);
-  const settles = t.type === 'question' ? `Mark #${t.number} settled` : `Mark #${t.number} done`;
+  const settles = t.type === 'question' ? translate(msg('Mark #{number} settled'), { number: t.number }) : translate(msg('Mark #{number} done'), { number: t.number });
   const path = viewPath('tasks', t.id);
   return (
     <li>
@@ -111,7 +114,7 @@ function InboxTaskRow({ task: t, inbox }: { task: ProjectTask; inbox: InboxTasks
         href={path}
         className="row"
         title={t.title}
-        aria-label={`Open task #${t.number} ${t.title}`}
+        aria-label={translate(msg('Open task #{number} {title}'), { number: t.number, title: t.title })}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey) return;
           e.preventDefault();
