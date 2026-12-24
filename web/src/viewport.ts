@@ -12,8 +12,9 @@ export type VisualViewportState =
 export function visualViewportState(measurements: VisualViewportMeasurements): VisualViewportState {
   const { innerHeight, visualHeight, offsetTop, scale } = measurements;
   if (![innerHeight, visualHeight, offsetTop, scale].every(Number.isFinite) || innerHeight <= 0 || visualHeight <= 0 || scale <= 0) return { active: false };
-  if (scale > 1.01) return { active: false };
-  if (Math.abs(innerHeight - visualHeight) <= 1 && Math.abs(offsetTop) <= 1) return { active: false };
+  if (Math.abs(scale - 1) > 0.01) return { active: false };
+  if (visualHeight > innerHeight + 1) return { active: false };
+  if (innerHeight - visualHeight <= 1 && offsetTop <= 1) return { active: false };
   return {
     active: true,
     heightPx: Math.round(visualHeight),

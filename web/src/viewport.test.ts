@@ -25,6 +25,12 @@ test('a browser pan under the visible viewport is carried as the top offset', ()
 
 test('pinch zoom never traps the viewport or blocks zooming', () => {
   assert.deepEqual(visualViewportState({ innerHeight: 844, visualHeight: 560, offsetTop: 20, scale: 1.5 }), { active: false });
+  assert.deepEqual(visualViewportState({ innerHeight: 844, visualHeight: 920, offsetTop: 0, scale: 0.85 }), { active: false });
+});
+
+test('rubber-band overscroll or a taller visual viewport leaves CSS defaults alone', () => {
+  assert.deepEqual(visualViewportState({ innerHeight: 844, visualHeight: 844, offsetTop: -12, scale: 1 }), { active: false });
+  assert.deepEqual(visualViewportState({ innerHeight: 844, visualHeight: 900, offsetTop: 0, scale: 1 }), { active: false });
 });
 
 test('a browser without visualViewport leaves the page untouched', () => {
