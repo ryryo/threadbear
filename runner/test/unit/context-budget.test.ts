@@ -38,7 +38,8 @@ const bytes = (s: string) => Buffer.byteLength(norm(s), 'utf8');
 
 // Every optional tool on (schedules, projects, app restarts, secrets, tasks
 // with the Tasks page's own fields, the archive's search, the
-// council): the most a thread gets. Nothing is called while building. The memory vault's remember and
+// council, the embedded Browser): the most a thread gets. Nothing is called while
+// building. The memory vault's remember and
 // propose_rule go to every thread (main.ts, vaultTools).
 function stub<T extends object>(): T {
   return new Proxy({}, { get: () => () => undefined }) as T;
@@ -53,6 +54,7 @@ function tools(provider: 'claude' | 'codex', oneReply: boolean): ToolDefinition[
     tasks: () => ({ on: () => true, workspace: () => true }) as never,
     archive: () => stub(),
     council: true,
+    browser: async () => { throw new Error('unused'); },
   });
   // As threadbearMcpServer hands them to the SDK.
   return (provider === 'claude' ? built.map(settlingNames) : built) as unknown as ToolDefinition[];
