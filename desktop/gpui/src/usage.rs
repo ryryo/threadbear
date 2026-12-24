@@ -318,7 +318,7 @@ impl Threadbear {
                 }
                 cx.background_executor().timer(CHECK).await;
                 let showing = this
-                    .read_with(cx, |t, cx| t.dock.read(cx).is_showing(shell::USAGE))
+                    .read_with(cx, |t, cx| t.activity_panel_showing(shell::USAGE, cx))
                     .unwrap_or(false);
                 if !showing {
                     break;
@@ -380,7 +380,7 @@ impl Threadbear {
         self.usage.refreshing = false;
         self.usage.refresh_gen = self.usage.refresh_gen.wrapping_add(1);
         self.usage.refresh_task = None;
-        if self.dock.read(cx).is_showing(shell::USAGE) {
+        if self.activity_panel_showing(shell::USAGE, cx) {
             self.refresh_usage(false, cx);
         }
     }
@@ -795,7 +795,7 @@ impl Threadbear {
             notes.push(rules::PARTIAL);
         }
         json!({
-            "shown": self.dock.read(cx).is_showing(shell::USAGE),
+            "shown": self.activity_panel_showing(shell::USAGE, cx),
             // The header's menu: each setting and whether it's ticked.
             "menu": self.usage_settings().iter().map(|l| json!({ "title": l.title, "on": l.on })).collect::<Vec<_>>(),
             "pools": self.logins.pools.iter().map(threadbear_core::pools::to_json).collect::<Vec<_>>(),
@@ -3195,11 +3195,11 @@ pub(crate) fn automation(
     }
     if let Some(show) = cmd["show"].as_bool() {
         app.update(cx, |t, cx| {
-            if t.dock.read(cx).is_showing(shell::USAGE) != show {
+            if t.activity_panel_showing(shell::USAGE, cx) != show {
                 t.toggle_under_threads(shell::USAGE, cx);
             }
         });
-        let shown = app.read(cx).dock.read(cx).is_showing(shell::USAGE);
+        let shown = app.read(cx).activity_panel_showing(shell::USAGE, cx);
         return match (show, shown) {
             (true, true) => Ok(json!("ok shown")),
             (true, false) => Err("the panel didn't open".into()),

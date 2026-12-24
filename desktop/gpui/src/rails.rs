@@ -1069,7 +1069,7 @@ impl Threadbear {
         // The tooltip names backup capacity separately. Toggles its panel
         // under the threads, as VS Code's bar does its views.
         if self.left_bar_shows(LeftButton::Usage, cx) {
-            let usage_shown = self.dock.read(cx).is_showing(shell::USAGE);
+            let usage_shown = self.activity_panel_showing(shell::USAGE, cx);
             let (pot, tip) = self.honey_pot();
             let mut button = RailButton::new(
                 "rail-usage",

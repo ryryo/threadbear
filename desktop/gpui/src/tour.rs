@@ -558,11 +558,10 @@ impl Threadbear {
         if self.tour.tour.current().is_some_and(|s| s.task.is_some()) && !self.tour.tour.task_done {
             cx.defer_in(window, |this, window, cx| this.tour_check(window, cx));
         }
-        let dock = &self.dock.read(cx).controller;
         let now = (
             self.mode,
-            dock.is_showing(shell::USAGE),
-            dock.is_showing(shell::UPDATES),
+            self.activity_panel_showing(shell::USAGE, cx),
+            self.activity_panel_showing(shell::UPDATES, cx),
         );
         let was = self.tour.watched.replace(now);
         if let Some(was) = was {

@@ -1234,3 +1234,111 @@ fn close_all_tabs_can_remove_a_whole_group() {
     dock.close_group_tabs(&menu, "one", CloseTabs::All, |_| true);
     assert_eq!(dock.root, g("keep", &["main"]));
 }
+
+#[test]
+fn in_sidebar_column_follows_panels_below_threads_but_not_ones_moved_away() {
+    let dock = layout(h(
+        "root",
+        vec![
+            v(
+                "sidecolumn",
+                vec![g("side", &["threads"]), g("usagegroup", &["usage"])],
+                &[],
+            ),
+            g("mid", &["main"]),
+            g("right", &["highlights"]),
+        ],
+        &[],
+    ));
+    assert!(in_sidebar_column(&dock.root, "usage", "threads", "main"));
+    assert!(in_sidebar_column(&dock.root, "threads", "threads", "main"));
+    assert!(!in_sidebar_column(
+        &dock.root,
+        "highlights",
+        "threads",
+        "main"
+    ));
+    assert!(!in_sidebar_column(&dock.root, "missing", "threads", "main"));
+}
+
+#[test]
+fn in_sidebar_column_sees_nested_vertical_splits_and_shared_tabs() {
+    let nested = layout(h(
+        "root",
+        vec![
+            v(
+                "outer",
+                vec![
+                    g("side", &["threads"]),
+                    v(
+                        "inner",
+                        vec![g("usagegroup", &["usage"]), g("setupgroup", &["setup"])],
+                        &[],
+                    ),
+                ],
+                &[],
+            ),
+            g("mid", &["main"]),
+        ],
+        &[],
+    ));
+    assert!(in_sidebar_column(&nested.root, "usage", "threads", "main"));
+    assert!(in_sidebar_column(&nested.root, "setup", "threads", "main"));
+
+    let tabs = layout(h(
+        "root",
+        vec![
+            gs("side", &["threads", "usage"], "threads"),
+            g("mid", &["main"]),
+        ],
+        &[],
+    ));
+    assert!(in_sidebar_column(&tabs.root, "usage", "threads", "main"));
+}
+
+#[test]
+fn in_sidebar_column_leaves_out_right_main_and_floating_panels() {
+    let right = layout(h(
+        "root",
+        vec![
+            g("side", &["threads"]),
+            g("mid", &["main"]),
+            v(
+                "right",
+                vec![g("hl", &["highlights"]), g("usagegroup", &["usage"])],
+                &[],
+            ),
+        ],
+        &[],
+    ));
+    assert!(!in_sidebar_column(&right.root, "usage", "threads", "main"));
+
+    let with_main = layout(h(
+        "root",
+        vec![
+            g("side", &["threads"]),
+            gs("mid", &["main", "usage"], "main"),
+        ],
+        &[],
+    ));
+    assert!(!in_sidebar_column(
+        &with_main.root,
+        "usage",
+        "threads",
+        "main"
+    ));
+
+    let floated = layout(h(
+        "root",
+        vec![g("side", &["threads"]), g("mid", &["main"])],
+        &[],
+    ));
+    // A floating panel is in no group in the tree, so this is false whether
+    // or not its remembered home was under Threads.
+    assert!(!in_sidebar_column(
+        &floated.root,
+        "usage",
+        "threads",
+        "main"
+    ));
+}

@@ -843,9 +843,17 @@ impl Threadbear {
             return false;
         }
         // Folded away with ⌘/: the main panel takes its room, and it comes
-        // back at the same width (thread_panels.rs).
+        // back at the same width (thread_panels.rs). The activity bar's
+        // panels below it fold with it, so they don't keep the column open
+        // on their own; one moved beside the thread or into a window stays.
         if panel == THREADS {
             return !self.threads_collapsed();
+        }
+        if self.threads_collapsed() && UNDER_THREADS.contains(&panel) {
+            let layout = self.dock.read(cx).layout();
+            if threadbear_dock::in_sidebar_column(&layout.root, panel, THREADS, MAIN) {
+                return false;
+            }
         }
         // A thread's own panel while there's such a thread: one deleted on
         // another machine leaves it nothing to show.
@@ -925,7 +933,8 @@ impl Threadbear {
     }
 
     pub(crate) fn is_panel_showing(&self, panel: &str, cx: &App) -> bool {
-        self.dock.read(cx).is_showing(panel)
+        self.panel_available(panel, cx)
+            && self.dock.read(cx).is_showing(panel)
             && (panel != HIGHLIGHTS || !self.hide_default_bot_highlights(cx))
     }
 
@@ -1002,6 +1011,12 @@ impl Threadbear {
             self.dock.update(cx, |m, cx| m.close(panel, cx));
             return;
         }
+        // One folded away with the list is only hidden, not closed: its
+        // button brings the list back with it rather than closing it behind
+        // the fold. One not open yet opens under the list in the usual way.
+        if self.threads_collapsed() {
+            self.unfold_threads(cx);
+        }
         self.show_under_threads(panel, cx);
     }
 
@@ -1020,10 +1035,10 @@ impl Threadbear {
 
     /// The activity bar's panels that are open, wherever they are.
     fn open_sidebar_panels(&self, cx: &App) -> Vec<String> {
-        let layout = self.dock.read(cx).layout();
+        let layout = self.dock.read(cx).layout().clone();
         UNDER_THREADS
             .into_iter()
-            .filter(|p| layout.contains(p))
+            .filter(|p| layout.contains(p) && self.panel_available(p, cx))
             .map(String::from)
             .collect()
     }
@@ -1066,20 +1081,21 @@ impl Threadbear {
         self.hidden_sidebar_panels = behind.into_iter().chain(front).collect();
     }
 
-    /// Hide or Show Threads (`toggleThreadsPanel`): closed, or opened down
-    /// the left of the window; folded away with ⌘/ counts as hidden.
+    /// Hide or Show Threads (`toggleThreadsPanel`): folded away, or opened
+    /// down the left of the window. It uses the fold rather than taking the
+    /// panel out of the layout, so panels below the list go with it and the
+    /// column comes back with its width and split unchanged.
     fn toggle_threads_panel(&mut self, cx: &mut Context<Self>) {
         let contains = self.dock.read(cx).layout().contains(THREADS);
-        if contains && !self.threads_collapsed() {
-            self.dock.update(cx, |m, cx| m.close(THREADS, cx));
+        if contains {
+            let collapsed = !self.threads_collapsed();
+            self.set_threads_collapsed(collapsed, cx);
             return;
         }
         self.set_threads_collapsed(false, cx);
-        if !contains {
-            self.dock.update(cx, |m, cx| {
-                m.open(THREADS, DockDrop::window(DockEdge::Left), cx)
-            });
-        }
+        self.dock.update(cx, |m, cx| {
+            m.open(THREADS, DockDrop::window(DockEdge::Left), cx)
+        });
     }
 
     /// `panelsShown.toggle()`: the pane sections go away, remembered, and
