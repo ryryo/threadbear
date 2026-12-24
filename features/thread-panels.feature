@@ -40,6 +40,47 @@ Feature: The panels round the thread
     When the app is quit and opened again
     Then the Threads panel is folded away
 
+  @menu.view
+  Scenario: Usage docked under Threads folds away with the list and comes back in place
+    When I click the honey pot in the activity bar
+    Then the Usage panel is open
+    And the panels are laid out as "row[column[threads (no title) 50% / usage 50%] 29% | thread 47% | highlights 24%]"
+    When I press "/" with "cmd"
+    Then the Threads panel is folded away
+    And the Usage panel is closed
+    When I press "/" with "cmd"
+    Then the Threads panel is showing
+    And the Usage panel is open
+    And the panels are laid out as "row[column[threads (no title) 50% / usage 50%] 29% | thread 47% | highlights 24%]"
+
+  @menu.view
+  Scenario: Hide Threads folds the whole sidebar column away too
+    When I open the Updates panel
+    And I choose "Hide Threads" from the menu bar
+    Then the Threads panel is folded away
+    And the Updates panel is closed
+    When I choose "Show Threads" from the menu bar
+    Then the Threads panel is showing
+    And the Updates panel is open
+
+  @menu.view
+  Scenario: A panel moved out of the sidebar stays up when the list folds away
+    When I open the Updates panel
+    And I move the "updates" panel to the "right" edge
+    When I press "/" with "cmd"
+    Then the Threads panel is folded away
+    And the Updates panel is open
+
+  @menu.view
+  Scenario: Clicking Updates while the list is folded away brings the sidebar back with it
+    When I open the Updates panel
+    And I press "/" with "cmd"
+    Then the Threads panel is folded away
+    And the Updates panel is closed
+    When I click "Updates" at the foot of the activity bar
+    Then the Threads panel is showing
+    And the Updates panel is open
+
   # ⇧⌘B is the GPUI app's own (Wayne, 22 Nov).
   @menu.view
   Scenario: ⇧⌘B closes the panels under the list and brings the same ones back

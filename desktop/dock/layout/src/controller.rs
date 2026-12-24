@@ -1054,6 +1054,44 @@ pub fn has_available(node: &DockNode, available: &dyn Fn(&str) -> bool) -> bool 
     }
 }
 
+/// Whether `panel` still belongs to the sidebar column `anchor` heads: in
+/// `anchor`'s group, or somewhere in a vertical split with it that doesn't
+/// also hold the main panel. A panel dragged beside or into the main panel,
+/// or into the right-hand column, is outside that column even though the
+/// window's root split contains both. Floating panels aren't in the tree, so
+/// they're outside it too.
+pub fn in_sidebar_column(root: &DockNode, panel: &str, anchor: &str, main: &str) -> bool {
+    fn contains(node: &DockNode, panel: &str) -> bool {
+        match node {
+            DockNode::Group(g) => g.panels.iter().any(|p| p == panel),
+            DockNode::Split(s) => s.children.iter().any(|c| contains(c, panel)),
+        }
+    }
+    fn same_group(node: &DockNode, panel: &str, anchor: &str) -> bool {
+        match node {
+            DockNode::Group(g) => {
+                g.panels.iter().any(|p| p == panel) && g.panels.iter().any(|p| p == anchor)
+            }
+            DockNode::Split(s) => s.children.iter().any(|c| same_group(c, panel, anchor)),
+        }
+    }
+    fn nested_column(node: &DockNode, panel: &str, anchor: &str, main: &str) -> bool {
+        match node {
+            DockNode::Group(_) => false,
+            DockNode::Split(s) => {
+                (s.axis == SplitAxis::Vertical
+                    && contains(node, panel)
+                    && contains(node, anchor)
+                    && !contains(node, main))
+                    || s.children
+                        .iter()
+                        .any(|c| nested_column(c, panel, anchor, main))
+            }
+        }
+    }
+    same_group(root, panel, anchor) || nested_column(root, panel, anchor, main)
+}
+
 /// `SplitView.normalized`: shares that sum to 1 (equal if they don't sum to more than 0).
 pub fn normalized(f: &[f64]) -> Vec<f64> {
     let total: f64 = f.iter().sum();

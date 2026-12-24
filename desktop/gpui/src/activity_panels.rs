@@ -37,12 +37,26 @@ impl PanelView {
         let app_changed = cx.observe(app, |_, _, cx| cx.notify());
         // On show and gone again, as the dock has it: a tab behind another
         // isn't on show, as the Swift view isn't drawn there either.
-        let dock_changed = cx.observe(dock, |this: &mut Self, dock, cx| {
-            let showing = dock.read(cx).is_showing(this.panel);
-            if showing != this.showing {
-                this.showing = showing;
-                this.tell_app(showing, cx);
-            }
+        let dock_changed = cx.observe(dock, |this: &mut Self, _dock, cx| {
+            // Folded away with the Threads list, the panel is still in the
+            // dock (`is_showing` doesn't change) but isn't on show. Ask the
+            // app afterwards: this can come from inside its own change to
+            // the dock, and folding only asks the dock to redraw.
+            let me = cx.entity().downgrade();
+            let app = this.app.clone();
+            let panel = this.panel;
+            cx.defer(move |cx| {
+                let showing = app
+                    .upgrade()
+                    .is_some_and(|app| app.read(cx).activity_panel_showing(panel, cx));
+                me.update(cx, |this, cx| {
+                    if showing != this.showing {
+                        this.showing = showing;
+                        this.tell_app(showing, cx);
+                    }
+                })
+                .ok();
+            });
         });
         let mut view = Self {
             app: app.downgrade(),
@@ -129,7 +143,7 @@ impl Threadbear {
 
     /// Whether one of these panels is on show, for its button in the bar.
     pub(crate) fn activity_panel_showing(&self, panel: &str, cx: &App) -> bool {
-        self.dock.read(cx).is_showing(panel)
+        self.panel_available(panel, cx) && self.dock.read(cx).is_showing(panel)
     }
 }
 
