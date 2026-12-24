@@ -15,11 +15,19 @@ test('resizes-visual with the keyboard open uses the measured visible height', (
   });
 });
 
-test('a browser pan under the visible viewport is carried as the top offset', () => {
-  assert.deepEqual(visualViewportState({ innerHeight: 844, visualHeight: 480.4, offsetTop: 24.6, scale: 1 }), {
+test('a browser pan under the visible viewport is carried as the top offset and floors fractional height', () => {
+  assert.deepEqual(visualViewportState({ innerHeight: 844, visualHeight: 480.8, offsetTop: 24.6, scale: 1 }), {
     active: true,
     heightPx: 480,
     offsetTopPx: 25,
+  });
+});
+
+test('a taller documentElement clientHeight than visualViewport activates fixed sizing', () => {
+  assert.deepEqual(visualViewportState({ innerHeight: 420, clientHeight: 460, visualHeight: 420.9, offsetTop: 0, scale: 1 }), {
+    active: true,
+    heightPx: 420,
+    offsetTopPx: 0,
   });
 });
 
@@ -44,6 +52,8 @@ test('bad measurements and unsupported values leave the CSS defaults alone', () 
     { innerHeight: 844, visualHeight: 0, offsetTop: 0, scale: 1 },
     { innerHeight: 844, visualHeight: Number.NaN, offsetTop: 0, scale: 1 },
     { innerHeight: 844, visualHeight: 480, offsetTop: 0, scale: Number.POSITIVE_INFINITY },
+    { innerHeight: 844, clientHeight: 0, visualHeight: 480, offsetTop: 0, scale: 1 },
+    { innerHeight: 844, clientHeight: Number.NaN, visualHeight: 480, offsetTop: 0, scale: 1 },
     { innerHeight: 844, visualHeight: 480, offsetTop: 0, scale: 0 },
   ]) {
     assert.deepEqual(visualViewportState(measurements), { active: false });

@@ -1,5 +1,6 @@
 export type VisualViewportMeasurements = {
   innerHeight: number;
+  clientHeight?: number;
   visualHeight: number;
   offsetTop: number;
   scale: number;
@@ -10,14 +11,16 @@ export type VisualViewportState =
   | { active: true; heightPx: number; offsetTopPx: number };
 
 export function visualViewportState(measurements: VisualViewportMeasurements): VisualViewportState {
-  const { innerHeight, visualHeight, offsetTop, scale } = measurements;
+  const { innerHeight, clientHeight, visualHeight, offsetTop, scale } = measurements;
   if (![innerHeight, visualHeight, offsetTop, scale].every(Number.isFinite) || innerHeight <= 0 || visualHeight <= 0 || scale <= 0) return { active: false };
+  if (clientHeight !== undefined && (!Number.isFinite(clientHeight) || clientHeight <= 0)) return { active: false };
   if (Math.abs(scale - 1) > 0.01) return { active: false };
-  if (visualHeight > innerHeight + 1) return { active: false };
-  if (innerHeight - visualHeight <= 1 && offsetTop <= 1) return { active: false };
+  const layoutHeight = clientHeight === undefined ? innerHeight : Math.max(innerHeight, clientHeight);
+  if (visualHeight > layoutHeight + 1) return { active: false };
+  if (layoutHeight - visualHeight <= 1 && offsetTop <= 1) return { active: false };
   return {
     active: true,
-    heightPx: Math.round(visualHeight),
+    heightPx: Math.floor(visualHeight),
     offsetTopPx: Math.round(Math.max(0, offsetTop)),
   };
 }
@@ -48,6 +51,7 @@ export function syncVisualViewport(win: Window = window): () => void {
       win.document.documentElement,
       visualViewportState({
         innerHeight: win.innerHeight,
+        clientHeight: win.document.documentElement.clientHeight,
         visualHeight: visual.height,
         offsetTop: visual.offsetTop,
         scale: visual.scale,
