@@ -21,6 +21,28 @@ When('I click the sidebar corner button', async function (this: ThreadbearWorld)
   await this.app.do({ cmd: 'click', tipPrefix: folded ? 'Expand Threads' : 'Collapse Threads' });
 });
 
+type CornerWorld = ThreadbearWorld & { cornerButtonPoint?: [number, number] };
+
+async function cornerButtonPoint(world: ThreadbearWorld): Promise<[number, number]> {
+  const folded = (await world.app.dump()).threadsShowing === false;
+  const label = folded ? 'Expand Threads' : 'Collapse Threads';
+  const result = String(await world.app.do({ cmd: 'label-point', label, prefix: true }));
+  const match = /^ok ([-0-9.]+) ([-0-9.]+)$/.exec(result);
+  assert.ok(match, result);
+  return [Number(match[1]), Number(match[2])];
+}
+
+When('I note where the sidebar corner button is', async function (this: ThreadbearWorld) {
+  const world = this as CornerWorld;
+  world.cornerButtonPoint = await cornerButtonPoint(this);
+});
+
+Then('the sidebar corner button is in the same place', async function (this: ThreadbearWorld) {
+  const world = this as CornerWorld;
+  assert.ok(world.cornerButtonPoint, 'no corner button position was noted');
+  assert.deepEqual(await cornerButtonPoint(this), world.cornerButtonPoint);
+});
+
 async function threadId(world: ThreadbearWorld, title: string): Promise<string> {
   const t = await world.until(`a thread called "${title}"`, (d) => world.thread(d, title));
   return t.id;
