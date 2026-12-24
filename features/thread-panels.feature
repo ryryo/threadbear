@@ -83,10 +83,13 @@ Feature: The panels round the thread
 
   @menu.view
   Scenario: The window's corner button folds the list away and brings it back
-    When I click the sidebar corner button
+    When I note where the sidebar corner button is
+    And I click the sidebar corner button
     Then the Threads panel is folded away
+    And the sidebar corner button is in the same place
     When I click the sidebar corner button
     Then the Threads panel is showing
+    And the sidebar corner button is in the same place
 
   # ⇧⌘B is the GPUI app's own (Wayne, 22 Nov).
   @menu.view
