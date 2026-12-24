@@ -17,8 +17,9 @@ type Checked = { latest: string; behindSince?: number };
 type Saved = Partial<Checked> & { pin: string; bindings?: string; checkedAt?: number; attemptedAt?: number; failingSince?: number };
 type Deps = { home: string; clock: Clock; platform: string; changed(): void; fetchIndex?: () => Promise<unknown>; fetchBindings?: () => Promise<string>; installed?: () => boolean };
 
-export function runtimeInstalled(root: string, appBundle?: string): boolean {
-  if (appBundle && fs.existsSync(path.join(appBundle, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework', 'Chromium Embedded Framework'))) return true;
+export function runtimeInstalled(root: string, appBundle?: string | readonly string[]): boolean {
+  const bundles = typeof appBundle === 'string' ? [appBundle] : appBundle ?? [];
+  if (bundles.some((bundle) => fs.existsSync(path.join(bundle, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework', 'Chromium Embedded Framework')))) return true;
   try {
     return fs.readdirSync(root, { withFileTypes: true }).some((e) => e.isDirectory() && fs.existsSync(path.join(root, e.name, 'installed.json')));
   } catch { return false; }
