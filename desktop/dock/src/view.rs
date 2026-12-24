@@ -992,8 +992,16 @@ impl DockView {
         let header = layout.shows_header(&visible);
         // Under the traffic lights, in a window without a title bar: the
         // bar stays (empty, if the title's hidden) so they've somewhere to sit.
-        let corner = self.options.traffic_lights > 0.
-            && dl::top_leading_group_id(&layout.root, &is_available) == group.id;
+        // The app can put a shell control there too, which keeps the bar on
+        // platforms without the lights' inset.
+        let top_leading = dl::top_leading_group_id(&layout.root, &is_available) == group.id;
+        let corner_accessory = if top_leading {
+            self.content.corner_accessory(window, cx)
+        } else {
+            None
+        };
+        let corner =
+            top_leading && (self.options.traffic_lights > 0. || corner_accessory.is_some());
         let header_height = self.options.header_height;
 
         let frames_model = self.model.clone();
@@ -1040,7 +1048,7 @@ impl DockView {
             })
             .context_menu(menu);
 
-        v_flex()
+        let mut column = v_flex()
             .id(ElementId::Name(format!("dock-group-{}", group.id).into()))
             .relative()
             .size_full()
@@ -1055,17 +1063,23 @@ impl DockView {
                 frames_model.update(cx, |m, _| {
                     m.controller.frames.insert(frame_group.clone(), rect);
                 });
-            }))
-            .when(header, |d| {
-                d.child(self.header(&visible, corner, theme, window, cx))
-            })
-            .when(!header && corner, |d| {
-                d.child(self.corner_bar(panel.clone(), header_height, theme, cx))
-            })
-            .child(body)
-            .when(hidden_strip, |d| {
-                d.child(self.hidden_strip(panel.clone(), theme, cx))
-            })
+            }));
+        if header {
+            column =
+                column.child(self.header(&visible, corner, corner_accessory, theme, window, cx));
+        } else if corner {
+            column = column.child(self.corner_bar(
+                panel.clone(),
+                header_height,
+                corner_accessory,
+                theme,
+                cx,
+            ));
+        }
+        column = column.child(body).when(hidden_strip, |d| {
+            d.child(self.hidden_strip(panel.clone(), theme, cx))
+        });
+        column
             .when(lifted, |d| {
                 // The hole it left behind.
                 d.child(
@@ -1085,6 +1099,7 @@ impl DockView {
         &mut self,
         group: &DockGroup,
         corner: bool,
+        corner_accessory: Option<AnyElement>,
         theme: &DockTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1138,6 +1153,9 @@ impl DockView {
                         }
                     }),
             );
+        }
+        if let Some(accessory) = corner_accessory {
+            bar = bar.child(accessory);
         }
         let custom = if single {
             self.content.header(&selected, window, cx)
@@ -1645,12 +1663,21 @@ impl DockView {
         &self,
         panel: PanelId,
         height: f32,
+        corner_accessory: Option<AnyElement>,
         theme: &DockTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let leading = self.options.traffic_lights;
         let press = panel.clone();
+        let has_accessory = corner_accessory.is_some();
         let mut row = h_flex().flex_none().w_full().h(px(height));
+        if let Some(accessory) = corner_accessory {
+            // The accessory starts where a headed bar's first title or tab
+            // starts: after the lights' room and the bars' usual 6 points.
+            // The rest of the strip is the window's (or the panel's) drag
+            // space exactly as it is without one.
+            row = row.pl(px(6. + leading)).items_center().child(accessory);
+        }
         row = if self.options.corner_moves_window {
             row.child(
                 div()
@@ -1666,7 +1693,12 @@ impl DockView {
                     }),
             )
         } else {
-            row.child(div().flex_none().w(px(leading))).child(
+            let row = if !has_accessory {
+                row.child(div().flex_none().w(px(leading)))
+            } else {
+                row
+            };
+            row.child(
                 div()
                     .id("dock-corner-space")
                     .flex_1()

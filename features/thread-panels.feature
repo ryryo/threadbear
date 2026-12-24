@@ -81,6 +81,13 @@ Feature: The panels round the thread
     Then the Threads panel is showing
     And the Updates panel is open
 
+  @menu.view
+  Scenario: The window's corner button folds the list away and brings it back
+    When I click the sidebar corner button
+    Then the Threads panel is folded away
+    When I click the sidebar corner button
+    Then the Threads panel is showing
+
   # ⇧⌘B is the GPUI app's own (Wayne, 22 Nov).
   @menu.view
   Scenario: ⇧⌘B closes the panels under the list and brings the same ones back

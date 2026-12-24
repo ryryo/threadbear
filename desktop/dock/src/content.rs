@@ -51,6 +51,15 @@ pub trait DockContent: 'static {
         None
     }
 
+    /// A control at the leading edge of the top-leading group's bar, just
+    /// after the room left for the traffic lights. It is part of the window's
+    /// shell rather than any one panel, so it stays put as folding one panel
+    /// passes the corner to the next. Nil: none.
+    fn corner_accessory(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let _ = (window, cx);
+        None
+    }
+
     /// False for a panel the app always keeps (the transcript): no ×, no Close.
     fn closable(&self, panel: &str, cx: &App) -> bool {
         let _ = (panel, cx);
