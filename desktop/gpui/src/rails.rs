@@ -1007,47 +1007,6 @@ impl Threadbear {
         self.with_left_bar_menu(el, "rail-quilt-wrap", Some(LeftButton::Quilt), cx)
     }
 
-    /// The Recipes button, with its right-click menu.
-    fn recipes_view(&mut self, mut button: RailButton, cx: &mut Context<Self>) -> AnyElement {
-        let attention = self
-            .recipes
-            .list
-            .as_ref()
-            .map_or(0, |l| threadbear_core::recipes::attention_count(l));
-        button.tip = if attention > 0 {
-            format!(
-                "Recipes: {} waiting for your approval",
-                if attention == 1 {
-                    "1 recipe has updated wording".to_owned()
-                } else {
-                    format!("{attention} recipes have updated wording")
-                }
-            )
-        } else {
-            self.shortcut_tip("Recipes", ShortcutCommand::ShowRecipes)
-        };
-        button.hint = self.shortcut_display(ShortcutCommand::ShowRecipes);
-        button.badge = self
-            .recipes
-            .list
-            .as_ref()
-            .map(|l| threadbear_core::recipes::on_count(l))
-            .filter(|n| *n > 0);
-        button.star = attention > 0;
-        let el = rail_button(
-            button,
-            |this, window, cx| {
-                this.unfold_threads(cx);
-                let page = this.recipes.open.clone();
-                this.show_recipes(page, cx);
-                window.focus(&this.sidebar.focus, cx);
-                crate::web_panels::keyboard_to_app(window);
-            },
-            cx,
-        );
-        self.with_left_bar_menu(el, "rail-recipes-wrap", Some(LeftButton::Recipes), cx)
-    }
-
     /// Plugins (plugins_page.rs), while the runner has the page: a dot while
     /// one you've added wants to reach more. What your repos suggest is only
     /// counted on the page.

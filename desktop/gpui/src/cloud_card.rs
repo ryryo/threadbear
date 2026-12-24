@@ -580,9 +580,8 @@ impl Threadbear {
             // Opened there already, so it has a box: only the words go over,
             // after any it has.
             Some(there) => {
-                let (text, images) = composer.read(cx).draft_for_saving(cx);
-                if !text.trim().is_empty() || !images.is_empty() {
-                    let draft = crate::composer::RestoreDraft::plain(text, images);
+                let draft = composer.read(cx).draft_for_saving(cx);
+                if !draft.text.trim().is_empty() || !draft.images.is_empty() {
                     there.update(cx, |c, cx| c.restore_draft(draft, cx));
                 }
             }

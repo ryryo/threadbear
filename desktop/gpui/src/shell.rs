@@ -2634,26 +2634,37 @@ impl Threadbear {
                 })
                 .collect(),
             ),
-            // AppKit adds Fill, Center, Move & Resize and the list of open
-            // windows (the main one and any panel in a window of its own).
-            TopMenu::new(
-                window_menu_title(),
-                vec![
-                    item(tr!("Minimize"), Command::Minimize),
-                    item(tr!("Zoom"), Command::Zoom),
-                    Separator,
-                    item(tr!("Bring All to Front"), Command::BringAllToFront),
-                ],
-            ),
-            TopMenu::new(
-                tr!(context "menu bar", "Help"),
-                vec![
-                    item(tr!("Set Up Threadbear"), Command::SetUpThreadbear),
-                    item(tr!("Take the Tour"), Command::TakeTheTour),
-                    item(tr!("Finish Setting Up"), Command::FinishSettingUp),
-                ],
-            ),
+            Self::window_menu(),
+            Self::help_menu(),
         ]
+    }
+
+    // AppKit adds Fill, Center, Move & Resize and the list of open
+    // windows (the main one and any panel in a window of its own).
+    fn window_menu() -> TopMenu {
+        use MenuEntry::*;
+        let item = |title: &str, command: Command| MenuEntry::item(title, command);
+        TopMenu::new(
+            window_menu_title(),
+            vec![
+                item(tr!("Minimize"), Command::Minimize),
+                item(tr!("Zoom"), Command::Zoom),
+                Separator,
+                item(tr!("Bring All to Front"), Command::BringAllToFront),
+            ],
+        )
+    }
+
+    fn help_menu() -> TopMenu {
+        let item = |title: &str, command: Command| MenuEntry::item(title, command);
+        TopMenu::new(
+            tr!(context "menu bar", "Help"),
+            vec![
+                item(tr!("Set Up Threadbear"), Command::SetUpThreadbear),
+                item(tr!("Take the Tour"), Command::TakeTheTour),
+                item(tr!("Finish Setting Up"), Command::FinishSettingUp),
+            ],
+        )
     }
 
     /// Show Frame Rate, in a build that can measure it (`frame-stats`).

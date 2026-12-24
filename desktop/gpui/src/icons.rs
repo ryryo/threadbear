@@ -191,6 +191,9 @@ fn draw_bundled(symbol: &str) -> Option<Icon> {
 /// The bundled icon for an SF Symbol name, if there is one yet, or for a
 /// Lucide one after "lucide:".
 pub fn try_symbol(name: &str) -> Option<Icon> {
+    if let Some(lucide) = pool_symbol(name) {
+        return Some(Icon::new(lucide));
+    }
     let lucide = match name {
         "star" => IconName::Star,
         "star.fill" => return Some(Icon::default().data(STAR_FILLED)),
@@ -263,31 +266,6 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "arrow.right.square" => IconName::SquareArrowRight,
         "ladybug" | "ant" => IconName::Bug,
         "externaldrive" => IconName::HardDrive,
-        // The symbols Settings › Pools and the librarian offer for a project
-        // (`Pools.iconChoices`).
-        "photo" => IconName::Image,
-        "picture.in.picture" => IconName::PictureInPicture,
-        "sparkle" => IconName::Sparkle,
-        "chevron.left.forwardslash.chevron.right" => IconName::CodeXml,
-        "house" | "house.fill" => IconName::House,
-        "paintbrush" => IconName::Paintbrush,
-        "film" => IconName::Film,
-        "book" => IconName::Book,
-        "graduationcap" => IconName::GraduationCap,
-        "leaf" => IconName::Leaf,
-        "flame" => IconName::Flame,
-        "heart" => IconName::Heart,
-        "flag" => IconName::Flag,
-        "bookmark" => IconName::Bookmark,
-        "tag" => IconName::Tag,
-        "globe" => IconName::Globe,
-        "building.2" => IconName::Building2,
-        "cart" => IconName::ShoppingCart,
-        "gamecontroller" => IconName::Gamepad2,
-        "music.note" => IconName::Music,
-        "camera" => IconName::Camera,
-        "airplane" => IconName::Plane,
-        "cup.and.saucer" => IconName::Coffee,
         // The window shell's (WindowDock, ActivityBar, DetailView).
         "bubble.left.and.bubble.right" => IconName::MessagesSquare,
         "gearshape" => IconName::Settings,
@@ -416,6 +394,37 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         _ => return plugin_symbol(name).map(Icon::new),
     };
     Some(Icon::new(lucide))
+}
+
+/// The symbols Settings › Pools and the librarian offer for a project
+/// (`Pools.iconChoices`).
+fn pool_symbol(name: &str) -> Option<IconName> {
+    Some(match name {
+        "photo" => IconName::Image,
+        "picture.in.picture" => IconName::PictureInPicture,
+        "sparkle" => IconName::Sparkle,
+        "chevron.left.forwardslash.chevron.right" => IconName::CodeXml,
+        "house" | "house.fill" => IconName::House,
+        "paintbrush" => IconName::Paintbrush,
+        "film" => IconName::Film,
+        "book" => IconName::Book,
+        "graduationcap" => IconName::GraduationCap,
+        "leaf" => IconName::Leaf,
+        "flame" => IconName::Flame,
+        "heart" => IconName::Heart,
+        "flag" => IconName::Flag,
+        "bookmark" => IconName::Bookmark,
+        "tag" => IconName::Tag,
+        "globe" => IconName::Globe,
+        "building.2" => IconName::Building2,
+        "cart" => IconName::ShoppingCart,
+        "gamecontroller" => IconName::Gamepad2,
+        "music.note" => IconName::Music,
+        "camera" => IconName::Camera,
+        "airplane" => IconName::Plane,
+        "cup.and.saucer" => IconName::Coffee,
+        _ => return None,
+    })
 }
 
 /// What only plugins and patches name, for their tiles, panels and rows.
