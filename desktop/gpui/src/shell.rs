@@ -1089,7 +1089,7 @@ impl Threadbear {
 
     /// The activity bar's panels that are open, wherever they are.
     fn open_sidebar_panels(&self, cx: &App) -> Vec<String> {
-        let layout = self.dock.read(cx).layout().clone();
+        let layout = self.dock.read(cx).layout();
         UNDER_THREADS
             .into_iter()
             .filter(|p| layout.contains(p) && self.panel_available(p, cx))
@@ -1116,7 +1116,16 @@ impl Threadbear {
     fn toggle_sidebar_panels(&mut self, cx: &mut Context<Self>) {
         let open = self.open_sidebar_panels(cx);
         if open.is_empty() {
-            for panel in std::mem::take(&mut self.hidden_sidebar_panels) {
+            let hidden = std::mem::take(&mut self.hidden_sidebar_panels);
+            if hidden.is_empty() {
+                return;
+            }
+            // Panels that come back under the list need the list itself back:
+            // shown into the fold they would stay invisible and be forgotten.
+            if self.threads_collapsed() {
+                self.unfold_threads(cx);
+            }
+            for panel in hidden {
                 self.show_under_threads(&panel, cx);
             }
             return;
