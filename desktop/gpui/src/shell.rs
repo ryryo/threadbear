@@ -372,10 +372,10 @@ impl DockContent for Panels {
         let app = self.app.upgrade()?;
         let (tip, shortcut, hover, secondary) = {
             let t = app.read(cx);
-            let title = if t.threads_collapsed() {
-                tr!("Expand Threads")
-            } else {
+            let title = if t.threads_showing(cx) {
                 tr!("Collapse Threads")
+            } else {
+                tr!("Expand Threads")
             };
             (
                 t.shortcut_tip(title, ShortcutCommand::CollapseThreads),
