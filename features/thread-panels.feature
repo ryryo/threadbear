@@ -100,6 +100,17 @@ Feature: The panels round the thread
     When I press "b" with "cmd,shift"
     Then the Updates panel is open
 
+  @menu.view
+  Scenario: ⇧⌘B bringing a panel back while the list is folded away brings the list back too
+    When I open the Updates panel
+    And I press "b" with "cmd,shift"
+    Then the Updates panel is closed
+    When I press "/" with "cmd"
+    Then the Threads panel is folded away
+    When I press "b" with "cmd,shift"
+    Then the Threads panel is showing
+    And the Updates panel is open
+
   @dock.threadpanel
   Scenario: Open in New Panel puts a thread beside the main one, and the main panel moves on
     When I open the thread "Morning brief"
