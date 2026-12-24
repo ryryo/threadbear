@@ -136,13 +136,22 @@ test('no CDN request or warning until a runtime is installed', async () => {
 
 test('a Mac application with a bundled web runtime also enables update checks', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-cef-bundled-'));
-  const app = path.join(home, 'Threadbear GPUI.app');
-  const framework = path.join(app, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework');
+  const root = path.join(home, 'web-runtime');
+  const current = path.join(home, 'Threadbear.app');
+  const legacy = path.join(home, 'Threadbear GPUI.app');
+  const frameworkIn = (app: string) => path.join(app, 'Contents', 'Frameworks', 'Chromium Embedded Framework.framework');
   try {
-    fs.mkdirSync(framework, { recursive: true });
-    assert.equal(runtimeInstalled(path.join(home, 'web-runtime'), app), false);
-    fs.writeFileSync(path.join(framework, 'Chromium Embedded Framework'), 'test binary');
-    assert.equal(runtimeInstalled(path.join(home, 'web-runtime'), app), true);
+    fs.mkdirSync(frameworkIn(current), { recursive: true });
+    fs.mkdirSync(frameworkIn(legacy), { recursive: true });
+    assert.equal(runtimeInstalled(root, current), false);
+    assert.equal(runtimeInstalled(root, [current, legacy]), false);
+    fs.writeFileSync(path.join(frameworkIn(legacy), 'Chromium Embedded Framework'), 'test binary');
+    assert.equal(runtimeInstalled(root, current), false);
+    assert.equal(runtimeInstalled(root, legacy), true);
+    assert.equal(runtimeInstalled(root, [current, legacy]), true);
+    fs.writeFileSync(path.join(frameworkIn(current), 'Chromium Embedded Framework'), 'test binary');
+    assert.equal(runtimeInstalled(root, current), true);
+    assert.equal(runtimeInstalled(root, [current, legacy]), true);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

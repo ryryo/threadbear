@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { browserAct, browserDirectSupports, browserRead, DesktopBrowserBroker, readBrowserDirectOperations, type BrowserCommand } from '../../src/browser-direct.ts';
-import { identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
+import { desktopBundleCandidates, desktopBundleForExecutable, identifyDesktopPeer } from '../../src/browser-desktop-peer.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { makeHarness } from '../helpers/fakes.ts';
@@ -294,6 +294,37 @@ test('OS process-generation and bundle checks reject moved sockets and replaced 
   assert.equal(await identity({ ...original, pid: 15 }), false);
   assert.equal(await identity(original, { ...code, hash: '7'.repeat(40) }), false);
   assert.equal(await identity(original, { ...code, executable: '/tmp/threadbear-gpui' }), false);
+});
+
+test('current and legacy desktop bundle names match exactly, while impostors do not', async () => {
+  const home = '/tmp/threadbear-home';
+  const current = `${home}/Applications/Threadbear.app`;
+  const legacy = `${home}/Applications/Threadbear GPUI.app`;
+  const candidates = desktopBundleCandidates(undefined, home);
+  assert.deepEqual(candidates, [current, legacy]);
+  const explicit = `${home}/Applications/Reviewed.app`;
+  assert.deepEqual(desktopBundleCandidates(explicit, home), [explicit]);
+  const executable = (bundle: string) => `${bundle}/Contents/MacOS/threadbear-gpui`;
+  for (const bundle of [current, legacy]) assert.equal(desktopBundleForExecutable(executable(bundle), candidates), bundle);
+  assert.equal(desktopBundleForExecutable(executable(explicit), [explicit]), explicit);
+  assert.equal(desktopBundleForExecutable(executable(current), [explicit]), undefined);
+  assert.equal(desktopBundleForExecutable('/tmp/Threadbear.app/Contents/MacOS/threadbear-gpui', candidates), undefined);
+  assert.equal(desktopBundleForExecutable(`${current}/Contents/MacOS/not-threadbear`, candidates), undefined);
+
+  const holder = { pid: 14, started: 'generation-1' };
+  const hash = '3'.repeat(40);
+  const attests = (runningExecutable: string, bundles: readonly string[]) => identifyDesktopPeer({
+    holder: async () => holder,
+    process: async () => ({ executable: runningExecutable, hash }),
+    bundle: async (running) => {
+      const bundle = desktopBundleForExecutable(running.executable, bundles);
+      return bundle ? { executable: executable(bundle), hash } : undefined;
+    },
+  });
+  assert.equal(await attests(executable(current), candidates), true);
+  assert.equal(await attests(executable(legacy), candidates), true);
+  assert.equal(await attests(executable(current), [explicit]), false);
+  assert.equal(await attests('/tmp/Threadbear.app/Contents/MacOS/threadbear-gpui', candidates), false);
 });
 
 test('provider tools ask for persistent captures and preserve a screenshot as image content', async () => {
