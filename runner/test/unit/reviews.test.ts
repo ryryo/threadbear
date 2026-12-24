@@ -1174,7 +1174,6 @@ test('related choices come through the agent tool as one card and an ordinary me
 
 test('a message closes a review with one named question, not one put off with Decide later', () => {
   const { h, thread, input } = fixture();
-  fs.writeFileSync(path.join(h.home, 'runner.json'), JSON.stringify({ experiments: { multiReview: true } }));
   const ask = (questions: string[]) =>
     h.runner.createReview(thread.id, { title: questions.join(), options: input.options.map((o, i) => ({ ...o, question: questions[i % questions.length] })) }).review;
   const single = ask(['Faces']);
