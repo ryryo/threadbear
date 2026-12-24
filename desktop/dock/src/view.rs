@@ -1674,9 +1674,16 @@ impl DockView {
         if let Some(accessory) = corner_accessory {
             // The accessory starts where a headed bar's first title or tab
             // starts: after the lights' room and the bars' usual 6 points.
-            // The rest of the strip is the window's (or the panel's) drag
-            // space exactly as it is without one.
-            row = row.pl(px(6. + leading)).items_center().child(accessory);
+            // Its bottom point of padding matches the headed bar's bottom
+            // border, which sits inside that bar's fixed height: without it
+            // the button rests half a point lower here than in the header
+            // that takes over the corner. The rest of the strip is the
+            // window's (or the panel's) drag space exactly as it is without
+            // one.
+            row = row
+                .pl(px(6. + leading))
+                .items_center()
+                .child(div().flex_none().pb(px(1.)).child(accessory));
         }
         row = if self.options.corner_moves_window {
             row.child(
