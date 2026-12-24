@@ -243,7 +243,7 @@ test('ThreadStore on either side of a restart hides a staged first conversation 
   for (const store of [h.store, new ThreadStore(home)]) {
     assert.equal(store.load(rec.id), undefined);
     assert.deepEqual(store.ids(), []);
-    assert.deepEqual(store.loadAll(), { records: [], broken: [] });
+    assert.deepEqual(store.loadAll(), { records: [], broken: [], unread: [] });
   }
   const restarted = h.restart();
   assert.equal(restarted.runner.threads.has(rec.id), false);

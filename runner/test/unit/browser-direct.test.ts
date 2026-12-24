@@ -338,7 +338,7 @@ test('provider tools ask for persistent captures and preserve a screenshot as im
   const oldReadSave = await invoke('browser_read', { action: 'capture_full_page', tab: 'tab-abc-1', save: true });
   assert.equal(oldReadSave.success, false, 'a stale read save form never reaches the browser');
   const refusal = oldReadSave.contentItems.find(item => item.type === 'inputText');
-  assert.match(String(refusal && 'text' in refusal ? refusal.text : ''), /browser_read never saves/);
+  assert.match(String(refusal && 'text' in refusal ? refusal.text : ''), /browser_read has no argument called "save"/);
   assert.deepEqual(commands, [screenshot]);
   assert.equal(asks, 0);
   const navigate = { action: 'navigate', url: 'https://example.com/', tab: 'tab-abc-1' } as const;
